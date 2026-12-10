@@ -174,11 +174,12 @@ export async function init(args: string[]): Promise<void> {
     tel.editorsConfiguredCount = selectedAdapters.length;
     p.log.info(`Editors: ${selectedAdapters.map((a) => pc.cyan(a.name)).join(", ")}`);
 
+    const projectRoot = resolveProjectRoot(process.cwd());
     const { scope, customRoot } = await chooseScope({
       installMode: tel.installMode,
       nonInteractive: parsed.nonInteractive,
+      projectRoot,
     });
-    const projectRoot = resolveProjectRoot(process.cwd());
     const effectiveRoot = scope === "custom" ? customRoot! : projectRoot;
     const normalizedScope: "local" | "global" = scope === "global" ? "global" : "local";
 
