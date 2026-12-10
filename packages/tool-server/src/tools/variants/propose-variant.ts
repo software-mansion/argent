@@ -37,6 +37,7 @@ const zodSchema = z.object({
         ),
       value: z.string().min(1).describe("Value to match against, per `by`."),
     })
+    .strict()
     .optional()
     .describe(
       "Optional precise matcher so the floating variant bubble anchors to the right element on " +
@@ -81,6 +82,7 @@ const zodSchema = z.object({
           width: z.number(),
           height: z.number(),
         })
+        .strict()
         .optional()
         .describe(
           "Normalized [0..1] bounds (fractions of screen width/height) of the target element AS IT " +
@@ -90,6 +92,7 @@ const zodSchema = z.object({
             "element moves/resizes between variants, so capture it per variant. Omit if unknown."
         ),
     })
+    .strict()
     .describe("The variant being proposed for `element`."),
 });
 
