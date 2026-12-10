@@ -248,7 +248,10 @@ export default function Home(): React.JSX.Element {
           scripts. See the <Link to="/docs/reference/cli">CLI reference</Link>.
         </p>
 
-        <p>Then ask your agent to do something on a device:</p>
+        <Heading as="h2" id="try-it-out">
+          Try it out
+        </Heading>
+        <p>Ask your agent to do something on a device:</p>
         <PromptList prompts={EXAMPLE_PROMPTS} />
 
         <Heading as="h2" id="what-argent-does">

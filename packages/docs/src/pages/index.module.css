@@ -56,7 +56,7 @@
   padding: 8px 0;
   list-style: none;
   border-left: 3px solid var(--ifm-color-primary);
-  background: var(--ifm-color-emphasis-100);
+  background: var(--swm-off-background);
   border-radius: 0 var(--swm-radius-small) var(--swm-radius-small) 0;
 }
 
@@ -64,7 +64,7 @@
   margin: 0;
   padding: 6px 16px 6px 32px;
   text-indent: -16px;
-  font-family: var(--ifm-font-family-monospace);
+  font-family: var(--swm-code-font);
   font-size: 0.9375rem;
 }
 
