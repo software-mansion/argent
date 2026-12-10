@@ -34,7 +34,7 @@
   // e2e tests run as they did. Its exports were used by files that moved on.
   "ignoreIssues": {
     "packages/argent/src/client.ts": ["unresolved"],
-    "packages/tool-server/src/tools/flows/version-1/*.ts": ["exports", "types"],
+    "packages/tool-server/src/tools/flows/version-2/*.ts": ["exports", "types"],
   },
 
   // Ships from its own repo with its own CI, and eslint and prettier skip it the

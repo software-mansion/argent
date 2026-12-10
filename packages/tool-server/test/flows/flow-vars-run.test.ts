@@ -59,7 +59,7 @@ function typed(): unknown[] {
 async function write(relative: string, contents: string): Promise<void> {
   const file = path.join(root, relative);
   await fs.mkdir(path.dirname(file), { recursive: true });
-  // Version 3: on an iOS simulator an older file runs on the version 1 runner.
+  // Version 3: on an iOS simulator an older file runs on the version 2 runner.
   await fs.writeFile(file, `version: 3\n${contents}`, "utf8");
 }
 

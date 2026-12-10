@@ -30,8 +30,8 @@ vi.mock("../../src/tools/flows/flow-actions", async (importOriginal) => ({
 }));
 // These e2e tests have no `version: 3`, so on an iOS simulator they run on the
 // runner from before version 3, whose snapshot settles through its own copy of `settleTree`.
-vi.mock("../../src/tools/flows/version-1/flow-actions", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../../src/tools/flows/version-1/flow-actions")>()),
+vi.mock("../../src/tools/flows/version-2/flow-actions", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../src/tools/flows/version-2/flow-actions")>()),
   settleTree: vi.fn(async () => ({})),
 }));
 

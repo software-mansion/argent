@@ -12,12 +12,12 @@ import {
   MAX_LISTED_APPS,
   MAX_TARGETING_REASON_CHARS,
   queryFullHierarchyTree,
-} from "../../../src/tools/flows/version-1/flow-ios-tree";
+} from "../../../src/tools/flows/version-2/flow-ios-tree";
 import {
   evaluateCondition,
   findAll,
   selectorToFrame,
-} from "../../../src/tools/flows/version-1/ui-tree-match";
+} from "../../../src/tools/flows/version-2/ui-tree-match";
 import { resolveNativeTargetApp } from "../../../src/utils/native-target-app";
 import { __resetTypedSecretsForTesting, noteTypedSecrets } from "../../../src/utils/typed-secrets";
 import {

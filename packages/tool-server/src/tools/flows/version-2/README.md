@@ -8,13 +8,13 @@ runner already reads both version 1 and version 2:
 
 ```sh
 git show ec518ca87:packages/tool-server/src/tools/flows/flow-run.ts |
-  diff - packages/tool-server/src/tools/flows/version-1/flow-run.ts
+  diff - packages/tool-server/src/tools/flows/version-2/flow-run.ts
 ```
 
 - Do not change these files. Fixes go to the current runner in `..`.
 - These files also import code outside this folder. Before you change how such code behaves,
   copy main's version of it into this folder, so that old e2e tests do not change.
-- To remove versions 1 and 2, delete this folder and `test/flows/version-1/`. Then remove
+- To remove versions 1 and 2, delete this folder and `test/flows/version-2/`. Then remove
   what refers to them:
   - the check in `../flow-run.ts`;
   - `isBeforeVersion3` and the runner from before version 3 in the comment on

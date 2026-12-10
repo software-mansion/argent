@@ -158,7 +158,7 @@ import {
 import { assertSupported, MACOS_APPS_FLAG } from "../../utils/capability";
 import { FLAG_ENUM_META_KEY } from "../../utils/flag-gated-text";
 import { getTrackedMacosApp, otherWorktreeOfBuild } from "../../utils/macos-apps";
-import { createRunFlowTool as createVersion1RunFlowTool } from "./version-1/flow-run";
+import { createRunFlowTool as createVersion2RunFlowTool } from "./version-2/flow-run";
 import {
   runSnapshot,
   warmSnapshotCapture,
@@ -1716,7 +1716,7 @@ type Params = z.infer<typeof zodSchema>;
 export function createRunFlowTool(
   registry: Registry
 ): ToolDefinition<Params, FlowRunResult | FlowPrerequisiteNotice> {
-  const version1 = createVersion1RunFlowTool(registry);
+  const version2Runner = createVersion2RunFlowTool(registry);
   return {
     id: "e2e-execute",
     description: `Run a saved YAML e2e test end to end. Use when replaying a recorded path or regression. Choose exactly one e2e test source, \`name\` or \`e2e_test_path\`. Use \`e2e-start-recording\` to author a test.
@@ -1891,11 +1891,11 @@ Fails before the first step if the YAML is invalid, a required device cannot be 
       }
 
       // An e2e test file older than version 3 on an iOS simulator runs on the
-      // runner it was written for: the whole call, kept unchanged in version-1/.
+      // runner it was written for: the whole call, kept unchanged in version-2/.
       // Nothing has touched the device yet, and it repeats the checks above.
       if (device !== null && isIosSimulator(device) && isBeforeVersion3(flow)) {
         try {
-          return await version1.execute(services, params, ctx);
+          return await version2Runner.execute(services, params, ctx);
         } finally {
           // That runner restores the status bar without a hold, also under a live recording.
           await reassertStatusBar(device);

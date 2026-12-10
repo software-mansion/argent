@@ -30,7 +30,7 @@ const toolsRoot = join(__dir, "..", "packages", "tool-server", "src", "tools");
 // so it still holds main's `e2e-execute` tool definition. The registered
 // `e2e-execute` calls only its run logic and never registers that copy, so no
 // client is served its description.
-const skippedDirs = new Set([join(toolsRoot, "flows", "version-1")]);
+const skippedDirs = new Set([join(toolsRoot, "flows", "version-2")]);
 
 /** Whether a directory under the tools tree holds no served tool definition. */
 export function isSkippedToolDir(dir) {
