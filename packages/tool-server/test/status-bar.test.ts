@@ -141,6 +141,13 @@ describe("pinStatusBar (ios)", () => {
     ]);
   });
 
+  it("leaves the bar alone when the override list fails", async () => {
+    execFileMock.mockReturnValueOnce(new Error("simctl status_bar list failed"));
+
+    expect(await pinStatusBar(IOS_SIMULATOR)).toBe(false);
+    expect(execFileMock).toHaveBeenCalledTimes(1);
+  });
+
   it("pins over a pin a crashed run left behind, so the teardown clears it", async () => {
     execFileMock.mockReturnValueOnce({
       stdout:

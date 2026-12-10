@@ -61,13 +61,19 @@ function isRemoteTvOs(device: DeviceInfo): Promise<boolean> {
  * Whether the simulator already has a status bar override that Argent did not
  * set, such as `--time 9:41` for screenshots. `simctl` can list an override but
  * prints enum fields as numbers, so it cannot be restored after a `clear`. One
- * with Argent's time is a pin a crashed run left behind.
+ * with Argent's time is a pin a crashed run left behind. A failed `list` counts
+ * as an override, so a bar Argent cannot read is left alone.
  */
 async function hasUserIosOverride(device: DeviceInfo): Promise<boolean> {
-  const { stdout } = await execFileAsync(
-    "xcrun",
-    await simctlArgsForUdid(device.id, ["status_bar", device.id, "list"])
-  );
+  let stdout: string;
+  try {
+    ({ stdout } = await execFileAsync(
+      "xcrun",
+      await simctlArgsForUdid(device.id, ["status_bar", device.id, "list"])
+    ));
+  } catch {
+    return true;
+  }
   const lines = stdout.split("\n").map((line) => line.trim());
   const overrides = lines.slice(lines.findIndex((line) => /^=+$/.test(line)) + 1).filter(Boolean);
   return overrides.length > 0 && !overrides.includes(`Time: ${IOS_PINNED_TIME}`);
