@@ -18,7 +18,7 @@ Argent collects usage and diagnostic telemetry by default, to help prioritize fe
 | `argent telemetry disable --scope project`  | Write `telemetry.enabled: false` to `<project-root>/.argent/config.json`     |
 | `argent telemetry enable [--scope project]` | Write `telemetry.enabled: true` to the same file                             |
 
-`<argent-home>` is `~/.argent`, or the directory that [`ARGENT_HOME_DIR`](/docs/reference/configuration#argent-home) names. The global opt-out applies to every project on the computer. An opt-out in `~/.argent/config.json` also applies when `ARGENT_HOME_DIR` names a different directory.
+`<argent-home>` is `~/.argent`, or the directory that [`ARGENT_HOME_DIR`](/docs/reference/configuration#argent-home) names. The global opt-out applies to every project that uses that Argent home. An opt-out in `~/.argent/config.json` also applies when `ARGENT_HOME_DIR` names a different directory. With `ARGENT_HOME_DIR` set, `argent telemetry disable` writes `$ARGENT_HOME_DIR/config.json`, and that opt-out applies only to that directory.
 
 ## Opt out for a whole repository
 

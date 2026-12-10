@@ -13,7 +13,7 @@ A device provider is an application that already runs a simulator or an emulator
 
 ## How a provider offers a device
 
-A provider writes one JSON file, the descriptor, into `<argent-home>/providers/`. `<argent-home>` is `~/.argent`, or the directory that [`ARGENT_HOME_DIR`](/docs/reference/configuration#argent-home) names. The descriptor lists the devices and the mechanisms that Argent may use on each device. The file name does not matter to Argent.
+A provider writes one JSON file, the descriptor, into `<argent-home>/providers/`. `<argent-home>` is `~/.argent`, or the directory that [`ARGENT_HOME_DIR`](/docs/reference/configuration#argent-home) names. The descriptor lists the devices and the mechanisms that Argent may use on each device. Any name that ends in `.json` works.
 
 ```jsonc
 {
@@ -77,7 +77,7 @@ Argent reads the platform from the shape of `nativeId`. An iOS simulator UDID (8
 
 Argent reads the descriptors again on every tool call and keeps no cache. Thus a new grant, a smaller grant, or a withdrawal takes effect immediately.
 
-A provider cannot make Argent fail. Argent ignores a descriptor that holds invalid JSON, has an unsupported `schemaVersion`, or repeats the `id` of another descriptor. Argent ignores an invalid device entry and keeps the other devices of the descriptor. For each problem, Argent writes one line to `stderr`. `argent providers check` reports the same problems.
+A provider cannot make Argent fail. Argent ignores a descriptor that holds invalid JSON, has an unsupported `schemaVersion`, fails the descriptor fields above, or repeats the `id` of another descriptor. Argent ignores an invalid device entry and keeps the other devices of the descriptor. For each problem, Argent writes one line to `stderr`. `argent providers check` reports the same problems.
 
 ## What the agent sees
 

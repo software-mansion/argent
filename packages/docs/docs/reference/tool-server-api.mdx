@@ -23,7 +23,7 @@ The tool-server is the HTTP server that runs the Argent tools. The `argent` CLI,
 
 ## Authentication
 
-A tool-server that Argent starts requires `Authorization: Bearer <token>` on each request. `argent server start` prints the token and saves it in the `tool-server-*.json` file in the [Argent home](/docs/reference/configuration#argent-home) of its computer. Without a valid token, the tool-server answers `401`.
+A tool-server that Argent starts requires `Authorization: Bearer <token>` on each request. `argent server start` prints the token and saves it in the `tool-server-*.json` file in the [Argent home](/docs/reference/configuration#argent-home) of its computer. Without a valid token, the tool-server answers `401`. A tool-server started with `argent server start --no-auth` needs no token.
 
 To block DNS rebinding, the tool-server accepts only a `Host` header with a loopback name (`127.0.0.1`, `localhost`, or `::1`) or the address that it binds to. It answers `403` to a different `Host`, and `400` to a request without `Host`. A tool-server that binds to all interfaces (`0.0.0.0` or `::`) skips this check.
 
@@ -52,7 +52,7 @@ An error answer holds `error`, and `error_code` and `error_kind` when the tool s
 | `501`  | The tool does not support the platform of the device                                                                                                   |
 | `500`  | Any other error                                                                                                                                        |
 
-With `Accept: application/x-ndjson`, the tool-server sends a stream of JSON lines instead: a `progress` line for each progress event, then one `result` line with the fields above, or one `error` line. The client asks for a stream for each `e2e-execute` call. See [The call](#the-call).
+With `Accept: application/x-ndjson`, the tool-server sends a stream of JSON lines instead: a `progress` line for each progress event, then one `result` line with the fields above, or one `error` line. [The call](#the-call) says when the client asks for a stream.
 
 ## Request headers
 

@@ -97,7 +97,7 @@ A feature flag is a boolean switch. Each flag turns one behavior of Argent on or
 | `argent enable <name>`  | Turn a flag on                                  |
 | `argent disable <name>` | Turn a flag off                                 |
 
-Add `--scope project` to `enable` or `disable` to change the flag for the current project only. The default scope is global.
+Add `--scope project` to `enable` or `disable` to change the flag for the current project only. The default scope is global. A project value overrides the global value.
 
 If a project value contradicts a global `enable` or `disable`, the command shows a note with the command that changes the project value.
 
@@ -392,11 +392,4 @@ A Simulator.app older than the installed CoreSimulator crashes at launch. For ex
 
 ### Telemetry
 
-These variables turn telemetry off for one process, whatever the config files say. `argent telemetry status` shows the variable that decided.
-
-| Variable           | Value that turns telemetry off                           |
-| ------------------ | -------------------------------------------------------- |
-| `DO_NOT_TRACK`     | Any value other than empty, `0`, `false`, `no`, or `off` |
-| `ARGENT_TELEMETRY` | `0`, `false`, `no`, or `off`                             |
-
-See [Telemetry and privacy](/docs/reference/telemetry) for the opt-out command and the committed project opt-out.
+`DO_NOT_TRACK` and `ARGENT_TELEMETRY` turn telemetry off for one process. See [Environment variables](/docs/reference/telemetry#environment-variables) on the telemetry page for the values, and [Telemetry and privacy](/docs/reference/telemetry) for the opt-out command and the committed project opt-out.
