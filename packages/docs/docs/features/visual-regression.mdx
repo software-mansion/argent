@@ -2,7 +2,7 @@
 sidebar_position: 7
 sidebar_label: Visual regression
 title: Visual regression testing for mobile apps
-description: Compare a screen of your app with a stored baseline. Argent finds unintended visual changes and names the text that changed, for the agent and in e2e tests.
+description: Compare a screen of your app with a stored baseline, through the agent or in an e2e test. Argent finds visual changes that you did not intend.
 sidebar_custom_props:
   icon: images
 ---
@@ -11,7 +11,7 @@ sidebar_custom_props:
 
 Argent compares a screen of your app with a stored baseline and shows what changed. Use it to find a visual change that you did not intend, such as a moved button, a new color, or a different font.
 
-Argent also reads the text on both screens. Thus the result names a label with new words, and text that changed its color, size, or weight.
+When the agent compares two screens, Argent also reads the text on both. Thus the result names a label with new words, and text that changed its color, size, or weight.
 
 <Video
   src="/video/visual-regression.mp4"
@@ -69,6 +69,6 @@ The `snapshot` step compares pixels only. It does not read the text.
 ## Supported devices
 
 - The `snapshot` step works on each platform where Argent captures screenshots, Chromium and Vega included.
-- Comparisons by the agent work on iOS simulators, physical iPhones, Android, HarmonyOS, and [Mac apps](/docs/features/mac-apps). They are not available on Chromium, Vega, or remote iOS simulators.
+- Comparisons by the agent work on iOS simulators, physical iPhones, Android, HarmonyOS, and [Mac apps](/docs/features/mac-apps). They are not available on Chromium, Vega, or remote iOS simulators. On an Apple TV simulator, the agent can compare saved screenshots only.
 
 See [Snapshots](/docs/reference/e2e-yaml#snapshots) in the e2e YAML reference for the step options and the baseline location. See [Screenshot comparisons](/docs/reference/tools#screenshot-comparisons) in the tools reference for the result of `screenshot-diff`.
