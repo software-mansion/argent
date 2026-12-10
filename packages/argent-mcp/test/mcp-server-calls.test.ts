@@ -373,6 +373,29 @@ describe("startMcpServer tool calls", () => {
         `expected skill ${skill} within the first 2,000 chars of server instructions`
       ).toContain(skill);
     }
+    expect(instructions).not.toContain("argent-lens");
+  });
+
+  it("includes argent-lens in server instructions only on macOS when the flag is enabled", async () => {
+    setFlag("argent-lens", true, "global");
+    let lensClient: Client | undefined;
+    try {
+      lensClient = await connect({
+        bundlePath: join(TEST_HOME, "missing", "tool-server.cjs"),
+        simulatorServerDir: "",
+        nativeDevtoolsDir: "",
+      });
+      const instructions = lensClient.getInstructions() ?? "";
+      expect(instructions.length).toBeLessThanOrEqual(4096);
+      if (process.platform === "darwin") {
+        expect(instructions.slice(0, 2000)).toContain("argent-lens");
+      } else {
+        expect(instructions).not.toContain("argent-lens");
+      }
+    } finally {
+      await lensClient?.close();
+      unsetFlag("argent-lens", "global");
+    }
   });
 
   it("ends the tool-server request of a listing the client cancels", async () => {

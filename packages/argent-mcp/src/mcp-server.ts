@@ -41,7 +41,7 @@ import {
   markFirstRunNoticeShown,
   shouldShowFirstRunNotice,
 } from "@argent/telemetry";
-import { argentHomeDir } from "@argent/configuration-core";
+import { argentHomeDir, isFeatureEnabled } from "@argent/configuration-core";
 import {
   toMcpContent,
   escapeControlChars,
@@ -60,7 +60,7 @@ import { listDevicesText } from "./list-devices-text.js";
 import { nativeNetworkLogsText } from "./native-network-logs-text.js";
 import { debuggerLogRegistryText } from "./debugger-log-registry-text.js";
 import { showsSchemaKeywords } from "./keyword-facts.js";
-import { SERVER_INSTRUCTIONS } from "./instructions.js";
+import { serverInstructions } from "./instructions.js";
 import { getInstalledVersion } from "./installed-version.js";
 import { createToolCaller } from "./tool-caller.js";
 import { releaseOnExit } from "./release-on-exit.js";
@@ -104,6 +104,7 @@ export async function startMcpServer(options: StartMcpServerOptions): Promise<vo
   const alwaysAutoScreenshotOn = alwaysAutoScreenshotEnabled();
   const autoDescribeOn = autoDescribeEnabled();
   const whatsNewOn = whatsNewEnabled();
+  const includeLens = process.platform === "darwin" && isFeatureEnabled("argent-lens");
   const installedVersion = getInstalledVersion();
   // The updater can replace the package while this adapter is serving calls.
   // Its highlights belong to the loaded bundle; the handshake reports the
@@ -340,7 +341,7 @@ export async function startMcpServer(options: StartMcpServerOptions): Promise<vo
     { name: "argent", version: installedVersion },
     {
       capabilities: { tools: {} },
-      instructions: SERVER_INSTRUCTIONS,
+      instructions: serverInstructions({ includeLens }),
     }
   );
 

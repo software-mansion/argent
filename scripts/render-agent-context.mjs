@@ -7,7 +7,7 @@
  * It runs the real pipeline on the current source, not a copy of its logic:
  *
  *   tool files -> createRegistry() -> GET /tools -> toMcpToolList() -> tools/list
- *                                                    SERVER_INSTRUCTIONS -> instructions
+ *                                                    serverInstructions() -> instructions
  *
  * The markdown shows every string of that payload unchanged: each line of a text
  * is a paragraph, code spans stay code, and characters markdown would hide or
@@ -148,7 +148,7 @@ async function loadAgentContext(enable, home) {
   const argentMcp = (file) =>
     import(pathToFileURL(path.join(REPO, "packages", "argent-mcp", "dist", file)).href);
   const { toMcpToolList } = await argentMcp("tool-mapping.js");
-  const { SERVER_INSTRUCTIONS } = await argentMcp("instructions.js");
+  const { serverInstructions } = await argentMcp("instructions.js");
 
   writeFlags(enable, home, FLAG_REGISTRY);
 
@@ -167,7 +167,11 @@ async function loadAgentContext(enable, home) {
     if (entry.aliasOf) notListed.push({ name: entry.name, why: `former id of ${entry.aliasOf}` });
   }
 
-  return { tools, instructions: SERVER_INSTRUCTIONS, notListed };
+  const instructions = serverInstructions({
+    includeLens: process.platform === "darwin" && isFlagEnabled("argent-lens"),
+  });
+
+  return { tools, instructions, notListed };
 }
 
 function writeFlags(enable, home, flagRegistry) {
