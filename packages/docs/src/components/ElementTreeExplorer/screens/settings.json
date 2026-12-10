@@ -1,0 +1,197 @@
+{
+  "app": "Settings",
+  "source": "ax-service",
+  "image": {
+    "src": "/img/element-tree/settings.webp",
+    "width": 480,
+    "height": 1043
+  },
+  "lines": [
+    {
+      "text": "  AXHeading \"Settings\" (0.04,0.137,0.331,0.047)",
+      "role": "AXHeading",
+      "label": "Settings",
+      "frame": {
+        "x": 0.04,
+        "y": 0.137,
+        "width": 0.331,
+        "height": 0.047
+      }
+    },
+    {
+      "text": "  AXButton \"Apple Account, Sign in to access your iCloud data, the App Store, Apple services, and more.\" id=\"com.apple.settings.primaryAppleAccount\" (0.04,0.192,0.92,0.103)",
+      "role": "AXButton",
+      "label": "Apple Account, Sign in to access your iCloud data, the App Store, Apple services, and more.",
+      "frame": {
+        "x": 0.04,
+        "y": 0.192,
+        "width": 0.92,
+        "height": 0.103
+      }
+    },
+    {
+      "text": "  AXImage \"apple.id\" id=\"apple.id\" (0.08,0.209,0.149,0.069)",
+      "role": "AXImage",
+      "label": "apple.id",
+      "frame": {
+        "x": 0.08,
+        "y": 0.209,
+        "width": 0.149,
+        "height": 0.069
+      }
+    },
+    {
+      "text": "  AXButton \"Ready for Apple Intelligence\" id=\"com.apple.settings.followUpItem.com.apple.icloud.gm\" (0.04,0.336,0.92,0.059)",
+      "role": "AXButton",
+      "label": "Ready for Apple Intelligence",
+      "frame": {
+        "x": 0.04,
+        "y": 0.336,
+        "width": 0.92,
+        "height": 0.059
+      }
+    },
+    {
+      "text": "  AXButton \"General\" id=\"com.apple.settings.general\" (0.04,0.435,0.92,0.059)",
+      "role": "AXButton",
+      "label": "General",
+      "frame": {
+        "x": 0.04,
+        "y": 0.435,
+        "width": 0.92,
+        "height": 0.059
+      }
+    },
+    {
+      "text": "  AXButton \"Accessibility\" id=\"com.apple.settings.accessibility\" (0.04,0.495,0.92,0.059)",
+      "role": "AXButton",
+      "label": "Accessibility",
+      "frame": {
+        "x": 0.04,
+        "y": 0.495,
+        "width": 0.92,
+        "height": 0.059
+      }
+    },
+    {
+      "text": "  AXButton \"Action Button\" id=\"com.apple.settings.actionButton\" (0.04,0.554,0.92,0.059)",
+      "role": "AXButton",
+      "label": "Action Button",
+      "frame": {
+        "x": 0.04,
+        "y": 0.554,
+        "width": 0.92,
+        "height": 0.059
+      }
+    },
+    {
+      "text": "  AXButton \"Apple Intelligence & Siri\" id=\"com.apple.settings.siri\" (0.04,0.614,0.92,0.059)",
+      "role": "AXButton",
+      "label": "Apple Intelligence & Siri",
+      "frame": {
+        "x": 0.04,
+        "y": 0.614,
+        "width": 0.92,
+        "height": 0.059
+      }
+    },
+    {
+      "text": "  AXButton \"Camera\" id=\"com.apple.settings.camera\" (0.04,0.673,0.92,0.059)",
+      "role": "AXButton",
+      "label": "Camera",
+      "frame": {
+        "x": 0.04,
+        "y": 0.673,
+        "width": 0.92,
+        "height": 0.059
+      }
+    },
+    {
+      "text": "  AXButton \"Home Screen & App Library\" id=\"com.apple.settings.homeScreen\" (0.04,0.733,0.92,0.059)",
+      "role": "AXButton",
+      "label": "Home Screen & App Library",
+      "frame": {
+        "x": 0.04,
+        "y": 0.733,
+        "width": 0.92,
+        "height": 0.059
+      }
+    },
+    {
+      "text": "  AXButton \"Search\" id=\"com.apple.settings.search\" (0.04,0.792,0.92,0.059)",
+      "role": "AXButton",
+      "label": "Search",
+      "frame": {
+        "x": 0.04,
+        "y": 0.792,
+        "width": 0.92,
+        "height": 0.059
+      }
+    },
+    {
+      "text": "  AXButton \"StandBy\" id=\"com.apple.settings.standBy\" (0.04,0.852,0.92,0.059)",
+      "role": "AXButton",
+      "label": "StandBy",
+      "frame": {
+        "x": 0.04,
+        "y": 0.852,
+        "width": 0.92,
+        "height": 0.059
+      }
+    },
+    {
+      "text": "  AXGroup \"Toolbar\" id=\"Toolbar\" (0,0.902,1,0.098)",
+      "role": "AXGroup",
+      "label": "Toolbar",
+      "frame": {
+        "x": 0,
+        "y": 0.902,
+        "width": 1,
+        "height": 0.098
+      }
+    },
+    {
+      "text": "  AXTextField value=\"Search\" (0.082,0.919,0.836,0.043)",
+      "role": "AXTextField",
+      "frame": {
+        "x": 0.082,
+        "y": 0.919,
+        "width": 0.836,
+        "height": 0.043
+      }
+    },
+    {
+      "text": "  AXButton \"Dictate\" id=\"Dictate\" hint=\"Double-tap to start dictation. Double-tap with two fingers when finished.\" (0.835,0.928,0.043,0.025)",
+      "role": "AXButton",
+      "label": "Dictate",
+      "frame": {
+        "x": 0.835,
+        "y": 0.928,
+        "width": 0.043,
+        "height": 0.025
+      }
+    },
+    {
+      "text": "  AXImage \"Search\" id=\"magnifyingglass\" (0.114,0.929,0.051,0.021)",
+      "role": "AXImage",
+      "label": "Search",
+      "frame": {
+        "x": 0.114,
+        "y": 0.929,
+        "width": 0.051,
+        "height": 0.021
+      }
+    },
+    {
+      "text": "  AXButton \"Screen Time\" id=\"com.apple.settings.screenTime\" (0.04,0.951,0.92,0.049)",
+      "role": "AXButton",
+      "label": "Screen Time",
+      "frame": {
+        "x": 0.04,
+        "y": 0.951,
+        "width": 0.92,
+        "height": 0.049
+      }
+    }
+  ]
+}
