@@ -5,7 +5,7 @@
 
 export type Host = "macos" | "linux" | "windows";
 
-export type FrameworkId = "react-native" | "expo" | "flutter" | "native" | "web";
+export type FrameworkId = "react-native" | "expo" | "flutter" | "kmp" | "native" | "web";
 
 export interface DocLink {
   label: string;
@@ -57,12 +57,9 @@ export const FRAMEWORKS: Record<FrameworkId, string> = {
   "react-native": "React Native",
   "expo": "Expo",
   "flutter": "Flutter",
+  "kmp": "Kotlin Multiplatform",
   "native": "Native",
   "web": "Web",
-};
-
-export const NO_FRAMEWORK_SETUP: Fact = {
-  text: "You need no extra setup for a framework.",
 };
 
 const ARGENT_CLOUD: DocLink = {
@@ -84,6 +81,17 @@ const ANDROID_TOOLS: Fact = {
 
 const CLOUD_CLI: Fact = {
   text: "Argent includes the Argent Cloud CLI for macOS with Apple silicon and for Linux.",
+};
+
+const CLOUD_LOGIN: Fact = { text: "Sign in with `argent cloud login`." };
+
+const PHYSICAL_ANDROID_LIMITS: Fact = {
+  text: "Some emulator tools do not work (for example, folding, pasting text, and network conditions).",
+  links: [{ label: "Android limits", to: "/docs/features/physical-devices#android-limits" }],
+};
+
+const HARMONYOS_TOOLS: Fact = {
+  text: "Your computer needs DevEco Studio. For a phone only, `hdc` (the HarmonyOS device connector) is sufficient.",
 };
 
 const CLOUD_ON_WINDOWS: Partial<Record<Host, Fact[]>> = {
@@ -116,7 +124,7 @@ export const PLATFORMS: Platform[] = [
     id: "ios",
     label: "iOS",
     section: IOS_SECTION,
-    frameworks: ["react-native", "expo", "flutter", "native"],
+    frameworks: ["react-native", "expo", "flutter", "kmp", "native"],
     devices: [
       {
         id: "simulator",
@@ -151,14 +159,16 @@ export const PLATFORMS: Platform[] = [
           { text: "Physical iPads are not supported yet." },
         ],
         reactNative: REACT_NATIVE_EXTRAS,
-        docs: [{ label: "Physical iOS devices", to: "/docs/features/physical-ios-devices" }],
+        docs: [
+          { label: "Physical iPhones", to: "/docs/features/physical-devices#physical-iphones" },
+        ],
       },
       {
         id: "cloud",
         label: "Argent Cloud",
         name: "an iOS simulator on Argent Cloud",
         hosts: ["macos", "linux", "windows"],
-        requirements: [CLOUD_CLI],
+        requirements: [CLOUD_CLI, CLOUD_LOGIN],
         hostRequirements: CLOUD_ON_WINDOWS,
         limits: [
           {
@@ -180,7 +190,7 @@ export const PLATFORMS: Platform[] = [
     id: "android",
     label: "Android",
     section: ANDROID_SECTION,
-    frameworks: ["react-native", "expo", "flutter", "native"],
+    frameworks: ["react-native", "expo", "flutter", "kmp", "native"],
     devices: [
       {
         id: "emulator",
@@ -199,6 +209,7 @@ export const PLATFORMS: Platform[] = [
           { text: "Turn on USB debugging on the device." },
           { text: "Your computer needs the Android SDK Platform Tools." },
         ],
+        limits: [PHYSICAL_ANDROID_LIMITS],
         reactNative: REACT_NATIVE_EXTRAS,
       },
       {
@@ -208,7 +219,8 @@ export const PLATFORMS: Platform[] = [
         hosts: ["macos", "linux", "windows"],
         requirements: [
           CLOUD_CLI,
-          { text: "Your computer also needs the Android SDK Platform Tools." },
+          CLOUD_LOGIN,
+          { text: "Your computer needs the Android SDK Platform Tools." },
         ],
         hostRequirements: CLOUD_ON_WINDOWS,
         reactNative: REACT_NATIVE_EXTRAS,
@@ -244,7 +256,7 @@ export const PLATFORMS: Platform[] = [
     label: "Android TV",
     group: "TV",
     section: TV_SECTION,
-    frameworks: ["react-native", "expo", "flutter", "native"],
+    frameworks: ["react-native", "expo", "flutter", "kmp", "native"],
     limits: [TV_REMOTE],
     devices: [
       {
@@ -261,6 +273,7 @@ export const PLATFORMS: Platform[] = [
         name: "an Android TV or Google TV device",
         hosts: ["macos", "linux", "windows"],
         requirements: [{ text: "Your computer needs the same tools as for Android." }],
+        limits: [PHYSICAL_ANDROID_LIMITS],
         reactNative: REACT_NATIVE_EXTRAS,
       },
     ],
@@ -318,12 +331,14 @@ export const PLATFORMS: Platform[] = [
       {
         id: "mac",
         label: "Your Mac",
-        name: "your Mac",
+        name: "a Mac",
         hosts: ["macos"],
-        unsupportedHost: { text: "Mac apps need macOS 14.4 or later." },
+        unsupportedHost: {
+          text: "Argent drives Mac apps only on the Mac where Argent runs. That Mac needs macOS 14.4 or later.",
+        },
         requirements: [
           {
-            text: "Argent controls your own Mac apps built with AppKit, SwiftUI, react-native-macos, or Mac Catalyst.",
+            text: "You need a Debug build of your app, made with AppKit, SwiftUI, react-native-macos, or Mac Catalyst.",
           },
           { text: "Your Mac needs macOS 14.4 or later." },
         ],
@@ -369,14 +384,11 @@ export const PLATFORMS: Platform[] = [
         label: "Phone",
         name: "a HarmonyOS phone",
         hosts: ["macos", "linux", "windows"],
-        requirements: [
-          { text: "Turn on USB debugging on the phone." },
-          {
-            text: "Your computer needs DevEco Studio. For a phone only, `hdc` (the HarmonyOS device connector) is sufficient.",
-          },
-        ],
+        requirements: [{ text: "Turn on USB debugging on the phone." }],
         hostRequirements: {
-          linux: [{ text: "DevEco Studio runs on macOS and Windows. On Linux, use `hdc`." }],
+          macos: [HARMONYOS_TOOLS],
+          windows: [HARMONYOS_TOOLS],
+          linux: [{ text: "Your computer needs `hdc` (the HarmonyOS device connector)." }],
         },
       },
     ],

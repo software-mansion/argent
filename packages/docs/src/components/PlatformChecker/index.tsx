@@ -1,11 +1,11 @@
 import React, { useId, useState } from "react";
 import Link from "@docusaurus/Link";
+import useIsBrowser from "@docusaurus/useIsBrowser";
 import { CircleAlert, CircleCheck, CircleX } from "lucide-react";
 
 import {
   FRAMEWORKS,
   HOSTS,
-  NO_FRAMEWORK_SETUP,
   PLATFORMS,
   type Device,
   type DocLink,
@@ -80,7 +80,7 @@ function answerFor(platform: Platform, device: Device, framework: FrameworkId, h
       ...(device.hostRequirements?.[host] ?? []),
     ],
     limits,
-    frameworkNotes: reactNote ? [NO_FRAMEWORK_SETUP, reactNote] : [NO_FRAMEWORK_SETUP],
+    frameworkNotes: reactNote ? [reactNote] : [],
     docs,
   };
 }
@@ -157,6 +157,7 @@ function ChoiceRow<T extends string>({
   onChange: (id: T) => void;
 }): React.JSX.Element {
   const name = useId();
+  const isBrowser = useIsBrowser();
   return (
     <fieldset className={styles.row}>
       <legend className={styles.legend}>{legend}</legend>
@@ -168,6 +169,7 @@ function ChoiceRow<T extends string>({
               name={name}
               value={option.id}
               checked={option.id === value}
+              disabled={!isBrowser}
               onChange={() => onChange(option.id)}
             />
             <span>{option.label}</span>

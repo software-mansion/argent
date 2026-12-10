@@ -33,7 +33,7 @@ Argent drives apps on the platforms in this table. The sections below give the r
 
 Argent drives iOS simulators on a Mac with Xcode. On a computer without Xcode (for example, a Linux computer), use iOS simulators on [Argent Cloud](/docs/cloud/fundamentals/getting-started).
 
-Argent includes the Argent Cloud CLI for macOS with Apple silicon and for Linux. On Windows, install Argent in WSL. On a hosted simulator, the agent cannot use all tools. See [What the agent does on a hosted simulator](/docs/cloud/integrations/argent#what-the-agent-does-on-a-hosted-simulator).
+Argent includes the Argent Cloud CLI for macOS with Apple silicon and for Linux. On Windows, install Argent in WSL. To use Argent Cloud, sign in with `argent cloud login`. On a hosted simulator, the agent cannot use all tools. See [What the agent does on a hosted simulator](/docs/cloud/integrations/argent#what-the-agent-does-on-a-hosted-simulator).
 
 Argent also drives physical iPhones that you connect to your Mac with a cable or over the network in Xcode. On a physical iPhone, these limits apply:
 
@@ -46,6 +46,8 @@ See [Physical devices](/docs/features/physical-devices#physical-iphones) for the
 ## Android
 
 Argent drives Android emulators and physical Android devices with USB debugging turned on. Your computer needs the Android SDK Platform Tools. To start emulators, it also needs the Android Emulator package. [Argent Cloud](/docs/cloud/fundamentals/getting-started) also hosts Android emulators. For an emulator on Argent Cloud, your computer needs the Android SDK Platform Tools and the Argent Cloud CLI. See [iOS](#ios) for the computers that the Argent Cloud CLI supports.
+
+On a physical Android device, some emulator tools do not work (for example, folding, pasting text, and network conditions). See [Android limits](/docs/features/physical-devices#android-limits).
 
 <Video
   src="/video/physical-android.mp4"
@@ -107,7 +109,7 @@ To connect, start the browser or the app with the `--remote-debugging-port` opti
 
 ## Mac apps
 
-Argent controls your own Mac apps built with AppKit, SwiftUI, react-native-macos, or Mac Catalyst. Your Mac needs macOS 14.4 or later. The agent works in the background and does not move your pointer. Argent needs no Accessibility or Screen Recording permission.
+Argent controls your own Mac apps built with AppKit, SwiftUI, react-native-macos, or Mac Catalyst. Your Mac needs macOS 14.4 or later, and you need a Debug build of your app. The agent works in the background and does not move your pointer. Argent needs no Accessibility or Screen Recording permission.
 
 Argent does not control Apple apps or “Designed for iPad” apps. See [Mac apps](/docs/features/mac-apps) for the setup and the limits.
 
@@ -131,4 +133,4 @@ See [Feature flags](/docs/reference/configuration#feature-flags).
 
 ## Frameworks
 
-Argent drives native apps and apps built with frameworks such as React Native, Expo, and Flutter. You need no extra setup for a framework. For React Native apps, the agent can also [debug JavaScript](/docs/features/debugging) and [profile React](/docs/features/profiling).
+Argent drives native apps and apps built with frameworks such as React Native, Expo, Flutter, and Kotlin Multiplatform. You need no extra setup for a framework. For React Native apps, the agent can also [debug JavaScript](/docs/features/debugging) and [profile React](/docs/features/profiling).

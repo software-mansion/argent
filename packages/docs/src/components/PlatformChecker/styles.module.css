@@ -66,7 +66,11 @@
     border-color 0.15s;
 }
 
-.choice:hover span {
+.choice input:disabled + span {
+  cursor: not-allowed;
+}
+
+.choice:hover input:enabled + span {
   border-color: var(--ifm-color-primary);
 }
 
