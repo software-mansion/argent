@@ -1429,6 +1429,10 @@ The client resolves relative paths in file inputs against its working directory.
 
 On Windows, a path such as `\team\$archive` starts at the root of the client’s current drive. For these MCP inputs, include the drive letter (for example, `D:\team\$archive`).
 
+## Canceled calls
+
+When the editor cancels a tool call, the MCP server cancels the call on the tool-server. Some tools stop (for example, `e2e-execute`, `run-sequence`, and `await-ui-element`). Other tools continue to the end. After the cancel, the MCP server does not save the files of the result, except for `screen-recording-stop` and `native-profiler-stop`.
+
 ## Footnotes
 
 Argent sends three MCP annotations with each tool: `readOnlyHint`, `destructiveHint`, and `openWorldHint`. Each one is `true` or `false`.
