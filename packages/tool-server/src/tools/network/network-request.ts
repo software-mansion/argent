@@ -294,7 +294,12 @@ Returns request/response details, or a not-found message (refresh the log after 
     failedMsg: ({ params, failureSignal }) =>
       `Failed to read network request ${params.requestId}: ${failureSignal.error_code}`,
   },
-  capability: { ...DEBUGGER_TOOL_CAPABILITY, macos: { app: true, catalyst: true } },
+  // Only network-capture-start records what this reads, and it runs on no physical iPhone.
+  capability: {
+    ...DEBUGGER_TOOL_CAPABILITY,
+    apple: { simulator: true },
+    macos: { app: true, catalyst: true },
+  },
   services: (params): Record<string, ServiceRef> => {
     /**
      * A native ID names its record without the device, so it

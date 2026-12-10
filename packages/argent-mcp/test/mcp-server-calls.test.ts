@@ -248,6 +248,15 @@ async function startStub({
           },
         });
       }
+      if (req.method === "POST" && reqUrl === "/tools/get-skill") {
+        return json(200, {
+          data: {
+            name: "argent-profiler",
+            references: ["references/native-profiler.md"],
+            content: "# Profiler\n\nMeasure first.\n",
+          },
+        });
+      }
       // Both made while a profiler records on the device.
       if (req.method === "POST" && reqUrl === "/tools/gesture-tap") {
         return json(200, { data: { done: true }, profiling: true });
@@ -506,6 +515,23 @@ describe("startMcpServer tool calls", () => {
         "",
         "Recent entries (1, oldest first):",
         "[L:1] 2026-11-25T08:00:00.000Z error | \\u001b[31mBoom\\u001b[0m",
+      ].join("\n")
+    );
+
+    const skill = await client.callTool({
+      name: "get-skill",
+      arguments: { name: "argent-profiler" },
+    });
+    expect(skill.isError).toBeFalsy();
+    expect(skill.content).toHaveLength(1);
+    expect(textOf(skill)).toBe(
+      [
+        "# Profiler",
+        "",
+        "Measure first.",
+        "",
+        "---",
+        'References for `argent-profiler` (read with `get-skill({ name: "argent-profiler", reference: "<path>" })`): `references/native-profiler.md`',
       ].join("\n")
     );
   });

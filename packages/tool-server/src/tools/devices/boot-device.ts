@@ -3016,7 +3016,7 @@ export function createBootDeviceTool(
     // Boots routinely run past the 30s MCP fetch timeout.
     longRunning: true,
     description: `Start a target device or app and wait until ready: iOS simulator, Android emulator, Vega VVD, <flag:harmonyos>HarmonyOS emulator, </flag:harmonyos><flag:macos-apps>Mac app, </flag:macos-apps>Electron app, or web browser.
-Use when starting a stopped target or when a web app needs a browser; pass exactly one target key (\`udid\`, \`avdName\`, \`vvdImage\`, <flag:harmonyos>\`harmonyInstance\`, </flag:harmonyos><flag:macos-apps>\`macosAppPath\`, </flag:macos-apps>\`electronAppPath\`, or \`browser\`).
+Use when starting a stopped target or when a web app needs a browser; pass exactly one target key (\`udid\`, \`avdName\`, \`vvdImage\`, <flag:harmonyos>\`harmonyInstance\`, </flag:harmonyos><flag:macos-apps>\`macosAppPath\`, </flag:macos-apps>\`electronAppPath\`, or \`browser\`). For TV, physical iPhone, <flag:macos-apps>Mac, </flag:macos-apps><flag:harmonyos>HarmonyOS, </flag:harmonyos>foldables, or boot/AVD/SDK issues, load skill \`argent-targets\` (or call \`get-skill\`) first.
 Returns a platform-tagged payload with the target id (\`udid\` / \`serial\` / \`id\`), \`booted\`, and optional \`note\`.<flag:harmonyos> HarmonyOS starts the instance via DevEco Studio's Emulator manager and waits for its \`hdc\` connect key as \`udid\` (images are served only in mainland China; \`note\` explains any unproven key/readiness).</flag:harmonyos> Fails if the target is missing or cannot boot (failed Android/Electron/browser spawns are cleaned up automatically).`,
     zodSchema,
     alwaysLoad: true,

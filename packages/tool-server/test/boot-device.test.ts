@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { argentCloudUnavailableReason } from "../src/utils/argent-cloud-bin";
 import request from "supertest";
 import { FAILURE_CODES, getFailureSignal, Registry } from "@argent/registry";
 
@@ -1286,13 +1287,16 @@ describe("boot-device — non-iOS device id passed as `udid`", () => {
     }
   );
 
-  // `sim-remote` is not in the primed dep cache, so this error proves the route.
+  // `sim-remote` is not in the primed dep cache, so the cloud client's reason proves the route.
   it("routes a `remote:` id to the remote simulator path", async () => {
+    vi.mocked(argentCloudUnavailableReason).mockResolvedValueOnce("No argent-cloud build here.");
     const tool = createBootDeviceTool({ resolveService: async () => ({}) } as unknown as Registry);
 
     await expect(
       tool.execute!({}, { udid: "remote:11111111-1111-1111-1111-111111111111" })
-    ).rejects.toThrow(/Argent Cloud CLI not found/);
+    ).rejects.toThrow(
+      /Argent cannot run its Argent Cloud client here: No argent-cloud build here\./
+    );
   });
 
   it.each([{ udid: "chromium-cdp-9222" }, { udid: "iPhone 16 Pro" }, {}])(

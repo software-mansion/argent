@@ -319,6 +319,99 @@ export async function installedAppUrl(udid: string, bundleId: string): Promise<s
   return result.apps.find((app) => app.bundleIdentifier === bundleId)?.url ?? null;
 }
 
+/** An app a developer installed on the device. */
+export interface DeveloperApp {
+  bundleId: string;
+  /** The name the home screen shows. */
+  name: string;
+  /** File URL of the installed `.app` bundle. */
+  url: string;
+}
+
+/**
+ * The apps a developer installed (Xcode, devicectl, or a development build), which is
+ * devicectl's default list. System and App Store apps are left out.
+ */
+export async function listDeveloperApps(udid: string): Promise<DeveloperApp[]> {
+  const { json } = await runDevicectl(
+    ["device", "info", "apps", "--device", udid],
+    "list installed apps",
+    { json: true }
+  );
+  const apps = (
+    json as {
+      result?: { apps?: Array<{ bundleIdentifier?: string; name?: string; url?: string }> };
+    } | null
+  )?.result?.apps;
+  if (!apps) throw new Error("devicectl returned no app list.");
+  const out: DeveloperApp[] = [];
+  for (const app of apps) {
+    if (!app.bundleIdentifier || !app.url) continue;
+    out.push({
+      bundleId: app.bundleIdentifier,
+      name: app.name ?? app.bundleIdentifier,
+      url: app.url,
+    });
+  }
+  return out;
+}
+
+/** A process running on the device. */
+interface DeviceProcess {
+  pid: number;
+  /** File URL of the executable. */
+  executable: string;
+}
+
+/** Every process running on the device. */
+export async function listDeviceProcesses(udid: string): Promise<DeviceProcess[]> {
+  const { json } = await runDevicectl(
+    ["device", "info", "processes", "--device", udid],
+    "list running processes",
+    { json: true }
+  );
+  const processes = (
+    json as {
+      result?: { runningProcesses?: Array<{ executable?: string; processIdentifier?: number }> };
+    } | null
+  )?.result?.runningProcesses;
+  if (!processes) throw new Error("devicectl returned no process list.");
+  const out: DeviceProcess[] = [];
+  for (const entry of processes) {
+    if (typeof entry.processIdentifier !== "number" || !entry.executable) continue;
+    out.push({ pid: entry.processIdentifier, executable: entry.executable });
+  }
+  return out;
+}
+
+/** Terminate a process by pid. */
+export async function terminateDeviceProcess(udid: string, pid: number): Promise<void> {
+  await runDevicectl(
+    ["device", "process", "terminate", "--device", udid, "--pid", String(pid)],
+    `terminate process ${pid}`
+  );
+}
+
+/**
+ * True when a devicectl process `executable` is the main executable of the app
+ * installed at `appUrl`, not one of its extensions. devicectl reports both as
+ * file URLs, which percent-encode spaces and non-ASCII names.
+ */
+export function isAppExecutable(executable: string, appUrl: string): boolean {
+  const decode = (url: string) => {
+    try {
+      return decodeURI(url);
+    } catch {
+      // Not a valid URI escape sequence: compare the raw text.
+      return url;
+    }
+  };
+  // `<container UUID>/<Name>.app`, so a /var and a /private/var spelling still match.
+  const bundle = decode(appUrl).replace(/\/+$/, "").split("/").slice(-2).join("/");
+  const rest = decode(executable).split(`/${bundle}/`)[1];
+  return Boolean(rest) && !rest!.includes("/");
+}
+
 /** Uninstall by bundle id. Missing apps count as success. */
 export async function uninstallApp(udid: string, bundleId: string): Promise<void> {
   try {

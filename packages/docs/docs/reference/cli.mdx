@@ -14,7 +14,7 @@ sidebar_custom_props:
 | `argent update`    | Pull the latest version and refresh workspace configuration. Acts on the present install; `--global` and `--local` select explicitly when both coexist.                                                                                                                                                                      |
 | `argent uninstall` | Unregister the MCP server and uninstall the package. `--global` and `--local` choose which install is removed; non-interactive runs never remove a coexisting global install.                                                                                                                                                |
 | `argent remove`    | Alias for `uninstall`                                                                                                                                                                                                                                                                                                        |
-| `argent doctor`    | Check the install, the editor MCP entries, the skills and rules, and the Xcode and `adb` toolchains. It prints advice for each failed check (`--verbose` also lists the passed checks) and exits with code `1` on an error (`✖`), `0` when there are only warnings (`⚠`)                                                     |
+| `argent doctor`    | Check the install, the editor MCP entries, the skills and rules, the Xcode and `adb` toolchains, and the Argent Cloud client. It prints advice for each failed check (`--verbose` also lists the passed checks) and exits with code `1` on an error (`✖`), `0` when there are only warnings (`⚠`)                            |
 | `argent mcp`       | Start an MCP server instance, used internally by the agent                                                                                                                                                                                                                                                                   |
 | `argent tools`     | List tools exposed by the tool-server (`describe <name>` for details)                                                                                                                                                                                                                                                        |
 | `argent run`       | Invoke a tool by name. `--out <path>` saves an image result at `<path>`, see [`out` of `screenshot`](/docs/reference/tools#inspecting-the-screen). The command exits with status 1 when the tool fails or when the result reports a failure (see [Tool-server API](/docs/reference/tool-server-api#failure-in-the-response)) |
@@ -31,6 +31,7 @@ sidebar_custom_props:
 | `argent secrets`   | List the secrets a `{{secret:NAME}}` placeholder can resolve, and their sources                                                                                                                                                                                                                                              |
 | `argent providers` | Inspect and manage external device providers: `list` / `check` / `publish` / `withdraw` / `prune`. See [Device providers](./device-providers.mdx)                                                                                                                                                                            |
 | `argent telemetry` | Manage telemetry: `status` / `enable` / `disable`. Add `--scope project` to write the committed project file. `false` in either scope turns telemetry off                                                                                                                                                                    |
+| `argent cloud`     | Run the [Argent Cloud](/docs/cloud/integrations/argent) client that comes with Argent: `argent cloud <command>` runs `argent-cloud <command>`. See [`argent cloud`](#argent-cloud)                                                                                                                                           |
 
 Run `argent --help` for the full set of options, and `argent --version` to print the installed version.
 
@@ -90,3 +91,42 @@ argent server start --port 0 --detach --json
 ```
 
 See [`ARGENT_HOME_DIR`](/docs/reference/configuration#argent-home) to keep the state of that tool-server apart from the global install.
+
+## `argent cloud`
+
+`argent cloud` runs the Argent Cloud client that Argent installs as its `argent-cloud` dependency. It does not run an `argent-cloud` on `PATH`.
+
+- `argent cloud` gives all arguments to the client. For example, `argent cloud login` runs `argent-cloud login`.
+- The client uses the terminal of the command. Its hints and errors name `argent cloud` commands.
+- `argent` starts the client and waits for it. `argent` sends `SIGINT`, `SIGTERM`, `SIGHUP`, and `SIGQUIT` to the client and exits with the exit code of the client. If `argent` stops on a different signal, such as `SIGKILL`, the client continues to run.
+- `argent cloud --help` lists the commands of the client.
+
+The client has builds for these platforms:
+
+- macOS on Apple silicon
+- Linux on x64 or arm64, with glibc 2.35 or later
+
+On other platforms, `argent cloud` shows why it cannot run the client and exits with code `1`. On Windows, install Argent in WSL. On an Apple silicon Mac, use the arm64 build of Node.js: under Rosetta, Argent cannot run the client. To use a different client binary for development, set [`ARGENT_DEV_CLOUD_BIN`](/docs/reference/configuration#devices).
+
+The bundled client and a standalone `argent-cloud` use the same background process, the daemon. A client from version 1.6.0 replaces an earlier 1.6 or later daemon and keeps its session and leases. It cannot replace a daemon from a release before 1.6.0. Then the client and `list-devices` tell you to stop that daemon with `argent cloud daemon stop`. This command releases the machine that the daemon holds.
+
+The client is part of the Argent install:
+
+- `argent init` installs no separate client. For a global install on the platforms above, its summary points to `argent cloud login`.
+- When a global install of Argent is already the newest release, `argent update` updates its client to the newest release that Argent’s `argent-cloud` range allows:
+  - With npm, it reinstalls the same Argent release from the registry. With Yarn, it upgrades Argent. Both also update the other dependencies of Argent to the newest releases that their ranges allow. Yarn can also update dependencies that other global packages share with Argent. With pnpm and Bun, it updates only the client.
+  - It asks first. With `--yes`, it does not ask. Without `--yes` and without a terminal, it does not update the client and tells you to run `argent update --yes --global`.
+  - It does not update the client and says why in these conditions: the newest release in the range is still held by your minimum release age, the global package directory is not writable, Bun is before 1.4, pnpm or Bun also manages a standalone `argent-cloud` global install, Argent is not a registry install (for example, a linked checkout or a local tarball), or the npm registry does not answer when `argent update` checks an npm install.
+  - It does not update the client and says nothing in these conditions: every newer release in the range is still held by your minimum release age, pnpm is 11 or later, or the client cannot run on this platform. The `update-argent` tool also does not update the client.
+  - A project-local install keeps the client version of its lockfile.
+- `argent doctor` shows a warning with a fix in these conditions:
+  - The client cannot run on one of the platforms above. On other platforms, `argent doctor --verbose` gives the reason as information.
+  - The client does not answer `--version`.
+  - The running client daemon refuses the client. The fix is `argent cloud daemon stop`, which releases the machine of the session.
+  - A process that is not a client daemon owns the daemon socket. The fix is to stop only that process.
+  - The client daemon does not answer `status` within 3 seconds.
+  - `status` fails for a different reason.
+  - `ARGENT_CLOUD_SESSION` is not a valid session name.
+  - The path of the daemon socket is longer than 103 bytes, because `HOME` or the session name is too long.
+- `argent doctor --verbose` also shows the client and its version, and whether you are logged in when the client daemon is running. `argent doctor` does not start the client daemon. But the login check is a client command: it hands a daemon from an older client to Argent’s client, and it starts a new daemon if the daemon stops during the check.
+- `argent uninstall` removes the client with Argent. It leaves a standalone `argent-cloud` install alone.

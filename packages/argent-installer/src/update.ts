@@ -45,6 +45,7 @@ import {
   RULES_DIR,
   AGENTS_DIR,
   type InstallMode,
+  type PackageManager,
 } from "./utils.js";
 import { parseTargetFlags, decideInstallTargets, promptInstallTargets } from "./install-targets.js";
 import { execShellCommandSync, runTrustingDisk } from "./shell.js";
@@ -54,6 +55,13 @@ import { reportSkillRefresh } from "./skills.js";
 import { reportRetiredFiles } from "./retired-files.js";
 import { PACKAGE_NAME } from "./constants.js";
 import { resolveInstallableUpdateTarget } from "./update-target.js";
+import {
+  argentCloudRefreshSideEffect,
+  planArgentCloudRefresh,
+  readInstalledArgentCloud,
+  type ArgentCloudRefreshOutcome,
+  type ArgentCloudRefreshSkip,
+} from "./argent-cloud-refresh.js";
 import { writeCliRecord } from "./cli-record.js";
 import { killToolServer, killToolServerForInstallDir } from "@argent/tools-client";
 import { finalizeTelemetry } from "./telemetry-finalize.js";
@@ -414,6 +422,9 @@ export async function update(args: string[]): Promise<void> {
   // another target's update or the refresh. The caller aggregates — "failed"
   // carries the signal for the terminal telemetry event and exit code;
   // "updated" / "declined" / "noop" decide whether the refresh runs.
+  /** Ctrl-C at a prompt that does not end its target's update on its own. */
+  let cancelled = false;
+
   const applyUpdateForTarget = async (
     mode: InstallMode,
     projectRoot: string
@@ -800,8 +811,138 @@ export async function update(args: string[]): Promise<void> {
       } else {
         p.log.success("Already on the latest version.");
       }
+      // Argent is current; the Argent Cloud client that came with it may not
+      // be. Only for a global install: a local one is the project's lockfile's
+      // to decide.
+      // Only when Argent is the newest release: Yarn's upgrade re-resolves
+      // Argent's own spec too.
+      // Not from the update-argent tool, which passes `--yes` for an agent,
+      // so nobody would approve the refresh.
+      if (
+        mode === "global" &&
+        globallyInstalled &&
+        installed &&
+        latest === installed &&
+        requestedVersion === null &&
+        !automatic &&
+        trigger !== "mcp_update"
+      ) {
+        if ((await refreshArgentCloudForGlobal(pm, installed, runIn)) === "cancelled") {
+          cancelled = true;
+          return "declined";
+        }
+      }
     }
     return "noop";
+  };
+
+  // Never fails the update: Argent itself is current, so a client refresh that
+  // does not land only warns.
+  const refreshArgentCloudForGlobal = async (
+    pm: PackageManager,
+    installed: string,
+    runIn: { cwd?: string; env?: NodeJS.ProcessEnv }
+  ): Promise<"cancelled" | void> => {
+    const packageRoot = getGloballyInstalledPackageRoot();
+    if (!packageRoot) return;
+    const plan = await planArgentCloudRefresh(pm, packageRoot, installed, runIn.cwd);
+    if (!plan) return;
+    const report = (outcome: ArgentCloudRefreshOutcome, skipReason?: ArgentCloudRefreshSkip) =>
+      track("installation:argent_cloud_refresh", {
+        package_manager: pm,
+        outcome,
+        ...(skipReason && { skip_reason: skipReason }),
+      });
+    const skip = (reason: string, why: ArgentCloudRefreshSkip) => {
+      report("skipped", why);
+      p.log.info(pc.dim(`Skipped the Argent Cloud client update: ${reason}.`));
+    };
+    if (plan.kind === "skip" && plan.quiet) {
+      report("skipped", plan.why);
+      return;
+    }
+    p.log.warn(
+      `Argent Cloud client update available: ` +
+        `${pc.yellow(plan.installed ? `v${plan.installed}` : "not installed")} -> ${pc.green(`v${plan.target}`)}`
+    );
+    if (plan.kind === "skip") {
+      skip(plan.reason, plan.why);
+      return;
+    }
+    // Before the prompt: a yes that cannot be carried out helps nobody.
+    const globalTarget = probeGlobalInstallTarget(pm);
+    if (globalTarget?.blocked) {
+      skip(
+        globalTarget.nixStore
+          ? "Argent's global package directory is inside the read-only Nix store"
+          : "Argent's global package directory is not writable by this user",
+        "unwritable_prefix"
+      );
+      return;
+    }
+    const cmdStr = formatShellCommand(plan.command);
+    if (!nonInteractive) {
+      if (!process.stdin.isTTY) {
+        skip(
+          `there is no terminal to ask in. Run ${pc.cyan("argent update --yes --global")} to update it`,
+          "no_terminal"
+        );
+        return;
+      }
+      const sideEffect = argentCloudRefreshSideEffect(pm, installed);
+      if (sideEffect) p.log.message(pc.dim(sideEffect));
+      p.log.message(pc.dim("  Press y for yes, n for no, enter to confirm."));
+      const proceed = await p.confirm({
+        message: `Update the Argent Cloud client to v${plan.target}?`,
+        initialValue: true,
+      });
+      if (p.isCancel(proceed)) {
+        // Ctrl-C cancels the run, as at the Argent update prompt.
+        report("declined");
+        return "cancelled";
+      }
+      if (!proceed) {
+        report("declined");
+        p.log.info(pc.dim("Skipped the Argent Cloud client update."));
+        return;
+      }
+    }
+    p.log.info(`Running: ${pc.dim(cmdStr)}`);
+    // npm and Yarn reinstall Argent itself on the way, so stop this install's
+    // tool-server as an Argent update does.
+    try {
+      await killToolServerForInstallDir(packageRoot);
+    } catch (err) {
+      report("stop_failed");
+      p.log.warn(`Could not stop the running tool server, so the client was not updated: ${err}`);
+      return;
+    }
+    let landed: string | null = null;
+    const { landed: reached, exitError } = await runTrustingDisk(
+      () => {
+        execShellCommandSync(plan.command, {
+          env: { ...(runIn.env ?? process.env), ARGENT_SKIP_POSTINSTALL: "1" },
+          cwd: runIn.cwd,
+        });
+      },
+      () => {
+        // pnpm can move Argent's directory when its dependencies change.
+        const root = getGloballyInstalledPackageRoot() ?? packageRoot;
+        landed = readInstalledArgentCloud(root)?.version ?? null;
+        return landed !== null && !isNewerVersion(plan.target, landed);
+      }
+    );
+    report(reached ? "updated" : "not_landed");
+    if (reached) {
+      p.log.success(`Argent Cloud client updated to v${landed}.`);
+      return;
+    }
+    p.log.warn(
+      `The Argent Cloud client is still ${landed ? `v${landed}` : "not installed"} ` +
+        `(expected v${plan.target})${exitError ? `: ${exitError}` : ""}. Argent itself is up to date.`
+    );
+    const note = yarnClassicNote(plan.command);
+    p.log.info(`Run ${pc.cyan(cmdStr)}${note} to retry.`);
   };
 
   try {
@@ -928,6 +1069,8 @@ export async function update(args: string[]): Promise<void> {
     const outcomes: Array<"updated" | "declined" | "noop" | "failed"> = [];
     let firstFailure: InstallerFailureSignal | null = null;
     for (const mode of targets) {
+      // Ctrl-C at an earlier target's prompt: no further prompts.
+      if (cancelled) break;
       const outcome = await applyUpdateForTarget(mode, projectRoot);
       if (typeof outcome === "object") {
         firstFailure ??= outcome.failed;
