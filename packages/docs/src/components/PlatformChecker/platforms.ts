@@ -94,6 +94,16 @@ const TV_REMOTE: Fact = {
   text: "The agent moves through a TV app with the arrow and select buttons of the remote. The agent does not use touch gestures on a TV.",
 };
 
+const VEGA_SDK_HOSTS: Fact = { text: "Amazon supports the Vega SDK on macOS and Ubuntu." };
+
+const VEGA_TOOLS: Fact = {
+  text: "Your computer needs the Vega SDK and the Android SDK Platform Tools.",
+};
+
+const VEGA_ON_LINUX: Partial<Record<Host, Fact[]>> = {
+  linux: [{ text: "On Linux, use Ubuntu." }],
+};
+
 const IOS_SECTION: DocLink = { label: "iOS", to: "/docs/fundamentals/supported-platforms#ios" };
 const ANDROID_SECTION: DocLink = {
   label: "Android",
@@ -195,19 +205,11 @@ export const PLATFORMS: Platform[] = [
         label: "Argent Cloud",
         name: "an Android emulator on Argent Cloud",
         hosts: ["macos", "linux", "windows"],
-        requirements: [CLOUD_CLI],
-        hostRequirements: CLOUD_ON_WINDOWS,
-        limits: [
-          {
-            text: "Argent Cloud hosts Android emulators for organizations with Android access. To get access, join the waitlist.",
-            links: [
-              {
-                label: "Android waitlist",
-                to: "https://argent.swmansion.com/cloud/#android-waitlist",
-              },
-            ],
-          },
+        requirements: [
+          CLOUD_CLI,
+          { text: "Your computer also needs the Android SDK Platform Tools." },
         ],
+        hostRequirements: CLOUD_ON_WINDOWS,
         docs: [ARGENT_CLOUD],
       },
     ],
@@ -267,20 +269,18 @@ export const PLATFORMS: Platform[] = [
         label: "Vega virtual device",
         name: "a Vega virtual device",
         hosts: ["macos", "linux"],
-        unsupportedHost: { text: "The Vega SDK runs on macOS and Linux." },
-        requirements: [
-          { text: "Your computer needs the Vega SDK and the Android SDK Platform Tools." },
-        ],
+        unsupportedHost: VEGA_SDK_HOSTS,
+        requirements: [VEGA_TOOLS],
+        hostRequirements: VEGA_ON_LINUX,
       },
       {
         id: "physical",
         label: "Fire TV device",
         name: "a Fire TV device on Vega OS",
         hosts: ["macos", "linux"],
-        unsupportedHost: { text: "The Vega SDK runs on macOS and Linux." },
-        requirements: [
-          { text: "Your computer needs the Vega SDK and the Android SDK Platform Tools." },
-        ],
+        unsupportedHost: VEGA_SDK_HOSTS,
+        requirements: [VEGA_TOOLS],
+        hostRequirements: VEGA_ON_LINUX,
       },
     ],
   },
@@ -329,7 +329,7 @@ export const PLATFORMS: Platform[] = [
         ],
         limits: [{ text: "Argent does not control Apple apps or “Designed for iPad” apps." }],
         reactNative: REACT_NATIVE_EXTRAS,
-        docs: [{ label: "Mac apps", to: "/docs/features/mac-apps" }],
+        docs: [{ label: "Mac apps setup", to: "/docs/features/mac-apps" }],
       },
     ],
   },
