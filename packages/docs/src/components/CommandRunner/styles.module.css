@@ -224,6 +224,7 @@
 
 .fileBody {
   margin-top: 4px;
+  overflow-x: auto;
   font-size: 13px;
   line-height: 1.5;
   color: var(--ifm-font-color-base);
