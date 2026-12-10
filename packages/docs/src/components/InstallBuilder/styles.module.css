@@ -70,17 +70,13 @@
     border-color 0.15s;
 }
 
-.choice:hover span {
+.group:not(:disabled) .choice:hover input:not(:checked) + span {
   background-color: var(--swm-off-background);
 }
 
 .group:disabled .choice {
   cursor: not-allowed;
   opacity: 0.5;
-}
-
-.group:disabled .choice:hover span {
-  background-color: var(--swm-background);
 }
 
 .choice input:checked + span {
