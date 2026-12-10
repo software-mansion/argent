@@ -50,6 +50,7 @@ import {
   parseFlow,
   flowFormatVersion,
   version3SelectorUse,
+  usesScrollToFrom,
   resolveStepReferences,
   type BlockStep,
   type FlowFile,
@@ -2899,8 +2900,11 @@ async function execRunStep(
   // part-executed up to the offending step.
   const refusal = await fragmentLoadRefusal(toolSchemas(state.registry), fragment, target);
   if (refusal !== undefined) return fail(refusal);
-  // This runner has no selector states and no `has`: it would match another element.
-  const version3Use = version3SelectorUse(fragment);
+  // This runner has no selector states, no `has`, and no `scroll-to.from`: it
+  // would match another element or scroll from another point.
+  const version3Use = usesScrollToFrom(fragment)
+    ? "`scroll-to.from`"
+    : version3SelectorUse(fragment);
   if (version3Use !== undefined) {
     return fail(
       `${shown} uses ${version3Use}, so it needs \`version: 3\` at the top of the e2e test that runs it`

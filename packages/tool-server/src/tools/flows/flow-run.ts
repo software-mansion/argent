@@ -2528,7 +2528,8 @@ interface StepScope {
   /**
    * The steps are from a version 1 file, whose raw points and raw tool steps
    * are in an iOS simulator's portrait-native space (flow-legacy-points.ts).
-   * Set per file: a fragment of either version can run from the other.
+   * Set per file: a fragment of version 1 can run from a newer test, and the
+   * other way round.
    */
   legacyPoints: boolean;
   /**

@@ -70,9 +70,11 @@ Argent reads a file without `version` as version 1. Set `version: 3` in a new fi
 
 On every platform, selector state fields, `has` scopes, and `scroll-to.from` require `version: 3`.
 
-On iOS simulators, versions 1 and 2 resolve selectors against the app’s native view hierarchy. A selector from `e2e-tree` can miss in that hierarchy. The runner tree, keyboard, and scroll rules in this reference describe version 3.
+On iOS simulators, Argent resolves the selectors of a version 1 or 2 e2e test against the app’s native view hierarchy. A selector from `e2e-tree` can miss in that hierarchy. The runner tree, keyboard, and scroll rules in this reference describe version 3.
 
-On rotated iOS simulators, version 1 stores point gestures in the portrait screen space. Versions 2 and 3 store them in the upright screen space.
+The version of the e2e test that you run sets the runner on an iOS simulator. A `run:` fragment uses the same runner, whatever its own version. A version 1 or 2 e2e test refuses a fragment that needs version 3. When you update an e2e test to version 3, also check the selectors of its older fragments.
+
+On a rotated iOS simulator, a version 1 file keeps point gestures in the native portrait space of the screen. Version 2 and 3 files keep them in the space of the `describe` frames.
 
 Keep the original file while you validate a copy. For an older file, set a single `version: 3` key in the copy.
 

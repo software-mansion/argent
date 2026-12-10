@@ -231,7 +231,7 @@ const byName = (a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
 
 // Real-tree ground-truth tests
 
-test("the skipped version 1 e2e runner holds only a copy of a served tool", () => {
+test("the skipped version 1 and 2 e2e runner holds only a copy of a served tool", () => {
   const dir = join(toolsRoot, "flows", "version-1");
   assert.ok(isSkippedToolDir(dir));
   const copied = readdirSync(dir)

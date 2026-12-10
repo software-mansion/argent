@@ -26,6 +26,9 @@ git show ec518ca87:packages/tool-server/src/tools/flows/flow-run.ts |
     (`git grep -n '// Version 3' -- packages/tool-server/test`);
   - the skipped folder in `scripts/extract-tools.mjs` and its test;
   - the entry for this folder in `knip.jsonc`;
+  - the version 1 points: `../flow-legacy-points.ts`, `legacyPoints` in `../flow-run.ts`,
+    and the native-space branches that `inCoordinateSpace` selects
+    (`git grep -n -i 'a version 1 ' -- packages/tool-server/src`);
   - the older-format upgrade guidance under "Repair or update an existing test" in
     `packages/docs/docs/reference/e2e-yaml.mdx` and in the E2E skill's
     `references/reliability-and-recovery.md`.

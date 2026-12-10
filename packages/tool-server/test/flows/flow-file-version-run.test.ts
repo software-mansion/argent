@@ -430,6 +430,25 @@ describe("a file run by another", () => {
     );
   });
 
+  it("refuses a fragment with `scroll-to.from` on the runner from before version 3", async () => {
+    await writeFlow("new", 3, [
+      {
+        kind: "scroll-to",
+        target: { identifier: "vh-only" },
+        direction: "down",
+        from: { selector: { identifier: "ready" } },
+      },
+    ]);
+    await writeFlow("old-flow", 2, [runStep("new")]);
+
+    const result = await run(device(), LOCAL, "old-flow");
+
+    expect(statuses(result)).toEqual(["run:error"]);
+    expect(result.steps[0]!.reason).toBe(
+      "new.yaml uses `scroll-to.from`, so it needs `version: 3` at the top of the e2e test that runs it"
+    );
+  });
+
   it("an e2e test that `tool: e2e-execute` runs uses its own version", async () => {
     await writeFlow("old", 2, [VH_ONLY]);
     await writeFlow("new", 3, [AX_ONLY]);

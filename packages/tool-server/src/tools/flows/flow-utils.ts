@@ -4651,12 +4651,12 @@ function fromYamlStep(
  *   in the screen's portrait-native space, which a landscape UI lies sideways
  *   in.
  * - 2: they are in the UI's upright space, as screenshots and describe frames
- *   are, and as on every other platform.
- * - 3: on an iOS simulator, its selectors resolve against the accessibility
- *   tree `describe` shows, not the UIView hierarchy. Selector states, `has`,
- *   and `scroll-to.from` need it.
+ *   are, and as on every other platform. The points of versions 1 and 2 differ
+ *   only for a landscape or upside-down UI on an iOS simulator.
+ * - 3: its points are as in version 2. On an iOS simulator, its selectors
+ *   resolve against the accessibility tree `describe` shows, not the UIView
+ *   hierarchy. Selector states, `has`, and `scroll-to.from` need it.
  *
- * The points differ only for a landscape or upside-down UI on an iOS simulator.
  * An older file still runs as it was recorded. On an iOS simulator, a version 1
  * or 2 e2e test runs on the runner from before version 3
  * (`version-1/flow-run.ts`), and a version 1 fragment that a newer test runs has
@@ -4701,6 +4701,14 @@ function version3UsePhrase(keys: ReadonlySet<Version3SelectorKey>): string | und
  */
 export function version3SelectorUse(flow: FlowFile): string | undefined {
   return version3SelectorUses.get(flow);
+}
+
+/** The flows parseFlow read that hold a `scroll-to.from`, beside the flow like {@link olderFormatVersions}. */
+const scrollToFromFlows = new WeakSet<FlowFile>();
+
+/** Whether `flow` (as parseFlow read it) holds a `scroll-to.from`, which needs version 3. */
+export function usesScrollToFrom(flow: FlowFile): boolean {
+  return scrollToFromFlows.has(flow);
 }
 
 /**
@@ -4900,7 +4908,8 @@ function parseFlowContent(content: string, stepErrors?: StepParseError[]): FlowF
     list.some(
       (s) => (s.kind === "scroll-to" && s.from !== undefined) || fromIn(blockSteps(s) ?? [])
     );
-  if (version < FLOW_FILE_VERSION && fromIn([...steps, ...shutdown])) {
+  const usesFrom = fromIn([...steps, ...shutdown]);
+  if (version < FLOW_FILE_VERSION && usesFrom) {
     throw new FailureError(
       "Invalid e2e test file: scroll-to.from needs `version: 3` at the top of the file",
       {
@@ -4926,6 +4935,7 @@ function parseFlowContent(content: string, stepErrors?: StepParseError[]): FlowF
   }
   if (version < FLOW_FILE_VERSION) olderFormatVersions.set(flow, version);
   if (version3Use !== undefined) version3SelectorUses.set(flow, version3Use);
+  if (usesFrom) scrollToFromFlows.add(flow);
   return flow;
 }
 

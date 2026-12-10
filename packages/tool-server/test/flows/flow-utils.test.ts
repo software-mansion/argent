@@ -159,10 +159,16 @@ describe("selector states: parse, serialize, print", () => {
     );
   });
 
-  it("refuses a state in a version 1 file, whose iOS runner would ignore it", () => {
-    expect(() =>
-      parseFlow("steps:\n  - assert: { visible: { id: wifi, checked: true } }\n")
-    ).toThrow("Invalid e2e test file: a selector's `checked` needs `version: 3` at the top");
+  it.each([[""], ["version: 2\n"]])(
+    "refuses a state in an older file %j, whose iOS runner would ignore it",
+    (header) => {
+      expect(() =>
+        parseFlow(`${header}steps:\n  - assert: { visible: { id: wifi, checked: true } }\n`)
+      ).toThrow("Invalid e2e test file: a selector's `checked` needs `version: 3` at the top");
+    }
+  );
+
+  it("reads a selector without a state in a version 1 file", () => {
     expect(() => parseFlow("steps:\n  - assert: { visible: { id: wifi } }\n")).not.toThrow();
   });
 
@@ -207,7 +213,7 @@ describe("the has scope: parse, serialize, version", () => {
   const tapStep = (selector: string, version = "version: 3\n") =>
     `${version}steps:\n  - tap: ${selector}\n`;
 
-  it("round-trips in a version 2 file, a bare string inside staying loose", () => {
+  it("round-trips in a version 3 file, a bare string inside staying loose", () => {
     const yaml = tapStep("{ id: row-delete, within: { id: task-row, has: Fix login } }");
     const selector = { identifier: "task-row", has: { text: "Fix login", loose: true } };
     expect(parseFlow(yaml).steps).toEqual([
@@ -247,10 +253,18 @@ describe("the has scope: parse, serialize, version", () => {
     );
   });
 
-  it("refuses `has` in a version 1 file, whose iOS runner would drop it", () => {
-    expect(() => parseFlow(tapStep("{ id: task-row, has: { text: Fix login } }", ""))).toThrow(
-      "Invalid e2e test file: a selector's `has` needs `version: 3` at the top of the file"
-    );
+  it.each([[""], ["version: 2\n"]])(
+    "refuses `has` in an older file %j, whose iOS runner would drop it",
+    (header) => {
+      expect(() =>
+        parseFlow(tapStep("{ id: task-row, has: { text: Fix login } }", header))
+      ).toThrow(
+        "Invalid e2e test file: a selector's `has` needs `version: 3` at the top of the file"
+      );
+    }
+  );
+
+  it("names every version 3 key an older file uses", () => {
     expect(() =>
       parseFlow(
         "steps:\n  - assert: { visible: { id: wifi, checked: true, within: { id: l, has: x } } }\n"
@@ -2734,9 +2748,11 @@ describe("sibling selector scopes and the universal selector", () => {
       "  - scroll-to: { target: Continue, from: { x: 0.08, y: 0.8 } }\n",
       "  - when: { visible: Title }\n    steps:\n      - scroll-to: { target: Continue, from: Recommended }\n",
     ]) {
-      expect(() => parseFlow(`steps:\n${steps}`)).toThrow(
-        "Invalid e2e test file: scroll-to.from needs `version: 3` at the top of the file"
-      );
+      for (const header of ["", "version: 2\n"]) {
+        expect(() => parseFlow(`${header}steps:\n${steps}`)).toThrow(
+          "Invalid e2e test file: scroll-to.from needs `version: 3` at the top of the file"
+        );
+      }
     }
   });
 
