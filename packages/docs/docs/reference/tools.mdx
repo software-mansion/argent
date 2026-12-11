@@ -310,7 +310,7 @@ A claim ends when one of these events occurs:
 
 - The session calls `release-device`. With `udid`, the call releases that device. A call without `udid` releases all devices of the session—for example, `argent run release-device`. A device with a call of the session in progress stays claimed until that call ends. A release of a device that the session does not hold does nothing.
 - The MCP connection closes, or the MCP server gets `SIGTERM`, `SIGINT` or `SIGHUP`.
-- No call of the session to the device is in progress, no network capture, screen recording or profiler session that the session started on the device runs, and the last call ended more than 60 seconds ago. This also frees the device of an MCP server that was killed. A capture runs from a successful `network-capture-start`, `screen-recording-start`, `react-profiler-start` or `native-profiler-start`, also one recorded with `e2e-add-step`, until the matching stop call, for at most 30 minutes. A screen recording runs for at most its `timeLimitSeconds`. When a capture reaches its limit, the 60 seconds count from that moment, so the session can still call the stop tool. `stop-all-simulator-servers` ends the captures on the devices that it stops. A `react-profiler-start` that answers `already_running` starts no capture.
+- No call of the session to the device is in progress, no network capture, screen recording or profiler session that the session started on the device runs, and the last call ended more than 60 seconds ago. This also frees the device of an MCP server that was killed. A capture runs from a successful `network-capture-start`, `screen-recording-start`, `react-profiler-start` or `native-profiler-start`, also one recorded with `e2e-add-step`, until the matching stop call, for at most 30 minutes. A screen recording runs for at most its `timeLimitSeconds`. A live e2e recording keeps the claim of the session that started it, until the recording ends or for 30 minutes after its last call. When a capture reaches its limit, the 60 seconds count from that moment, so the session can still call the stop tool. `stop-all-simulator-servers` ends the captures on the devices that it stops. A `react-profiler-start` that answers `already_running` starts no capture.
 - A different emulator, Chromium instance or boot of a phone now answers on the device id, and the session made no call since that start. Android gives the serial of an emulator that stopped to the next emulator on the same port, and a new Chromium instance can use the port of an old one. Argent checks this when a different session uses or lists the device.
 
 The claims are in the memory of the tool-server. A restart of the tool-server removes all claims.
@@ -331,11 +331,15 @@ On Android, `await-screen-idle` does not settle while an app's splash screen is 
 
 By default, `screenshot` captures an Apple TV simulator frame as JPEG and resizes it to PNG. Set `scale` explicitly to avoid JPEG compression. Use `scale: 1` for full-resolution comparisons.
 
+On Chromium, `describe` reads up to 5000 visible elements. It takes every element in the window first, then the elements nearest to the window. When the page has more, a hint tells which part is absent.
+
 `out` of `screenshot` is an absolute path. The MCP server and `argent run` save the PNG at that path on the computer that runs them. They create the missing directories and replace an existing regular file. They do not write to a directory, a device, or a pipe. If they cannot save the file, the MCP result says `Could not save to <path>` and `argent run` exits with an error. An e2e test step and the Node client write nothing. A path in `--out` of `argent run` outranks `out`.
 
 On Chromium, `describe` reports a zero-area frame when a rotated container fully clips an element along one axis.
 
 On Chromium, `describe` shows the current value of a text field or a select element. It does not show the value of a password field, a one-time code field, or a payment card field.
+
+On Android, `describe` shows the system UI that the user opened, for example the notification shade, quick settings or the lock screen. It does not show the status bar, the volume panel or a heads-up notification.
 
 On Android, Chrome 158 and later does not give the page of a regular tab to the accessibility tree. In this case, `describe` reads the DOM of the visible tab through the DevTools socket of the browser:
 
@@ -1365,17 +1369,18 @@ Load the CPU session with `profiler-load` in `load_native` mode, then use `profi
 
 ## E2E
 
-The old `flow-*` names (such as `flow-execute`) still call these tools, except `e2e-set-vars`. See [Record and replay e2e tests](/docs/features/e2e).
+Each tool except `e2e-set-vars` and `e2e-tree` also answers to its old `flow-*` name (such as `flow-execute`). See [Record and replay e2e tests](/docs/features/e2e).
 
-| Tool                   | Description                                                                                                   |
-| ---------------------- | ------------------------------------------------------------------------------------------------------------- |
-| `e2e-start-recording`  | Start recording a new e2e test in `.argent/e2e/<name>.yaml`. Replace a saved test only with `overwrite: true` |
-| `e2e-add-step`         | Execute a tool call and record it as a step in the open recording                                             |
-| `e2e-add-echo`         | Record an echo step that prints a message during replay                                                       |
-| `e2e-add-script`       | Run a local JavaScript or TypeScript file and add it to the open recording                                    |
-| `e2e-set-vars`         | Update the default vars of the e2e test in an active recording                                                |
-| `e2e-finish-recording` | Finish the recording and write the e2e test to disk                                                           |
-| `e2e-execute`          | Run a saved e2e test                                                                                          |
+| Tool                   | Description                                                                                                                                                                                                                                                |
+| ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `e2e-start-recording`  | Start recording a new e2e test in `.argent/e2e/<name>.yaml` on the device `udid`. Replace a saved test only with `overwrite: true`. The recording holds the device and pins its status bar until the finish, or until 30 min pass without a recording call |
+| `e2e-add-step`         | Run one YAML step on the recording’s device. Argent saves a successful step. A failed step can change the device, but Argent does not save it. A `when` tag puts the step in a [`when:` block](/docs/reference/e2e-yaml#record-optional-steps)             |
+| `e2e-add-echo`         | Record an echo step that prints a message during replay. A `when` tag puts the step in a `when:` block                                                                                                                                                     |
+| `e2e-add-script`       | Run a local JavaScript or TypeScript file and add it to the open recording. A `when` tag puts the step in a `when:` block                                                                                                                                  |
+| `e2e-set-vars`         | Update the default vars of the e2e test in an active recording                                                                                                                                                                                             |
+| `e2e-finish-recording` | Finish the recording and write the e2e test to disk                                                                                                                                                                                                        |
+| `e2e-execute`          | Run a saved e2e test                                                                                                                                                                                                                                       |
+| `e2e-tree`             | Read the tree that the e2e runner uses. Use it to write selectors for a recording or to diagnose a replay                                                                                                                                                  |
 
 When recording with `shutdown: true`, `stepCount` counts entries in the shutdown list. In `e2e-add-step` and `e2e-add-script`, `recorded` starts with `shutdown`. `e2e-finish-recording` reports the count as `shutdownSteps` when the list has entries. See [Record shutdown steps](/docs/reference/e2e-yaml#record-shutdown-steps).
 
@@ -1448,7 +1453,7 @@ When a Chromium page does not answer for 10 seconds (for example, while it shows
 
 `terminate-app` works on iOS and tvOS simulators, Android emulators and devices, and Vega Virtual Devices. On an iOS simulator it succeeds with `terminated: false` when the app is not running or not installed. Android and Vega always report `terminated: true`. Physical iPhones and Mac apps are not supported yet.
 
-In `ui-tree`, fields a platform cannot report yet are listed in `unsupportedFields`. A node is `hidden` when no part of it is on screen inside its ancestors. On iOS, while a system alert shows, `roots` holds the system app first and the app it covers second. On Android, `roots` holds one root per window, topmost first. A system dialog, such as a runtime permission prompt or a crash dialog, sets `alertVisible`, and every node of the app it covers is `covered`. When Android hides the app’s window under the dialog, `foregroundApp` is unset. `foreground-app` returns the same app as `bundleId`, and `alertVisible`, without reading the tree, plus the app’s `name` on iOS.
+In `ui-tree`, fields a platform cannot report yet are listed in `unsupportedFields`. A node is `hidden` when no part of it is on screen inside its ancestors. On iOS, a node of web content is `obscured` when its frame is on screen but no part of it shows, because a CSS `overflow` clips it or something covers it. On iOS, while a system alert shows, `roots` holds the system app first and the app it covers second. On Android, `roots` holds one root per window, topmost first. A system dialog, such as a runtime permission prompt or a crash dialog, sets `alertVisible`, and every node of the app it covers is `covered`. When Android hides the app’s window under the dialog, `foregroundApp` is unset. `foreground-app` returns the same app as `bundleId`, and `alertVisible`, without reading the tree, plus the app’s `name` on iOS. On iOS, `interfaceOrientation` gives the orientation of the UI, as UIKit names it.
 
 ## Relative paths
 

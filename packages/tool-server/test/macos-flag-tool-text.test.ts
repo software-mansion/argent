@@ -3,7 +3,6 @@ import { createRegistry } from "../src/utils/setup-registry";
 import { renderFlagGated } from "../src/utils/flag-gated-text";
 import { MACOS_APPS_FLAG } from "../src/utils/capability";
 import { gestureTapTool } from "../src/tools/gesture-tap";
-import { directiveCommandHint } from "../src/tools/flows/flow-add-step";
 import { advertisedSchema, definitionsById } from "./helpers/catalog";
 
 vi.mock("@argent/configuration-core", async (importOriginal) => {
@@ -40,18 +39,12 @@ describe("Mac app text with the macos-apps flag off", () => {
     expect(leaking).toEqual([]);
   });
 
-  it("is absent from the right-click refusal and the directive hints", async () => {
+  it("is absent from the right-click refusal", async () => {
     const refusal = await gestureTapTool
       .execute({} as never, { udid: "emulator-5554", x: 0.5, y: 0.5, button: "right" })
       .catch((e: Error) => e.message);
     expect(refusal).toMatch(/right-click/);
-    for (const text of [
-      refusal,
-      directiveCommandHint("swipe"),
-      directiveCommandHint("scroll-to"),
-    ]) {
-      expect(text).not.toMatch(MAC_TEXT);
-    }
+    expect(refusal).not.toMatch(MAC_TEXT);
   });
 });
 

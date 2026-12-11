@@ -56,7 +56,7 @@ A `snapshot` step in an [e2e test](/docs/features/e2e) compares the screen with 
 3. Review the baselines and commit them.
 4. Run the e2e test in CI. With `--output`, Argent keeps the baseline, current, and diff images of each failed step.
 
-Before the capture, the step waits until the screen stops changing. Argent keeps a different baseline for each platform and screen size. A step can compare one element instead of the full screen. A missing baseline fails the step.
+Before the capture, the step waits until the screen stops changing. Argent keeps a different baseline for each platform and screen size. A step can compare one element instead of the full screen. A missing baseline fails the step. When the agent records a snapshot step, Argent writes the baseline from the current screen. Review it before you commit it.
 
 The `snapshot` step compares pixels only. It does not read the text.
 

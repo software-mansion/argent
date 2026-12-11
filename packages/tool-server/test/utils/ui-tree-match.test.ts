@@ -1,18 +1,25 @@
 import { describe, it, expect, vi } from "vitest";
 import type { DescribeNode } from "../../src/tools/describe/contract";
 import {
-  nodeAtPoint,
   selectorToFrame,
-  deriveSelector,
   evaluateCondition,
   findAll,
   identifierMatches,
+  keyboardDrawsAt,
   matchNode,
+  selectorToNode,
+  textCheckTarget,
   textMatches,
   treeFingerprint,
   uiTreeMatchInternals,
+  coverName,
+  stampKeyboardCovers,
+  KEYBOARD_COVER,
+  readingRows,
+  firstInReadingOrder,
   type Selector,
 } from "../../src/utils/ui-tree-match";
+import { parseDescribeResult } from "../../src/tools/describe/contract";
 
 function node(partial: Partial<DescribeNode> & { frame: DescribeNode["frame"] }): DescribeNode {
   return { role: "AXOther", children: [], ...partial };
@@ -42,29 +49,21 @@ const root = node({
   ],
 });
 
+describe("whitespace folding", () => {
+  const node = {
+    role: "AXStaticText",
+    frame: { x: 0.1, y: 0.1, width: 0.5, height: 0.05 },
+    children: [],
+    label: "Hubert\u00A0Gancarczyk",
+  };
+  it("matches a label joined with a no-break space from a plain-space selector", () => {
+    expect(matchNode(node, { text: "Hubert Gancarczyk" })).toBe(true);
+    expect(textMatches(node.label, "hubert gancarczyk", "equals")).toBe(true);
+    expect(textMatches(node.label, "Hubert  Gancarczyk", "contains")).toBe(true);
+  });
+});
+
 describe("ui-tree-match", () => {
-  it("nodeAtPoint returns the smallest element under a point", () => {
-    // (0.2, 0.15) sits inside both the button and the surrounding group; the
-    // button has the smaller area and wins.
-    const hit = nodeAtPoint(root, { x: 0.2, y: 0.15 });
-    expect(hit?.label).toBe("Login");
-  });
-
-  it("nodeAtPoint keeps an element of a front layer over a smaller one behind it", () => {
-    const sheet = node({
-      label: "Sheet",
-      layer: 1,
-      frame: { x: 0, y: 0, width: 0.5, height: 0.5 },
-    });
-    const behind = node({ label: "Behind", frame: { x: 0.1, y: 0.1, width: 0.1, height: 0.1 } });
-    const tree = node({ frame: { x: 0, y: 0, width: 1, height: 1 }, children: [sheet, behind] });
-    expect(nodeAtPoint(tree, { x: 0.15, y: 0.15 })?.label).toBe("Sheet");
-  });
-
-  it("nodeAtPoint returns undefined when nothing is under the point", () => {
-    expect(nodeAtPoint(root, { x: 0.95, y: 0.95 })).toBeUndefined();
-  });
-
   it("selectorToFrame resolves the first visible match", () => {
     const frame = selectorToFrame(root, { text: "Welcome" });
     expect(frame).toMatchObject({ x: 0.1, y: 0.3 });
@@ -117,7 +116,7 @@ describe("ui-tree-match", () => {
 
   it("selectorToFrame prefers the smallest of several exact matches", () => {
     // Both the inner AXGroup and its leaf text are exactly "Inner Touchable";
-    // the leaf (smaller, more specific) wins — same philosophy as nodeAtPoint.
+    // the leaf (smaller, more specific) wins.
     const frame = selectorToFrame(aggregated, { text: "Inner Touchable" });
     expect(frame).toMatchObject({ x: 0.37, y: 0.57 });
   });
@@ -132,75 +131,6 @@ describe("ui-tree-match", () => {
       ],
     });
     expect(selectorToFrame(rows, { text: "Row item" })).toMatchObject({ y: 0.2 });
-  });
-
-  it("deriveSelector prefers identifier, then text, then specific role", () => {
-    expect(
-      deriveSelector(
-        node({ identifier: "id1", label: "x", frame: { x: 0, y: 0, width: 0.1, height: 0.1 } })
-      )
-    ).toEqual({ identifier: "id1" });
-    expect(
-      deriveSelector(node({ label: "Hi", frame: { x: 0, y: 0, width: 0.1, height: 0.1 } }))
-    ).toEqual({ text: "Hi" });
-    // generic role → no stable selector
-    expect(
-      deriveSelector(node({ role: "AXGroup", frame: { x: 0, y: 0, width: 0.1, height: 0.1 } }))
-    ).toBeNull();
-    // specific role → role selector
-    expect(
-      deriveSelector(node({ role: "AXButton", frame: { x: 0, y: 0, width: 0.1, height: 0.1 } }))
-    ).toEqual({ role: "AXButton" });
-  });
-
-  it("deriveSelector refuses invisible-only text (icon-font PUA glyphs, zero-width chars)", () => {
-    const frame = { x: 0, y: 0, width: 0.1, height: 0.1 };
-    // The QA repro: an expo-router tab-bar icon whose accessibility label is
-    // the icon font's Private Use Area glyph (U+E163). Text-wise the node has
-    // "nothing stable to match on" — it must fall through, here to null.
-    expect(deriveSelector(node({ label: "\uE163", frame }))).toBeNull();
-    // Zero-width-only label (ZWSP survives trim(), renders as nothing).
-    expect(deriveSelector(node({ label: "\u200B\u200B", frame }))).toBeNull();
-    // Invisible label falls through to a visible VALUE...
-    expect(deriveSelector(node({ label: "\uE88A", value: "Home", frame }))).toEqual({
-      text: "Home",
-    });
-    // ...or to a specific role when no visible text exists at all.
-    expect(deriveSelector(node({ label: "\uE88A", role: "AXButton", frame }))).toEqual({
-      role: "AXButton",
-    });
-    // Visible text that merely CONTAINS an icon glyph stays usable.
-    expect(deriveSelector(node({ label: "\uE163 Explore", frame }))).toEqual({
-      text: "\uE163 Explore",
-    });
-  });
-
-  it("deriveSelector derives text from the label alone — never the label+value join", () => {
-    // matchNode compares a text selector against label and value individually,
-    // so a selector derived from nodeText's join ("Volume 50%") would match no
-    // node at all — including the one it was derived from. The label wins over
-    // the value: "50%" is the volatile part of a control between runs.
-    const volume = node({
-      label: "Volume",
-      value: "50%",
-      frame: { x: 0.1, y: 0.1, width: 0.5, height: 0.1 },
-    });
-    const selector = deriveSelector(volume);
-    expect(selector).toEqual({ text: "Volume" });
-    // And the derived selector must self-match: the recorder's re-resolve
-    // check finds exactly the node it came from.
-    const tree = node({
-      role: "AXGroup",
-      frame: { x: 0, y: 0, width: 1, height: 1 },
-      children: [volume],
-    });
-    expect(findAll(tree, selector!)).toHaveLength(1);
-  });
-
-  it("deriveSelector falls back to the value when the node has no label", () => {
-    expect(
-      deriveSelector(node({ value: "50%", frame: { x: 0, y: 0, width: 0.1, height: 0.1 } }))
-    ).toEqual({ text: "50%" });
   });
 
   it("evaluateCondition handles exists/visible/hidden/text", () => {
@@ -234,17 +164,38 @@ describe("ui-tree-match", () => {
     expect(evaluateCondition("text", "x", [field], "contains")).toBe(false);
   });
 
-  it("a regex text condition does not read an iOS text field with no text as empty", () => {
-    // The text of a secure field is never read: one that holds "Rex" reads "",
-    // as an empty field without a placeholder does.
+  it("a regex text condition reads an empty iOS text field as an empty string", () => {
+    // The iOS tree carries typed text and an empty field's placeholder, so a
+    // field with neither is empty.
     const field = node({
       role: "AXTextField",
       identifier: "name",
       frame: { x: 0.1, y: 0.1, width: 0.5, height: 0.05 },
     });
 
+    expect(evaluateCondition("text", "^$", [field], "matches")).toBe(true);
+    expect(evaluateCondition("text", "^(?!.*Rex)", [field], "matches")).toBe(true);
+  });
+
+  it("a regex text condition does not read a password field with no text as empty", () => {
+    // The iOS tree drops a typed secret: a field holding one reads "".
+    const field = node({
+      role: "AXTextField",
+      identifier: "password",
+      password: true,
+      frame: { x: 0.1, y: 0.1, width: 0.5, height: 0.05 },
+    });
+
     expect(evaluateCondition("text", "^$", [field], "matches")).toBe(false);
-    expect(evaluateCondition("text", "^(?!.*Rex)", [field], "matches")).toBe(false);
+    expect(evaluateCondition("text", "^(?!.*hunter2)", [field], "matches")).toBe(false);
+  });
+
+  it("a regex text condition on a Mac app reads a field's value, never a password's", () => {
+    const field = node({
+      role: "AXTextField",
+      identifier: "name",
+      frame: { x: 0.1, y: 0.1, width: 0.5, height: 0.05 },
+    });
     // A Mac app's fields report their text, so there an empty field reads as empty,
     // but a password field never does: argent never reads its text.
     expect(evaluateCondition("text", "^$", [field], "matches", true)).toBe(true);
@@ -466,6 +417,38 @@ describe("ui-tree-match", () => {
     });
     expect(treeFingerprint(a)).toBe(treeFingerprint(same));
     expect(treeFingerprint(a)).not.toBe(treeFingerprint(moved));
+  });
+
+  it("treeFingerprint reads where a scroller's content shows only with positions", () => {
+    const list = (extra: Partial<DescribeNode>) =>
+      node({
+        role: "AXGroup",
+        frame: { x: 0, y: 0, width: 1, height: 1 },
+        children: [
+          node({ scrollable: true, frame: { x: 0, y: 0.1, width: 1, height: 0.8 }, ...extra }),
+        ],
+      });
+    const at = list({
+      contentFrames: [{ x: 0, y: 0.2, width: 0.3, height: 0.1 }],
+      scrollPosition: "20%",
+    });
+    const tilesMoved = list({
+      contentFrames: [{ x: 0, y: 0.1, width: 0.3, height: 0.1 }],
+      scrollPosition: "20%",
+    });
+    const barMoved = list({
+      contentFrames: [{ x: 0, y: 0.2, width: 0.3, height: 0.1 }],
+      scrollPosition: "30%",
+    });
+    expect(treeFingerprint(at, undefined, true)).not.toBe(
+      treeFingerprint(tilesMoved, undefined, true)
+    );
+    expect(treeFingerprint(at, undefined, true)).not.toBe(
+      treeFingerprint(barMoved, undefined, true)
+    );
+    // The settle reads no positions: content with no label that moves by itself does not hold it up.
+    expect(treeFingerprint(at)).toBe(treeFingerprint(tilesMoved));
+    expect(treeFingerprint(at)).toBe(treeFingerprint(barMoved));
   });
 
   it("treeFingerprint ignores sub-1e-3 jitter", () => {
@@ -906,6 +889,157 @@ describe("within (descendant) scoping", () => {
     }
     const tree = node({ role: "Screen", frame: { x: 0, y: 0, width: 1, height: 1 }, children });
     expect(findAll(tree, { role: "AXGroup", within: { role: "AXGroup" } })).toEqual([]);
+  });
+});
+
+describe("has (content) scoping", () => {
+  // A task list: each row is an empty container with one repeated id, its
+  // title and its Delete button are leaves inside it (the flat flow tree).
+  const row = (title: string, y: number): DescribeNode[] => [
+    node({ role: "listitem", identifier: "task-row", frame: { x: 0, y, width: 1, height: 0.1 } }),
+    node({ role: "text", label: title, frame: { x: 0.05, y: y + 0.03, width: 0.5, height: 0.04 } }),
+    node({
+      role: "button",
+      label: "Delete",
+      identifier: "row-delete",
+      frame: { x: 0.85, y: y + 0.03, width: 0.1, height: 0.04 },
+    }),
+  ];
+  const board = node({
+    role: "Screen",
+    frame: { x: 0, y: 0, width: 1, height: 1 },
+    children: [
+      node({
+        role: "heading",
+        label: "Tasks",
+        frame: { x: 0.05, y: 0.02, width: 0.3, height: 0.05 },
+      }),
+      ...row("Buy milk", 0.1),
+      ...row("Fix login", 0.2),
+      ...row("Ship it", 0.3),
+    ],
+  });
+  const ys = (ns: DescribeNode[]): number[] => ns.map((n) => n.frame.y);
+
+  it("keeps the container that holds a match and drops the others", () => {
+    expect(ys(findAll(board, { identifier: "task-row", has: { text: "Fix login" } }))).toEqual([
+      0.2,
+    ]);
+    expect(
+      ys(
+        findAll(board, {
+          identifier: "row-delete",
+          within: { identifier: "task-row", has: { text: "Fix login" } },
+        })
+      )
+    ).toEqual([0.23]);
+    expect(findAll(board, { identifier: "task-row", has: { text: "No such task" } })).toEqual([]);
+  });
+
+  it("needs a different element: a node does not hold itself", () => {
+    expect(findAll(board, { text: "Fix login", has: { text: "Fix login" } })).toEqual([]);
+    // Two nodes with one frame hold each other (an iOS twin): each matches.
+    const twins = node({
+      role: "Screen",
+      frame: { x: 0, y: 0, width: 1, height: 1 },
+      children: [
+        node({ label: "Save", frame: { x: 0.1, y: 0.1, width: 0.2, height: 0.05 } }),
+        node({ label: "Save", frame: { x: 0.1, y: 0.1, width: 0.2, height: 0.05 } }),
+      ],
+    });
+    expect(findAll(twins, { text: "Save", has: { text: "Save" } })).toHaveLength(2);
+  });
+
+  it("does not count an anchor with no area, which marks no place on screen", () => {
+    // A title clamped to the bottom edge with no height, and a row cut off at
+    // that edge: the row must not hold it, with few anchors and in the grid.
+    const clamped = (count: number) =>
+      node({
+        role: "Screen",
+        frame: { x: 0, y: 0, width: 1, height: 1 },
+        children: [
+          node({ identifier: "task-row", frame: { x: 0, y: 0.9, width: 1, height: 0.1 } }),
+          node({ label: "Write release notes", frame: { x: 0.1, y: 1, width: 0.8, height: 0 } }),
+          ...Array.from({ length: count }, () =>
+            node({ label: "Write release notes", frame: { x: 0.1, y: 1, width: 0.8, height: 0 } })
+          ),
+        ],
+      });
+    for (const count of [0, 40]) {
+      expect(
+        findAll(clamped(count), { identifier: "task-row", has: { text: "Write release notes" } })
+      ).toEqual([]);
+    }
+  });
+
+  it("applies before next: the row after the heading that holds the title", () => {
+    // `next` first would keep the nearest row (Buy milk), which does not hold
+    // "Ship it", and leave nothing.
+    expect(
+      ys(
+        findAll(board, {
+          identifier: "task-row",
+          next: { text: "Tasks" },
+          has: { text: "Ship it" },
+        })
+      )
+    ).toEqual([0.3]);
+  });
+
+  it("agrees with a naive scan when it indexes many anchors", () => {
+    // Above CONTAINMENT_GRID_MIN anchors, `has` reads them from a grid. Half the
+    // leaves hang a hair (within the slack) off a container's top-left corner,
+    // which puts their corner in the cell before the container's.
+    let seed = 987654321;
+    const rand = (): number => {
+      seed = (seed * 1103515245 + 12345) & 0x7fffffff;
+      return seed / 0x7fffffff;
+    };
+    const frame = () => ({
+      x: rand() * 0.8,
+      y: rand() * 0.8,
+      width: 0.1 + rand() * 0.15,
+      height: 0.1 + rand() * 0.15,
+    });
+    const containers = Array.from({ length: 80 }, () => node({ role: "AXGroup", frame: frame() }));
+    const leaves = Array.from({ length: 150 }, (_, i) => {
+      const c = containers[i % 80]!.frame;
+      const f =
+        i % 2 === 0
+          ? { x: c.x - 0.004, y: c.y - 0.004, width: 0.02, height: 0.02 }
+          : { x: rand() * 0.95, y: rand() * 0.95, width: 0.03, height: 0.03 };
+      return node({ label: "leaf", frame: f });
+    });
+    const tree = node({
+      role: "Screen",
+      frame: { x: 0, y: 0, width: 1, height: 1 },
+      children: [...containers, ...leaves],
+    });
+    const eps = 0.005;
+    const holds = (outer: DescribeNode["frame"], inner: DescribeNode["frame"]): boolean =>
+      inner.x >= outer.x - eps &&
+      inner.y >= outer.y - eps &&
+      inner.x + inner.width <= outer.x + outer.width + eps &&
+      inner.y + inner.height <= outer.y + outer.height + eps;
+
+    const expected = containers.filter((c) => leaves.some((l) => holds(c.frame, l.frame)));
+    expect(expected.length).toBeGreaterThan(40);
+    expect(findAll(tree, { role: "AXGroup", has: { text: "leaf" } })).toEqual(expected);
+  });
+
+  it("keeps each container that holds the match, nested ones too", () => {
+    const nested = node({
+      role: "Screen",
+      frame: { x: 0, y: 0, width: 1, height: 1 },
+      children: [
+        node({ role: "LinearLayout", frame: { x: 0, y: 0.1, width: 1, height: 0.5 } }),
+        node({ role: "LinearLayout", frame: { x: 0, y: 0.2, width: 1, height: 0.1 } }),
+        node({ label: "Hotspot", frame: { x: 0.1, y: 0.22, width: 0.3, height: 0.05 } }),
+      ],
+    });
+    expect(ys(findAll(nested, { role: "LinearLayout", has: { text: "Hotspot" } }))).toEqual([
+      0.1, 0.2,
+    ]);
   });
 });
 
@@ -1558,6 +1692,54 @@ describe("after / next (sibling) scoping", () => {
     expect(evaluateCondition("text", "Confirm order", matches)).toBe(true);
   });
 
+  it("a universal selector takes the left one of a row whose right one starts higher", () => {
+    // An Android settings row: the switch's top is above its title's, but each
+    // one's vertical center is inside the other, so they share a row and the
+    // title reads first, for the action and the condition alike.
+    const screen = node({
+      role: "Screen",
+      frame: { x: 0, y: 0, width: 1, height: 1 },
+      children: [
+        node({
+          identifier: "row",
+          role: "ViewGroup",
+          frame: { x: 0, y: 0.4, width: 1, height: 0.1 },
+        }),
+        node({ label: "Airplane mode", frame: { x: 0.175, y: 0.438, width: 0.317, height: 0.03 } }),
+        node({ role: "Switch", frame: { x: 0.834, y: 0.427, width: 0.127, height: 0.052 } }),
+      ],
+    });
+    const scoped: Selector = { within: { identifier: "row" } };
+    expect(selectorToNode(screen, scoped)?.label).toBe("Airplane mode");
+    expect(textCheckTarget(findAll(screen, scoped), false)?.label).toBe("Airplane mode");
+  });
+
+  it("orders two frames of one corner and one area the same whatever the emission order", () => {
+    // Same top-left and area, different shapes: the starter decides who joins
+    // its row, so tree order must not pick it.
+    const tall = node({ label: "tall", frame: { x: 0.05, y: 0, width: 0.1, height: 0.1 } });
+    const wide = node({ label: "wide", frame: { x: 0.05, y: 0, width: 0.2, height: 0.05 } });
+    const left = node({ label: "left", frame: { x: 0, y: 0.04, width: 0.1, height: 0.04 } });
+    const box = node({
+      identifier: "box",
+      role: "AXGroup",
+      frame: { x: 0, y: 0, width: 0.5, height: 0.5 },
+    });
+    const screen = (inner: DescribeNode[]): DescribeNode =>
+      node({
+        role: "Screen",
+        frame: { x: 0, y: 0, width: 1, height: 1 },
+        children: [box, ...inner],
+      });
+    const any: Selector = { within: { identifier: "box" } };
+    expect(selectorToNode(screen([tall, wide, left]), any)?.label).toBe(
+      selectorToNode(screen([wide, tall, left]), any)?.label
+    );
+    expect(readingRows([tall, wide, left]).map((r) => r.map((n) => n.label))).toEqual(
+      readingRows([wide, tall, left]).map((r) => r.map((n) => n.label))
+    );
+  });
+
   it("resolves a universal selector to the same frame whatever the emission order", () => {
     // A container and the leaf flush at its top-left corner tie on position, so
     // a bare reading order would hand the tap to whichever the adapter listed
@@ -1694,5 +1876,567 @@ describe("after / next (sibling) scoping", () => {
     expect(ids(findAll(tree, { text: "leaf", next: { role: "AXAnchor" } }))).toEqual(
       ids([...picked])
     );
+  });
+});
+
+describe("on-screen keyboard", () => {
+  // Portrait: two rows of keys (gap at y 0.82-0.86), a tip above the left keys,
+  // and a full-height input method container like Android's parentPanel.
+  const f = (x: number, y: number, w: number, h: number) => ({ x, y, width: w, height: h });
+  const key = (label: string, frame: ReturnType<typeof f>) =>
+    node({ label, keyboard: true, frame });
+  const panel = node({ identifier: "parentPanel", keyboard: true, frame: f(0, 0, 1, 1) });
+  const tip = key("See more features", f(0.02, 0.6, 0.28, 0.08));
+  const keyQ = key("q", f(0.02, 0.72, 0.2, 0.1));
+  const keyGo = key("go", f(0.5, 0.72, 0.2, 0.1));
+  const keyShift = key("shift", f(0.26, 0.72, 0.2, 0.1));
+  const keys = [panel, tip, keyQ, keyShift, keyGo, key("done", f(0.74, 0.72, 0.24, 0.1))];
+  const done = node({ role: "AXButton", label: "Done", frame: f(0.7, 0.05, 0.28, 0.1) });
+  const google = node({ label: "Google", frame: f(0, 0.15, 1, 0.08) });
+  const field = node({ identifier: "field", frame: f(0.1, 0.3, 0.8, 0.08) });
+  const search = node({ label: "Search", frame: f(0.6, 0.6, 0.2, 0.08) });
+  const icon = node({ identifier: "icon", frame: f(0.05, 0.75, 0.05, 0.04) });
+  const row = node({ label: "Hearing devices", frame: f(0, 0.8, 1, 0.1) });
+  const app = [done, google, field, search, icon, row];
+  const screen = node({
+    frame: f(0, 0, 1, 1),
+    children: [...keys, key("space", f(0.2, 0.86, 0.6, 0.12)), ...app],
+  });
+
+  it("selectorToNode takes an app element over any key, and a key when no app element matches", () => {
+    // The key "done" has the smaller frame, which used to win the tie.
+    expect(selectorToNode(screen, { text: "Done" })).toBe(done);
+    // The key "go" matches exactly, the row "Google" only as a substring.
+    expect(selectorToNode(screen, { text: "Go" })).toBe(google);
+    expect(selectorToNode(screen, { text: "shift" })).toBe(keyShift);
+  });
+
+  // The keyboard covers an app element where an action touches it, the centre of its frame.
+  const underKeyboard = (tree: DescribeNode, n: DescribeNode): boolean => {
+    const copy = structuredClone(tree);
+    stampKeyboardCovers(copy);
+    const path: number[] = [];
+    const find = (at: DescribeNode, trail: number[]): boolean => {
+      if (at === n) return path.push(...trail) >= 0;
+      return at.children.some((c, i) => find(c, [...trail, i]));
+    };
+    find(tree, []);
+    let hit = copy;
+    for (const i of path) hit = hit.children[i]!;
+    return hit.coveredBy === KEYBOARD_COVER;
+  };
+
+  it("covers an app element centred under a key or between keys, never a key", () => {
+    expect(underKeyboard(screen, icon)).toBe(true);
+    expect(underKeyboard(screen, row)).toBe(true);
+    expect(underKeyboard(screen, keyQ)).toBe(false);
+    expect(underKeyboard(screen, field)).toBe(false);
+  });
+
+  it("lets a tip above the keys cover only its own column", () => {
+    expect(keyboardDrawsAt(screen, { x: 0.16, y: 0.64 })).toBe(true);
+    expect(underKeyboard(screen, search)).toBe(false);
+  });
+
+  it("passes a point above the keys to the app when the input method draws its own navigation bar", () => {
+    // Gboard with gesture navigation, as the helper dumps it on a Pixel (API 35):
+    // the containers start under the status bar and end at the navigation bar
+    // that the input method's window draws below them.
+    const imeWindow = [
+      node({ identifier: "android:id/parentPanel", keyboard: true, frame: f(0, 0.057, 1, 0.891) }),
+      node({ identifier: "android:id/inputArea", keyboard: true, frame: f(0, 0.057, 1, 0.891) }),
+      key("q", f(0.005, 0.689, 0.099, 0.064)),
+      key("Search", f(0.846, 0.882, 0.149, 0.066)),
+      node({
+        identifier: "android:id/input_method_navigation_bar_view",
+        keyboard: true,
+        frame: f(0, 0.948, 1, 0.052),
+      }),
+      node({
+        identifier: "android:id/input_method_nav_back",
+        label: "Back",
+        keyboard: true,
+        frame: f(0.019, 0.948, 0.17, 0.052),
+      }),
+    ];
+    const back = node({ role: "Button", label: "Back", frame: f(0, 0.057, 0.117, 0.079) });
+    const list = node({ label: "Battery", frame: f(0.02, 0.7, 0.06, 0.04) });
+    const gesture = node({ frame: f(0, 0, 1, 1), children: [...imeWindow, back, list] });
+    expect(underKeyboard(gesture, back)).toBe(false);
+    expect(keyboardDrawsAt(gesture, { x: 0.05, y: 0.1 })).toBe(false);
+    expect(underKeyboard(gesture, list)).toBe(true);
+    // The navigation bar covers the app below the keys.
+    expect(keyboardDrawsAt(gesture, { x: 0.5, y: 0.97 })).toBe(true);
+  });
+});
+
+// An Android row that took its children's text (`borrowedLabel`), as the e2e
+// runner's Android tree emits it: the row, then the title and summary inside it.
+describe("a leaf with a borrowed label", () => {
+  const row = (y: number, title: string, summary: string, borrowed = true): DescribeNode[] => [
+    node({
+      role: "LinearLayout",
+      label: `${title} / ${summary}`,
+      ...(borrowed ? { borrowedLabel: true } : {}),
+      clickable: true,
+      frame: { x: 0, y, width: 1, height: 0.1 },
+    }),
+    node({
+      role: "StaticText",
+      label: title,
+      frame: { x: 0.2, y: y + 0.02, width: 0.4, height: 0.03 },
+    }),
+    node({
+      role: "StaticText",
+      label: summary,
+      frame: { x: 0.2, y: y + 0.05, width: 0.4, height: 0.03 },
+    }),
+  ];
+  const screen = (...children: DescribeNode[]) =>
+    node({ role: "Screen", frame: { x: 0, y: 0, width: 1, height: 1 }, children });
+  const rows = (borrowed = true) =>
+    screen(
+      ...row(0.2, "Network & internet", "Mobile, Wi-Fi, hotspot", borrowed),
+      ...row(0.3, "Connected devices", "Bluetooth, pairing", borrowed),
+      node({ role: "Switch", frame: { x: 0.85, y: 0.32, width: 0.1, height: 0.05 } })
+    );
+
+  it("gives way to the title inside it in a text check", () => {
+    const matches = findAll(rows(), { text: "Network & internet" });
+    expect(matches).toHaveLength(2);
+    expect(textCheckTarget(matches, false)?.role).toBe("StaticText");
+    expect(evaluateCondition("text", "Network & internet", matches, "equals")).toBe(true);
+    // A row whose label is its own is read first: it starts above its title.
+    const own = findAll(rows(false), { text: "Network & internet" });
+    expect(textCheckTarget(own, false)?.role).toBe("LinearLayout");
+    expect(evaluateCondition("text", "Network & internet", own, "equals")).toBe(false);
+  });
+
+  it("is read when no match with a label of its own lies inside it", () => {
+    const tree = screen(
+      node({
+        role: "StaticText",
+        label: "Network & internet",
+        frame: { x: 0.2, y: 0.9, width: 0.4, height: 0.03 },
+      }),
+      ...row(0.2, "Network & internet", "Mobile, Wi-Fi, hotspot").slice(0, 1)
+    );
+    const matches = findAll(tree, { text: "Network & internet" });
+    expect(textCheckTarget(matches, false)?.role).toBe("LinearLayout");
+    expect(evaluateCondition("text", "hotspot", matches)).toBe(true);
+  });
+
+  it("counts `next` from the title inside it, not from the row", () => {
+    expect(
+      findAll(rows(), { role: "StaticText", next: { text: "Network & internet" } }).map(
+        (n) => n.label
+      )
+    ).toEqual(["Mobile, Wi-Fi, hotspot"]);
+  });
+
+  it("counts `after` from the title inside it, not from the tile", () => {
+    // Two tiles side by side: the left tile's title sits at its bottom, the
+    // right tile's at its top. The right title is in the left TILE's band but
+    // above the left TITLE.
+    const tree = screen(
+      node({
+        role: "LinearLayout",
+        label: "Photos",
+        borrowedLabel: true,
+        clickable: true,
+        frame: { x: 0, y: 0.2, width: 0.5, height: 0.2 },
+      }),
+      node({
+        role: "StaticText",
+        label: "Photos",
+        frame: { x: 0.05, y: 0.35, width: 0.4, height: 0.03 },
+      }),
+      node({
+        role: "LinearLayout",
+        label: "Videos",
+        borrowedLabel: true,
+        clickable: true,
+        frame: { x: 0.5, y: 0.2, width: 0.5, height: 0.2 },
+      }),
+      node({
+        role: "StaticText",
+        label: "Videos",
+        frame: { x: 0.55, y: 0.21, width: 0.4, height: 0.03 },
+      })
+    );
+    expect(findAll(tree, { role: "StaticText", after: { text: "Photos" } })).toEqual([]);
+  });
+
+  it("gives way to a match inside it in a field-less pick only when kept for its tap", () => {
+    const wrapped = (mark: Partial<DescribeNode>) =>
+      screen(
+        node({ role: "ViewGroup", identifier: "form", frame: { x: 0, y: 0, width: 1, height: 1 } }),
+        node({
+          role: "ViewGroup",
+          clickable: true,
+          ...mark,
+          frame: { x: 0, y: 0.1, width: 1, height: 0.5 },
+        }),
+        node({
+          role: "StaticText",
+          label: "Hi",
+          frame: { x: 0.1, y: 0.3, width: 0.3, height: 0.03 },
+        })
+      );
+    const anyInForm: Selector = { within: { identifier: "form" } };
+    expect(selectorToNode(wrapped({ tapOnly: true }), anyInForm)?.label).toBe("Hi");
+    // The text check reads the text, not the wrapper.
+    const matches = findAll(wrapped({ tapOnly: true }), anyInForm);
+    expect(textCheckTarget(matches, false)?.label).toBe("Hi");
+    // A view with a mark of its own stays first in reading order.
+    expect(selectorToNode(wrapped({ identifier: "card" }), anyInForm)?.identifier).toBe("card");
+    // A borrowed label alone does not change the field-less pick.
+    expect(selectorToNode(wrapped({ label: "Hi", borrowedLabel: true }), anyInForm)?.role).toBe(
+      "ViewGroup"
+    );
+  });
+
+  it("stays a `within` scope", () => {
+    expect(findAll(rows(), { role: "Switch", within: { text: "Connected devices" } })).toHaveLength(
+      1
+    );
+  });
+});
+
+describe("an element Android reports as hidden from the user", () => {
+  const big = { x: 0, y: 0.2, width: 1, height: 0.12 };
+  const small = { x: 0.1, y: 0.5, width: 0.4, height: 0.08 };
+  const screenOf = (...children: DescribeNode[]): DescribeNode =>
+    node({ role: "Screen", frame: { x: 0, y: 0, width: 1, height: 1 }, children });
+
+  it("exists, but is not visible, and a hidden check passes on it", () => {
+    const matches = [node({ role: "Button", label: "Join", frame: big, hidden: true })];
+    expect(evaluateCondition("exists", undefined, matches)).toBe(true);
+    expect(evaluateCondition("visible", undefined, matches)).toBe(false);
+    expect(evaluateCondition("hidden", undefined, matches)).toBe(true);
+    // The same element with no mark, as a view the user sees.
+    const shown = [node({ role: "Button", label: "Join", frame: big })];
+    expect(evaluateCondition("visible", undefined, shown)).toBe(true);
+    expect(evaluateCondition("hidden", undefined, shown)).toBe(false);
+  });
+
+  it("is visible when a shown element also matches", () => {
+    const matches = [
+      node({ role: "Button", label: "Join", frame: small, hidden: true }),
+      node({ role: "Button", label: "Join", frame: big }),
+    ];
+    expect(evaluateCondition("visible", undefined, matches)).toBe(true);
+    expect(evaluateCondition("hidden", undefined, matches)).toBe(false);
+  });
+
+  it("gives way to a shown match in a text check, and is read when every match is hidden", () => {
+    const hiddenFirst = node({ role: "TextView", label: "Total 1", frame: big, hidden: true });
+    const shown = node({ role: "TextView", label: "Total 2", frame: small });
+    expect(textCheckTarget([hiddenFirst, shown], false)).toBe(shown);
+    expect(evaluateCondition("text", "Total 2", [hiddenFirst, shown])).toBe(true);
+    expect(textCheckTarget([hiddenFirst], false)).toBe(hiddenFirst);
+  });
+
+  it("gives way in the node pick to a shown exact match, also a larger one", () => {
+    const ghost = node({ role: "Button", label: "Join", frame: small, hidden: true });
+    const shown = node({ role: "Button", label: "Join", frame: big });
+    expect(selectorToNode(screenOf(ghost, shown), { text: "Join" })).toBe(shown);
+    expect(selectorToNode(screenOf(shown, ghost), { text: "Join" })).toBe(shown);
+  });
+
+  it("gives way to a shown match also when it matches more exactly", () => {
+    const ghost = node({ role: "Button", label: "Join", frame: small, hidden: true });
+    const shown = node({ role: "Button", label: "Join now", frame: big });
+    expect(selectorToNode(screenOf(ghost, shown), { text: "Join" })).toBe(shown);
+  });
+
+  it("is the pick, the smallest of them, when every match is hidden", () => {
+    const a = node({ role: "Button", label: "Join", frame: big, hidden: true });
+    const b = node({ role: "Button", label: "Join", frame: small, hidden: true });
+    expect(selectorToNode(screenOf(a, b), { text: "Join" })).toBe(b);
+  });
+
+  it("gives way to a shown match of a selector with no field", () => {
+    // The hidden element is first in reading order.
+    const ghost = node({ role: "Button", label: "Join", frame: { ...big, y: 0.1 }, hidden: true });
+    const shown = node({ role: "Button", label: "Leave", frame: small });
+    const form = node({
+      role: "ViewGroup",
+      identifier: "form",
+      frame: { x: 0, y: 0, width: 1, height: 1 },
+    });
+    const any: Selector = { within: { identifier: "form" } };
+    expect(selectorToNode(screenOf(form, ghost, shown), any)).toBe(shown);
+  });
+});
+
+describe("an element another element covers at its center (coveredBy)", () => {
+  const big = { x: 0, y: 0.2, width: 1, height: 0.12 };
+  const small = { x: 0.1, y: 0.5, width: 0.4, height: 0.08 };
+  const screenOf = (...children: DescribeNode[]): DescribeNode =>
+    node({ role: "Screen", frame: { x: 0, y: 0, width: 1, height: 1 }, children });
+  const cover = 'dialog "Discard changes?"';
+
+  it("exists, but is not visible, and a hidden check passes on it", () => {
+    const matches = [node({ role: "button", label: "Save", frame: big, coveredBy: cover })];
+    expect(evaluateCondition("exists", undefined, matches)).toBe(true);
+    expect(evaluateCondition("visible", undefined, matches)).toBe(false);
+    expect(evaluateCondition("hidden", undefined, matches)).toBe(true);
+  });
+
+  it("is visible when a free element also matches, and a text check reads the free one", () => {
+    const covered = node({ role: "text", label: "Total 1", frame: big, coveredBy: cover });
+    const free = node({ role: "text", label: "Total 2", frame: small });
+    expect(evaluateCondition("visible", undefined, [covered, free])).toBe(true);
+    expect(evaluateCondition("hidden", undefined, [covered, free])).toBe(false);
+    expect(textCheckTarget([covered, free], false)).toBe(free);
+    expect(textCheckTarget([covered], false)).toBe(covered);
+  });
+
+  it("is still the action's pick: the runner names the cover, not 'no match'", () => {
+    const covered = node({ role: "button", label: "Save", frame: big, coveredBy: cover });
+    expect(selectorToNode(screenOf(covered), { text: "Save" })).toBe(covered);
+    expect(selectorToFrame(screenOf(covered), { text: "Save" })).toEqual(big);
+  });
+
+  it("gives way in the pick to a free match as exact, in either order, also when it is larger", () => {
+    const covered = node({ role: "button", label: "Like", frame: small, coveredBy: cover });
+    const free = node({ role: "button", label: "Like", frame: big });
+    expect(selectorToNode(screenOf(covered, free), { text: "Like" })).toBe(free);
+    expect(selectorToNode(screenOf(free, covered), { text: "Like" })).toBe(free);
+    const byId = (n: DescribeNode) => ({ ...n, identifier: "likeBtn" });
+    const [c, f] = [byId(covered), byId(free)];
+    expect(selectorToNode(screenOf(c, f), { identifier: "likeBtn" })).toBe(f);
+  });
+
+  // A cover can go away, so the action waits on the element it names; a
+  // hidden element never shows, so a looser match beside it is the one meant.
+  it("is the pick over a free match only as a substring, unlike a hidden one", () => {
+    const covered = node({ role: "button", label: "Join", frame: small, coveredBy: cover });
+    const ghost = node({ role: "button", label: "Join", frame: small, hidden: true });
+    const free = node({ role: "button", label: "Join now", frame: big });
+    expect(selectorToNode(screenOf(free, covered), { text: "Join" })).toBe(covered);
+    expect(selectorToNode(screenOf(free, ghost), { text: "Join" })).toBe(free);
+  });
+
+  // A field-less selector names a region, read first in reading order.
+  it("does not give way to a free match for a field-less selector", () => {
+    const card = node({ identifier: "card", frame: { x: 0, y: 0.1, width: 1, height: 0.6 } });
+    const title = node({
+      label: "Title",
+      frame: { x: 0, y: 0.2, width: 1, height: 0.1 },
+      coveredBy: cover,
+    });
+    const body = node({ label: "Body", frame: { x: 0, y: 0.4, width: 1, height: 0.1 } });
+    const anyInCard: Selector = { within: { identifier: "card" } };
+    expect(selectorToNode(screenOf(card, title, body), anyInCard)).toBe(title);
+  });
+
+  it("is the pick, an app element under the keyboard, over a free key as exact", () => {
+    const send = node({
+      role: "button",
+      label: "Send",
+      frame: { x: 0, y: 0.8, width: 1, height: 0.1 },
+      coveredBy: KEYBOARD_COVER,
+    });
+    const key = node({
+      label: "send",
+      keyboard: true,
+      frame: { x: 0.8, y: 0.9, width: 0.2, height: 0.05 },
+    });
+    expect(selectorToNode(screenOf(key, send), { text: "Send" })).toBe(send);
+  });
+
+  it("keeps the Mac front layer: a covered match in a sheet is still picked over the window's", () => {
+    const behind = node({ role: "AXButton", label: "OK", frame: big });
+    const inSheet = node({
+      role: "AXButton",
+      label: "OK",
+      frame: small,
+      layer: 1,
+      coveredBy: cover,
+    });
+    const screen = screenOf(behind, inSheet);
+    expect(selectorToNode(screen, { text: "OK" })).toBe(inSheet);
+    expect(evaluateCondition("visible", undefined, [inSheet])).toBe(false);
+  });
+
+  it("survives the describe contract and refuses an empty name", () => {
+    const tree = (coveredBy: string) => ({
+      role: "html",
+      frame: { x: 0, y: 0, width: 1, height: 1 },
+      children: [{ role: "button", frame: big, children: [], coveredBy }],
+    });
+    expect(parseDescribeResult(tree(cover)).children[0]!.coveredBy).toBe(cover);
+    expect(() => parseDescribeResult(tree(""))).toThrow();
+  });
+});
+
+describe("coverName", () => {
+  it("writes the role, the quoted label and the id, each when there is one", () => {
+    expect(coverName({ role: "div" })).toBe("div");
+    expect(coverName({ role: "menuitem", label: "Rename" })).toBe('menuitem "Rename"');
+    expect(coverName({ role: "Button", label: "Allow", identifier: "allow_button" })).toBe(
+      'Button "Allow" id=allow_button'
+    );
+    expect(coverName({ role: "dialog", identifier: "dlg" })).toBe("dialog id=dlg");
+  });
+
+  it("writes each run of white space in a label as one space", () => {
+    expect(coverName({ role: "Button", label: "Tab Search\nTab 2 of 2" })).toBe(
+      'Button "Tab Search Tab 2 of 2"'
+    );
+    expect(coverName({ role: "div", label: " \n " })).toBe("div");
+  });
+
+  it("cuts a label past 40 characters, by characters, not UTF-16 units", () => {
+    const forty = "a".repeat(40);
+    expect(coverName({ role: "p", label: forty })).toBe(`p "${forty}"`);
+    expect(coverName({ role: "p", label: `${forty}b` })).toBe(`p "${forty}..."`);
+    const emoji = "\u{1F600}".repeat(41);
+    expect(coverName({ role: "p", label: emoji })).toBe(`p "${"\u{1F600}".repeat(40)}..."`);
+  });
+});
+
+describe("stampKeyboardCovers", () => {
+  const f = (x: number, y: number, w: number, h: number) => ({ x, y, width: w, height: h });
+  const key = (label: string, frame: ReturnType<typeof f>) =>
+    node({ label, keyboard: true, frame });
+
+  it("names the keyboard on an app element centered where the keys draw, also over another cover", () => {
+    const keyQ = key("q", f(0, 0.7, 0.5, 0.1));
+    const keyW = key("w", f(0.5, 0.7, 0.5, 0.1));
+    const space = key("space", f(0.2, 0.85, 0.6, 0.1));
+    const under = node({ label: "Send", frame: f(0.1, 0.72, 0.3, 0.06) });
+    const between = node({ label: "Row", frame: f(0, 0.8, 1, 0.04) });
+    const alsoCovered = node({ label: "Tab", frame: f(0.6, 0.72, 0.3, 0.06), coveredBy: "div" });
+    const above = node({ label: "Title", frame: f(0, 0.1, 1, 0.1), coveredBy: "div" });
+    const offscreen = node({ label: "Gone", frame: f(0, 0.75, 0, 0) });
+    const screen = node({
+      frame: f(0, 0, 1, 1),
+      children: [keyQ, keyW, space, under, between, alsoCovered, above, offscreen],
+    });
+    stampKeyboardCovers(screen);
+    expect(under.coveredBy).toBe(KEYBOARD_COVER);
+    expect(between.coveredBy).toBe(KEYBOARD_COVER);
+    expect(alsoCovered.coveredBy).toBe(KEYBOARD_COVER);
+    expect(above.coveredBy).toBe("div");
+    expect(offscreen.coveredBy).toBeUndefined();
+    for (const k of [keyQ, keyW, space]) expect(k.coveredBy).toBeUndefined();
+  });
+
+  it("does not draw keys that something covers, so an alert over them is not under the keyboard", () => {
+    // On iOS a system alert covers the app, its keyboard window included.
+    const alert = 'the system alert "Allow"';
+    const keyQ = node({ label: "q", keyboard: true, frame: f(0, 0.7, 0.5, 0.1), coveredBy: alert });
+    const space = node({
+      label: "space",
+      keyboard: true,
+      frame: f(0.2, 0.85, 0.6, 0.1),
+      coveredBy: alert,
+    });
+    const allow = node({ label: "Allow", frame: f(0.1, 0.72, 0.8, 0.06) });
+    const appRow = node({ label: "Row", frame: f(0, 0.86, 1, 0.04), coveredBy: alert });
+    const screen = node({ frame: f(0, 0, 1, 1), children: [keyQ, space, allow, appRow] });
+    stampKeyboardCovers(screen);
+    expect(allow.coveredBy).toBeUndefined();
+    expect(appRow.coveredBy).toBe(alert);
+    expect(keyboardDrawsAt(screen, { x: 0.5, y: 0.75 })).toBe(false);
+  });
+
+  it("changes nothing on a tree with no key", () => {
+    const leaf = node({ label: "Send", frame: f(0.1, 0.72, 0.3, 0.06) });
+    const screen = node({ frame: f(0, 0, 1, 1), children: [leaf] });
+    stampKeyboardCovers(screen);
+    expect(leaf.coveredBy).toBeUndefined();
+  });
+});
+
+describe("readingRows", () => {
+  const at = (name: string, x: number, y: number, width: number, height: number) =>
+    node({ role: "AXOther", label: name, frame: { x, y, width, height } });
+  const rows = (nodes: DescribeNode[]) => readingRows(nodes).map((row) => row.map((n) => n.label));
+
+  it("puts a row's title before its switch, whose top is higher (Android Airplane mode)", () => {
+    expect(
+      rows([
+        at("switch", 0.834, 0.427, 0.127, 0.052),
+        at("widget", 0.795, 0.421, 0.166, 0.065),
+        at("title", 0.175, 0.438, 0.317, 0.03),
+        at("summary", 0.175, 0.296, 0.178, 0.021),
+      ])
+    ).toEqual([["summary"], ["title", "widget", "switch"]]);
+  });
+
+  it("keeps a full-screen container out of the rows of its content", () => {
+    expect(
+      rows([
+        at("text", 0.1, 0.2, 0.3, 0.1),
+        at("container", 0, 0, 1, 1),
+        at("button", 0.6, 0.21, 0.3, 0.08),
+      ])
+    ).toEqual([["container"], ["text", "button"]]);
+  });
+
+  it("puts the larger of two frames with one top-left corner first", () => {
+    expect(rows([at("label", 0.1, 0.1, 0.2, 0.05), at("row", 0.1, 0.1, 0.8, 0.1)])).toEqual([
+      ["row", "label"],
+    ]);
+  });
+
+  it("keeps equal frames in tree order", () => {
+    const frame = [0.2, 0.3, 0.4, 0.05] as const;
+    expect(rows([at("b", ...frame), at("a", ...frame), at("c", ...frame)])).toEqual([
+      ["b", "a", "c"],
+    ]);
+  });
+});
+
+describe("firstInReadingOrder", () => {
+  const at = (name: string, x: number, y: number, width: number, height: number) =>
+    node({ role: "AXStaticText", label: name, frame: { x, y, width, height } });
+
+  it("takes the left one of two matches in one row, also when the right one is higher", () => {
+    // The right one is higher by less than its height, so the two share a row.
+    const left = at("left", 0.1, 0.5, 0.3, 0.05);
+    const right = at("right", 0.6, 0.48, 0.3, 0.05);
+    expect(firstInReadingOrder([right, left])).toBe(left);
+  });
+
+  it("takes the top one of two rows", () => {
+    const top = at("top", 0.6, 0.3, 0.3, 0.05);
+    const bottom = at("bottom", 0.1, 0.5, 0.3, 0.05);
+    expect(firstInReadingOrder([bottom, top])).toBe(top);
+  });
+
+  it("is the match a text check reads", () => {
+    const tree = node({
+      role: "AXGroup",
+      frame: { x: 0, y: 0, width: 1, height: 1 },
+      children: [at("Total 2", 0.6, 0.48, 0.3, 0.05), at("Total 1", 0.1, 0.5, 0.3, 0.05)],
+    });
+    const matches = findAll(tree, { text: "Total" });
+    expect(textCheckTarget(matches, false)?.label).toBe("Total 1");
+    expect(evaluateCondition("text", "Total 1", matches, "equals")).toBe(true);
+  });
+
+  it("is the first node of the first reading row of the frontmost layer", () => {
+    // A seeded generator with a coarse grid, so equal edges, equal frames, and
+    // rows that break before a node that would have joined them all occur.
+    let seed = 1;
+    const rnd = (steps: number) => {
+      seed = (seed * 1103515245 + 12345) % 2 ** 31;
+      return Math.floor((seed / 2 ** 31) * steps) / steps;
+    };
+    for (let round = 0; round < 2000; round++) {
+      const matches = Array.from({ length: 1 + Math.floor(rnd(12) * 12) }, (_, i) => ({
+        ...at(`n${i}`, rnd(5), rnd(8), 0.1 + rnd(4), 0.05 + rnd(6) / 3),
+        layer: rnd(4) < 0.25 ? 1 : 0,
+      }));
+      const top = matches.some((n) => n.layer === 1)
+        ? matches.filter((n) => n.layer === 1)
+        : matches;
+      expect(firstInReadingOrder(matches)).toBe(readingRows(top)[0]![0]);
+    }
   });
 });

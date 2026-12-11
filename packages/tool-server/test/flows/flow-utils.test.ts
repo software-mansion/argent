@@ -35,7 +35,7 @@ import { scopeTempFlags } from "../helpers/macos-apps-flag";
 
 describe("serializeFlow", () => {
   it("writes the format version as the first key", async () => {
-    expect(serializeFlow({ executionPrerequisite: "", steps: [] })).toBe("version: 2\nsteps: []\n");
+    expect(serializeFlow({ executionPrerequisite: "", steps: [] })).toBe("version: 3\nsteps: []\n");
   });
 
   it("serializes an empty flow with prerequisite", async () => {
@@ -44,7 +44,7 @@ describe("serializeFlow", () => {
       steps: [],
     };
     expect(serializeFlow(flow)).toBe(
-      "version: 2\nsteps: []\nexecutionPrerequisite: App on home screen\n"
+      "version: 3\nsteps: []\nexecutionPrerequisite: App on home screen\n"
     );
   });
 
@@ -112,6 +112,164 @@ describe("describeSelector", () => {
 
   it("joins multiple keys with spaces", async () => {
     expect(describeSelector({ text: "Login", role: "button" })).toBe('text="Login" role="button"');
+  });
+});
+
+// ── selector states ──────────────────────────────────────────────────
+
+describe("selector states: parse, serialize, print", () => {
+  const assertStep = (selector: string) =>
+    `version: 3\nsteps:\n  - assert: { visible: ${selector} }\n`;
+  const selectorOf = (yaml: string) => (parseFlow(yaml).steps[0] as { selector: unknown }).selector;
+
+  it("parses selected, checked, and disabled in a selector and in its scopes", () => {
+    expect(
+      selectorOf(
+        assertStep(
+          "{ role: Switch, checked: false, next: { text: Airplane mode, disabled: false } }"
+        )
+      )
+    ).toEqual({ role: "Switch", checked: false, next: { text: "Airplane mode", disabled: false } });
+    expect(selectorOf(assertStep("{ id: tab-home, selected: true }"))).toEqual({
+      identifier: "tab-home",
+      selected: true,
+    });
+  });
+
+  it("takes a state with `any: true` and a scope, since a state names no element", () => {
+    expect(selectorOf(assertStep("{ any: true, checked: true, within: { id: list } }"))).toEqual({
+      any: true,
+      checked: true,
+      within: { identifier: "list" },
+    });
+  });
+
+  it("refuses a state that is not a YAML boolean", () => {
+    expect(() => parseFlow(assertStep('{ id: wifi, checked: "true" }'))).toThrow(
+      /`checked` takes true or false/
+    );
+  });
+
+  it("refuses a state with no field that names the element", () => {
+    expect(() => parseFlow(assertStep("{ checked: true }"))).toThrow(
+      /needs at least one of text, identifier, or role/
+    );
+    expect(() => parseFlow(assertStep("{ checked: true, next: { text: Wi-Fi } }"))).toThrow(
+      /still needs its own text\/id\/role/
+    );
+  });
+
+  it.each([[""], ["version: 2\n"]])(
+    "refuses a state in an older file %j, whose iOS runner would ignore it",
+    (header) => {
+      expect(() =>
+        parseFlow(`${header}steps:\n  - assert: { visible: { id: wifi, checked: true } }\n`)
+      ).toThrow("Invalid e2e test file: a selector's `checked` needs `version: 3` at the top");
+    }
+  );
+
+  it("reads a selector without a state in a version 1 file", () => {
+    expect(() => parseFlow("steps:\n  - assert: { visible: { id: wifi } }\n")).not.toThrow();
+  });
+
+  it("round-trips states through serializeFlow, and keeps a state off the bare string", () => {
+    const flow: FlowFile = {
+      executionPrerequisite: "",
+      steps: [
+        {
+          kind: "assert",
+          condition: "visible",
+          selector: { any: true, checked: true, next: { text: "Wi-Fi", loose: true } },
+        },
+        { kind: "tap", selector: { text: "Save", disabled: false } },
+      ],
+    };
+    const yaml = serializeFlow(flow);
+    expect(yaml).toContain("any: true");
+    expect(yaml).toContain("checked: true");
+    expect(yaml).toContain("disabled: false");
+    expect(parseFlow(yaml).steps).toEqual(flow.steps);
+    expect(() =>
+      serializeFlow({
+        executionPrerequisite: "",
+        steps: [{ kind: "tap", selector: { text: "Save", loose: true, checked: true } }],
+      })
+    ).toThrow(/incompatible fields: checked/);
+  });
+
+  it("prints a state bare in describeSelector", () => {
+    expect(describeSelector({ role: "Switch", checked: true, next: { text: "Wi-Fi" } })).toBe(
+      'role="Switch" checked=true next (text="Wi-Fi")'
+    );
+    expect(describeSelector({ any: true, selected: false, within: { identifier: "tabs" } })).toBe(
+      '* selected=false within (id="tabs")'
+    );
+  });
+});
+
+// ── has scope ────────────────────────────────────────────────────────
+
+describe("the has scope: parse, serialize, version", () => {
+  const tapStep = (selector: string, version = "version: 3\n") =>
+    `${version}steps:\n  - tap: ${selector}\n`;
+
+  it("round-trips in a version 3 file, a bare string inside staying loose", () => {
+    const yaml = tapStep("{ id: row-delete, within: { id: task-row, has: Fix login } }");
+    const selector = { identifier: "task-row", has: { text: "Fix login", loose: true } };
+    expect(parseFlow(yaml).steps).toEqual([
+      { kind: "tap", selector: { identifier: "row-delete", within: selector } },
+    ]);
+    const out = serializeFlow(parseFlow(yaml));
+    expect(out).toContain("has: Fix login");
+    expect(parseFlow(out).steps).toEqual(parseFlow(yaml).steps);
+    expect(describeSelector({ identifier: "task-row", has: { text: "Fix login" } })).toBe(
+      'id="task-row" has (text="Fix login")'
+    );
+  });
+
+  it("refuses `any: true` with `has`, which would take the outermost container", () => {
+    expect(() => parseFlow(tapStep("{ any: true, has: { text: Fix login } }"))).toThrow(
+      /`any: true` with `has` matches every element around the anchor/
+    );
+    expect(() =>
+      serializeFlow({
+        executionPrerequisite: "",
+        steps: [{ kind: "tap", selector: { any: true, has: { text: "Fix login" } } }],
+      })
+    ).toThrow(/`any: true` with `has`/);
+    expect(() =>
+      parseFlow(
+        tapStep("{ id: row-delete, within: { id: task-row, has: { any: true, within: x } } }")
+      )
+    ).not.toThrow();
+  });
+
+  it("does not offer `any: true` to a selector that has only a `has` scope", () => {
+    expect(() => parseFlow(tapStep("{ has: { text: Fix login } }"))).toThrow(
+      /naming what to find there\): /
+    );
+    expect(() => parseFlow(tapStep("{ within: { text: Fix login } }"))).toThrow(
+      /naming what to find there \(or `any: true` for any element\)\): /
+    );
+  });
+
+  it.each([[""], ["version: 2\n"]])(
+    "refuses `has` in an older file %j, whose iOS runner would drop it",
+    (header) => {
+      expect(() =>
+        parseFlow(tapStep("{ id: task-row, has: { text: Fix login } }", header))
+      ).toThrow(
+        "Invalid e2e test file: a selector's `has` needs `version: 3` at the top of the file"
+      );
+    }
+  );
+
+  it("names every version 3 key an older file uses", () => {
+    expect(() =>
+      parseFlow(
+        "steps:\n  - assert: { visible: { id: wifi, checked: true, within: { id: l, has: x } } }\n"
+      )
+    ).toThrow("a selector's `checked` and `has` need `version: 3`");
   });
 });
 
@@ -636,10 +794,10 @@ describe("parseFlow", () => {
   });
 
   it("keeps a strict { text } selector strict across repeated round-trips (never collapsed to a bare loose string)", async () => {
-    // The recorder derives strict `{ text }` selectors, and every recorded step
-    // re-reads and re-writes the whole file (appendStep) — so a single lossy
-    // serialization would silently promote them to loose, sending them through
-    // the identifier-first fallback they were never verified against.
+    // A step line saves a strict `{ text }` selector as written, and every
+    // recorded step re-reads and re-writes the whole file (appendStepToFlow) — so a
+    // single lossy serialization would silently promote it to loose, sending it
+    // through the identifier-first fallback it was never verified against.
     const flow: FlowFile = {
       executionPrerequisite: "",
       steps: [{ kind: "tap", selector: { text: "Save" } }],
@@ -943,21 +1101,22 @@ describe("parseFlow", () => {
       expect(parseFlow(`version: 1\n${body}`)).toEqual(parseFlow(body));
     });
 
-    it("reads a version 1 file as version 1, and a version 2 one, or one built in memory, as 2", () => {
+    it("reads each older file as its version, and a version 3 one, or one built in memory, as 3", () => {
       const body = "steps:\n  - tap: { x: 0.2, y: 0.3 }\n";
       expect(flowFormatVersion(parseFlow(body))).toBe(1);
       expect(flowFormatVersion(parseFlow(`version: 1\n${body}`))).toBe(1);
       expect(flowFormatVersion(parseFlow(`version: 2\n${body}`))).toBe(2);
-      expect(flowFormatVersion({ executionPrerequisite: "", steps: [] })).toBe(2);
-      // Re-serialized, a version 1 flow is written as version 2: only the
-      // runner turns its points, so a recording never appends to one.
-      expect(serializeFlow(parseFlow(body))).toMatch(/^version: 2\n/);
+      expect(flowFormatVersion(parseFlow(`version: 3\n${body}`))).toBe(3);
+      expect(flowFormatVersion({ executionPrerequisite: "", steps: [] })).toBe(3);
+      // Re-serialized, an older flow is written as version 3: only the
+      // runner reads its version, so a recording never appends to one.
+      expect(serializeFlow(parseFlow(body))).toMatch(/^version: 3\n/);
     });
 
-    it.each([[3], [4]])("refuses a version %i file and says to update", async (v) => {
+    it.each([[4], [5]])("refuses a version %i file and says to update", async (v) => {
       const err = thrown(`version: ${v}\nsteps:\n  - echo: hi\n`);
       expect((err as Error).message).toBe(
-        `The e2e test file is version ${v}, but this Argent reads up to version 2. Update Argent to run it.`
+        `The e2e test file is version ${v}, but this Argent reads up to version 3. Update Argent to run it.`
       );
       // `validation` is what lets `argent e2e run <dir>` move on to the next file.
       expect(getFailureSignal(err)).toMatchObject({
@@ -967,11 +1126,11 @@ describe("parseFlow", () => {
     });
 
     it.each([
-      ["adds a top-level key", "version: 3\nmetadata: x\nsteps: []\n"],
-      ["reshapes steps", "version: 3\nsteps:\n  main: []\n"],
+      ["adds a top-level key", "version: 4\nmetadata: x\nsteps: []\n"],
+      ["reshapes steps", "version: 4\nsteps:\n  main: []\n"],
     ])("refuses a newer file that %s as newer, not as malformed", async (_, file) => {
       expect(() => parseFlow(file)).toThrow(
-        "The e2e test file is version 3, but this Argent reads up to version 2. Update Argent to run it."
+        "The e2e test file is version 4, but this Argent reads up to version 3. Update Argent to run it."
       );
     });
 
@@ -1983,7 +2142,7 @@ describe("recording sessions", () => {
   it("clearRecordingSession removes only that key", async () => {
     await start("/tmp/proj-a", "my-flow");
     await start("/tmp/proj-a", "other-flow");
-    clearRecordingSession(await requireRecordingSession("/tmp/proj-a", "my-flow"));
+    await clearRecordingSession(await requireRecordingSession("/tmp/proj-a", "my-flow"));
     expect(await getRecordingSession("/tmp/proj-a", "my-flow")).toBeUndefined();
     await expect(requireRecordingSession("/tmp/proj-a", "my-flow")).rejects.toThrow(
       /No active recording for e2e test "my-flow"/
@@ -2023,7 +2182,7 @@ describe("recording sessions", () => {
       // The spelling now resolves to a different file entirely.
       expect(await getRecordingSession(root, "shared")).toBeUndefined();
 
-      clearRecordingSession(session);
+      await clearRecordingSession(session);
       expect(listActiveRecordings()).toEqual([]);
     } finally {
       await fs.rm(dir, { recursive: true, force: true });
@@ -2040,27 +2199,37 @@ describe("recording sessions", () => {
       (await requireRecordingSession("/tmp/proj-b", "my-flow")).flow.executionPrerequisite
     ).toBe("B");
     // Finishing one leaves the other recording.
-    clearRecordingSession(await requireRecordingSession("/tmp/proj-a", "my-flow"));
+    await clearRecordingSession(await requireRecordingSession("/tmp/proj-a", "my-flow"));
     expect(await getRecordingSession("/tmp/proj-a", "my-flow")).toBeUndefined();
     expect(
       (await requireRecordingSession("/tmp/proj-b", "my-flow")).flow.executionPrerequisite
     ).toBe("B");
   });
 
-  it("returns null when starting a recording on a free key", async () => {
-    expect(await start("/tmp/proj-a", "my-flow")).toBeNull();
+  it("returns the new session, and starting a free key replaces nothing", async () => {
+    const first = await start("/tmp/proj-a", "my-flow");
+    expect(first).toBe(await getRecordingSession("/tmp/proj-a", "my-flow"));
     // A second, unrelated recording is the common concurrent case — not a replace.
-    expect(await start("/tmp/proj-a", "other-flow")).toBeNull();
-    expect(await start("/tmp/proj-b", "my-flow")).toBeNull();
+    const other = await start("/tmp/proj-a", "other-flow");
+    expect(other).toBe(await getRecordingSession("/tmp/proj-a", "other-flow"));
+    const elsewhere = await start("/tmp/proj-b", "my-flow");
+    expect(elsewhere).toBe(await getRecordingSession("/tmp/proj-b", "my-flow"));
+    expect(await getRecordingSession("/tmp/proj-a", "my-flow")).toBe(first);
+    expect(listActiveRecordings()).toHaveLength(3);
   });
 
-  it("returns the replaced session when re-recording the same key", async () => {
-    await start("/tmp/proj-a", "my-flow", { executionPrerequisite: "first take", steps: [] });
-    const replaced = await start("/tmp/proj-a", "my-flow", {
+  it("replaces the live session when re-recording the same key", async () => {
+    const firstTake = await start("/tmp/proj-a", "my-flow", {
+      executionPrerequisite: "first take",
+      steps: [],
+    });
+    const secondTake = await start("/tmp/proj-a", "my-flow", {
       executionPrerequisite: "second take",
       steps: [],
     });
-    expect(replaced?.flow.executionPrerequisite).toBe("first take");
+    expect(secondTake).not.toBe(firstTake);
+    expect(secondTake.flow.executionPrerequisite).toBe("second take");
+    expect(listActiveRecordings()).toHaveLength(1);
     // The later take wins — one key, one writer.
     expect(
       (await requireRecordingSession("/tmp/proj-a", "my-flow")).flow.executionPrerequisite
@@ -2103,7 +2272,7 @@ describe("recording sessions", () => {
       { name: "my-flow", projectRoot: "/tmp/proj-a", steps: 1 },
       { name: "my-flow", projectRoot: "/tmp/proj-b", steps: 0 },
     ]);
-    clearRecordingSession(await requireRecordingSession("/tmp/proj-a", "my-flow"));
+    await clearRecordingSession(await requireRecordingSession("/tmp/proj-a", "my-flow"));
     expect(listActiveRecordings()).toEqual([
       { name: "my-flow", projectRoot: "/tmp/proj-b", steps: 0 },
     ]);
@@ -2459,7 +2628,7 @@ describe("sibling selector scopes and the universal selector", () => {
   });
 
   it("bounds a selector's whole scope TREE, not just its depth", async () => {
-    // Three relations per level means a depth cap alone still admits 3^depth
+    // Four relations per level means a depth cap alone still admits 4^depth
     // scopes — and the runner expands one alternative per combination of
     // bare-string scopes, so a few hundred bytes of YAML would exhaust the heap
     // before any tree is ever read. Six scopes down one branch is fine; the
@@ -2547,6 +2716,46 @@ describe("sibling selector scopes and the universal selector", () => {
     ).not.toThrow();
   });
 
+  it("reads a scroll-to `from` as an element or a point, and writes it back", async () => {
+    const flow = parseFlow(
+      [
+        "version: 3",
+        "steps:",
+        "  - scroll-to: { target: Continue, from: Recommended }",
+        "  - scroll-to: { target: Continue, from: { x: 0.08, y: 0.8 } }",
+      ].join("\n") + "\n"
+    );
+    expect(flow.steps).toEqual([
+      {
+        kind: "scroll-to",
+        target: { text: "Continue", loose: true },
+        direction: "down",
+        from: { selector: { text: "Recommended", loose: true } },
+      },
+      {
+        kind: "scroll-to",
+        target: { text: "Continue", loose: true },
+        direction: "down",
+        from: { x: 0.08, y: 0.8 },
+      },
+    ]);
+    expect(parseFlow(serializeFlow(flow)).steps).toEqual(flow.steps);
+    expect(() =>
+      parseFlow("steps:\n  - scroll-to: { target: Continue, from: { x: 80, y: 0.8 } }\n")
+    ).toThrow(/scroll-to.from: coordinates are normalized 0–1 fractions/);
+    // An older file runs on the runner from before `from` on an iOS simulator.
+    for (const steps of [
+      "  - scroll-to: { target: Continue, from: { x: 0.08, y: 0.8 } }\n",
+      "  - when: { visible: Title }\n    steps:\n      - scroll-to: { target: Continue, from: Recommended }\n",
+    ]) {
+      for (const header of ["", "version: 2\n"]) {
+        expect(() => parseFlow(`${header}steps:\n${steps}`)).toThrow(
+          "Invalid e2e test file: scroll-to.from needs `version: 3` at the top of the file"
+        );
+      }
+    }
+  });
+
   it("describeSelector renders each scope, and `*` for the universal selector", async () => {
     expect(describeSelector({ role: "Switch", next: { text: "Wi-Fi" } })).toBe(
       'role="Switch" next (text="Wi-Fi")'
@@ -2558,7 +2767,7 @@ describe("sibling selector scopes and the universal selector", () => {
 
   it("when guards reject a {{secret:…}} placeholder hidden in ANY scope", async () => {
     // Every relation, so no branch of the walk can be skipped unnoticed.
-    for (const scope of ["within", "after", "next"]) {
+    for (const scope of ["has", "within", "after", "next"]) {
       expect(() =>
         parseFlow(
           [
