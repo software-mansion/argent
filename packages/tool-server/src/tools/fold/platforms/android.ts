@@ -2,10 +2,10 @@ import { FAILURE_CODES, FailureError, type DeviceInfo } from "@argent/registry";
 import type { PlatformImpl } from "../../../utils/cross-platform-tool";
 import { runAdb } from "../../../utils/adb";
 import {
-  foldCloudAndroidLease,
-  getCloudAndroidLease,
+  cloudAndroidLeaseId,
+  foldCloudAndroid,
+  isCloudAndroidDeviceId,
   type AndroidFolded,
-  type CloudAndroidLeaseHandle,
 } from "../../../utils/cloud-android/leases";
 import { runEmuConsole } from "../../../utils/emulator-console";
 
@@ -327,18 +327,29 @@ async function fold(
   serial: string,
   params: AndroidFoldParams,
   device: DeviceInfo,
-  cloudLease: CloudAndroidLeaseHandle | undefined,
+  expectedCloudLeaseId: string | undefined,
   signal: AbortSignal | undefined
 ): Promise<AndroidFoldResult> {
+  const isCloud = expectedCloudLeaseId !== undefined;
   // A fold cancelled while it waited for the lock must not move the hinge.
   signal?.throwIfAborted();
+  // Re-check live cloud lease identity inside the lock in case `force` or a
+  // release ended or replaced the lease (even at the same loopback serial).
+  if (isCloud && cloudAndroidLeaseId(serial) !== expectedCloudLeaseId) {
+    throw failed(
+      `Failed to fold ${serial} to ${targetLabel(params)}: ${serial} is no longer the same active Argent Cloud Android lease`,
+      "android_fold_cloud"
+    );
+  }
   const states = await readDeviceStates(serial);
   const byId = new Map([...states].map(([name, id]) => [id, name]));
   const supported = POSTURES.filter((p) => states.has(EMULATOR_POSTURES[p].state));
   if (supported.length === 0) {
+    const hint = isCloud
+      ? "Boot a foldable Argent Cloud preset (such as `argent-cloud:android:pixel_fold`); `list-devices` marks foldable targets with `foldable: true`."
+      : "Boot a foldable AVD (a Pixel Fold or a generic foldable profile); `list-devices` marks them with `foldable: true`.";
     throw unsupported(
-      `${device.id} is not a foldable emulator: it lists no CLOSED, HALF_OPENED or OPENED device state. ` +
-        "Boot a foldable AVD (a Pixel Fold or a generic foldable profile); `list-devices` marks them with `foldable: true`.",
+      `${device.id} is not a foldable emulator: it lists no CLOSED, HALF_OPENED or OPENED device state. ${hint}`,
       "android_fold_not_foldable"
     );
   }
@@ -357,9 +368,12 @@ async function fold(
   let cloudFolded: AndroidFolded | undefined;
   signal?.throwIfAborted();
   try {
-    if (cloudLease) {
+    if (isCloud) {
       const target = params.posture ?? String(params.angle);
-      cloudFolded = await foldCloudAndroidLease(cloudLease, target, { signal });
+      cloudFolded = await foldCloudAndroid(serial, target, {
+        expectedLeaseId: expectedCloudLeaseId,
+        signal,
+      });
     } else if (params.posture) {
       await runEmuConsole(serial, ["posture", EMULATOR_POSTURES[params.posture].id]);
     } else {
@@ -369,7 +383,7 @@ async function fold(
     if (signal?.aborted) throw err;
     throw failed(
       `Failed to fold ${serial} to ${targetLabel(params)}: ${err instanceof Error ? err.message : String(err)}`,
-      cloudLease ? "android_fold_cloud" : "android_fold_console",
+      isCloud ? "android_fold_cloud" : "android_fold_console",
       err
     );
   }
@@ -440,7 +454,7 @@ async function fold(
   }
 
   let hingeAngle: number | undefined;
-  if (cloudLease) {
+  if (isCloud) {
     hingeAngle = cloudFolded?.hinge_angle;
   } else {
     try {
@@ -464,19 +478,28 @@ export const androidImpl: PlatformImpl<unknown, AndroidFoldParams, AndroidFoldRe
   async handler(_services, params, device: DeviceInfo, options): Promise<AndroidFoldResult> {
     const serial = params.udid;
     const signal = options?.signal;
-    const cloudLease = getCloudAndroidLease(serial);
+
+    if (isCloudAndroidDeviceId(serial)) {
+      throw unsupported(
+        `Cannot fold ${serial}: it is a stopped Argent Cloud Android target, not a running emulator. ` +
+          `Call \`boot-device\` with \`udid: "${serial}"\` first, then pass the returned \`serial\` to \`fold\`.`,
+        "android_fold_not_booted"
+      );
+    }
+
+    const expectedCloudLeaseId = cloudAndroidLeaseId(serial);
 
     // A physical foldable has no console to drive its hinge; it is folded by
     // hand. Leased Argent Cloud Android emulators connect over loopback adb
     // (`127.0.0.1:<port>`) and fold through the Argent Cloud client instead of
     // the emulator console; any other non-`emulator-<port>` serial is rejected.
-    if (!cloudLease && !/^emulator-\d+$/.test(serial)) {
+    if (expectedCloudLeaseId === undefined && !/^emulator-\d+$/.test(serial)) {
       throw unsupported(
         `Cannot fold ${serial}: only an Android emulator's hinge can be moved; fold a physical device by hand.`,
         "android_fold_not_emulator"
       );
     }
 
-    return withDeviceLock(serial, () => fold(serial, params, device, cloudLease, signal));
+    return withDeviceLock(serial, () => fold(serial, params, device, expectedCloudLeaseId, signal));
   },
 };

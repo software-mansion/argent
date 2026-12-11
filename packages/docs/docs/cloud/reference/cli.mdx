@@ -83,14 +83,22 @@ Without `--api-key` and without `ARGENT_CLOUD_API_KEY`, `login` in a terminal si
 argent cloud fold <ID> <closed|half-open|open|DEGREES> [--json]
 ```
 
-`fold` moves the hinge of a foldable iOS simulator (such as the iPhone Duo) or a foldable Android emulator (such as the Pixel Fold). Pass a simulator UDID for iOS, or a held Android session ID, instance ID, or `adb` serial (`127.0.0.1:<port>`). The target is a posture or an angle in degrees from `0` (closed) to `180` (open). `half-open` is `120` degrees on iOS and `90` degrees on Android.
+`fold` moves the hinge of a foldable iOS simulator (such as the iPhone Duo) or a foldable Android emulator (such as the Pixel Fold). Pass a simulator UDID for iOS, or an Android lease ID (from `argent cloud list`), instance ID, or `adb` serial (`127.0.0.1:<port>`). The target is a posture or an angle in degrees from `0` (closed) to `180` (open). `half-open` is `120` degrees on iOS and `90` degrees on Android. The CLI rejects a fold command for a device that is not foldable.
 
-On iOS, the command returns after the simulator changes panels. It prints the panel that shows the screen: the cover panel (screen `1`) or the inner panel.
+On iOS, the command returns after the simulator changes panels. It prints the panel that shows the screen: the cover panel (screen `1`) or the inner panel. `closed` and `open` always change the active panel. A fold to an intermediate angle can keep the current panel. If the active panel is not the panel that the CLI expects for the angle, the CLI prints a warning.
 
 ```
 $ argent cloud fold <UDID> open
 Hinge at 180°. Live panel: inner (screen 3)
 ```
+
+On iOS, after a fold, these use the panel that shows the screen:
+
+- `argent cloud input`
+- `argent cloud simctl io <UDID> screenshot` and `argent cloud simctl io <UDID> recordVideo` when you omit `--display`
+- The live stream, and the input that a viewer sends
+
+The points of `input` are fractions of the size of that panel. Unfolded, the iPhone Duo shows a landscape UI on a panel that is portrait, as an iPhone in landscape does. The frame size of the live stream changes with the panel.
 
 On Android, the command moves the emulator hinge and prints the resulting angle and posture.
 
@@ -98,8 +106,6 @@ On Android, the command moves the emulator hinge and prints the resulting angle 
 $ argent cloud fold <ID> half-open
 Hinge at 90°. Posture: half-open
 ```
-
-`closed` and `open` always change the active panel. A fold to an intermediate angle can keep the current panel. If the active panel is not the panel that the CLI expects for the angle, the CLI prints a warning. The CLI rejects a fold command for a device that is not foldable.
 
 With `--json`, the command prints the result as JSON. On iOS, `live_screen` is `null` if the simulator host cannot find the panel. On Android, the payload contains `hinge_angle` and, when a posture matches, `posture`. `warning` is present only if there is a warning.
 
@@ -112,14 +118,6 @@ $ argent cloud fold <UDID> open --json
 $ argent cloud fold <ID> half-open --json
 {"hinge_angle":90.0,"posture":"half-open"}
 ```
-
-After a fold, these use the panel that shows the screen:
-
-- `argent cloud input`
-- `argent cloud simctl io <UDID> screenshot` and `argent cloud simctl io <UDID> recordVideo` when you omit `--display`
-- The live stream, and the input that a viewer sends
-
-The points of `input` are fractions of the size of that panel. Unfolded, the iPhone Duo shows a landscape UI on a panel that is portrait, as an iPhone in landscape does. The frame size of the live stream changes with the panel.
 
 ### The logs command
 

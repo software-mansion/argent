@@ -40,6 +40,7 @@ Run `argent tools` to list them from the terminal, `argent tools describe <name>
 
 - An Android AVD that does not run is an entry with kind `avd`, state `stopped`, and no serial. `boot-device` starts it by its `avdName`.
 - An AVD that runs is listed once, as its emulator with kind `emulator` and a serial.
+- An Argent Cloud Android target has kind `cloud`, state `stopped`, `cloud: true`, and `udid` set to `argent-cloud:android:<preset>` (with `formFactor`, `screen`, `apiLevels`, and `foldable: true` on foldable presets). Without a catalog, `list-devices` shows one generic entry with `udid: "argent-cloud:android"` while no hosted Android emulator is running. A running Argent Cloud Android emulator appears as an Android entry with `kind: "device"`, `cloud: true`, `instanceId`, optional `config`, and `foldable: true` when foldable.
 - A Chromium app has kind `app`. An iOS simulator, local or remote, has kind `simulator`.
 
 `notes` is a list of short texts for the agent. Each note applies only to this call:
@@ -95,6 +96,15 @@ On Chromium, `open-url` fails when the URL does not load a page, start a downloa
 On Chromium, when every tab or window is closed, `list-devices` still lists the browser or Electron app with an empty title and URL. `open-url` then opens a tab first, and other tools fail with `CHROMIUM_CDP_NO_PAGE_TARGET`. An Electron app cannot open a tab, so `open-url` fails there too.
 
 `stop-metro` returns `stopped: true` when it sends SIGTERM to every listening process it finds, or the process has already exited, and `stopped: false` when it finds none. The tool fails if it cannot read the port, if it finds a listener but not the process that owns it, or if it cannot signal a listener it found (for example, with EPERM). On macOS, the tool detects a listener that belongs to another user only when it sees no other listener on the port, so that listener can still hold the port after `stopped: true`.
+
+On Argent Cloud Android, `boot-device` reserves or reuses a hosted emulator when `udid` is `argent-cloud:android` or `argent-cloud:android:<preset>`:
+
+| `boot-device` parameter | Description                                                                                                                                    |
+| ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| `androidApiLevel`       | Android API level to run (for example, `34`, `35`, or `36`).                                                                                   |
+| `androidScreen`         | Custom display size in pixels (`width`, `height`, and optional `density` in DPI). Dimensions must be even numbers. Not supported on foldables. |
+
+Argent keeps one hosted Android emulator per distinct configuration, up to your plan limit, and reports the resolved configuration in `cloud.config`. Passing `force: true` replaces only the matching emulator.
 
 On Android, `boot-device` accepts two parameters that let several emulators run one AVD at the same time (for example, one emulator per agent):
 
@@ -169,13 +179,14 @@ On a remote iOS simulator:
 - The `fold` result does not give the size of the panel.
 - A fold made outside Argent must go through the `fold` command of the Argent Cloud client: `argent cloud fold`, or `argent-cloud fold` of a standalone client.
 
-On an Android emulator:
+On an Android emulator (local or hosted on Argent Cloud):
 
+- Pass the running `adb` serial from `list-devices` or `boot-device`. A hosted Argent Cloud emulator connects over loopback `adb` (`kind: "device"`) and folds through the Argent Cloud client.
 - The result gives `deviceState` (`CLOSED`, `HALF_OPENED`, or `OPENED`) and the matching `posture`.
 - Argent dismisses a lock screen that the fold to closed shows, if it has no PIN or password.
 - The result has a warning if the screen is off or the lock screen shows after the fold.
-- On a generic foldable profile, closed shows only the left part of the display, and `describe` frames do not match taps. Use a Pixel Fold profile to test the cover panel.
-- A physical device and an emulator without a hinge reject the call.
+- On a generic foldable profile, closed shows only the left part of the display, and `describe` frames do not match taps. Use a Pixel Fold profile (local AVD or `argent-cloud:android:pixel_fold`) to test the cover panel.
+- A physical device, an emulator without a hinge, and a stopped `argent-cloud:android:<preset>` target reject the call.
 
 Argent supports physical iPhones. Physical iPads are not supported. `list-devices` shows a physical iPhone as an iOS entry with kind `device`. The state is `connected` when the device is reachable over USB or the network. The state is `paired` when the device is remembered but unreachable. Argent never selects a physical device automatically. Specify its UDID.
 

@@ -102,16 +102,20 @@ export async function androidAccess(
   return platforms.includes("android") ? "enabled" : "denied";
 }
 
+/** Outcome of reading `GET /android/configs`. */
+export type AndroidConfigsResult =
+  { status: "ok"; catalog: AndroidCatalog } | { status: "unsupported" } | { status: "unavailable" };
+
 /**
- * Reads the tenant's Android emulator configuration catalog, or `null` when
- * the router predates `/android/configs` (404), fails, or returns an unusable
- * payload.
+ * Reads the tenant's Android emulator configuration catalog, distinguishing a
+ * router that predates `/android/configs` (`404`/`405`/`501`, safe to cache as
+ * unsupported) from a transient network/server failure or timeout.
  */
 export async function androidConfigs(
   config: CloudAndroidCredential,
   token: string,
   options: { timeoutMs?: number } = {}
-): Promise<AndroidCatalog | null> {
+): Promise<AndroidConfigsResult> {
   let res: Response;
   try {
     res = await fetch(`${config.baseUrl}/android/configs`, {
@@ -121,8 +125,12 @@ export async function androidConfigs(
       signal: AbortSignal.timeout(options.timeoutMs ?? REQUEST_TIMEOUT_MS),
     });
   } catch {
-    return null;
+    return { status: "unavailable" };
   }
-  if (res.status !== 200) return null;
-  return parseAndroidCatalog(await readJson(res));
+  if (res.status === 404 || res.status === 405 || res.status === 501) {
+    return { status: "unsupported" };
+  }
+  if (res.status !== 200) return { status: "unavailable" };
+  const catalog = parseAndroidCatalog(await readJson(res));
+  return catalog ? { status: "ok", catalog } : { status: "unavailable" };
 }

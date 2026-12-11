@@ -170,16 +170,8 @@ async function within(
   }
 }
 
-let accessEpoch = 0;
-
-/** Monotonic counter bumped whenever cached access answers are forgotten. */
-export function cloudAndroidAccessEpoch(): number {
-  return accessEpoch;
-}
-
 /** Drops the cached answer for `config`, or every answer without one. */
 export function forgetCloudAndroidAccess(config?: CloudAndroidConfig): void {
-  accessEpoch++;
   if (config) cache.delete(cloudAndroidConfigKey(config));
   else cache.clear();
 }

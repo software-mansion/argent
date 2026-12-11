@@ -390,17 +390,40 @@ function clientFailure(err: unknown): string {
   return [sentence(reason), ...hints].join(" ");
 }
 
-const CLOUD_ANDROID_OFFER_NOTE =
-  `Android: this account can lease Argent Cloud Android emulators. Pass udid '${CLOUD_ANDROID_DEVICE_ID}' (or a preset '${CLOUD_ANDROID_DEVICE_ID}:<preset>') to boot-device to lease a freshly wiped one (with optional androidDevice, androidApiLevel, or androidScreen); it returns the adb serial to drive. ` +
-  `${CLOUD_ANDROID_LIFETIME_NOTE} ${CLOUD_ANDROID_SHELL_HINT}`;
-
-function cloudAndroidHeldNote(serials: string[]): string {
-  const one = serials.length === 1;
-  return (
-    `Android: ${serials.map((s) => `'${s}'`).join(", ")} ${one ? "is an Argent Cloud emulator" : "are Argent Cloud emulators"} this tool server leased, ` +
-    `connected over adb as ${one ? "a network device" : "network devices"} (kind 'device'). ` +
-    `${CLOUD_ANDROID_LIFETIME_NOTE} ${CLOUD_ANDROID_SHELL_HINT}`
-  );
+function cloudAndroidNote(options: {
+  offer: boolean;
+  hasCatalog: boolean;
+  heldSerials: string[];
+}): string | null {
+  const { offer, hasCatalog, heldSerials } = options;
+  if (!offer && heldSerials.length === 0) return null;
+  const parts: string[] = [];
+  if (heldSerials.length > 0) {
+    const one = heldSerials.length === 1;
+    parts.push(
+      `Android: ${heldSerials.map((s) => `'${s}'`).join(", ")} ${one ? "is an Argent Cloud emulator" : "are Argent Cloud emulators"} this tool server leased, ` +
+        `connected over adb as ${one ? "a network device" : "network devices"} (kind 'device').`
+    );
+    if (offer && hasCatalog) {
+      parts.push(
+        `Pass a preset udid ('${CLOUD_ANDROID_DEVICE_ID}:<preset>') or '${CLOUD_ANDROID_DEVICE_ID}' to boot-device ` +
+          `(with optional androidApiLevel or androidScreen) to reuse a matching emulator or lease another configuration.`
+      );
+    }
+  } else if (hasCatalog) {
+    parts.push(
+      `Android: this account can lease Argent Cloud Android emulators. ` +
+        `Pass a preset udid ('${CLOUD_ANDROID_DEVICE_ID}:<preset>') or '${CLOUD_ANDROID_DEVICE_ID}' to boot-device ` +
+        `(with optional androidApiLevel or androidScreen) to lease a freshly wiped one; it returns the adb serial to drive.`
+    );
+  } else {
+    parts.push(
+      `Android: this account can lease an Argent Cloud Android emulator. ` +
+        `Pass udid '${CLOUD_ANDROID_DEVICE_ID}' to boot-device to lease a freshly wiped one; it returns the adb serial to drive.`
+    );
+  }
+  parts.push(CLOUD_ANDROID_LIFETIME_NOTE, CLOUD_ANDROID_SHELL_HINT);
+  return parts.join(" ");
 }
 
 const ANDROID_SDK_MISSING_NOTE =
@@ -1156,13 +1179,15 @@ Use when starting a session to discover target ids. Returns { devices, notes? }.
         .map(({ device }) => device.name);
 
       const adbPrefix = adbCommandPrefix(process.env);
+      const cloudNote = cloudAndroidNote({
+        offer: cloudAndroid.offer,
+        hasCatalog: Boolean(cloudAndroid.catalog && cloudAndroid.catalog.presets.length > 0),
+        heldSerials: [...cloudAndroid.held.keys()],
+      });
       const notes = [
         ...(iosNote ? [iosNote] : []),
         ...(androidSdk ? [] : [ANDROID_SDK_MISSING_NOTE]),
-        ...(cloudAndroid.offer ? [CLOUD_ANDROID_OFFER_NOTE] : []),
-        ...(cloudAndroid.held.size > 0
-          ? [cloudAndroidHeldNote([...cloudAndroid.held.keys()])]
-          : []),
+        ...(cloudNote ? [cloudNote] : []),
         ...(xcodeInstallPending.length > 0 ? [xcodeFirstLaunchHint(xcodeInstallPending)] : []),
         ...(ios.timedOut ? [iosListTimedOutHint()] : []),
         ...(external.length > 0 ? [EXTERNAL_DEVICES_HINT] : []),

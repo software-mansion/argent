@@ -2220,6 +2220,8 @@ describe("list-devices and Argent Cloud Android", () => {
       expect(result.notes?.some((note) => note.includes(`'${CLOUD_ANDROID_DEVICE_ID}'`))).toBe(
         true
       );
+      // Without a catalog, do not advertise preset udids or config overrides.
+      expect(result.notes?.some((note) => note.includes("androidApiLevel"))).toBe(false);
     }
   );
 
@@ -2253,6 +2255,8 @@ describe("list-devices and Argent Cloud Android", () => {
     const granted = await listDevicesTool.execute!({}, {});
     expect(row(granted)).toMatchObject({ cloud: true, instanceId: "host1/emu-1" });
     expect(granted.notes?.some((note) => note.includes(`'${serial}'`))).toBe(true);
+    // Without a catalog, once a lease is held, do not emit a redundant stopped generic target.
+    expect(granted.devices.some((d) => "kind" in d && d.kind === "cloud")).toBe(false);
 
     router.behavior.access = { status: 503, body: { error: "unavailable", code: "unavailable" } };
     forgetCloudAndroidAccess();
@@ -2363,5 +2367,10 @@ describe("list-devices and Argent Cloud Android", () => {
       apiLevels: [35],
       foldable: true,
     });
+    // One combined cloud Android note (no duplicated lifetime/shell text).
+    const cloudNotes = (result.notes ?? []).filter((n) => n.includes("Argent Cloud emulator"));
+    expect(cloudNotes).toHaveLength(1);
+    expect(cloudNotes[0]).toContain(`'${serial}'`);
+    expect(cloudNotes[0]).toContain("reuse a matching emulator or lease another configuration");
   });
 });

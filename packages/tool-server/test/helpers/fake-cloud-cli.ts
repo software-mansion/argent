@@ -27,7 +27,13 @@ export interface FakeCloudCli {
   /** Optional catalog returned by `cli.androidConfigs` (for shared CLI login). */
   catalog: AndroidCatalog | null;
   /** Optional handler / answer for `cli.fold`. */
-  foldHandler: ((leaseId: string, target: string) => Promise<AndroidFolded> | AndroidFolded) | null;
+  foldHandler:
+    | ((
+        leaseId: string,
+        target: string,
+        signal?: AbortSignal
+      ) => Promise<AndroidFolded> | AndroidFolded)
+    | null;
   /** Every status call's failure, instead of the held leases. */
   statusError: Error | null;
   /** Every release's failure. */
@@ -111,9 +117,9 @@ export function fakeCloudCli(): FakeCloudCli {
         fake.calls.push("configs");
         return fake.catalog;
       },
-      fold: async (_config, leaseId, target) => {
+      fold: async (_config, leaseId, target, options) => {
         fake.calls.push(`fold ${leaseId} ${target}`);
-        if (fake.foldHandler) return fake.foldHandler(leaseId, target);
+        if (fake.foldHandler) return fake.foldHandler(leaseId, target, options?.signal);
         const angle =
           target === "closed"
             ? 0

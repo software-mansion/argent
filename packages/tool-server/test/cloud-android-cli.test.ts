@@ -47,9 +47,17 @@ const lease = { lease_id: "l1", platform: "android", instance_id: "h1/emu-1", st
   created_at_ms: 1, adb_serial: "127.0.0.1:15555", held_here: true,
   ...(env.FAKE_LEASE_CONFIG ? { config: JSON.parse(env.FAKE_LEASE_CONFIG) } : {}) };
 const ios = { lease_id: "l0", platform: "ios", machine_id: "m1", created_at_ms: 1, held_here: true };
-if (args[0] === "acquire") { console.log(JSON.stringify(lease)); process.exit(0); }
+if (args[0] === "acquire") {
+  if (env.FAKE_REJECT_CONFIG_FLAGS) {
+    const bad = args.find((a) => ["--device", "--api-level", "--screen", "--density"].includes(a));
+    if (bad) fail(2, "error: unexpected argument '" + bad + "' found");
+  }
+  console.log(JSON.stringify(lease));
+  process.exit(0);
+}
 if (args[0] === "configs") {
   if (env.FAKE_CONFIGS_OUTDATED) fail(2, "error: unrecognized subcommand 'configs'");
+  if (env.FAKE_CONFIGS_ERROR) fail(1, "error: " + env.FAKE_CONFIGS_ERROR);
   console.log(env.FAKE_CONFIGS ?? JSON.stringify({
     default_device: "pixel_7",
     default_api_level: 35,
@@ -99,9 +107,11 @@ afterEach(() => {
   delete process.env.FAKE_LOG;
   delete process.env.FAKE_LOGGED_IN;
   delete process.env.FAKE_OUTDATED;
+  delete process.env.FAKE_REJECT_CONFIG_FLAGS;
   delete process.env.FAKE_LEASE_CONFIG;
   delete process.env.FAKE_CONFIGS;
   delete process.env.FAKE_CONFIGS_OUTDATED;
+  delete process.env.FAKE_CONFIGS_ERROR;
   delete process.env.FAKE_FOLD_ERROR;
   process.env.PATH = process.env.PATH!.split(path.delimiter).slice(1).join(path.delimiter);
   fs.rmSync(dir, { recursive: true, force: true });
@@ -206,7 +216,21 @@ describe("the Argent Cloud client's lease verbs", () => {
     process.env.FAKE_OUTDATED = "1";
     await expect(
       acquire(CONFIG, { adbKeyPath: "/k", timeoutSecs: 0, timeoutMs: 10_000 })
-    ).rejects.toMatchObject({ kind: "outdated" });
+    ).rejects.toMatchObject({ kind: "outdated", message: expect.stringContaining("--platform") });
+  });
+
+  it("names the rejected config flag when an older client accepts Android leases but not config options", async () => {
+    fs.writeFileSync(loggedIn, "1");
+    process.env.FAKE_REJECT_CONFIG_FLAGS = "1";
+    const err = await acquire(CONFIG, {
+      adbKeyPath: "/k",
+      timeoutSecs: 0,
+      timeoutMs: 10_000,
+      androidConfig: { device: "pixel_7" },
+    }).catch((e: unknown) => e);
+    expect(err).toMatchObject({ kind: "outdated" });
+    expect((err as Error).message).toContain("--device");
+    expect((err as Error).message).not.toContain("has no `acquire --platform android`");
   });
 
   it("reports why there is no client to run, and runs nothing", async () => {
@@ -343,6 +367,56 @@ describe("the Argent Cloud client's lease verbs", () => {
 
     process.env.FAKE_CONFIGS_OUTDATED = "1";
     expect(await androidConfigs(CONFIG, { timeoutMs: 5_000 })).toBeNull();
+    delete process.env.FAKE_CONFIGS_OUTDATED;
+
+    // Forward compatibility: unknown form_factor is kept, and one bad preset does not hide valid ones.
+    process.env.FAKE_CONFIGS = JSON.stringify({
+      default_device: "pixel_7",
+      default_api_level: 35,
+      presets: [
+        {
+          id: "car_display",
+          label: "Automotive",
+          form_factor: "automotive",
+          width: 1920,
+          height: 1080,
+          density: 240,
+          api_levels: [35],
+        },
+        {
+          id: "broken_preset",
+          label: "Broken",
+          form_factor: "phone",
+          width: 0,
+          height: 0,
+          density: 0,
+          api_levels: [],
+        },
+      ],
+    });
+    expect(await androidConfigs(CONFIG, { timeoutMs: 5_000 })).toEqual({
+      default_device: "pixel_7",
+      default_api_level: 35,
+      presets: [
+        {
+          id: "car_display",
+          label: "Automotive",
+          form_factor: "automotive",
+          width: 1920,
+          height: 1080,
+          density: 240,
+          api_levels: [35],
+        },
+      ],
+    });
+    delete process.env.FAKE_CONFIGS;
+
+    // Transient CLI/network failure throws instead of looking like an outdated client.
+    process.env.FAKE_CONFIGS_ERROR = "could not reach router";
+    await expect(androidConfigs(CONFIG, { timeoutMs: 5_000 })).rejects.toMatchObject({
+      kind: "failed",
+      message: "could not reach router",
+    });
   });
 
   it("runs `argent-cloud fold <leaseId> <target> --json` and parses the hinge angle", async () => {

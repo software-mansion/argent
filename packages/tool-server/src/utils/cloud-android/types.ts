@@ -3,7 +3,7 @@
  * (`sim-types/src/android.rs`).
  */
 
-export type AndroidFormFactor = "phone" | "tablet" | "foldable";
+export type AndroidFormFactor = "phone" | "tablet" | "foldable" | (string & {});
 
 interface AndroidScreenOverride {
   width?: number;
@@ -57,8 +57,6 @@ export interface AndroidFolded {
   warning?: string;
 }
 
-const FORM_FACTORS = new Set<string>(["phone", "tablet", "foldable"]);
-
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
@@ -75,7 +73,7 @@ function parsePreset(raw: unknown): AndroidPreset | null {
     typeof raw.label !== "string" ||
     raw.label.length === 0 ||
     typeof raw.form_factor !== "string" ||
-    !FORM_FACTORS.has(raw.form_factor) ||
+    raw.form_factor.length === 0 ||
     !isPositiveInt(raw.width) ||
     !isPositiveInt(raw.height) ||
     !isPositiveInt(raw.density) ||
@@ -116,8 +114,7 @@ export function parseAndroidCatalog(raw: unknown): AndroidCatalog | null {
   const presets: AndroidPreset[] = [];
   for (const entry of raw.presets) {
     const parsed = parsePreset(entry);
-    if (!parsed) return null;
-    presets.push(parsed);
+    if (parsed) presets.push(parsed);
   }
   if (presets.length === 0) return null;
   return {

@@ -300,7 +300,7 @@ const zodSchema = z
     udid: z
       .string()
       .describe(
-        "Foldable device id from `list-devices` (iOS simulator UDID or Android emulator serial)."
+        "Foldable device id from `list-devices` (iOS simulator UDID or running Android emulator serial, including leased Argent Cloud emulators)."
       ),
     posture: z
       .enum(POSTURES)
@@ -321,10 +321,10 @@ type Params = z.infer<typeof zodSchema>;
 
 export const foldTool: ToolDefinition<Params, Result> = {
   id: "fold",
-  description: `Move a foldable iOS simulator or Android emulator hinge to a \`posture\` or \`angle\` (pass exactly one) and wait until input is ready.
+  description: `Move a foldable iOS simulator or Android emulator hinge (local or leased Argent Cloud) to a \`posture\` or \`angle\` (pass exactly one) and wait until input is ready.
 Use when testing an app across folded/unfolded postures (\`list-devices\` marks \`foldable: true\`; use \`rotate\` for orientation). Coordinates change with the active panel, so read the returned tree or call \`describe\` before tapping.
-iOS: fold to \`closed\`/\`open\` to guarantee a panel switch; returns \`{ activeScreen, screen, posture?, hingeAngle, warning? }\`. A remote iOS simulator returns it without the panel size. Android: returns \`{ posture?, deviceState, hingeAngle?, warning? }\` (use Pixel Fold AVD for accurate cover-panel coords).
-Fails if the device is not foldable or is a physical Android device.`,
+iOS: fold to \`closed\`/\`open\` to guarantee a panel switch; returns \`{ activeScreen, screen, posture?, hingeAngle, warning? }\`. A remote iOS simulator returns it without the panel size. Android: returns \`{ posture?, deviceState, hingeAngle?, warning? }\` (use Pixel Fold AVD or \`argent-cloud:android:pixel_fold\` for accurate cover-panel coords).
+Fails if the device is not foldable, is a physical Android device, or is a stopped \`argent-cloud:android:<preset>\` target (boot it first and pass its returned \`serial\`).`,
   zodSchema,
   searchHint:
     "fold unfold hinge foldable duo posture open closed half-open panel screen split view",

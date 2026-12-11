@@ -168,7 +168,7 @@ async function run(
       if (code === 2 && /unrecognized subcommand|unexpected argument|invalid value/.test(stderr)) {
         reject(
           new ArgentCloudCliError(
-            `the Argent Cloud client (${bin}) has no \`${args.slice(0, 3).join(" ")}\``,
+            `the Argent Cloud client (${bin}) does not support \`${args[0]}\`: ${message}`,
             "outdated"
           )
         );
@@ -269,7 +269,9 @@ export async function acquire(
 /**
  * Reads the available Android presets and API levels through the CLI
  * (`argent-cloud configs --platform android --json`), returning `null` when
- * the client or router does not support it.
+ * the client predates `configs` or prints an unusable payload. Transient
+ * failures (timeouts, daemon/network errors) throw so callers do not cache
+ * them as "unsupported".
  */
 export async function androidConfigs(
   config: CloudAndroidConfig,
@@ -279,7 +281,7 @@ export async function androidConfigs(
   try {
     stdout = await run(config, ["configs", "--platform", "android", "--json"], options);
   } catch (err) {
-    if (err instanceof ArgentCloudCliError) return null;
+    if (err instanceof ArgentCloudCliError && err.kind === "outdated") return null;
     throw err;
   }
   try {

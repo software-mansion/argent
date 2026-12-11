@@ -2836,12 +2836,7 @@ function buildCloudAndroidConfigRequest(
   params: BootDeviceParams,
   udidPreset: string | undefined
 ): AndroidConfigRequest | undefined {
-  if (udidPreset && params.androidDevice && params.androidDevice !== udidPreset) {
-    throw new InvalidToolInputError(
-      `Conflicting Argent Cloud Android device presets: \`udid\` names '${udidPreset}', while \`androidDevice\` is '${params.androidDevice}'.`
-    );
-  }
-  const device = udidPreset ?? params.androidDevice;
+  const device = udidPreset;
   const apiLevel = params.androidApiLevel;
   const screen = params.androidScreen
     ? {
@@ -2892,7 +2887,7 @@ async function bootCloudAndroid(
         ? `Reused the Argent Cloud emulator this tool server already leased. \`force: true\` replaces it with a freshly wiped one, also for other sessions using it. `
         : "") +
       `Drive it by serial \`${emulator.serial}\`. Argent connects it as a network adb device, so tools treat it as \`kind: 'device'\`. ` +
-      `Distinct configurations hold separate leases up to your plan limit; at the limit, requesting another configuration waits until the boot timeout unless you release an existing lease or reuse a running configuration. ` +
+      `Distinct configurations hold separate leases up to your plan limit; at the limit, requesting another configuration waits up to the boot timeout minus 30 s (capped by the server) unless you release an existing lease (with \`argent cloud release --lease\`) or reuse a running configuration. ` +
       `${CLOUD_ANDROID_LIFETIME_NOTE} ${CLOUD_ANDROID_SHELL_HINT}`,
   };
 }
@@ -2945,7 +2940,7 @@ const zodSchema = z.object({
     .string()
     .optional()
     .describe(
-      "iOS simulator UDID from `list-devices`.<flag:macos-apps> Or Mac app id (`macos-app-<bundle id>`) to relaunch from its last path.</flag:macos-apps>"
+      "iOS simulator UDID or Argent Cloud Android id (`argent-cloud:android` or `argent-cloud:android:<preset>`) from `list-devices`.<flag:macos-apps> Or Mac app id (`macos-app-<bundle id>`) to relaunch from its last path.</flag:macos-apps>"
     ),
   avdName: z
     .string()
@@ -3001,13 +2996,6 @@ const zodSchema = z.object({
     .int()
     .optional()
     .describe("Android: even console port 5554–5584 (default: first free)."),
-  androidDevice: z
-    .string()
-    .min(1)
-    .optional()
-    .describe(
-      "Argent Cloud Android: preset device id (e.g. `pixel_tablet`, `pixel_fold`). Optional when `udid` names `argent-cloud:android:<preset>`."
-    ),
   androidApiLevel: z
     .number()
     .int()
