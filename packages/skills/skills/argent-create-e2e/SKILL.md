@@ -7,6 +7,8 @@ description: Record, replay, or repair reusable Argent e2e tests. Use when verif
 
 Use `e2e-execute` to replay an existing test. Select the intended target and establish the entry state of a fragment before setting `prerequisiteAcknowledged: true`. Replay by name from the project root, or by absolute YAML path. From a terminal, use `argent e2e run <name>`.
 
+The syntax of every step is in `references/e2e-yaml.md`. Read its matching section before you send a step that the common steps below do not show. The references are in this skill's `references/` folder, next to this file: open them by that path and do not search the disk for them. If you loaded this skill with `get-skill`, call `get-skill` with `reference: "references/e2e-yaml.md"`.
+
 ## Record a test
 
 1. **Define the starting state and the evidence.** A standalone test starts with a leading `launch:`. On native targets, it restarts the app and preserves its data. Record any `system-settings` needed at startup before `launch:`. For a fragment, prepare the entry state and describe it in `executionPrerequisite`.
@@ -53,10 +55,12 @@ shutdown:
 ### Common steps
 
 - `scroll-to: { target: { id: notifications } }` brings a control into view. Use `swipe:` when the swipe itself is the behavior under test.
-- `type: { into: { id: search }, text: Notes, submit: false }` focuses the field and enters text. Omit `submit: false` to press Enter. Check the resulting value or app state. Use `{{secret:NAME}}` for credentials.
+- `tap: { on: { id: row }, times: 2 }` double-taps, or double-clicks on Chromium and Mac apps. When you add `times`, `button`, or `modifiers`, put the target under `on`.
+- `type: { into: { id: search }, text: Notes, submit: false }` taps the field and types at the caret, so text already in the field stays. Omit `submit: false` to press Enter. Check the resulting value or app state. Use `{{secret:NAME}}` for credentials.
+- To replace a field's text, record `tap:` on the field, then `{ tool: keyboard, args: { clear: true } }`, then `type:`. Do not delete with a fixed number of backspaces: the old text's length can differ on replay. Mac apps, HarmonyOS, TV, and Vega do not support `clear`.
 - `await:` polls for an expected change. `assert:` checks a state expected now with a short grace period. Gestures already wait for targets and settle the tree. Use fixed `wait:` for elapsed time the test actually needs.
 - Put state fields inside a selector. For example, `assert: { visible: { id: star, checked: false } }` checks that the visible control is unchecked.
-- `tool:` calls an Argent tool where a directive does not express the action. Keep the target device ID out of its args. For `stop-all-simulator-servers`, set `args.devices` to confine teardown. Call recording, discovery, and debugger tools directly.
+- `{ tool: <tool name>, args: { ... } }` calls an Argent tool where a directive does not express the action. Keep the target device ID out of its args. For `stop-all-simulator-servers`, set `args.devices` to confine teardown. Call recording, discovery, and debugger tools directly.
 
 ## Verify the recording
 
