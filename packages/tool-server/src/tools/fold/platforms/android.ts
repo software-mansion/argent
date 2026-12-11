@@ -3,6 +3,7 @@ import type { PlatformImpl } from "../../../utils/cross-platform-tool";
 import { runAdb } from "../../../utils/adb";
 import {
   cloudAndroidLeaseId,
+  endedCloudAndroidReason,
   foldCloudAndroid,
   isCloudAndroidDeviceId,
   type AndroidFolded,
@@ -111,16 +112,33 @@ function unsupported(message: string, stage: string): FailureError {
   });
 }
 
-function failed(message: string, stage: string, cause?: unknown): FailureError {
+function failed(
+  message: string,
+  stage: string,
+  cause?: unknown,
+  errorKind: "subprocess" | "unknown" = "subprocess"
+): FailureError {
   return new FailureError(
     message,
     {
       error_code: FAILURE_CODES.ANDROID_FOLD_FAILED,
       failure_stage: stage,
       failure_area: "tool_server",
-      error_kind: "subprocess",
+      error_kind: errorKind,
     },
     cause instanceof Error ? { cause } : undefined
+  );
+}
+
+function cloudLeaseChangedError(serial: string, params: AndroidFoldParams): FailureError {
+  const reason = endedCloudAndroidReason(serial);
+  return failed(
+    reason
+      ? `Failed to fold ${serial} to ${targetLabel(params)}: ${serial} is no longer the same active Argent Cloud Android lease (${reason})`
+      : `Failed to fold ${serial} to ${targetLabel(params)}: ${serial} is no longer the same active Argent Cloud Android lease`,
+    "android_fold_cloud_ended",
+    undefined,
+    "unknown"
   );
 }
 
@@ -215,14 +233,17 @@ async function awaitSettled(
   serial: string,
   expected: string | undefined,
   wake: { wasAsleep: boolean; closedId: string | undefined },
-  signal: AbortSignal | undefined
+  signal: AbortSignal | undefined,
+  assertLease?: () => void
 ): Promise<{ last: Snapshot | undefined; settled: boolean; steady: boolean }> {
   let last: Snapshot | undefined;
   let agreeing = 0;
   const deadline = Date.now() + SETTLE_TIMEOUT_MS;
   while (Date.now() < deadline) {
     await sleep(POLL_MS, signal);
+    assertLease?.();
     const read = await readSnapshot(serial);
+    assertLease?.();
     const same = read.state === last?.state && read.awake === last?.awake;
     if (!isReady(read, expected)) agreeing = 0;
     else agreeing = agreeing > 0 && same ? agreeing + 1 : 1;
@@ -247,14 +268,17 @@ async function awaitSettled(
  */
 async function dismissFoldLockScreen(
   serial: string,
-  signal: AbortSignal | undefined
+  signal: AbortSignal | undefined,
+  assertLease?: () => void
 ): Promise<string | undefined> {
   let clear = 0;
   let attempts = 0;
   let lastAttempt = -Infinity;
   const deadline = Date.now() + DISMISS_TIMEOUT_MS;
   for (;;) {
+    assertLease?.();
     const { keyguard } = await readSnapshot(serial);
+    assertLease?.();
     if (keyguard === false) {
       if (++clear >= STABLE_READS) return undefined;
     } else {
@@ -270,6 +294,7 @@ async function dismissFoldLockScreen(
       ) {
         attempts++;
         lastAttempt = Date.now();
+        assertLease?.();
         await shell(serial, "wm dismiss-keyguard");
       }
     }
@@ -331,22 +356,24 @@ async function fold(
   signal: AbortSignal | undefined
 ): Promise<AndroidFoldResult> {
   const isCloud = expectedCloudLeaseId !== undefined;
+  const assertLease = isCloud
+    ? () => {
+        if (cloudAndroidLeaseId(serial) !== expectedCloudLeaseId) {
+          throw cloudLeaseChangedError(serial, params);
+        }
+      }
+    : undefined;
   // A fold cancelled while it waited for the lock must not move the hinge.
   signal?.throwIfAborted();
   // Re-check live cloud lease identity inside the lock in case `force` or a
   // release ended or replaced the lease (even at the same loopback serial).
-  if (isCloud && cloudAndroidLeaseId(serial) !== expectedCloudLeaseId) {
-    throw failed(
-      `Failed to fold ${serial} to ${targetLabel(params)}: ${serial} is no longer the same active Argent Cloud Android lease`,
-      "android_fold_cloud"
-    );
-  }
+  assertLease?.();
   const states = await readDeviceStates(serial);
   const byId = new Map([...states].map(([name, id]) => [id, name]));
   const supported = POSTURES.filter((p) => states.has(EMULATOR_POSTURES[p].state));
   if (supported.length === 0) {
     const hint = isCloud
-      ? "Boot a foldable Argent Cloud preset (such as `argent-cloud:android:pixel_fold`); `list-devices` marks foldable targets with `foldable: true`."
+      ? "Boot a foldable target listed with `foldable: true` in `list-devices` (for example, `argent-cloud:android:pixel_fold` when your Argent Cloud plan and client provide foldable presets, or a local foldable AVD)."
       : "Boot a foldable AVD (a Pixel Fold or a generic foldable profile); `list-devices` marks them with `foldable: true`.";
     throw unsupported(
       `${device.id} is not a foldable emulator: it lists no CLOSED, HALF_OPENED or OPENED device state. ${hint}`,
@@ -367,6 +394,7 @@ async function fold(
 
   let cloudFolded: AndroidFolded | undefined;
   signal?.throwIfAborted();
+  assertLease?.();
   try {
     if (isCloud) {
       const target = params.posture ?? String(params.angle);
@@ -388,11 +416,13 @@ async function fold(
     );
   }
 
+  assertLease?.();
   const { last, settled, steady } = await awaitSettled(
     serial,
     expected,
     { wasAsleep: !before.awake, closedId: states.get("CLOSED") },
-    signal
+    signal,
+    assertLease
   );
   const stateName = last?.state !== undefined ? (byId.get(last.state) ?? last.state) : "unknown";
   // Not ready with a state means the device is awake and its screen was dark
@@ -408,7 +438,7 @@ async function fold(
   let lockScreenWarning: string | undefined;
   if (stateName === "CLOSED" && !before.keyguard && last?.awake) {
     lockScreen = false;
-    lockScreenWarning = await dismissFoldLockScreen(serial, signal);
+    lockScreenWarning = await dismissFoldLockScreen(serial, signal, assertLease);
   }
 
   if (!settled && expected !== undefined) {

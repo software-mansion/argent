@@ -229,8 +229,9 @@ describe("the Argent Cloud client's lease verbs", () => {
       androidConfig: { device: "pixel_7" },
     }).catch((e: unknown) => e);
     expect(err).toMatchObject({ kind: "outdated" });
+    expect((err as Error).message).toContain("does not support an option passed to `acquire`");
     expect((err as Error).message).toContain("--device");
-    expect((err as Error).message).not.toContain("has no `acquire --platform android`");
+    expect((err as Error).message).not.toContain("does not support `acquire`");
   });
 
   it("reports why there is no client to run, and runs nothing", async () => {
@@ -362,7 +363,9 @@ describe("the Argent Cloud client's lease verbs", () => {
         },
       ],
     });
-    expect(await androidConfigs(CONFIG, { timeoutMs: 5_000 })).toBeNull();
+    await expect(androidConfigs(CONFIG, { timeoutMs: 5_000 })).rejects.toMatchObject({
+      kind: "failed",
+    });
     delete process.env.FAKE_CONFIGS;
 
     process.env.FAKE_CONFIGS_OUTDATED = "1";
@@ -429,6 +432,13 @@ describe("the Argent Cloud client's lease verbs", () => {
     await expect(fold(CONFIG, "l1", "closed")).rejects.toMatchObject({
       kind: "failed",
       message: "emulator is not foldable",
+    });
+
+    // Older 1.6.x client that only knows iOS simulator UDIDs on `fold` rejects an Android lease ID.
+    process.env.FAKE_FOLD_ERROR = "you no longer hold a machine";
+    await expect(fold(CONFIG, "l1", "open")).rejects.toMatchObject({
+      kind: "failed",
+      message: "you no longer hold a machine",
     });
   });
 

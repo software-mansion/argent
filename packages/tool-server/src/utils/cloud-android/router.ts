@@ -104,12 +104,16 @@ export async function androidAccess(
 
 /** Outcome of reading `GET /android/configs`. */
 export type AndroidConfigsResult =
-  { status: "ok"; catalog: AndroidCatalog } | { status: "unsupported" } | { status: "unavailable" };
+  | { status: "ok"; catalog: AndroidCatalog }
+  | { status: "unsupported" }
+  | { status: "unauthorized" }
+  | { status: "unavailable" };
 
 /**
  * Reads the tenant's Android emulator configuration catalog, distinguishing a
  * router that predates `/android/configs` (`404`/`405`/`501`, safe to cache as
- * unsupported) from a transient network/server failure or timeout.
+ * unsupported) and an expired token (`401`, retryable after re-login) from a
+ * transient network/server failure or timeout.
  */
 export async function androidConfigs(
   config: CloudAndroidCredential,
@@ -127,6 +131,7 @@ export async function androidConfigs(
   } catch {
     return { status: "unavailable" };
   }
+  if (res.status === 401) return { status: "unauthorized" };
   if (res.status === 404 || res.status === 405 || res.status === 501) {
     return { status: "unsupported" };
   }

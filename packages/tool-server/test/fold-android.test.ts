@@ -747,7 +747,7 @@ describe("fold on Android — Argent Cloud leases", () => {
     expect(getFailureSignal(err)).toBeNull();
   });
 
-  it("points to a foldable cloud preset when a cloud lease is not foldable", async () => {
+  it("points to a foldable target when a cloud lease is not foldable", async () => {
     emu = fresh({ states: PHONE_STATES });
     const err = await foldTool.execute!(
       {},
@@ -756,8 +756,63 @@ describe("fold on Android — Argent Cloud leases", () => {
     ).catch((e: unknown) => e);
 
     expect(getFailureSignal(err)?.error_code).toBe(FAILURE_CODES.ANDROID_FOLD_UNSUPPORTED);
+    expect(String(err)).toContain("foldable: true");
     expect(String(err)).toContain("argent-cloud:android:pixel_fold");
-    expect(String(err)).not.toContain("Boot a foldable AVD");
+  });
+
+  it("reports the end reason with error_kind 'unknown' if the lease ends while waiting on the lock", async () => {
+    let markFirstFoldEntered!: () => void;
+    const firstFoldEntered = new Promise<void>((resolve) => {
+      markFirstFoldEntered = resolve;
+    });
+    let releaseFirstFold!: () => void;
+    const firstFoldBlocker = new Promise<void>((resolve) => {
+      releaseFirstFold = resolve;
+    });
+    client.foldHandler = async (_leaseId, target) => {
+      if (target === "closed") {
+        markFirstFoldEntered();
+        await firstFoldBlocker;
+        emu.angle = 0;
+        emu.pending = "0";
+        afterFold("0");
+        return { hinge_angle: 0 };
+      }
+      return { hinge_angle: 180 };
+    };
+
+    const first = foldTool.execute!(
+      {},
+      { udid: cloudSerial, posture: "closed" } as never,
+      {} as never
+    ).catch((e: unknown) => e);
+    await firstFoldEntered;
+    const second = foldTool.execute!(
+      {},
+      { udid: cloudSerial, posture: "open" } as never,
+      {} as never
+    ).catch((e: unknown) => e);
+    for (let i = 0; i < 5; i++) await Promise.resolve();
+
+    vi.useRealTimers();
+    await releaseCloudAndroidLeases();
+    vi.useFakeTimers();
+
+    releaseFirstFold();
+    await vi.runAllTimersAsync();
+    const firstErr = await first;
+    const secondErr = await second;
+
+    expect(getFailureSignal(firstErr)).toMatchObject({
+      error_code: FAILURE_CODES.ANDROID_FOLD_FAILED,
+      error_kind: "unknown",
+    });
+    expect(getFailureSignal(secondErr)).toMatchObject({
+      error_code: FAILURE_CODES.ANDROID_FOLD_FAILED,
+      error_kind: "unknown",
+    });
+    expect(String(secondErr)).toContain("the tool server stopped");
+    expect(client.calls).not.toContain("fold lease-1 open");
   });
 
   it("fails cleanly without folding a replacement lease that reuses the same serial while waiting on the lock", async () => {
@@ -785,7 +840,7 @@ describe("fold on Android — Argent Cloud leases", () => {
       {},
       { udid: cloudSerial, posture: "closed" } as never,
       {} as never
-    );
+    ).catch((e: unknown) => e);
     await firstFoldEntered;
     // Queue second fold while first holds the per-device lock.
     const second = foldTool.execute!(
@@ -829,10 +884,17 @@ describe("fold on Android — Argent Cloud leases", () => {
 
     releaseFirstFold();
     await vi.runAllTimersAsync();
-    await first;
+    const firstErr = await first;
     const secondErr = await second;
 
-    expect(getFailureSignal(secondErr)?.error_code).toBe(FAILURE_CODES.ANDROID_FOLD_FAILED);
+    expect(getFailureSignal(firstErr)).toMatchObject({
+      error_code: FAILURE_CODES.ANDROID_FOLD_FAILED,
+      error_kind: "unknown",
+    });
+    expect(getFailureSignal(secondErr)).toMatchObject({
+      error_code: FAILURE_CODES.ANDROID_FOLD_FAILED,
+      error_kind: "unknown",
+    });
     expect(String(secondErr)).toContain("no longer the same active Argent Cloud Android lease");
     expect(client.calls).not.toContain("fold lease-1 open");
     expect(replacement.calls).not.toContain("fold lease-replacement open");

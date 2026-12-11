@@ -957,8 +957,9 @@ describe("boot-device with the Argent Cloud Android id", () => {
   });
 
   it("gives adoption its own listing window even after a slow login", async () => {
+    __setCloudAndroidTimingForTesting({ listingBudgetMs: 150 });
     useKey("invited-android-only");
-    router.behavior.loginDelayMs = 2_100;
+    router.behavior.loginDelayMs = 100;
     client.held.push({
       lease_id: "adopted-1",
       platform: "android",
@@ -968,13 +969,179 @@ describe("boot-device with the Argent Cloud Android id", () => {
     });
     const origStatus = client.cli.heldAndroidLeases;
     client.cli.heldAndroidLeases = async (cfg) => {
-      await new Promise((r) => setTimeout(r, 600));
+      await new Promise((r) => setTimeout(r, 80));
       return origStatus(cfg);
     };
 
     const listing = await cloudAndroidListing();
     expect(listing.held.get(FIRST_SERIAL)).toEqual({ instanceId: "host1/emu-9" });
-  }, 10_000);
+  });
+
+  it("reuses an adopted lease with config even when /android/configs is unavailable or during a router outage", async () => {
+    useKey("paid-invited");
+    client.held.push({
+      lease_id: "adopted-1",
+      platform: "android",
+      instance_id: "host1/emu-7",
+      adb_serial: FIRST_SERIAL,
+      held_here: true,
+      config: PIXEL_7_CONFIG,
+    });
+    // 1. /android/configs returns 503 (no catalog available).
+    router.behavior.configs = { status: 503, body: { error: "unavailable" } };
+    const reusedOn503 = (await leaseCloudAndroidEmulator({ timeoutMs: 10_000 }))!;
+    expect(reusedOn503).toEqual({
+      serial: FIRST_SERIAL,
+      instanceId: "host1/emu-7",
+      reused: true,
+      config: PIXEL_7_CONFIG,
+    });
+    expect(client.calls.filter((c) => c === "acquire")).toEqual([]);
+
+    // 2. Full router outage after restart: adopted lease is still returned instead of throwing.
+    __reopenCloudAndroidForTesting();
+    forgetCloudAndroidAccess();
+    router.behavior.loginStatus = 503;
+    const reusedOnOutage = (await leaseCloudAndroidEmulator({ timeoutMs: 10_000 }))!;
+    expect(reusedOnOutage).toEqual({
+      serial: FIRST_SERIAL,
+      instanceId: "host1/emu-7",
+      reused: true,
+      config: PIXEL_7_CONFIG,
+    });
+    expect(client.calls.filter((c) => c === "acquire")).toEqual([]);
+
+    // 3. Adopted tablet matches explicit pixel_tablet without catalog, but does not hijack default.
+    __reopenCloudAndroidForTesting();
+    forgetCloudAndroidAccess();
+    router.behavior.loginStatus = null;
+    router.behavior.configs = null; // 404
+    client.held = [
+      {
+        lease_id: "adopted-tab",
+        platform: "android",
+        instance_id: "host1/emu-8",
+        adb_serial: FIRST_SERIAL,
+        held_here: true,
+        config: PIXEL_TABLET_CONFIG,
+      },
+    ];
+    const reusedTablet = (await leaseCloudAndroidEmulator({
+      timeoutMs: 10_000,
+      config: { device: "pixel_tablet" },
+    }))!;
+    expect(reusedTablet).toMatchObject({
+      serial: FIRST_SERIAL,
+      instanceId: "host1/emu-8",
+      reused: true,
+      config: PIXEL_TABLET_CONFIG,
+    });
+    expect(client.calls.filter((c) => c === "acquire")).toEqual([]);
+
+    // 4. With a healthy catalog specifying API 35, an adopted Pixel 7 on API 34
+    //    must NOT satisfy a default boot via the no-catalog heuristic.
+    __reopenCloudAndroidForTesting();
+    forgetCloudAndroidAccess();
+    router.behavior.configs = { status: 200, body: SAMPLE_CATALOG };
+    client.held = [
+      {
+        lease_id: "adopted-api34",
+        platform: "android",
+        instance_id: "host1/emu-34",
+        adb_serial: FIRST_SERIAL,
+        held_here: true,
+        config: { ...PIXEL_7_CONFIG, api_level: 34 },
+      },
+    ];
+    client.acquire.push({ config: PIXEL_7_CONFIG });
+    const freshApi35 = (await leaseCloudAndroidEmulator({ timeoutMs: 10_000 }))!;
+    expect(freshApi35).toMatchObject({ reused: false, config: PIXEL_7_CONFIG });
+    expect(client.calls.filter((c) => c === "acquire")).toHaveLength(1);
+  });
+
+  it("reuses a held configuration immediately without waiting behind another configuration's blocked acquire", async () => {
+    useKey("paid-invited");
+    router.behavior.configs = { status: 200, body: SAMPLE_CATALOG };
+    client.acquire.push({ config: PIXEL_7_CONFIG });
+    const phone = (await leaseCloudAndroidEmulator({ timeoutMs: 10_000 }))!;
+
+    // Start a slow acquire for pixel_tablet.
+    client.acquire.push({ config: PIXEL_TABLET_CONFIG, delayMs: 3_000 });
+    const tabletBoot = leaseCloudAndroidEmulator({
+      timeoutMs: 10_000,
+      config: { device: "pixel_tablet" },
+    });
+    await until(() => client.calls.filter((c) => c === "acquire").length === 2);
+
+    // Reusing the already-held pixel_7 does not wait for pixel_tablet's acquire lock.
+    const started = Date.now();
+    const reusedPhone = (await leaseCloudAndroidEmulator({ timeoutMs: 10_000 }))!;
+    expect(Date.now() - started).toBeLessThan(500);
+    expect(reusedPhone).toEqual({ ...phone, reused: true });
+
+    await releaseCloudAndroidLeases();
+    await tabletBoot.catch(() => {});
+  });
+
+  it("waits at most once on a slow /android/configs fetch during boot-device", async () => {
+    __setCloudAndroidTimingForTesting({ listingBudgetMs: 80 });
+    useKey("paid-invited");
+    client.acquire.push({ config: PIXEL_7_CONFIG });
+    await leaseCloudAndroidEmulator({ timeoutMs: 10_000 });
+
+    // Slow catalog fetch should cause a single 80 ms wait before acquiring, not two.
+    __forgetCloudAndroidCatalogForTesting();
+    router.behavior.configs = { status: 200, body: SAMPLE_CATALOG, delayMs: 300 };
+    client.acquire.push({ config: PIXEL_TABLET_CONFIG });
+    const started = Date.now();
+    await leaseCloudAndroidEmulator({ timeoutMs: 10_000, config: { device: "pixel_tablet" } });
+    expect(Date.now() - started).toBeLessThan(150);
+  });
+
+  it("caches 405 and 501 from /android/configs as unsupported, retries 401 with fresh login, and populates cache from a slow background fetch", async () => {
+    useKey("paid-invited");
+    // 405 and 501 are cached as unsupported.
+    for (const status of [405, 501]) {
+      __forgetCloudAndroidCatalogForTesting();
+      const before = requestsTo("/android/configs").length;
+      router.behavior.configs = { status, body: { error: "unsupported" } };
+      expect((await cloudAndroidListing()).catalog).toBeUndefined();
+      expect((await cloudAndroidListing()).catalog).toBeUndefined();
+      expect(requestsTo("/android/configs").length - before).toBe(1);
+    }
+
+    // 401 (expired cached token) re-logs in once and retries with the refreshed bearer token.
+    __forgetCloudAndroidCatalogForTesting();
+    forgetCloudAndroidAccess();
+    router.behavior.rotateLoginTokens = true;
+    const seenTokens: string[] = [];
+    router.behavior.configs = (token) => {
+      seenTokens.push(token);
+      return token === "token-paid-invited-1"
+        ? { status: 401, body: { error: "expired", code: "invalid_token" } }
+        : token === "token-paid-invited-2"
+          ? { status: 200, body: SAMPLE_CATALOG }
+          : { status: 401, body: { error: "unexpected token", code: "invalid_token" } };
+    };
+    const retried = await cloudAndroidListing();
+    expect(retried.catalog).toEqual(SAMPLE_CATALOG);
+    expect(seenTokens).toEqual(["token-paid-invited-1", "token-paid-invited-2"]);
+    router.behavior.rotateLoginTokens = false;
+
+    // Slow fetch: first listing returns without catalog after its budget, and the
+    // background fetch finishes and populates the cache for the next listing.
+    __setCloudAndroidTimingForTesting({ listingBudgetMs: 60 });
+    __forgetCloudAndroidCatalogForTesting();
+    const beforeSlow = requestsTo("/android/configs").length;
+    router.behavior.configs = { status: 200, body: SAMPLE_CATALOG, delayMs: 130 };
+    const firstSlow = await cloudAndroidListing();
+    expect(firstSlow.offer).toBe(true);
+    expect(firstSlow.catalog).toBeUndefined();
+    await new Promise((r) => setTimeout(r, 150));
+    const afterBackground = await cloudAndroidListing();
+    expect(afterBackground.catalog).toEqual(SAMPLE_CATALOG);
+    expect(requestsTo("/android/configs").length - beforeSlow).toBe(1);
+  });
 
   it("fetches presets via cli.androidConfigs in shared login mode", async () => {
     vi.stubEnv("ARGENT_USE_CLOUD_LOGIN", "1");

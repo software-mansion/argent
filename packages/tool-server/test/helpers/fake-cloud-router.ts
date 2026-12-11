@@ -36,8 +36,13 @@ export interface FakeCloudRouter {
     loginDelayMs: number;
     /** Refuse every key, as the router does once the dashboard revoked it. */
     loginRefusesEveryKey: boolean;
+    /** Issue a distinct token on each login call (e.g. to test 401 refresh). */
+    rotateLoginTokens: boolean;
     access: { status: number; body: unknown } | null;
-    configs: { status: number; body: unknown; delayMs?: number } | null;
+    configs:
+      | { status: number; body: unknown; delayMs?: number }
+      | ((token: string) => { status: number; body: unknown; delayMs?: number })
+      | null;
   };
   close(): Promise<void>;
 }
@@ -50,12 +55,14 @@ export async function startFakeCloudRouter(): Promise<FakeCloudRouter> {
       loginStatus: null,
       loginDelayMs: 0,
       loginRefusesEveryKey: false,
+      rotateLoginTokens: false,
       access: null,
       configs: null,
     },
     close: async () => {},
   };
 
+  let loginSeq = 0;
   const server = http.createServer((req, res) => {
     const chunks: Buffer[] = [];
     req.on("data", (chunk: Buffer) => chunks.push(chunk));
@@ -88,11 +95,16 @@ export async function startFakeCloudRouter(): Promise<FakeCloudRouter> {
         const key = (body as { api_key?: string } | null)?.api_key;
         const allowAndroidOnly = (body as { allow_android_only?: boolean } | null)
           ?.allow_android_only;
+        const suffix = state.behavior.rotateLoginTokens ? `-${++loginSeq}` : "";
         if (key === "paid" || key === "paid-invited") {
-          return reply(200, { token: `token-${key}`, protocol_version: 9 });
+          return reply(200, { token: `token-${key}${suffix}`, protocol_version: 9 });
         }
         if (key === "invited-android-only" && allowAndroidOnly === true) {
-          return reply(200, { android_only: true, token: "token-android", protocol_version: 9 });
+          return reply(200, {
+            android_only: true,
+            token: `token-android${suffix}`,
+            protocol_version: 9,
+          });
         }
         return reply(401, { error: "invalid API key", code: "authentication_failed" });
       };
@@ -109,16 +121,22 @@ export async function startFakeCloudRouter(): Promise<FakeCloudRouter> {
           return reply(state.behavior.access.status, state.behavior.access.body);
         }
         const platforms =
-          token === "token-paid"
-            ? ["ios"]
-            : token === "token-android"
+          token.startsWith("token-paid-") || token === "token-paid"
+            ? token.startsWith("token-paid-invited")
+              ? ["ios", "android"]
+              : ["ios"]
+            : token.startsWith("token-android")
               ? ["android"]
               : ["ios", "android"];
         return reply(200, { leases: [], platforms });
       }
       if (req.url === "/android/configs" && req.method === "GET") {
         if (state.behavior.configs) {
-          const { status, body: payload, delayMs } = state.behavior.configs;
+          const answer =
+            typeof state.behavior.configs === "function"
+              ? state.behavior.configs(token)
+              : state.behavior.configs;
+          const { status, body: payload, delayMs } = answer;
           if (delayMs && delayMs > 0) {
             setTimeout(() => reply(status, payload), delayMs);
             return;

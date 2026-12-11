@@ -2836,7 +2836,6 @@ function buildCloudAndroidConfigRequest(
   params: BootDeviceParams,
   udidPreset: string | undefined
 ): AndroidConfigRequest | undefined {
-  const device = udidPreset;
   const apiLevel = params.androidApiLevel;
   const screen = params.androidScreen
     ? {
@@ -2847,11 +2846,11 @@ function buildCloudAndroidConfigRequest(
           : {}),
       }
     : undefined;
-  if (device === undefined && apiLevel === undefined && screen === undefined) {
+  if (udidPreset === undefined && apiLevel === undefined && screen === undefined) {
     return undefined;
   }
   return {
-    ...(device !== undefined ? { device } : {}),
+    ...(udidPreset !== undefined ? { device: udidPreset } : {}),
     ...(apiLevel !== undefined ? { api_level: apiLevel } : {}),
     ...(screen !== undefined ? { screen } : {}),
   };
@@ -2887,7 +2886,7 @@ async function bootCloudAndroid(
         ? `Reused the Argent Cloud emulator this tool server already leased. \`force: true\` replaces it with a freshly wiped one, also for other sessions using it. `
         : "") +
       `Drive it by serial \`${emulator.serial}\`. Argent connects it as a network adb device, so tools treat it as \`kind: 'device'\`. ` +
-      `Distinct configurations hold separate leases up to your plan limit; at the limit, requesting another configuration waits up to the boot timeout minus 30 s (capped by the server) unless you release an existing lease (with \`argent cloud release --lease\`) or reuse a running configuration. ` +
+      `Distinct configurations hold separate leases up to your plan limit; at the limit, requesting another configuration waits up to the boot timeout minus 30 s (capped by the server) unless you release an existing lease (with \`argent cloud release --lease <instanceId>\`, or a lease ID from \`argent cloud status\`) or reuse a running configuration. ` +
       `${CLOUD_ANDROID_LIFETIME_NOTE} ${CLOUD_ANDROID_SHELL_HINT}`,
   };
 }
