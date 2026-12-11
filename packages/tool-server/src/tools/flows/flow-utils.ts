@@ -249,8 +249,8 @@ function flowPathIn(flowsDir: string, name: string): string {
  *
  * The same resolution {@link writeFlowFile} performs before its swap, so the key
  * and the write agree by construction — fallbacks included: where no flows dir
- * exists yet both keep the pure-path spelling (and the write does produce two
- * files), and for a dangling vault symlink both follow the link by hand
+ * exists yet both resolve its nearest existing ancestor, so the key stays the
+ * same once the dir is created, and for a dangling vault symlink both follow the link by hand
  * ({@link followDanglingLink}), collapsing the two spellings onto the one file
  * the write produces there.
  *
@@ -258,8 +258,8 @@ function flowPathIn(flowsDir: string, name: string): string {
  * `realpath` there simply fails to find the variant spelling.
  *
  * "client" mode needs no special case. When the caller's root does not exist
- * on this host, both `realpath` calls fail and the fallback returns
- * {@link getFlowPath} unchanged. When it does (a link to 127.0.0.1, or a
+ * on this host, the key is {@link getFlowPath} with its nearest existing
+ * ancestor resolved, which no later call resolves differently. When it does (a link to 127.0.0.1, or a
  * client path this host also has), the key is this host's real path, which is
  * harmless: the key is only an identity.
  */
@@ -617,6 +617,19 @@ export function listActiveRecordings(): { name: string; projectRoot: string; ste
     projectRoot: s.projectRoot,
     steps: s.flow.steps.length,
   }));
+}
+
+/**
+ * The live recording that writes one of `files`, which name one e2e test file:
+ * its canonical path on this host, and over a link the client's paths. A
+ * session matches by its key ({@link resolveFlowKey}) and by
+ * {@link RecordingSession.filePath}, the path its caller spelled.
+ */
+export function recordingOfFile(files: readonly string[]): RecordingSession | undefined {
+  for (const session of recordings.values()) {
+    if (files.includes(session.key) || files.includes(session.filePath)) return session;
+  }
+  return undefined;
 }
 
 export async function requireRecordingSession(
@@ -5223,7 +5236,9 @@ function scrubTempPath(err: unknown, tmpPath: string, filePath: string): Error {
  * resolves it by hand.
  *
  * Shared with {@link resolveFlowKey}, so the identity a recording is keyed by
- * and the file its steps land in can never disagree.
+ * and the file its steps land in can never disagree. A directory that does not
+ * exist yet resolves through its nearest existing ancestor ({@link realDir}),
+ * so the key a recording starts with stays its key once the directory exists.
  *
  * `dir` — the flows directory as the filesystem sees it — is returned alongside,
  * because it is the only thing a caller can compare `target`'s directory against
@@ -5232,10 +5247,25 @@ function scrubTempPath(err: unknown, tmpPath: string, filePath: string): Error {
  * `/var/folders` path has a symlinked ancestor.
  */
 async function canonicalFlowTarget(filePath: string): Promise<{ dir: string; target: string }> {
-  const dir = await fs.realpath(path.dirname(filePath)).catch(() => path.dirname(filePath));
+  const dir = await realDir(path.dirname(filePath));
   const real = await fs.realpath(filePath).catch(() => null);
   if (real !== null) return { dir, target: real };
   return { dir, target: await followDanglingLink(path.join(dir, path.basename(filePath))) };
+}
+
+/**
+ * `dir` with its nearest existing ancestor resolved: the path `dir` will have
+ * once it is created. A recording over a link starts before the client creates
+ * `.argent/e2e`, and a root spelled through a symlink would otherwise key the
+ * recording by its spelling until then and by the real path after.
+ */
+async function realDir(dir: string): Promise<string> {
+  try {
+    return await fs.realpath(dir);
+  } catch {
+    const parent = path.dirname(dir);
+    return parent === dir ? dir : path.join(await realDir(parent), path.basename(dir));
+  }
 }
 
 async function canonicalFlowPath(filePath: string): Promise<string> {

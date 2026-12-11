@@ -195,6 +195,8 @@ A `run:` fragment can also declare `requires`. When the run device does not sati
 
 When the file already holds a saved e2e test with steps, and no recording of it is live, `e2e-start-recording` fails with `FLOW_FILE_EXISTS` and changes nothing. Pass `overwrite: true` to replace the test. A recording that the client keeps (see [the tool-server API](/docs/reference/tool-server-api)) is not checked, because the tool-server cannot read the file.
 
+While a recording of an e2e test is open, `e2e-execute` of that e2e test fails with `FLOW_RECORDING_OPEN`, and no step runs. This is true for a run by `name` and for a run by path. Call `e2e-finish-recording` first. A run that a `tool: e2e-execute` step starts, in a recording or in a replay, is not refused. `argent e2e run` reports the e2e test as `not run (recording open)`, and `argent e2e check` reports the open recording as a problem.
+
 ## Selectors
 
 A selector finds an element on the screen. Write a selector as an explicit map:
@@ -433,10 +435,10 @@ Each step contains one directive. See [Shutdown](#shutdown) for cleanup after a 
 | Directive         | Shape                                                              | Description                                                                                                                          |
 | ----------------- | ------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------ |
 | `launch`          | `<app id>` or `{ native, ios, android, vega, chromium, macos }`    | Terminate and start the app, then wait until the app is ready                                                                        |
-| `tap`             | `<selector>`, `{ x, y }`, or `{ on, times, button, modifiers }`    | Tap an element or point. `times: 2` double-taps. `x`, `y` are normalized coordinates                                                 |
+| `tap`             | `<selector>`, `{ x, y }`, or `{ on, times, button, modifiers }`    | Tap an element or a point at normalized coordinates. `times: 2` double-taps (double-clicks on Chromium and Mac apps)                 |
 | `long-press`      | `<selector>`, `{ x, y }`, or `{ on, duration }`                    | Press and hold. `duration` in milliseconds, at most 10000                                                                            |
 | `swipe`           | `<direction>` or `{ from, direction, to, by, momentum, duration }` | Move one finger across the screen. `direction` is the travel of the finger. See [Swipe](#swipe)                                      |
-| `type`            | `{ into: <selector>, text, submit }`                               | Focus the element and type. Presses Enter unless `submit: false`                                                                     |
+| `type`            | `{ into: <selector>, text, submit }`                               | Focus a field and type. Use `submit: false` to skip Enter. See [Replace text in a field](#replace-text-in-a-field)                   |
 | `scroll-to`       | `{ target: <selector>, direction, within, from }`                  | Scroll until the target is visible and no other element covers its center. `direction` is `down` (default), `up`, `left`, or `right` |
 | `pinch`           | `{ on: <selector>, scale }`                                        | Pinch around the element, or the screen center when `on` is absent. `scale` > 1 zooms in                                             |
 | `rotate`          | `{ on: <selector>, by }`                                           | Two-finger rotation in degrees, clockwise positive. This is a gesture, not the device orientation                                    |
@@ -514,6 +516,19 @@ A direction in `swipe` and `scroll-to` is the direction that the user sees. Coor
 A `type` step can contain a `{{secret:NAME}}` placeholder. The tool-server fills the value at run time. The report of the step shows the placeholder, not the value. A [var](#vars) that holds a placeholder works the same way. See [Secrets](/docs/reference/configuration#secrets) and [Typed secrets in a report](#typed-secrets-in-a-report).
 
 A gesture that resolves no selector passes with a warning when the runner cannot read the UI tree. This covers a coordinate `tap`, a `swipe` with no selector at either end, and a `pinch` or `rotate` without `on`. The warning says that Argent sent the gesture, not that the gesture reached the element.
+
+### Replace text in a field
+
+The `type` step enters text at the cursor. To replace the entire value, tap the field, clear it with `keyboard`, and then type.
+
+```yaml
+- tap: { id: name }
+- tool: keyboard
+  args: { clear: true }
+- type: { into: { id: name }, text: Ada, submit: false }
+```
+
+`clear` requires a focused, editable field. Mac apps, HarmonyOS, TV targets, and Vega do not support it. On a physical iPhone, `clear` deletes up to 100 characters before the cursor. Check that the field is empty before typing.
 
 ### Typed secrets in a report
 
@@ -1390,6 +1405,7 @@ The outcome line of an e2e test that produced a report gives the result, the ste
 | `not run (needs a newer Argent)`    | The e2e test file has a `version` that is higher than the version this Argent reads       |
 | `not run (no device resolved)`      | Argent did not resolve one device for the e2e test                                        |
 | `not run (requires not met)`        | The target does not satisfy the `requires` block. Single e2e test runs only               |
+| `not run (recording open)`          | A recording of the e2e test is open. Call `e2e-finish-recording` first                    |
 | `skipped (requires not met)`        | The target does not satisfy the `requires` block. Directory runs only                     |
 | `not run (rejected)`                | The tool-server rejected the e2e test for another reason                                  |
 | `not run (upload failed)`           | The upload of a `run:` fragment failed, so the CLI did not send the e2e test              |
@@ -1614,6 +1630,7 @@ When Argent finds no e2e test and no invalid `suite.config.yaml` file, the array
 - A step or a `shutdown` step references a var that the e2e test and the `--var` options do not set, and the reference has no fallback. See [Vars](#vars).
 - The tool-server is remote, and the e2e test is not self-contained. For example, the e2e test has a `script:` step.
 - The project sets an `e2e.baselinesDirectory` outside its Git repository, or outside the project when there is no Git repository.
+- A recording of the e2e test is still open on the tool-server.
 
 When a file has steps that are not valid, the command reports each of these steps, also in `when:` blocks and in the `shutdown` list. Then the command does no other check of that file. For example, the command does not check the `requires` block, the other steps, or the files that the steps reach. A problem with the full file (for example, a YAML syntax error or an unknown top-level key) is one problem.
 
