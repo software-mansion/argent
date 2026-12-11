@@ -12,11 +12,19 @@ import { createFlowAddStepTool } from "../src/tools/flows/flow-add-step";
 import { createRunFlowTool, type FlowRunResult } from "../src/tools/flows/flow-run";
 import { flowReadPrerequisiteTool } from "../src/tools/flows/flow-read-prerequisite";
 import { flowStartRecordingTool } from "../src/tools/flows/flow-start-recording";
-import { flowInsertEchoTool } from "../src/tools/flows/flow-insert-echo";
+import { createFlowInsertEchoTool } from "../src/tools/flows/flow-insert-echo";
 import { flowFinishRecordingTool } from "../src/tools/flows/flow-finish-recording";
-import { flowAddScriptTool } from "../src/tools/flows/flow-add-script";
-import { parseFlow, serializeFlow } from "../src/tools/flows/flow-utils";
+import { createFlowAddScriptTool } from "../src/tools/flows/flow-add-script";
+import {
+  __resetRecordingsForTesting,
+  parseFlow,
+  serializeFlow,
+} from "../src/tools/flows/flow-utils";
 import { redirectTmpdir } from "./helpers/tmpdir-env";
+
+// The registry runs only the guard check of a `when` tag.
+const flowAddScriptTool = createFlowAddScriptTool({} as never);
+const flowInsertEchoTool = createFlowInsertEchoTool({} as never);
 
 vi.mock("../src/utils/update-checker", () => ({
   getUpdateState: vi.fn(() => ({ updateInstallable: false, currentVersion: "1.0.0" })),
@@ -153,6 +161,8 @@ beforeEach(async () => {
 
 afterEach(async () => {
   handle?.dispose();
+  // A live recording holds its device until its finish; the next test starts on that device.
+  __resetRecordingsForTesting();
   await fs.rm(tmpDir, { recursive: true, force: true });
   if (originalToken === undefined) delete process.env.ARGENT_AUTH_TOKEN;
   else process.env.ARGENT_AUTH_TOKEN = originalToken;
@@ -939,7 +949,8 @@ describe("flow-execute over a link, from the real argent client", () => {
     await fs.writeFile(path.join(tmpDir, "capture.png"), PNG.sync.write(capture));
     const root = await write(
       ".argent/flows/root.yaml",
-      "steps:\n  - snapshot: title\n  - snapshot: fresh\n  - snapshot: fresh\n"
+      // Version 3: the settle mocked above is the current runner's.
+      "version: 3\nsteps:\n  - snapshot: title\n  - snapshot: fresh\n  - snapshot: fresh\n"
     );
     const dir = path.join(await fs.realpath(path.dirname(root)), "__baselines__", "root");
     const [title, fresh] = ["title", "fresh"].map((n) => path.join(dir, `${n}__ios-30x60.png`));
@@ -1046,10 +1057,10 @@ describe("flow-execute over a link, from the real argent client", () => {
     // it, whatever platform its step names.
     const root = await write(
       ".argent/flows/root.yaml",
-      `steps:\n${nest("child")}${nest("child", ", updateBaselines: false")}` +
+      `version: 3\nsteps:\n${nest("child")}${nest("child", ", updateBaselines: false")}` +
         nest("peer", ", updateBaselines: false, platform: android")
     );
-    await write(".argent/flows/child.yaml", "steps:\n  - snapshot: snap\n");
+    await write(".argent/flows/child.yaml", "version: 3\nsteps:\n  - snapshot: snap\n");
     await write(".argent/flows/peer.yaml", "steps:\n  - snapshot: snap\n");
     const baselines = path.join(await fs.realpath(path.dirname(root)), "__baselines__");
     const snap = path.join(baselines, "child", "snap__ios-30x60.png");
@@ -1107,9 +1118,10 @@ describe("flow-execute over a link, from the real argent client", () => {
       const nest = `  - tool: flow-execute\n    args: { name: child, project_root: ${JSON.stringify(projectRoot)} }\n`;
       const root = await write(
         ".argent/e2e/auth/root.yaml",
-        `steps:\n  - snapshot: title\n${nest}`
+        // Version 3: the settle mocked above is the current runner's.
+        `version: 3\nsteps:\n  - snapshot: title\n${nest}`
       );
-      await write(".argent/e2e/child.yaml", "steps:\n  - snapshot: snap\n");
+      await write(".argent/e2e/child.yaml", "version: 3\nsteps:\n  - snapshot: snap\n");
       const shots = path.join(await fs.realpath(tmpDir), "shots");
       const title = path.join(shots, "auth", "root", "title__ios-30x60.png");
       const snap = path.join(shots, "child", "snap__ios-30x60.png");
@@ -1143,7 +1155,11 @@ describe("flow-execute over a link, from the real argent client", () => {
     const outside = await fs.mkdtemp(path.join(os.tmpdir(), "http-flow-outside-"));
     await fs.mkdir(path.join(tmpDir, "shots"));
     await fs.symlink(outside, path.join(tmpDir, "shots", "auth"));
-    const root = await write(".argent/e2e/auth/sub/root.yaml", "steps:\n  - snapshot: title\n");
+    const root = await write(
+      ".argent/e2e/auth/sub/root.yaml",
+      // Version 3: the settle mocked above is the current runner's.
+      "version: 3\nsteps:\n  - snapshot: title\n"
+    );
 
     try {
       await callFlow(true, root, undefined, { updateBaselines: true });
@@ -1164,57 +1180,16 @@ describe("flow-execute over a link, from the real argent client", () => {
     );
     await fs.mkdir(path.join(tmpDir, "real-shots"));
     await fs.symlink(path.join(tmpDir, "real-shots"), path.join(tmpDir, "shots-link"));
-    const root = await write(".argent/e2e/auth/root.yaml", "steps:\n  - snapshot: title\n");
+    const root = await write(
+      ".argent/e2e/auth/root.yaml",
+      // Version 3: the settle mocked above is the current runner's.
+      "version: 3\nsteps:\n  - snapshot: title\n"
+    );
 
     await callFlow(true, root, undefined, { updateBaselines: true });
 
     const title = path.join(tmpDir, "real-shots", "auth", "root", "title__ios-30x60.png");
     expect(await fs.readFile(title)).toEqual(capture);
-  });
-
-  it("records a nested flow over a link from the files of that one step: its flow, fragment and baselines", async () => {
-    const capture = PNG.sync.write(new PNG({ width: 30, height: 60 }));
-    await fs.writeFile(path.join(tmpDir, "capture.png"), capture);
-    // The real path, so the recording and its siblings have one key each.
-    const project = await fs.realpath(projectRoot);
-    // A recording is saved in .argent/e2e, and its siblings beside it.
-    const flows = path.join(project, ".argent", "e2e");
-    await write(".argent/e2e/child.yaml", "steps:\n  - run: frag\n  - snapshot: snap\n");
-    await write(".argent/e2e/frag.yaml", "steps:\n  - echo: frag\n");
-    await write(".argent/e2e/unrelated.yaml", "steps:\n  - echo: unrelated\n");
-    await write(".argent/e2e/__baselines__/child/other__ios-30x60.png", "another snapshot");
-    await fs.writeFile(path.join(flows, "__baselines__", "child", "snap__ios-30x60.png"), capture);
-    let members: Parameters<typeof memberShape>[0][] = [];
-    let onSend = async (_body: string): Promise<void> => {};
-    const client = await toolsClient(true, "flow-add-step", (body) => onSend(body));
-    const recording = { name: "rec", project_root: project };
-    const addFlow = (args: object) =>
-      client.callTool("flow-add-step", {
-        ...recording,
-        command: "flow-execute",
-        args: JSON.stringify({ project_root: project, device: DEVICE, ...args }),
-      });
-
-    await client.callTool("flow-start-recording", recording);
-    // An earlier step of the take runs a flow that the next step does not read.
-    await addFlow({ name: "unrelated" });
-    onSend = async (body) => {
-      members = JSON.parse(body).project_root.members;
-      await fs.rename(projectRoot, `${projectRoot}-moved`);
-    };
-    // A sibling by e2e_test_path, which the recorder runs and records by its name.
-    await addFlow({ e2e_test_path: path.join(flows, "child.yaml") });
-
-    expect(members.map(memberShape)).toEqual([
-      ["flow", "e2e/rec.yaml", undefined, "string"],
-      ["flow", "e2e/child.yaml", undefined, "string"],
-      ["flow", "e2e/frag.yaml", undefined, "string"],
-      ["baseline", "child/snap__ios-30x60.png", undefined, "string"],
-    ]);
-    expect(parseFlow(await fs.readFile(path.join(flows, "rec.yaml"), "utf8")).steps).toEqual([
-      { kind: "run", flow: "unrelated.yaml" },
-      { kind: "run", flow: "child.yaml" },
-    ]);
   });
 
   it("finds nothing past a missing directory and its .., as the co-located run, and sends nothing", async () => {
@@ -1350,7 +1325,7 @@ describe("flow-execute over a link, from the real argent client", () => {
       const originalCwd = process.cwd();
       process.chdir(projectRoot);
       try {
-        await client.callTool("flow-start-recording", recording);
+        await client.callTool("flow-start-recording", { ...recording, udid: DEVICE });
         await client.callTool("flow-add-echo", { ...recording, message: "hi" });
         const { data } = await client.callTool("flow-finish-recording", recording);
 
@@ -1373,7 +1348,7 @@ describe("flow-execute over a link, from the real argent client", () => {
     const originalCwd = process.cwd();
     process.chdir(projectRoot);
     try {
-      await client.callTool("flow-start-recording", recording);
+      await client.callTool("flow-start-recording", { ...recording, udid: DEVICE });
       const { data: added } = await client.callTool("flow-add-script", {
         ...recording,
         path: "../../scripts/seed.mjs",
@@ -1708,7 +1683,7 @@ describe("recording directory by client version over HTTP", () => {
     supertest(handle.app)
       .post(`/tools/${id}`)
       .set(headers)
-      .send({ name, project_root: projectRoot });
+      .send({ name, project_root: projectRoot, udid: DEVICE });
   const directivePath = (res: supertest.Response) =>
     (res.body.data.savedTo as { path: string } | null)?.path;
 

@@ -1,55 +1,80 @@
 ---
 name: argent-create-e2e
-description: Create, record, edit, replay, or run QA regression Argent e2e test YAML files. Use when authoring/replaying e2e tests, profiling/A-B paths, or repeating 3+ steps (not one-off UI checks; use argent-ui-testing).
+description: Record, replay, or repair reusable Argent e2e tests. Use when verifying a regression, recording a profiling path, or repeating three or more interactions. Use argent-ui-testing for one-off UI checks.
 ---
 
-# Create an Argent e2e test
+# Record and replay an Argent e2e test
 
-An Argent e2e test is a replayable sequence in `.argent/e2e/<name>.yaml` (`.argent/flows/` is still read).
+Use `e2e-execute` to replay an existing test. Select the intended target and establish the entry state of a fragment before setting `prerequisiteAcknowledged: true`. Replay by name from the project root, or by absolute YAML path. From a terminal, use `argent e2e run <name>`.
 
-For a saved QA test case, ticket, or acceptance criterion, read [QA regression authoring](references/qa-regression.md) first. It adds deterministic setup, acceptance evidence, and two-pass proof.
+For unfamiliar steps, open [e2e YAML](references/e2e-yaml.md) relative to this file. If you loaded the skill via MCP, call `get-skill` with `name: "argent-create-e2e"` and `reference: "references/e2e-yaml.md"`.
 
-## Read the relevant reference
+## Record a test
 
-- Before creating or changing an e2e test, read [Live authoring](references/live-authoring.md) completely.
-- When polishing, composing, or manually reviewing YAML, read [E2E YAML](references/e2e-yaml.md). For Vega, read its platform limits before recording remote or keyboard tools.
-- After you edit the YAML by hand, run `argent e2e check <file>`, with the `--var` options the run gets. It finds the problems that make `argent e2e run` refuse the test before the first step, without a device.
-- E2E tests run on physical iPhones (an iOS `list-devices` entry with kind `"device"`), but replay never auto-binds one, even when no simulator is booted: pass the phone's udid as `device` (CLI `--device`), and only a `connected` phone can run. `pinch`/`rotate` steps need the app drawn in portrait. On hardware the runner tree is the `describe` tree: same ids and roles, no UIView hierarchy. See `argent-targets` (`references/ios-device-interact.md`) for the hardware contract.
-- On capture warnings, raw coordinates, unavailable trees, mistimed transitions, overlays, or replay failures, read [Reliability and recovery](references/reliability-and-recovery.md).
+1. **Define the starting state and the evidence.** A standalone test starts with a leading `launch:`. On native targets, it restarts the app and preserves its data. Record any `system-settings` needed at startup before `launch:`. For a fragment, prepare the entry state and describe it in `executionPrerequisite`.
 
-## Non-negotiable rules
+   After launch, check the first usable screen and any state the test depends on. Use `when:` to reset leftover test state if needed, such as unstarring a test item that is already starred. Verify the reset before testing the action. To test persistence, leave and return or relaunch before checking the saved value.
 
-1. **Record the first walkthrough.** Start the recorder before the first launch or in-app action. Do not reconstruct a rehearsed path.
-2. **Record checks when their states appear.** Record `await-ui-element` live, then convert it during polish. An echo records intent or diagnostic context, not app behavior or a verdict. A screenshot is human evidence, not an executable verdict. For absence, record the same selector as `visible`, perform the removing action, then record it as `hidden`.
-3. **Use semantic targets.** Prefer a strict id, then stable text or an accessibility label. Use `scroll-to` for off-screen elements. Resolve every raw-point warning immediately through the [coordinate fallback gate](references/reliability-and-recovery.md#coordinate-fallback-gate).
-4. **Prove every screen change.** Record a destination-only identity check. During polish, follow it with `await: { idle: true }`. Stillness does not prove identity, and `idle` can pass with a warning.
-5. **Polish only executed behavior.** Convert recorded steps without changing their meaning. Record any missing action or structural check live. The only unrecorded insertions are a planned `snapshot:`, a navigation `await: { idle: true }`, and the documented Chromium packaging `launch:`.
-6. **Use scripts only when the user requests them.** Read [E2E YAML: Local scripts](references/e2e-yaml.md#local-scripts), then record each script with `e2e-add-script`.
-7. **Replay the final YAML end to end.** A normal e2e test needs one uninterrupted full pass. QA regression tests ([references/qa-regression.md](references/qa-regression.md)) require two consecutive passes.
+2. **Start before the first action.** Call `e2e-start-recording` with a fresh `name`, the absolute `project_root`, and the target `udid` from `list-devices`. The recorder replaces any file at `.argent/e2e/<name>.yaml`. Use the same device throughout. For Chromium or Electron, boot the target first. During recording, `launch:` attaches to that window. Save the app path and arguments for replay. Use `argent-targets` for specialized platforms. Vega supports TV e2e tests. Apple TV and Android TV are unsupported.
+3. **Target with the runner tree.** Use `e2e-tree` or the fresh `tree` from the last recorded step. Prefer an app-defined ID, then stable text or a label. Scope repeated controls to a stable container. Use `scroll-to` for off-screen targets. For point taps, use fresh normalized coordinates and verify the outcome. For ordinary UI inspection, use `describe` or the element tree returned by an interaction tool.
+4. **Send and verify one step at a time.** Use `e2e-add-echo` before key transitions to name the action and expected result. Send a single YAML entry in `e2e-add-step.step`. Review `recorded`, `savedTo`, `resolved`, and warnings. If a step changes the app unexpectedly, use direct MCP calls to restore and verify the last valid state. After typing a secret, move off the field before reading a tree or taking a screenshot.
+5. **Record optional steps with the `when` tag.** For optional setup or an interstitial that may not show on replay, send each step of the block with the same `when` tag, the guard as under `when:` (for example `visible: { text: Got it }`). Send the first step while the guarded UI shows: a new block is saved only if its guard holds. Later steps with the same tag join the block unchecked, also after the guarded element is gone. A different tag opens a new block, and a step without the tag leaves it. For a nested block, send a list of guards, outermost first, such as `["platform: ios", "visible: { text: Allow }"]`; a shorter list leaves the inner block. Give two optional steps in a row different guards when each needs its own check. Do not write a `when:` block in `step`. Steps under a platform guard for another platform are saved without running: replay on that platform before calling the test done. Prefer recording again over moving steps in or out of a block by hand.
+6. **Record checks where they prove the outcome.** Use a destination-specific `await:` after navigation. Wait for a specific ready control when the app loads data asynchronously. Add `await: { idle: true }` when the next action or snapshot needs stillness. To prove removal, establish the same selector as visible before checking that it is hidden. To prove collection-wide absence, check the collection itself. Keep required checks outside optional branches.
+7. **Record cleanup after the main steps.** Use `shutdown: true`, for example to sign out after a sign-in test. Send dependent cleanup steps with the same `when` tag so a failed step stops the rest of the block. Get approval before cleanup that deletes meaningful user data.
+8. **Finish and inspect the file.** Call `e2e-finish-recording` before editing the YAML. Remove any saved wrong turn after finishing. If recovery changed or skipped behavior the test depends on, re-record that span live. Check the starting state, selectors, transition checks, cleanup, and any snapshot baselines.
 
-### Stable selectors
+### Example
 
-A stable selector is fixed by app code and survives account, data, time, count, order, and every locale and environment the e2e test supports. Prefer ids such as `settings-screen`. Do not gate on values such as `Today`, `Item 4`, usernames, counters, or timestamps.
+After recording the launch and first-screen check, read the runner tree and send the tap:
 
-### YAML-only selector scopes
+```json
+{
+  "name": "open-settings",
+  "project_root": "/Users/dev/Notes",
+  "udid": "DEVICE_ID",
+  "step": "tap: { id: settings-tab }"
+}
+```
 
-During polish, use `within`, `after`, and `next` to disambiguate repeated elements. Read [E2E YAML: Relational scopes](references/e2e-yaml.md#relational-scopes) for their frame-based semantics and failure cases.
+Record the destination check as the next call. To return to the home screen during cleanup, send each step with `shutdown: true` and `"when": "visible: { id: settings-screen }"`. The recorder saves the block under top-level `shutdown:`.
 
-## Workflow
+```yaml
+version: 3
+steps:
+  - launch: com.example.notes
+  - await: { visible: { id: home-screen } }
+  - tap: { id: settings-tab }
+  - await: { visible: { id: settings-screen } }
+shutdown:
+  - when: { visible: { id: settings-screen } }
+    steps:
+      - tap: { id: home-tab }
+      - await: { visible: { id: home-screen } }
+```
 
-1. Choose the e2e test type:
-   - **standalone:** the test starts its own app with a leading `launch:`. See [which setup steps can precede launch](references/e2e-yaml.md#file-shape-and-test-type).
-   - **fragment:** there is no leading launch. Declare a precise `executionPrerequisite`.
+### Common steps
 
-   When a test needs the state that an earlier test leaves, put both in a [suite](references/e2e-yaml.md#suites).
+- `scroll-to: { target: { id: notifications } }` brings a control into view. Use `swipe:` when the swipe itself is the behavior under test.
+- `tap: { on: { id: row }, times: 2 }` double-taps, or double-clicks on Chromium and Mac apps. When you add `times`, `button`, or `modifiers`, put the target under `on`.
+- `type: { into: { id: search }, text: Notes, submit: false }` taps the field and types at the caret, so text already in the field stays. Omit `submit: false` to press Enter. Check the resulting value or app state. Use `{{secret:NAME}}` for credentials.
+- To replace a field's text, record `tap:` on the field, then `{ tool: keyboard, args: { clear: true } }`, then `type:`. Do not delete with a fixed number of backspaces: the old text's length can differ on replay. Mac apps, HarmonyOS, TV, and Vega do not support `clear`.
+- `await:` polls for an expected change. `assert:` checks a state expected now with a short grace period. Gestures already wait for targets and settle the tree. Use fixed `wait:` for elapsed time the test actually needs.
+- Put state fields inside a selector. For example, `assert: { visible: { id: star, checked: false } }` checks that the visible control is unchecked.
+- `{ tool: <tool name>, args: { ... } }` calls an Argent tool where a directive does not express the action. Keep the target device ID out of its args. For `stop-all-simulator-servers`, set `args.devices` to confine teardown. Call recording, discovery, and debugger tools directly.
 
-2. Follow [Live authoring](references/live-authoring.md): start, record one verified step at a time, finish, polish, audit, and replay.
-3. Report the file, replay command, result, prerequisite or side effects, and every coordinate or raw-gesture exception.
+## Verify the recording
 
-## Proactive recording
+Run the final file **twice consecutively**, end to end, with the same runner, inputs, and reviewed baselines. Begin each run from the declared start. Count a pass when the runner reports success, the required checks and cleanup execute, and warnings leave the evidence intact. Confirm execution of any branch the test needs to exercise.
 
-Before repeating three or more interactions, tell the user and start a recording. Record that run and replay it afterward. A completed path cannot be recorded retroactively.
+Reset the streak after a failed, errored, or cancelled replay, any change to the recording or its baselines, or manual recovery that changes state. Recording calls, preflight checks, and baseline updates do not count. After editing a file by hand, run `argent e2e check <file>` with the intended vars before replaying. Report the file, replay command, pass count, and any prerequisites or coordinate fallbacks.
 
-## Repair
+## Read the matching reference
 
-When replay fails, follow [Reliability and recovery](references/reliability-and-recovery.md). Inspect the first divergence, correct the smallest justified unit, audit, and replay the full e2e test. Stop after two unsuccessful correction cycles. Never weaken a requested check to obtain a pass.
+Use the tool schemas and diagnostics first.
+
+- Read the matching section of [e2e YAML](references/e2e-yaml.md) for unfamiliar step syntax or selector behavior.
+- Read [Visual checks](references/visual-checks.md) when recording, updating, or comparing snapshots.
+- Read [Network checks](references/network-checks.md) when a request is part of the expected outcome.
+- Read [Local scripts](references/local-scripts.md) for requested scripted setup, cleanup, or checks.
+- Read [Suites](references/suites.md) when one test depends on state left by another.
+- Read [Reliability and recovery](references/reliability-and-recovery.md) when repairing or upgrading a test, or when the tool's diagnostic leaves a failure unresolved.

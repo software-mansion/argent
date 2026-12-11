@@ -50,13 +50,22 @@ vi.mock("../src/utils/sim-remote", async () => {
   return { ...actual, isRemoteTvOsSimulator: vi.fn(async () => false) };
 });
 
+// The local tvOS check reads the simulator's runtime from `simctl list`.
+vi.mock("../src/utils/ios-devices", async () => {
+  const actual = await vi.importActual<typeof import("../src/utils/ios-devices")>(
+    "../src/utils/ios-devices"
+  );
+  return { ...actual, getSimulatorRuntimeKind: vi.fn(async () => "mobile") };
+});
+
 // The suite-wide setup file (test/setup/stub-status-bar.ts) replaces this module
 // so other tests never shell out; this file is the one place that tests the real
 // implementation (against the execFile mock above), so opt back in.
 vi.unmock("../src/utils/status-bar");
 
-import { pinStatusBar, restoreStatusBar } from "../src/utils/status-bar";
+import { hasStatusBar, pinStatusBar, restoreStatusBar } from "../src/utils/status-bar";
 import { isRemoteTvOsSimulator } from "../src/utils/sim-remote";
+import { getSimulatorRuntimeKind } from "../src/utils/ios-devices";
 
 const ANDROID_DEVICE: DeviceInfo = {
   id: "emulator-5554",
@@ -390,5 +399,34 @@ describe("restoreStatusBar (android)", () => {
 
     expect(await restoreStatusBar(ANDROID_DEVICE)).toBe(false);
     expect(shellCalls().some((c) => c.includes("sysui_demo_allowed 0"))).toBe(true);
+  });
+});
+
+describe("hasStatusBar", () => {
+  it("answers whether a false pin was a failure: simulators and Android, but not tvOS, a phone, or a browser", async () => {
+    expect(await hasStatusBar(IOS_SIMULATOR)).toBe(true);
+    expect(await hasStatusBar(IOS_REMOTE_SIMULATOR)).toBe(true);
+    expect(await hasStatusBar(ANDROID_DEVICE)).toBe(true);
+    expect(await hasStatusBar(IOS_PHYSICAL_DEVICE)).toBe(false);
+    expect(
+      await hasStatusBar({
+        id: "chromium-cdp-9222",
+        platform: "chromium",
+        kind: "app",
+      } as DeviceInfo)
+    ).toBe(false);
+
+    vi.mocked(getSimulatorRuntimeKind).mockResolvedValueOnce("tv");
+    expect(await hasStatusBar(IOS_SIMULATOR)).toBe(false);
+    vi.mocked(isRemoteTvOsSimulator).mockResolvedValueOnce(true);
+    expect(await hasStatusBar(IOS_REMOTE_SIMULATOR)).toBe(false);
+    expect(execFileMock).not.toHaveBeenCalled();
+  });
+
+  it("does not throw when the simulator's runtime cannot be read, and lets the pin be tried again", async () => {
+    vi.mocked(getSimulatorRuntimeKind).mockRejectedValueOnce(
+      new Error("xcode is still installing")
+    );
+    expect(await hasStatusBar(IOS_SIMULATOR)).toBe(true);
   });
 });

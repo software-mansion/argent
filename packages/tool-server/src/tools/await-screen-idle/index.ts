@@ -30,7 +30,9 @@ import { describeMacosForJudging } from "../flows/flow-macos-tree";
 const AWAIT_SCREEN_IDLE_TOOL_ID = "await-screen-idle";
 
 const DEFAULT_TIMEOUT_MS = 3000;
-const DEFAULT_POLL_INTERVAL_MS = 200;
+const DEFAULT_POLL_INTERVAL_MS = 50;
+// The Apple TV focus reads and the windows below are timed at this poll.
+const TV_POLL_INTERVAL_MS = 200;
 const DEFAULT_MIN_STABLE_MS = 250;
 /**
  * How long an Apple TV screen with no cursor must hold before it counts as
@@ -43,12 +45,20 @@ const DEFAULT_MIN_STABLE_MS = 250;
 const TV_NO_CURSOR_STABLE_MS = 1200;
 /**
  * How far behind the deadline the last read that came back may lie before the
- * reader counts as hung: two polls, as `await-ui-element` allows, within 2 s.
+ * reader counts as hung: two polls, as `await-ui-element` allows, or one poll
+ * and two of the slowest reads so far, within 2 s.
  */
 const DARK_TAIL_POLLS = 2;
+const DARK_TAIL_READS = 2;
 const DARK_TAIL_MAX_MS = 2000;
 const TV_NO_CURSOR_NOTE = "no element holds focus on this screen, so a remote press may be lost";
 const LAUNCHING_NOTE = "an app is still launching: its splash screen is on screen";
+
+function darkTailLimitMs(pollIntervalMs: number, slowestReadMs: number): number {
+  const pollsMs = DARK_TAIL_POLLS * pollIntervalMs;
+  const readsMs = pollIntervalMs + DARK_TAIL_READS * slowestReadMs;
+  return Math.min(Math.max(pollsMs, readsMs), DARK_TAIL_MAX_MS);
+}
 
 interface IdleResult {
   /** Screen rendered content and held it for minStableMs (0: content alone) before the timeout. */
@@ -152,7 +162,9 @@ const zodSchema = z
       .min(50)
       .max(5000)
       .optional()
-      .describe(`How often to re-read the tree (default ${DEFAULT_POLL_INTERVAL_MS}).`),
+      .describe(
+        `How often to re-read the tree (default ${DEFAULT_POLL_INTERVAL_MS}; ${TV_POLL_INTERVAL_MS} on Apple TV).`
+      ),
     minStableMs: z
       .number()
       .int()
@@ -249,11 +261,13 @@ Returns { settled, waitedMs, polls, launching?, note? }. If that is not seen bef
       const androidIsTv = device.platform === "android" && (await isAndroidTv(device.id));
       const minStableMs = params.minStableMs ?? DEFAULT_MIN_STABLE_MS;
 
-      const pollIntervalMs = params.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS;
+      const pollIntervalMs =
+        params.pollIntervalMs ?? (tvApi ? TV_POLL_INTERVAL_MS : DEFAULT_POLL_INTERVAL_MS);
 
       let stableSignature: string | undefined;
       let stableSince = 0;
       let lastReadAt = 0;
+      let slowestReadMs = 0;
 
       // A showing splash reads as an empty tree, so the poll waits it out. A read
       // that can settle the wait is checked for one, and once a splash showed,
@@ -270,9 +284,15 @@ Returns { settled, waitedMs, polls, launching?, note? }. If that is not seen bef
         splashSeen = await splashScreenShowing(device.id);
         return splashSeen ? { ...data, tree: { ...data.tree, children: [] } } : data;
       };
+      const timedReadScreen = async (budgetMs: number): Promise<DescribeTreeData> => {
+        const startedAt = Date.now();
+        const data = await readScreen(budgetMs);
+        slowestReadMs = Math.max(slowestReadMs, Date.now() - startedAt);
+        return data;
+      };
 
       const poll = await pollDescribeTree<true>({
-        fetchTree: readScreen,
+        fetchTree: timedReadScreen,
         timeoutMs: params.timeoutMs ?? DEFAULT_TIMEOUT_MS,
         pollIntervalMs,
         signal: ctx?.signal,
@@ -327,8 +347,7 @@ Returns { settled, waitedMs, polls, launching?, note? }. If that is not seen bef
       // on most timeouts. Only a gap wider than the polls explain is a hung
       // reader; without this it reads like a screen that kept moving.
       const darkTailMs = Date.now() - lastReadAt;
-      const hung =
-        lastReadAt > 0 && darkTailMs > Math.min(DARK_TAIL_POLLS * pollIntervalMs, DARK_TAIL_MAX_MS);
+      const hung = lastReadAt > 0 && darkTailMs > darkTailLimitMs(pollIntervalMs, slowestReadMs);
       // The splash can appear after the last read that came back.
       const launching =
         !settled &&

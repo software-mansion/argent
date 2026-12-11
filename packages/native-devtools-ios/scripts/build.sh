@@ -167,6 +167,7 @@ xcrun --sdk iphonesimulator clang \
   "${SRC_DIR}/ViewHierarchy/ViewAtPoint.m" \
   "${SRC_DIR}/ViewHierarchy/UserInteractableViewAtPoint.m" \
   "${SRC_DIR}/ViewHierarchy/DescribeScreen.m" \
+  "${SRC_DIR}/ViewHierarchy/HitTest.m" \
   -o "${DEST_FILE}"
 
 echo "Building libKeyboardPatch.dylib..."
@@ -292,6 +293,7 @@ if [[ "$TRANSPORT" == "unix" ]]; then
       "${SRC_DIR}/ViewHierarchy/ViewAtPoint.m" \
       "${SRC_DIR}/ViewHierarchy/UserInteractableViewAtPoint.m" \
       "${SRC_DIR}/ViewHierarchy/DescribeScreen.m" \
+      "${SRC_DIR}/ViewHierarchy/HitTest.m" \
       -o "${TVOS_DEST_FILE}"
   fi
 

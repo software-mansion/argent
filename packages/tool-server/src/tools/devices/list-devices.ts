@@ -464,7 +464,7 @@ function readinessRank(d: ListedDevice): number {
     return d.state === "Booted" || d.state === "device" || d.state === "running" ? 0 : 1;
   }
   if (d.platform === "android") return d.state === "device" ? 0 : 1;
-  if (d.platform === "vega") return d.state === "running" || d.state === "device" ? 0 : 1;
+  if (d.platform === "vega") return d.state === "running" ? 0 : 1;
   if (d.platform === "chromium") return 0; // Chromium entries are only listed when their CDP is responsive
   // A `Connected` target or a `running` instance is ready.
   if (d.platform === "harmony") return d.state === "Connected" || d.state === "running" ? 0 : 1;
@@ -652,7 +652,7 @@ async function resolveVvdShadowAdbSerials<T extends { serial: string }>(
   vega: readonly VegaDevice[]
 ): Promise<Set<string>> {
   // Skip the `ps` spawn on the common no-Vega path; list-devices is alwaysLoad.
-  if (!vega.some((d) => d.kind === "vvd" && d.state === "running")) return new Set();
+  if (!vega.some((d) => d.state === "running")) return new Set();
   const vvdPorts = await listRunningVvdConsolePorts();
   if (vvdPorts.size === 0) return new Set();
   const shadows = new Set<string>();
