@@ -484,6 +484,11 @@ table tr:nth-child(2n + 1) td code {
   background-color: var(--swm-off-background);
 }
 
+:root[data-theme="dark"] .product-switcher__menu > ul a:not([aria-current]):hover {
+  color: var(--swm-dropdown-versions-item);
+  background-color: var(--swm-light-off-navy);
+}
+
 .product-switcher .product-switcher__menu > ul a[aria-current] {
   color: var(--swm-dropdown-versions-item-active);
   background-color: var(--swm-dropdown-versions-item-background-active);

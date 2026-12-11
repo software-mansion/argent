@@ -5,6 +5,7 @@ import {
   isClientFileArgument,
   nestedFlowTarget,
   toolStepFiles,
+  TOOL_FILE_EXTENSIONS,
   type FileInputWire,
   type Registry,
   type ResolvedFileInput,
@@ -132,7 +133,9 @@ export function toolFilePathHints(fixes: Iterable<ToolFileFix>): string {
       ? [" Over a link, a tool: step must name a file by an absolute path."]
       : []),
     ...(all.has("extension")
-      ? [" Over a link, a tool: step can name only a .png or .yaml file."]
+      ? [
+          ` Over a link, a tool: step can name only a file ending in one of ${TOOL_FILE_EXTENSIONS.join(", ")}.`,
+        ]
       : []),
   ].join("");
 }

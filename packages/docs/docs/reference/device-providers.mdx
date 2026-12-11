@@ -9,13 +9,11 @@ sidebar_custom_props:
 
 # Device providers
 
-Argent can drive a simulator or an emulator that a different application already runs. Argent attaches to the device of that application. Argent does not start a second device.
-
-The application that offers the device is a **provider**. A provider is usually an editor extension or an IDE. The contract is vendor-neutral. Argent needs no change to support a new provider.
+A device provider is an application that already runs a simulator or an emulator and lets Argent drive it. A provider is usually an editor extension or an IDE. Argent attaches to the device of the provider and does not start a second device. The contract is vendor-neutral, so a new provider needs no change in Argent.
 
 ## How a provider offers a device
 
-A provider writes one JSON file into `~/.argent/providers/`. With [`ARGENT_HOME_DIR`](/docs/reference/configuration#argent-home), Argent reads `$ARGENT_HOME_DIR/providers/` instead. The file lists the devices and the mechanisms that Argent may use on each device.
+A provider writes one JSON file, the descriptor, into `<argent-home>/providers/`. `<argent-home>` is `~/.argent`, or the directory that [`ARGENT_HOME_DIR`](/docs/reference/configuration#argent-home) names. The descriptor lists the devices and the mechanisms that Argent may use on each device. Any name that ends in `.json` works.
 
 ```jsonc
 {
@@ -43,17 +41,47 @@ A provider writes one JSON file into `~/.argent/providers/`. With [`ARGENT_HOME_
 }
 ```
 
-`apiUrl` and `streamUrl` must start with `http://`. The simulator-server sends plaintext on a local port. Argent also opens `/ws` on the same host. A WebSocket selects its scheme before it connects, thus `https://` promises a `wss://` endpoint that nothing serves. `supportUrl` is a page for a person, so it accepts `http://` and `https://`.
+### Descriptor fields
 
-`platform` must agree with the shape of `nativeId`. Argent reads the shape: An 8-4-4-4-12 hexadecimal id is `ios` and every other id is `android`. Argent ignores a device that declares the other platform, because an adb serial given to `xcrun` reaches nothing. `argent providers check` reports this as an error.
+| Field           | Required | Value                                                                                                                                                                         |
+| --------------- | -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `schemaVersion` | yes      | `1`. Argent ignores a descriptor with a different version                                                                                                                     |
+| `id`            | yes      | Unique for each running instance of the provider. Lowercase letters, digits, and `-`, 1 to 32 characters, starting with a letter or digit. Use the form `<vendor>-<instance>` |
+| `name`          | yes      | The name that the agent sees and that each error of the provider shows. Up to 64 characters                                                                                   |
+| `devices`       | yes      | The devices on offer, up to 256. An empty list means that the provider runs with no device                                                                                    |
+| `pid`           | no       | The process of the provider. `argent providers prune` removes a descriptor whose process no longer runs                                                                       |
+| `supportUrl`    | no       | An `http://` or `https://` page where users report problems. Argent shows it in each error of the provider                                                                    |
+| `workspace`     | no       | `{ name, path }` of the project that the provider opened. The agent uses it to select its own device                                                                          |
 
-Argent reads the file again on every tool call. Argent keeps no cache. Thus a new grant, a smaller grant, or a withdrawal takes effect immediately.
+Each entry of `devices` has these fields:
 
-Argent writes one line to `stderr` and reports no external device if the file is absent, damaged, or stale. A provider cannot make Argent fail.
+| Field             | Required | Value                                                                                                                                        |
+| ----------------- | -------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| `nativeId`        | yes      | The simulator UDID or the adb serial. Letters, digits, `.`, `_`, `:`, and `-`, starting with a letter or digit                               |
+| `platform`        | yes      | `ios` or `android`. Must agree with the shape of `nativeId` (see below)                                                                      |
+| `kind`            | yes      | `simulator`, `emulator`, or `device`                                                                                                         |
+| `name`            | yes      | The device name, up to 128 characters                                                                                                        |
+| `state`           | yes      | The device state, as text (for example, `Booted`)                                                                                            |
+| `capabilities`    | yes      | The mechanisms that Argent may use. See [Capabilities](#capabilities). A device without this list is refused                                 |
+| `simulatorServer` | no       | `{ apiUrl, streamUrl, version? }` of the simulator-server of the provider. Required with the `simulator-server` capability                   |
+| `metroPort`       | no       | The Metro port of the app on the device. The JavaScript tools use it when the call gives no port                                             |
+| `deviceSet`       | no       | iOS only. The CoreSimulator device set of the simulator. Argent adds `--set <deviceSet>` to each `simctl` command                            |
+| `jsDebugger`      | no       | `{ webSocketUrl }`, a `ws://` or `wss://` URL where Argent attaches to the JavaScript runtime instead of the Metro target                    |
+| `nativeDevtools`  | no       | `{ socketPath }`, a Unix socket of up to 104 characters. See [Lend the native agent of the provider](#lend-the-native-agent-of-the-provider) |
+
+`apiUrl` and `streamUrl` must start with `http://`, because the simulator-server sends plaintext on a local port. Argent also opens a WebSocket at `/ws` on the same host, and an `https://` URL would ask for a `wss://` endpoint that does not exist.
+
+Argent reads the platform from the shape of `nativeId`. An iOS simulator UDID (8-4-4-4-12 hexadecimal digits) and a physical iPhone UDID (8-16 hexadecimal digits) are `ios`. Every other id is `android`. Argent ignores a device that declares the other platform, because an adb serial given to `xcrun` reaches nothing.
+
+### How Argent reads the descriptors
+
+Argent reads the descriptors again on every tool call and keeps no cache. Thus a new grant, a smaller grant, or a withdrawal takes effect immediately.
+
+A provider cannot make Argent fail. Argent ignores a descriptor that holds invalid JSON, has an unsupported `schemaVersion`, fails the descriptor fields above, or repeats the `id` of another descriptor. Argent ignores an invalid device entry and keeps the other devices of the descriptor. For each problem, Argent writes one line to `stderr`. `argent providers check` reports the same problems.
 
 ## What the agent sees
 
-An external device appears in `list-devices` with the other devices. Its id starts with `ext:`. The entry contains these additional fields.
+An external device appears in `list-devices` with the other devices. Its id is `ext:<provider id>:<nativeId>`. The entry contains these additional fields:
 
 | Field          | Content                                                                                                                                                                                                                                                               |
 | -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -71,7 +99,7 @@ Argent sends these rules to the agent in the result of `list-devices`, and only 
 
 ## Capabilities
 
-Each token grants one mechanism. Argent refuses a tool that needs a mechanism that the provider withheld. The message names the provider and its support URL.
+Each token in `capabilities` grants one mechanism. Argent refuses a tool that needs a mechanism that the provider withheld. The error names the provider and its `supportUrl`.
 
 | Token              | Argent may                                                           |
 | ------------------ | -------------------------------------------------------------------- |
@@ -125,7 +153,7 @@ If the provider withdraws the device or changes a grant, Argent removes the hand
 
 `stop-simulator-server` returns one `stopped` flag for all services that it stops. On a TV device, the flag can be `true` because of the TV-control services of Argent, while the simulator-server of the provider keeps running.
 
-Argent never removes the file of a provider. Argent uses only the endpoints that its own simulator-server build supplies.
+Argent never removes the file of a provider. On the simulator-server of the provider, Argent uses only the endpoints that its own simulator-server build supplies: `/api/clipboard/text`, `/api/display`, `/api/hinge`, `/api/pointer`, `/api/screenshot`, and `/ws`.
 
 Argent does not adopt a physical iPhone that a provider offers. Argent drives an iPhone through its own `devicectl` backend, which reaches the hardware directly and so passes the simulator-server of the provider and the grants of the descriptor. Argent refuses such a device instead and `argent providers check` reports it. Simulators and Android devices, physical ones included, are unaffected.
 
@@ -135,17 +163,19 @@ Argent removes that injection when it reads the new descriptor. Argent removes o
 
 ## Commands
 
-| Command                             | Description                                                         |
-| ----------------------------------- | ------------------------------------------------------------------- |
-| `argent providers list`             | Show the devices that Argent sees at this moment                    |
-| `argent providers check`            | Validate every registered provider against the contract             |
-| `argent providers check --file <p>` | Validate one descriptor file                                        |
-| `argent providers publish`          | Write a descriptor for a provider                                   |
-| `argent providers withdraw <id>`    | Remove the descriptor of a provider                                 |
-| `argent providers prune`            | Remove the descriptors of every provider whose process is not alive |
+| Command                                               | Description                                                                               |
+| ----------------------------------------------------- | ----------------------------------------------------------------------------------------- |
+| `argent providers list`                               | Show the external devices that Argent sees at this moment                                 |
+| `argent providers check`                              | Validate every descriptor in `<argent-home>/providers/`                                   |
+| `argent providers check --file <path>`                | Validate one descriptor file                                                              |
+| `argent providers publish --file <path>` or `--stdin` | Validate a descriptor and write it as `<id>.json`. `--pid <pid>` sets its `pid`           |
+| `argent providers withdraw <id>`                      | Remove the descriptor of a provider                                                       |
+| `argent providers prune`                              | Remove the descriptor of each provider whose `pid` no longer runs. `--dry-run` lists them |
 
-`argent providers publish` also removes the descriptors of your own crashed instances. It finds them by the first segment of your provider id. Thus a provider that publishes on each device change needs no scheduled cleanup. Publish never removes the descriptor of a different provider. Only `argent providers prune` does that, because the user asks for it.
+Each command accepts `--json`. `check` and `publish` also accept `--schema-version <n>`.
 
-Run `argent providers check` in your continuous integration if you write a provider. The command uses the same validators as the tool-server. Thus your implementation and Argent cannot diverge without a signal.
+`argent providers publish` also removes the descriptors of your own crashed instances: the descriptors whose `id` has the same first segment and whose `pid` no longer runs. Thus a provider that publishes on each device change needs no scheduled cleanup. `publish` never removes the descriptor of a different provider. Only `argent providers prune`, which the user runs, does that.
 
-Set `ARGENT_DISABLE_DEVICE_PROVIDERS=1` to switch off this feature.
+If you write a provider, run `argent providers check` in your continuous integration. The command uses the same validators as the tool-server, so it reports each problem that makes Argent ignore a descriptor or a device.
+
+Set `ARGENT_DISABLE_DEVICE_PROVIDERS` to `1` or `true` to turn off this feature.

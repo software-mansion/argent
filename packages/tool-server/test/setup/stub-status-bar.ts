@@ -19,4 +19,5 @@ vi.mock("../../src/utils/status-bar", () => ({
   pinStatusBar: async () => false,
   restoreStatusBar: async () => true,
   hasStatusBar: async () => false,
+  keepsUserStatusBar: async () => false,
 }));
