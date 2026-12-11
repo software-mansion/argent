@@ -22,6 +22,7 @@ import {
   findAll,
   firstInReadingOrder,
   selectorToFrame,
+  selectorToNode,
   type Selector,
 } from "../src/utils/ui-tree-match";
 import { useMacosAppsFlag } from "./helpers/macos-apps-flag";
@@ -619,6 +620,99 @@ describe("macOS describe and flow trees of one read", () => {
     }
   });
 
+  it("adds the text views on screen as static text, for selectors and `has`", async () => {
+    const tree = probeTree();
+    tree.textViews = [
+      { text: "Box title", visibleNormalizedFrame: rect(0.27, 0.89, 0.08, 0.02) },
+      // Nothing of it shows, it draws only white space, or it is a secure field: no element.
+      { text: "Scrolled away", visibleNormalizedFrame: null },
+      { text: " \n ", visibleNormalizedFrame: rect(0.4, 0.89, 0.08, 0.02) },
+      {
+        text: "hunter2",
+        class: "NSSecureTextField",
+        visibleNormalizedFrame: rect(0.5, 0.89, 0.08, 0.02),
+      },
+    ];
+    const { describe, flow } = await bothTrees({ trees: [tree] });
+    for (const t of [describe, flow]) {
+      expect(findAll(t, { text: "Box title" })).toEqual([
+        expect.objectContaining({ role: "AXStaticText", label: "Box title" }),
+      ]);
+      expect(findAll(t, { text: "Box title" })[0]!.identifier).toBeUndefined();
+      expect(findAll(t, { text: "Scrolled away" })).toEqual([]);
+      expect(findAll(t, { text: "hunter2" })).toEqual([]);
+      expect(findAll(t, { identifier: "rn.box", has: { text: "Box title" } })).toHaveLength(1);
+    }
+    expect(
+      describe.children.filter(
+        (n) => n.role === "AXStaticText" && !n.identifier && !n.label?.trim()
+      )
+    ).toEqual([]);
+  });
+
+  // React Native content in native sheets: its text and testID views rank with the controls of
+  // the same sheet, as deep as the tree nests that sheet, so an exact match there beats a looser one.
+  it("ranks text and identified views with the sheet they are in", async () => {
+    const tree = probeTree();
+    (windowRoot(tree).children as Json[]).push(
+      axNode("AXSheet", rect(0.2, 0.2, 0.6, 0.5), {}, [
+        axNode("AXButton", rect(0.5, 0.6, 0.2, 0.05), { description: "Delete all" }),
+        axNode("AXSheet", rect(0.3, 0.3, 0.4, 0.3), {}, [
+          axNode("AXButton", rect(0.4, 0.5, 0.2, 0.05), { description: "Save draft" }),
+        ]),
+      ])
+    );
+    tree.textViews = [
+      // An alert or a sheet on the window, and a sheet on that sheet.
+      {
+        text: "Delete",
+        kind: "window",
+        attached: 1,
+        visibleNormalizedFrame: rect(0.21, 0.25, 0.08, 0.04),
+      },
+      {
+        text: "Save",
+        kind: "window",
+        attached: 2,
+        visibleNormalizedFrame: rect(0.31, 0.35, 0.08, 0.04),
+      },
+    ];
+    tree.extraViews = [
+      {
+        identifier: "sheet.title",
+        kind: "window",
+        attached: 1,
+        text: "Delete all",
+        visibleNormalizedFrame: rect(0.21, 0.3, 0.08, 0.04),
+      },
+    ];
+    const { flow } = await bothTrees({ trees: [tree] });
+    for (const text of ["Delete", "Save"]) {
+      expect(selectorToNode(flow, { text })).toEqual(
+        expect.objectContaining({ role: "AXStaticText", label: text })
+      );
+    }
+    expect(findAll(flow, { identifier: "sheet.title" })[0]!.layer).toBe(1);
+  });
+
+  // An alert as its own root (app-modal, or any window in the fallback walk): its text ranks with its buttons.
+  it("ranks a text view with the root of its window kind", async () => {
+    const tree = probeTree();
+    (tree.windows as Json[]).push({
+      kind: "alert",
+      root: axNode("AXWindow", rect(0.3, 0.3, 0.4, 0.3), {}, [
+        axNode("AXButton", rect(0.5, 0.5, 0.15, 0.05), { description: "Remove all" }),
+      ]),
+    });
+    tree.textViews = [
+      { text: "Remove", kind: "alert", visibleNormalizedFrame: rect(0.32, 0.35, 0.1, 0.04) },
+    ];
+    const { flow } = await bothTrees({ trees: [tree] });
+    expect(selectorToNode(flow, { text: "Remove" })).toEqual(
+      expect.objectContaining({ role: "AXStaticText", label: "Remove", layer: 2 })
+    );
+  });
+
   it("lets an AppKit identifier neither match nor shield, and never makes a sheet a leaf", async () => {
     const tree = probeTree();
     findWireNode(windowRoot(tree), byWireId("appkit.table"))!.identifier = "_NS:87";
@@ -905,6 +999,24 @@ describe("macOS covers", () => {
     // The covered text keeps its own leaf, so a selector reaches it and names the cover.
     const inner = findAll(flow, { text: "Inner text" });
     expect(inner.map((n) => n.coveredBy)).toEqual([undefined, "the sheet"]);
+  });
+
+  it("names a covered text view, and fails visible on it while hidden passes", async () => {
+    const tree = probeTree();
+    tree.textViews = [
+      {
+        text: "Under overlay",
+        visibleNormalizedFrame: rect(0.6, 0.4, 0.1, 0.03),
+        coveredBy: { role: "AXButton", title: "Dismiss" },
+      },
+    ];
+    const flow = (
+      await queryMacosTree(macosRegistry(fakeMacosLibrary({ trees: [tree] }).api), device)
+    ).tree;
+    const matches = findAll(flow, { text: "Under overlay" });
+    expect(matches.map((n) => n.coveredBy)).toEqual(['AXButton "Dismiss"']);
+    expect(evaluateCondition("visible", undefined, matches)).toBe(false);
+    expect(evaluateCondition("hidden", undefined, matches)).toBe(true);
   });
 
   it("picks the free match in a sheet over a covered match behind it", async () => {
