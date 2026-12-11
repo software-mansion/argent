@@ -12,8 +12,14 @@ import {
   isUnexpandedPath,
   LEGACY_E2E_DIRS,
   e2eDirFor,
+  type Registry,
 } from "@argent/registry";
-import { stringify as yamlStringify, parse as yamlParse } from "yaml";
+import {
+  Document as YamlDocument,
+  stringify as yamlStringify,
+  parse as yamlParse,
+  visit as yamlVisit,
+} from "yaml";
 import { z } from "zod";
 import {
   CLIENT_FILE_MARKER,
@@ -46,7 +52,7 @@ import { settingsSchema } from "../system-settings/schema";
 // match engine defines it.
 export { SELECTOR_RELATIONS };
 import { SECRET_PLACEHOLDER_MARKER } from "../../utils/secrets";
-import { MACOS_APPS_FLAG, isFlagOffered } from "../../utils/capability";
+import { MACOS_APPS_FLAG, isFlagOffered, isToolExposed } from "../../utils/capability";
 import { MACOS_MODIFIERS, type MacosModifier } from "../../utils/macos-modifiers";
 import { withKeyedLock } from "../../utils/keyed-lock";
 import { claimKey } from "../../utils/device-claims";
@@ -2092,17 +2098,24 @@ function editDistance(a: string, b: string): number {
 
 /** The allowed key an unknown key most plausibly misspells, or null. */
 function closestKey(key: string, allowed: readonly string[]): string | null {
+  const threshold = (candidate: string) => Math.max(1, Math.floor(candidate.length / 3));
+  // A candidate whose length is further off than the widest threshold cannot
+  // be suggested, so skip it: a long pasted key would otherwise cost a full
+  // edit distance per candidate.
+  const widest = Math.max(0, ...allowed.map(threshold));
+  const lower = key.toLowerCase();
   let best: string | null = null;
   let bestDistance = Infinity;
   for (const candidate of allowed) {
-    const d = editDistance(key.toLowerCase(), candidate.toLowerCase());
+    if (Math.abs(key.length - candidate.length) > widest) continue;
+    const d = editDistance(lower, candidate.toLowerCase());
     if (d < bestDistance) {
       bestDistance = d;
       best = candidate;
     }
   }
   // Only suggest a typo-sized distance — `z` is not a misspelling of `id`.
-  return best !== null && bestDistance <= Math.max(1, Math.floor(best.length / 3)) ? best : null;
+  return best !== null && bestDistance <= threshold(best) ? best : null;
 }
 
 function describeUnknownKeys(unknown: string[], allowed: readonly string[]): string {
@@ -2111,6 +2124,138 @@ function describeUnknownKeys(unknown: string[], allowed: readonly string[]): str
     return hint ? `\`${k}\` (did you mean \`${hint}\`?)` : `\`${k}\``;
   });
   return `unknown key${unknown.length > 1 ? "s" : ""} ${listed.join(", ")}`;
+}
+
+/** The accepted shape of a `tool:` step, for messages that cannot name the tool. */
+const TOOL_STEP_TEMPLATE = "{ tool: <tool name>, args: { ... } } (args is optional)";
+
+function isPlainMapping(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** "a mapping", "a list", ...: what a YAML value is, for a message that refuses it. */
+function valueKind(value: unknown): string {
+  if (value === null || value === undefined) return "no value";
+  if (value === "") return "an empty string";
+  if (Array.isArray(value)) return "a list";
+  if (typeof value === "object") return "a mapping";
+  if (typeof value === "boolean") return "true or false";
+  return `a ${typeof value}`;
+}
+
+/** Whether `delayMs` is absent, a number, or a string that holds one. */
+function isDelayValue(value: unknown): boolean {
+  if (value === undefined || value === null || typeof value === "number") return true;
+  return typeof value === "string" && value.trim() !== "" && !Number.isNaN(Number(value));
+}
+
+/**
+ * `value` as one line of flow-style YAML, or null when it does not fit in
+ * `MAX_ENTRY_RENDER_CHARS`. A string with a tab or a line break is double
+ * quoted: plain style would keep the raw character, which then reads back as
+ * a different value or breaks the line.
+ */
+function flowYaml(value: unknown): string | null {
+  let rendered: string;
+  try {
+    const doc = new YamlDocument(value);
+    yamlVisit(doc, {
+      Scalar(_, node) {
+        // eslint-disable-next-line no-control-regex
+        if (typeof node.value === "string" && /[\u0000-\u001f\u007f]/.test(node.value)) {
+          node.type = "QUOTE_DOUBLE";
+        }
+      },
+    });
+    rendered = escapeInline(doc.toString({ collectionStyle: "flow", lineWidth: 0 }).trim());
+  } catch {
+    return null;
+  }
+  return rendered.length <= MAX_ENTRY_RENDER_CHARS ? rendered : null;
+}
+
+/**
+ * The `tool:` step its sender most likely meant, in flow style: rebuilt from
+ * their own values when `tool:` is a mapping that names the tool under `tool`
+ * or `name` (the nesting every other directive uses), else the template.
+ */
+function toolStepShape(r: { tool: unknown; args?: unknown; delayMs?: unknown }): string {
+  const inner = r.tool;
+  if (!isPlainMapping(inner)) return TOOL_STEP_TEMPLATE;
+  const nameKey = ["tool", "name"].find((k) => typeof inner[k] === "string" && inner[k] !== "");
+  if (nameKey === undefined) return TOOL_STEP_TEMPLATE;
+  const { [nameKey]: name, args: innerArgs, delayMs: innerDelay, ...rest } = inner;
+  // Arguments that are there but not a mapping cannot be rebuilt; say where
+  // they go rather than print a step without them.
+  const argsGiven = [r.args, innerArgs].some((a) => a !== undefined && a !== null);
+  if (argsGiven && !isPlainMapping(r.args) && !isPlainMapping(innerArgs)) {
+    const shown = flowYaml(name);
+    return shown === null ? TOOL_STEP_TEMPLATE : `{ tool: ${shown}, args: { ... } }`;
+  }
+  const args = isPlainMapping(r.args)
+    ? r.args
+    : isPlainMapping(innerArgs)
+      ? innerArgs
+      : Object.keys(rest).length > 0
+        ? rest
+        : undefined;
+  const delayMs = r.delayMs ?? innerDelay;
+  const step = {
+    tool: name,
+    ...(args !== undefined && { args }),
+    ...(delayMs !== undefined && delayMs !== null && isDelayValue(delayMs) && { delayMs }),
+  };
+  return flowYaml(step) ?? TOOL_STEP_TEMPLATE;
+}
+
+/**
+ * The tools a `tool:` step can name here, as `/tools` lists them: a tool behind
+ * a flag that is off, or hidden by `hideWhen`, reads as not found, so no
+ * suggestion may reveal it.
+ */
+export function callableToolIds(registry: Pick<Registry, "getSnapshot" | "getTool">): string[] {
+  return registry.getSnapshot().tools.filter((id) => isToolExposed(registry.getTool(id)));
+}
+
+/**
+ * Why a `tool:` step names no tool, with the tool its sender most likely meant
+ * among `callable`: the name without an MCP client's `mcp__<server>__` prefix,
+ * in another case, misspelled, or followed by the arguments. e2e-check and the
+ * current runner give this same text (the frozen version 1 and 2 runner does not).
+ */
+export function unknownToolMessage(name: string, callable: readonly string[]): string {
+  const notFound = `Tool "${escapeInline(name)}" not found`;
+  const guess = (candidate: string): string | null => {
+    const bare = candidate.replace(/^mcp__.+?__/, "");
+    const hit = closestKey(bare, callable);
+    if (hit === null || bare.length >= 5) return hit;
+    // One changed letter turns a short name into another word: `hold` is not
+    // a misspelling of `fold`. A short name keeps a hint for another case, a
+    // dropped letter (`shak`) or two swapped ones (`fodl`).
+    const [a, b] = [bare.toLowerCase(), hit.toLowerCase()];
+    if (a === b) return hit;
+    if (a.length !== b.length)
+      return a.length >= 4 && Math.abs(a.length - b.length) === 1 ? hit : null;
+    const diff = [...a].flatMap((c, i) => (c === b[i] ? [] : [i]));
+    return diff.length === 2 && diff[1] === diff[0]! + 1 && a[diff[0]!] === b[diff[1]!]
+      ? hit
+      : null;
+  };
+  const whole = guess(name.trim());
+  if (whole !== null) return `${notFound} (did you mean "${whole}"?)`;
+  // `keyboard {"text":"hi"}`: the recorder's own `recorded` line spells a
+  // tool step this way, so it gets copied back as the name.
+  const lead = /^(\S+?)(?:\s|[{(])/.exec(name.trim());
+  const leadTool = lead ? guess(lead[1]!) : null;
+  if (leadTool === null) return notFound;
+  let shape = `{ tool: ${leadTool}, args: { ... } }`;
+  try {
+    const parsed: unknown = yamlParse(name.trim().slice(lead![1]!.length));
+    if (isPlainMapping(parsed)) shape = toolStepShape({ tool: { tool: leadTool, args: parsed } });
+  } catch {
+    // Not YAML: the template stands.
+  }
+  return `${notFound}. \`tool\` takes only the tool name "${leadTool}"; its arguments go in \`args\`: ${shape}`;
 }
 
 /**
@@ -4448,7 +4593,10 @@ function fromYamlStep(
     const hint = Object.keys(entry)
       .map((k) => closestKey(k, STEP_DIRECTIVE_KEYS))
       .find((h) => h !== null);
-    badEntry(raw, `unrecognized step kind${hint ? ` (did you mean \`${hint}\`?)` : ""}`);
+    badEntry(
+      raw,
+      `unrecognized step kind${hint ? ` (did you mean \`${hint}\`?)` : `; write a directive such as \`tap\`, \`type\`, or \`await\`, or call a tool with ${TOOL_STEP_TEMPLATE}`}`
+    );
   }
   if (kinds.length > 1) {
     badEntry(
@@ -4668,15 +4816,34 @@ function fromYamlStep(
   if ("script" in raw) return parseScriptStep(raw, (raw as { script: unknown }).script);
 
   if ("tool" in raw) {
-    const r = raw as { tool: string; args?: Record<string, unknown>; delayMs?: number };
-    let args = r.args ?? {};
+    const r = raw as { tool: unknown; args?: unknown; delayMs?: unknown };
+    if (typeof r.tool !== "string" || r.tool.length === 0) {
+      badEntry(
+        raw,
+        `\`tool\` takes the tool name as a string, got ${valueKind(r.tool)}; write ${toolStepShape(r)}`
+      );
+    }
+    if (r.args !== undefined && r.args !== null && !isPlainMapping(r.args)) {
+      const name = flowYaml(r.tool);
+      badEntry(
+        raw,
+        `\`args\` takes a mapping of the tool's arguments, got ${valueKind(r.args)}; write ` +
+          (name === null ? TOOL_STEP_TEMPLATE : `{ tool: ${name}, args: { ... } }`)
+      );
+    }
+    // A quoted number sleeps as one at replay (`setTimeout` coerces it), so only
+    // a value with no number in it at all is refused.
+    if (!isDelayValue(r.delayMs)) {
+      badEntry(raw, "`delayMs` takes a number of milliseconds (e.g. `delayMs: 500`)");
+    }
+    let args = (r.args ?? {}) as Record<string, unknown>;
     try {
       args = canonicalToolArgs(r.tool, args);
     } catch (err) {
       badEntry(raw, err instanceof Error ? err.message : String(err));
     }
     const step: FlowStep = { kind: "tool", name: r.tool, args };
-    if (r.delayMs !== undefined) step.delayMs = r.delayMs;
+    if (r.delayMs !== undefined) step.delayMs = r.delayMs as number;
     return step;
   }
 

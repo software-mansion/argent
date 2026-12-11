@@ -19,6 +19,7 @@ import {
   MAX_RUN_DEPTH,
   nestedFlowTarget,
   pickE2eFile,
+  ToolNotFoundError,
   wrapFailure,
 } from "@argent/registry";
 import { getE2eBaselinesDirectory } from "@argent/configuration-core";
@@ -56,6 +57,8 @@ import {
   type FlowStep,
   type Launch,
   windowsPathRefusal,
+  callableToolIds,
+  unknownToolMessage,
 } from "./flow-utils";
 import { resolveScriptEnv } from "./flow-script-step";
 import {
@@ -3674,7 +3677,10 @@ async function execLeafStep(
         const notRunning =
           getFailureSignal(err)?.error_code === FAILURE_CODES.DEBUGGER_METRO_NOT_RUNNING;
         const reason =
-          (reframed ?? errMsg(err)) + metroPortHint(state, scope, step.name, notRunning);
+          (reframed ??
+            (err instanceof ToolNotFoundError && err.toolId === step.name
+              ? unknownToolMessage(step.name, callableToolIds(registry))
+              : errMsg(err))) + metroPortHint(state, scope, step.name, notRunning);
         // An argument the tool refused, by its schema or before its work, ran
         // nothing. A finer input code (a character the keyboard cannot type)
         // may come after a part of the work.

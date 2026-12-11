@@ -73,12 +73,6 @@ const CASES = {
       summary: "1. tool: key\\nboard {}",
       target: undefined,
     },
-    {
-      // parseFlow does not type-check `tool:`, so a hand-edited `tool: 123` arrives as a number.
-      step: { kind: "tool", name: 123 as unknown as string, args: {} },
-      summary: "1. tool: 123 {}",
-      target: undefined,
-    },
   ],
   "echo": [
     {

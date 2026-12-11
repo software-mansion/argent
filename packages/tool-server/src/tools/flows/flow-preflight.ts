@@ -31,6 +31,7 @@ import {
   precedesLeadingLaunch,
   runTargetName,
   secretVarProblem,
+  unknownToolMessage,
   unsetVarProblem,
   type FlowFile,
   type FlowStep,
@@ -825,7 +826,9 @@ async function stepProblem(
   }
   if (step.kind !== "tool") return vars && secretVarProblem(step, scopeVars(vars));
   const def = walk.schemas(step.name);
-  return def ? toolArgsRefusal(step.name, def, step.args) : `Tool "${step.name}" not found`;
+  return def
+    ? toolArgsRefusal(step.name, def, step.args)
+    : unknownToolMessage(step.name, walk.callableTools());
 }
 
 /**
@@ -860,6 +863,8 @@ function nestedRunVars(args: Record<string, unknown>): FlowVars | undefined {
 /** What one {@link checkFlow} call shares across the files it follows. */
 interface CheckWalk {
   schemas: ToolSchemaLookup;
+  /** The tools a `tool:` step can name, for the suggestion on one that names none. */
+  callableTools: () => readonly string[];
   project: ProjectAccess;
   /** The deepest stack length each `<reach>:<canonical path>` was walked at. */
   reached: Map<string, number>;
@@ -1196,11 +1201,12 @@ export async function checkFlow(input: {
   flowName: string;
   canonical: string;
   schemas: ToolSchemaLookup;
+  callableTools: () => readonly string[];
   project: ProjectAccess;
   vars?: FlowVars;
 }): Promise<CheckProblem[]> {
-  const { flow, flowName, canonical, schemas, project, vars } = input;
-  const walk: CheckWalk = { schemas, project, reached: new Map(), problems: [] };
+  const { flow, flowName, canonical, schemas, callableTools, project, vars } = input;
+  const walk: CheckWalk = { schemas, callableTools, project, reached: new Map(), problems: [] };
   reach(walk, "test", canonical, 1);
   await checkTest(walk, flow, flowName, [{ canonical, display: flowName }], mergeScriptEnv(vars));
   return walk.problems;

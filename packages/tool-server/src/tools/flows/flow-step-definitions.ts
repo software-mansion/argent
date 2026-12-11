@@ -214,9 +214,9 @@ function renderToolArgs(args: Record<string, unknown>): string {
 /**
  * The pre-step sleep a replay performs, when the step carries one.
  *
- * A runtime check is needed because `fromYamlStep` copies `delayMs` across
- * unvalidated and `validateFlow` does not check it, so a hand-edited non-number
- * survives a parse. The check has to be the RUNNER's, though, not a `typeof`:
+ * A runtime check is needed because `fromYamlStep` keeps any number and any
+ * string that holds one, so a hand-edited `.nan` or quoted number survives a
+ * parse. The check has to be the RUNNER's, though, not a `typeof`:
  * flow-run gates on truthiness and hands the raw value to `setTimeout`
  * (`if (step.delayMs && !(await sleepOrAbort(step.delayMs, …)))`), which coerces
  * it. A quoted `delayMs: "2000"` is not a number and sleeps two real seconds;
