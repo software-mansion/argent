@@ -3020,6 +3020,7 @@ const zodSchema = z.object({
       height: z.number().int().positive(),
       density: z.number().int().positive().optional(),
     })
+    .strict()
     .optional()
     .describe(
       "Argent Cloud Android: custom display size in pixels (`width`, `height`, optional `density` in DPI; even dimensions only; unsupported on foldables)."
