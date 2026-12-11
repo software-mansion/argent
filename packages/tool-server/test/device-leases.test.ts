@@ -92,6 +92,22 @@ describe("device claims across tool-servers", () => {
     expect(await claimAndEnd(a, "a")).toBe(false);
   });
 
+  it("tells the next call that reads captured data that the device was handed over", async () => {
+    const dir = leaseDir();
+    const a = server(dir);
+    const b = server(dir);
+    expect(await claimAndEnd(a, "a")).toBe(true);
+    a.advance(1_001);
+    expect(await claimAndEnd(b, "b")).toBe(true);
+
+    expect(a.claims.handOverNote("describe", [EMU])).toBeUndefined();
+    expect(a.claims.handOverNote("view-network-logs", [EMU])).toContain(
+      `took device ${EMU} at 1970-01-01T00:00:01.001Z`
+    );
+    expect(a.claims.handOverNote("view-network-logs", [EMU])).toBeUndefined();
+    expect(b.claims.handOverNote("view-network-logs", [EMU])).toBeUndefined();
+  });
+
   it("keeps a device while a call without a session runs on it", async () => {
     const dir = leaseDir();
     const a = server(dir);

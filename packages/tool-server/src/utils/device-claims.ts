@@ -26,6 +26,20 @@ const CAPTURE_STOPS: Readonly<Record<string, string>> = {
   "native-profiler-stop": "native-profiler-start",
 };
 const CAPTURE_STARTS = new Set(Object.values(CAPTURE_STOPS));
+/** Tools that read what this tool-server clears when it hands a device over. */
+const READS_CAPTURED_DATA = new Set([
+  "view-network-logs",
+  "view-network-request-details",
+  "native-network-logs",
+  "await-network-request",
+  "network-capture-stop",
+  "react-profiler-stop",
+  "react-profiler-status",
+  "react-profiler-analyze",
+  "native-profiler-stop",
+  "native-profiler-analyze",
+  "profiler-combined-report",
+]);
 const RECORDED_STEP_TOOL = "e2e-add-step";
 
 export const RELEASE_DEVICE_TOOL_ID = "release-device";
@@ -106,6 +120,8 @@ export class DeviceClaims implements LeaseHolder {
   private readonly claims = new Map<string, Claim>();
   /** Devices with a claim or a call without a session under way, which another tool-server may not take meanwhile. */
   private readonly taking = new Map<string, number>();
+  /** When each device was handed over to another tool-server, until a call that reads captured data learns it. */
+  private readonly handedOver = new Map<string, number>();
   private leases?: DeviceLeases;
 
   constructor(
@@ -120,7 +136,10 @@ export class DeviceClaims implements LeaseHolder {
    * on it.
    */
   shareAcrossServers(dir: string, free: (device: string) => Promise<void>): void {
-    this.leases = new DeviceLeases(dir, this, free);
+    this.leases = new DeviceLeases(dir, this, (device) => {
+      this.handedOver.set(device, this.now());
+      return free(device);
+    });
   }
 
   /** Hands every device back to the other tool-servers. */
@@ -206,6 +225,22 @@ export class DeviceClaims implements LeaseHolder {
     const keys = devices.map(foldCase);
     this.count(keys, 1);
     return () => this.count(keys, -1);
+  }
+
+  /** Says once, to a call of `toolId` that reads captured data, which of `devices` another tool-server took. */
+  handOverNote(toolId: string, devices: readonly string[]): string | undefined {
+    if (!READS_CAPTURED_DATA.has(toolId)) return undefined;
+    const lines: string[] = [];
+    for (const device of devices) {
+      const at = this.handedOver.get(foldCase(device));
+      if (at === undefined) continue;
+      this.handedOver.delete(foldCase(device));
+      lines.push(
+        `Another Argent tool-server took device ${device} at ${new Date(at).toISOString()}, ` +
+          `so this tool-server cleared its network captures, network logs, and profiler sessions on it.`
+      );
+    }
+    return lines.length > 0 ? lines.join("\n") : undefined;
   }
 
   /** Ends the capture holds on `devices`, or on every device, once their captures were stopped. */
