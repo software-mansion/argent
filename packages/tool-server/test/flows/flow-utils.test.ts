@@ -27,6 +27,8 @@ import {
   writeNewFlowFile,
   blockSteps,
   BLOCK_DIRECTIVE_KEYS,
+  callableToolIds,
+  unknownToolMessage,
   type FlowFile,
 } from "../../src/tools/flows/flow-utils";
 import { scopeTempFlags } from "../helpers/macos-apps-flag";
@@ -294,6 +296,115 @@ describe("parseFlow", () => {
     const content = 'executionPrerequisite: ""\nsteps:\n  - tool: screenshot\n';
     const flow = parseFlow(content);
     expect(flow.steps).toEqual([{ kind: "tool", name: "screenshot", args: {} }]);
+  });
+
+  it("refuses a tool step whose tool, args or delayMs has the wrong shape, naming the shape", async () => {
+    const refusal = (step: string): string => {
+      try {
+        parseFlow(`steps:\n  - ${step}\n`);
+      } catch (err) {
+        return (err as Error).message;
+      }
+      throw new Error(`parsed: ${step}`);
+    };
+    // The nesting every other directive uses, rebuilt from the sender's values.
+    expect(refusal("tool: { tool: keyboard, args: { text: hi } }")).toContain(
+      "`tool` takes the tool name as a string, got a mapping; write { tool: keyboard, args: { text: hi } })"
+    );
+    expect(refusal("tool: { name: keyboard, text: hi }")).toContain(
+      "write { tool: keyboard, args: { text: hi } })"
+    );
+    // Arguments that cannot be rebuilt still get a place, not a step without them.
+    expect(refusal("tool: { tool: keyboard, args: [hi] }")).toContain(
+      "write { tool: keyboard, args: { ... } })"
+    );
+    for (const step of [
+      "tool: [keyboard]",
+      "tool:",
+      "tool: 123",
+      'tool: ""',
+      "tool: { keyboard: {} }",
+    ]) {
+      expect(refusal(step), step).toContain(
+        "; write { tool: <tool name>, args: { ... } } (args is optional))"
+      );
+    }
+    expect(refusal("{ tool: keyboard, args: [1, 2] }")).toContain(
+      "`args` takes a mapping of the tool's arguments, got a list; write { tool: keyboard, args: { ... } })"
+    );
+    expect(refusal('{ tool: keyboard, args: "" }')).toContain("got an empty string");
+    expect(refusal("{ tool: keyboard, delayMs: soon }")).toContain(
+      "`delayMs` takes a number of milliseconds"
+    );
+    expect(refusal("{ keyboard: { key: enter } }")).toContain(
+      "unrecognized step kind; write a directive such as `tap`, `type`, or `await`, or call a tool with { tool: <tool name>, args: { ... } }"
+    );
+  });
+
+  it.each([
+    ["a tab", "a\tb"],
+    ["a line break", "line1\nline2"],
+  ])("prints a step with %s in a value that reads back as the same value", async (_what, text) => {
+    let message = "";
+    try {
+      parseFlow(`steps:\n  - tool: { tool: keyboard, text: ${JSON.stringify(text)} }\n`);
+    } catch (err) {
+      message = (err as Error).message;
+    }
+    const shape = /; write (\{.*\})\): /.exec(message)?.[1];
+    expect(shape, message).toBeDefined();
+    expect(parseFlow(`steps:\n  - ${shape}\n`).steps).toEqual([
+      { kind: "tool", name: "keyboard", args: { text } },
+    ]);
+  });
+
+  it.each([
+    [
+      "an MCP client's prefix",
+      "mcp__argent__keyboard",
+      'Tool "mcp__argent__keyboard" not found (did you mean "keyboard"?)',
+    ],
+    ["another case", "Keyboard", 'Tool "Keyboard" not found (did you mean "keyboard"?)'],
+    ["a typo", "keybord", 'Tool "keybord" not found (did you mean "keyboard"?)'],
+    [
+      "the arguments after the name",
+      'keyboard {"text":"hi"}',
+      'Tool "keyboard {"text":"hi"}" not found. `tool` takes only the tool name "keyboard"; its arguments go in `args`: { tool: keyboard, args: { text: hi } }',
+    ],
+    // A one-letter change of a short name is another word, not a typo.
+    ["a short word one letter off a tool", "hold", 'Tool "hold" not found'],
+    [
+      "a short name with two letters swapped",
+      "fodl",
+      'Tool "fodl" not found (did you mean "fold"?)',
+    ],
+    ["a short name with a dropped letter", "shak", 'Tool "shak" not found (did you mean "shake"?)'],
+    ["a short word two letters off a tool", "butt", 'Tool "butt" not found'],
+  ])("suggests a tool for %s", (_what, name, message) => {
+    expect(unknownToolMessage(name, ["keyboard", "fold", "shake", "button", "screenshot"])).toBe(
+      message
+    );
+  });
+
+  it("suggests no tool that `hideWhen` hides", () => {
+    const tools: Record<string, { hideWhen?: () => boolean }> = {
+      "update-argent": { hideWhen: () => true },
+      "screenshot": {},
+    };
+    const callable = callableToolIds({
+      getSnapshot: () => ({ tools: Object.keys(tools) }) as never,
+      getTool: (id: string) => tools[id] as never,
+    });
+    expect(callable).toEqual(["screenshot"]);
+    expect(unknownToolMessage("update-argnt", callable)).toBe('Tool "update-argnt" not found');
+  });
+
+  it("keeps parsing a tool step with null args or a quoted number of milliseconds", async () => {
+    // Both run today: null args are no args, and the runner sleeps a quoted
+    // number as the number it holds.
+    expect(
+      parseFlow('steps:\n  - { tool: screenshot, args: null, delayMs: "1500" }\n').steps
+    ).toEqual([{ kind: "tool", name: "screenshot", args: {}, delayMs: "1500" }]);
   });
 
   it("parses a multi-step flow", async () => {
