@@ -10,6 +10,7 @@ import { resolveProjectRoot, type FlagScope } from "./flags.js";
 import {
   argentHomeDir,
   canonicalPath,
+  configFilePath,
   isHomeDir,
   resolveHomeDir,
   type ConfigPathOptions,
@@ -255,10 +256,22 @@ export function setRememberedAgent(agentId: string, options: ConfigPathOptions =
   setConfigValue(LENS_AGENT_KEY, agentId, "global", options);
 }
 
-/** Forget the remembered `argent lens` agent in both scopes (so the picker shows again). */
-export function clearRememberedAgent(options: ConfigPathOptions = {}): void {
-  unsetConfigValue(LENS_AGENT_KEY, "project", options);
-  unsetConfigValue(LENS_AGENT_KEY, "global", options);
+/**
+ * Forget the remembered `argent lens` agent in both scopes (so the picker shows
+ * again). Returns the config files it changed; throws naming the file it could not write.
+ */
+export function clearRememberedAgent(options: ConfigPathOptions = {}): string[] {
+  const cleared: string[] = [];
+  for (const scope of ["global", "project"] as const) {
+    const file = configFilePath(scope, options);
+    try {
+      if (unsetConfigValue(LENS_AGENT_KEY, scope, options)) cleared.push(file);
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : String(err);
+      throw new Error(`Could not write ${file}: ${reason}`, { cause: err });
+    }
+  }
+  return cleared;
 }
 
 const ANDROID_SDK_ROOT_KEY = "android.sdkRoot";

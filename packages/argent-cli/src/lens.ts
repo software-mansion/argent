@@ -387,10 +387,17 @@ export async function lens(argv: string[], options: LensCommandOptions): Promise
 
   if (forget) {
     const had = getRememberedAgent();
-    clearRememberedAgent();
+    let cleared: string[];
+    try {
+      cleared = clearRememberedAgent();
+    } catch (err) {
+      process.stderr.write(`Error: ${err instanceof Error ? err.message : String(err)}\n`);
+      process.exit(1);
+    }
+    const where = cleared.length > 1 ? ` in ${cleared.join(" and ")}` : "";
     process.stdout.write(
       had
-        ? `  Forgot the remembered agent ("${had}"). The picker will show again next run.\n`
+        ? `  Forgot the remembered agent ("${had}")${where}. The picker will show again next run.\n`
         : "  No agent was remembered.\n"
     );
     return;

@@ -7,6 +7,7 @@ import { readConfigObject, getAtPath, setAtPath, deleteAtPath } from "../src/con
 import {
   getConfigValue,
   getConfigValueByKey,
+  getConfigValueAtScope,
   setConfigValue,
   unsetConfigValue,
   listConfig,
@@ -192,6 +193,24 @@ describe("clearRememberedAgent", () => {
     clearRememberedAgent(opts());
     expect(getRememberedAgent(opts())).toBeNull();
   });
+
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "clears the global agent and names the project file it cannot write",
+    () => {
+      setConfigValue("lens.agent", "claude", "global", opts());
+      setConfigValue("lens.agent", "codex", "project", opts());
+      const projectArgentDir = path.join(projectDir, ".argent");
+      fs.chmodSync(projectArgentDir, 0o555);
+      try {
+        expect(() => clearRememberedAgent(opts())).toThrow(
+          new RegExp(`^Could not write ${configFilePath("project", opts())}: EACCES[^\\n]*$`)
+        );
+      } finally {
+        fs.chmodSync(projectArgentDir, 0o755);
+      }
+      expect(getConfigValueAtScope("lens.agent", "global", opts())).toBeUndefined();
+    }
+  );
 });
 
 describe("setConfigValue — return value", () => {
