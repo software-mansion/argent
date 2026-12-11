@@ -1,21 +1,29 @@
 import type { DeviceInfo, Registry } from "@argent/registry";
 import { axServiceRef, type AXServiceApi, type AXTreeResponse } from "../../blueprints/ax-service";
-import type { DescribeFrame } from "../describe/contract";
+import { asUiOrientation, type DescribeFrame } from "../describe/contract";
 import { mapNativeTraitsToDescribeRole } from "../describe/platforms/ios/ios-native-adapter";
 import type { UiTree, UiTreeNode } from "./index";
 import { isTurned, nativeFrameToUi, uiScreenSize } from "../../utils/ui-orientation";
 import { noteUiOrientation } from "../../utils/ios-ui-orientation";
 
-// What an ax-service older than `treeVersion` 2 does not send. `hidden`
-// comes from frames, so every version reports it.
-const LEGACY_UNSUPPORTED_FIELDS = [
-  "type",
-  "password",
-  "placeholder",
-  "hintShowing",
-  "bundleId",
-  "foregroundApp",
-];
+// The `treeVersion` that added each field: an older ax-service does not send
+// it. `hidden` comes from frames, so every version reports it.
+const FIELD_SINCE_TREE_VERSION: Record<string, number> = {
+  type: 2,
+  password: 2,
+  placeholder: 2,
+  hintShowing: 2,
+  bundleId: 2,
+  foregroundApp: 2,
+  interfaceOrientation: 3,
+  obscured: 4,
+};
+
+function unsupportedFields(treeVersion = 1): string[] {
+  return Object.keys(FIELD_SINCE_TREE_VERSION).filter(
+    (field) => treeVersion < FIELD_SINCE_TREE_VERSION[field]!
+  );
+}
 
 // XCUIElementType, by value, as XCTest names it.
 const ELEMENT_TYPES = [
@@ -117,7 +125,9 @@ function intersect(a: DescribeFrame, b: DescribeFrame): DescribeFrame | undefine
 /**
  * A node is hidden when no part of its frame is on screen inside every framed
  * ancestor: scrolled out, or clipped by a scroll view. AX's own visibility
- * attribute costs the app milliseconds per node, and it agrees with this.
+ * attribute costs the app milliseconds per node, and outside web content it
+ * agrees with this. WebKit frames ignore CSS clipping, so the daemon asks it
+ * for the web nodes on screen and marks the ones it finds `obscured`.
  */
 function markHidden(node: UiTreeNode, clip: DescribeFrame | undefined): void {
   let inner = clip;
@@ -177,22 +187,26 @@ export function adaptAxTree(response: AXTreeResponse): UiTree {
       node.checked = raw.value === "1";
     }
     if (raw.covered) node.covered = true;
+    if (raw.obscured) node.obscured = true;
     const parent = raw.parentIndex === undefined ? undefined : byIndex.get(raw.parentIndex);
     byIndex.set(raw.index, node);
     (parent ? parent.children : roots).push(node);
   }
   for (const root of roots) markHidden(root, FULL_SCREEN);
+  // The tree holds the covered app too, so either cut leaves a node out.
+  const truncated = response.truncated || response.coveredTruncated === true;
   return {
     schemaVersion: 1,
     source: "ax-service",
     screen: response.screenFrame && uiScreenSize(response.screenFrame, orientation),
     roots,
-    truncated: response.truncated,
+    truncated,
     alertVisible: response.alertVisible,
     // A truncated walk may have cut the keyboard, so absence is unknown there.
-    keyboardVisible: keyboardVisible || (response.truncated ? undefined : false),
+    keyboardVisible: keyboardVisible || (truncated ? undefined : false),
     foregroundApp: response.foregroundApp,
-    unsupportedFields: (response.treeVersion ?? 1) >= 2 ? [] : LEGACY_UNSUPPORTED_FIELDS,
+    interfaceOrientation: asUiOrientation(response.interfaceOrientation),
+    unsupportedFields: unsupportedFields(response.treeVersion),
   };
 }
 

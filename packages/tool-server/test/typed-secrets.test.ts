@@ -7,6 +7,7 @@ import {
   quotedText,
   redactTypedSecrets,
   secretTypedOn,
+  textQuoter,
   WITHHELD_INPUT_TEXT,
 } from "../src/utils/typed-secrets";
 
@@ -107,8 +108,16 @@ describe("redactTypedSecrets", () => {
 
 // The runner's one quote of the screen. The iOS simulator tree comes with a
 // projection to quote from (flow-ios-tree.test.ts); every other tree is quoted
-// as it was read, with the values named.
-describe("quotedText", () => {
+// as it was read, with the values named. `textQuoter` quotes the same, for a
+// whole tree at once.
+describe.each([
+  ["quotedText", quotedText],
+  [
+    "textQuoter",
+    (...[data, deviceId, node, read]: Parameters<typeof quotedText>) =>
+      textQuoter(data, deviceId)(node, read),
+  ],
+] as const)("%s", (_name, quotedText) => {
   const field: DescribeNode = {
     role: "EditText",
     identifier: "token",
@@ -146,6 +155,31 @@ describe("quotedText", () => {
 
     expect(quotedText(data, DEVICE, field, nodeText)).toBe("Token projected");
     expect(quotedText(data, DEVICE, other, nodeText)).toBe("Token projected other");
+  });
+
+  it("reads a nested node from its place in the projection", () => {
+    const group = (...children: DescribeNode[]): DescribeNode => ({
+      role: "Group",
+      frame: { x: 0, y: 0, width: 1, height: 0.5 },
+      children,
+    });
+    const data: DescribeTreeData = {
+      tree: screen(group(), group({ ...field, identifier: "first" }, field)),
+      quotableTree: screen(group(), group(field, { ...field, value: "projected" })),
+      source: "native-devtools",
+    };
+
+    expect(quotedText(data, DEVICE, field, nodeText)).toBe("Token projected");
+  });
+
+  it("reads a node that the tree holds twice from its first place", () => {
+    const data: DescribeTreeData = {
+      tree: screen(field, field),
+      quotableTree: screen({ ...field, value: "first" }, { ...field, value: "second" }),
+      source: "native-devtools",
+    };
+
+    expect(quotedText(data, DEVICE, field, nodeText)).toBe("Token first");
   });
 
   it("quotes only the note for a node the projection has no place for", () => {

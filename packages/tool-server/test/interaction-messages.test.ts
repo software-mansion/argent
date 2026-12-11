@@ -233,7 +233,7 @@ describe("tool interaction messages", () => {
     // lines, which are the diagnostic when several recordings are live.
     const definitions = definitionsById(createRegistry());
     const name = "checkout";
-    const params = { name, project_root: "/tmp/proj", command: "gesture-tap", message: "note" };
+    const params = { name, project_root: "/tmp/proj", step: "tap: { id: save }", message: "note" };
     // Each tool's OWN result shape. One shared `{ message, flowFile, savedTo }`
     // used to stand in for all of them, which stopped describing any once
     // the recorder dropped the per-step YAML: `flowFile` survives on start and
@@ -292,17 +292,17 @@ describe("tool interaction messages", () => {
   it("does not announce a recorded step on the paths that record nothing", () => {
     const completedMsg =
       definitionsById(createRegistry()).get("e2e-add-step")!.interaction!.completedMsg!;
-    const params = { name: "checkout", project_root: "/tmp/proj", command: "echo" };
+    const params = { name: "checkout", project_root: "/tmp/proj", udid: "X", step: "echo: hi" };
 
     expect(
       completedMsg({ params, result: { message: "", toolResult: undefined, stepCount: 0 } })
-    ).toBe("Recorded no echo step in e2e test checkout");
+    ).toBe("Recorded no step in e2e test checkout");
     expect(
       completedMsg({
         params,
         result: { message: "", toolResult: undefined, stepCount: 1, recorded: "1. echo: hi" },
       })
-    ).toBe("Added echo step to e2e test checkout");
+    ).toBe("Added a step to e2e test checkout");
   });
 
   it("joins the record-nothing RESULT to the line the registry actually logs", async () => {
@@ -310,7 +310,12 @@ describe("tool interaction messages", () => {
     try {
       await flowStartRecordingTool.execute(
         {},
-        { name: "checkout", project_root: tmpDir, executionPrerequisite: "on the form" }
+        {
+          udid: "emulator-5554",
+          name: "checkout",
+          project_root: tmpDir,
+          executionPrerequisite: "on the form",
+        }
       );
 
       const registry = new Registry();
@@ -318,14 +323,16 @@ describe("tool interaction messages", () => {
       const completions: string[] = [];
       registry.events.on("toolCompleted", (_id, _callId, _ms, msg) => completions.push(msg));
 
+      // The tool is not registered, so the step fails and nothing is recorded.
       const result = await registry.invokeTool<{ recorded?: string }>("flow-add-step", {
         name: "checkout",
         project_root: tmpDir,
-        command: "echo",
+        udid: "emulator-5554",
+        step: "{ tool: gesture-tap, args: { x: 0.5, y: 0.5 } }",
       });
 
       expect(result.recorded).toBeUndefined();
-      expect(completions).toEqual(["Recorded no echo step in e2e test checkout"]);
+      expect(completions).toEqual(["Recorded no step in e2e test checkout"]);
     } finally {
       await fs.rm(tmpDir, { recursive: true, force: true });
     }

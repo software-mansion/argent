@@ -1162,7 +1162,7 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
       // tool spelling it `devices`, declares no capability.
       const deviceArg = extractDeviceArg(parsedData);
       const toolId = def.id ?? name;
-      const cloudTargets = cloudCallTargets(toolId, parsedData);
+      const cloudTargets = cloudCallTargets(parsedData);
       // Another tool-server's leased emulator (another credential's, or the
       // shared server asked about one) is not a device here.
       if (cloudTargets.some(isForeignCloudAndroidSerial)) {

@@ -12,7 +12,7 @@ import {
 } from "@argent/registry";
 
 import { flowStartRecordingTool } from "../../src/tools/flows/flow-start-recording";
-import { flowInsertEchoTool } from "../../src/tools/flows/flow-insert-echo";
+import { createFlowInsertEchoTool } from "../../src/tools/flows/flow-insert-echo";
 import { flowFinishRecordingTool } from "../../src/tools/flows/flow-finish-recording";
 import { summarizeStep } from "../../src/tools/flows/flow-step-definitions";
 import { createFlowAddStepTool } from "../../src/tools/flows/flow-add-step";
@@ -31,6 +31,21 @@ import {
   serializeFlow,
   type FlowStep,
 } from "../../src/tools/flows/flow-utils";
+
+// The registry runs only the guard check of a `when` tag.
+const flowInsertEchoTool = createFlowInsertEchoTool({} as never);
+
+// An Apple TV simulator: a start checks `requires.runtimeKind` against its device.
+const { TV_UDID } = vi.hoisted(() => ({ TV_UDID: "00000000-0000-0000-0000-0000000000ef" }));
+vi.mock("../../src/utils/ios-devices", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../src/utils/ios-devices")>();
+  return {
+    ...actual,
+    getSimulatorRuntimeKind: vi.fn(async (udid: string) =>
+      udid === TV_UDID ? "tv" : actual.getSimulatorRuntimeKind(udid)
+    ),
+  };
+});
 
 /**
  * The flow as PERSISTED. The recorder deliberately no longer returns the whole
@@ -57,7 +72,10 @@ let tmpDir: string;
 let otherDir: string;
 
 function createMockRegistry(
-  tools: Record<string, { result: unknown; outputHint?: string; throws?: boolean }> = {}
+  tools: Record<
+    string,
+    { result: unknown; outputHint?: string; throws?: boolean; inputSchema?: unknown }
+  > = {}
 ) {
   return {
     invokeTool: vi.fn(async (id: string) => {
@@ -69,7 +87,7 @@ function createMockRegistry(
     getTool: vi.fn((id: string) => {
       const entry = tools[id];
       if (!entry) return undefined;
-      return { outputHint: entry.outputHint };
+      return { outputHint: entry.outputHint, inputSchema: entry.inputSchema };
     }),
   } as unknown as Registry;
 }
@@ -79,6 +97,17 @@ async function readFlowFile(name: string, projectRoot: string = tmpDir): Promise
 }
 
 const PREREQ = "App on home screen";
+
+// An iOS-shaped id, so a step line resolves its device without listing devices.
+const UDID = "00000000-0000-0000-0000-0000000000ab";
+// A second device, for a recording live beside one on UDID: a live recording
+// holds its device.
+const OTHER_UDID = "00000000-0000-0000-0000-0000000000cd";
+
+/** The params of a step line: `step` is one e2e test step as YAML. */
+function stepLine(name: string, step: string, projectRoot: string = tmpDir) {
+  return { name, project_root: projectRoot, udid: UDID, step, tree: false };
+}
 
 // ── Setup / teardown ─────────────────────────────────────────────────
 
@@ -100,18 +129,18 @@ describe("flow-start-recording", () => {
   it("creates the .argent/e2e dir and a .yaml file with header", async () => {
     const result = await flowStartRecordingTool.execute(
       {},
-      { name: "test-flow", project_root: tmpDir, executionPrerequisite: PREREQ }
+      { udid: UDID, name: "test-flow", project_root: tmpDir, executionPrerequisite: PREREQ }
     );
     expect(result.message).toContain("test-flow");
 
     const content = await readFlowFile("test-flow");
-    expect(content).toBe(`version: 2\nsteps: []\nexecutionPrerequisite: ${PREREQ}\n`);
+    expect(content).toBe(`version: 3\nsteps: []\nexecutionPrerequisite: ${PREREQ}\n`);
   });
 
   it("opens a recording addressable by name + project_root", async () => {
     await flowStartRecordingTool.execute(
       {},
-      { name: "my-flow", project_root: tmpDir, executionPrerequisite: PREREQ }
+      { udid: UDID, name: "my-flow", project_root: tmpDir, executionPrerequisite: PREREQ }
     );
     const result = await flowInsertEchoTool.execute(
       {},
@@ -123,7 +152,12 @@ describe("flow-start-recording", () => {
   it("writes the requires block it is given and keeps it through appended steps", async () => {
     await flowStartRecordingTool.execute(
       {},
-      { name: "tv-flow", project_root: tmpDir, requires: { platform: "ios", runtimeKind: "tv" } }
+      {
+        udid: TV_UDID,
+        name: "tv-flow",
+        project_root: tmpDir,
+        requires: { platform: "ios", runtimeKind: "tv" },
+      }
     );
     await flowInsertEchoTool.execute({}, { name: "tv-flow", project_root: tmpDir, message: "hi" });
 
@@ -134,14 +168,17 @@ describe("flow-start-recording", () => {
 
   it("rejects an empty requires block", async () => {
     await expect(
-      flowStartRecordingTool.execute({}, { name: "empty", project_root: tmpDir, requires: {} })
+      flowStartRecordingTool.execute(
+        {},
+        { udid: UDID, name: "empty", project_root: tmpDir, requires: {} }
+      )
     ).rejects.toThrow(/must declare at least one of platform, runtimeKind/);
   });
 
   it("overwrites an existing flow file", async () => {
     await flowStartRecordingTool.execute(
       {},
-      { name: "overwrite", project_root: tmpDir, executionPrerequisite: PREREQ }
+      { udid: UDID, name: "overwrite", project_root: tmpDir, executionPrerequisite: PREREQ }
     );
     await flowInsertEchoTool.execute(
       {},
@@ -151,7 +188,12 @@ describe("flow-start-recording", () => {
     // Start again with same name — should reset
     await flowStartRecordingTool.execute(
       {},
-      { name: "overwrite", project_root: tmpDir, executionPrerequisite: "Different prereq" }
+      {
+        udid: UDID,
+        name: "overwrite",
+        project_root: tmpDir,
+        executionPrerequisite: "Different prereq",
+      }
     );
     const content = await readFlowFile("overwrite");
     const flow = parseFlow(content);
@@ -162,7 +204,7 @@ describe("flow-start-recording", () => {
   it("returns the YAML as e2eTestFile and as the deprecated flowFile, at start and at finish", async () => {
     const started = await flowStartRecordingTool.execute(
       {},
-      { name: "yaml-fields", project_root: tmpDir, executionPrerequisite: PREREQ }
+      { udid: UDID, name: "yaml-fields", project_root: tmpDir, executionPrerequisite: PREREQ }
     );
     const atStart = await readFlowFile("yaml-fields");
     expect(started.e2eTestFile).toBe(atStart);
@@ -186,7 +228,12 @@ describe("flow-start-recording", () => {
     await expect(
       flowStartRecordingTool.execute(
         {},
-        { name: "relative", project_root: "./not-absolute", executionPrerequisite: PREREQ }
+        {
+          udid: UDID,
+          name: "relative",
+          project_root: "./not-absolute",
+          executionPrerequisite: PREREQ,
+        }
       )
     ).rejects.toThrow("project_root must be an absolute path");
   });
@@ -198,11 +245,16 @@ describe("flow-start-recording edge cases", () => {
   it("starting a differently-named flow leaves the earlier recording live", async () => {
     await flowStartRecordingTool.execute(
       {},
-      { name: "first-flow", project_root: tmpDir, executionPrerequisite: PREREQ }
+      { udid: UDID, name: "first-flow", project_root: tmpDir, executionPrerequisite: PREREQ }
     );
     const result = await flowStartRecordingTool.execute(
       {},
-      { name: "second-flow", project_root: tmpDir, executionPrerequisite: "Different" }
+      {
+        udid: OTHER_UDID,
+        name: "second-flow",
+        project_root: tmpDir,
+        executionPrerequisite: "Different",
+      }
     );
 
     // A second recording abandons nothing, so there is no switch to report.
@@ -235,11 +287,16 @@ describe("flow-start-recording edge cases", () => {
   it("keeps same-named recordings in different projects independent", async () => {
     await flowStartRecordingTool.execute(
       {},
-      { name: "shared-name", project_root: tmpDir, executionPrerequisite: PREREQ }
+      { udid: UDID, name: "shared-name", project_root: tmpDir, executionPrerequisite: PREREQ }
     );
     const result = await flowStartRecordingTool.execute(
       {},
-      { name: "shared-name", project_root: otherDir, executionPrerequisite: PREREQ }
+      {
+        udid: OTHER_UDID,
+        name: "shared-name",
+        project_root: otherDir,
+        executionPrerequisite: PREREQ,
+      }
     );
 
     // Same name, other project — a different key, so nothing was restarted.
@@ -266,7 +323,7 @@ describe("flow-start-recording edge cases", () => {
   it("restarting the same flow reports the discarded steps and resets the file", async () => {
     await flowStartRecordingTool.execute(
       {},
-      { name: "same-flow", project_root: tmpDir, executionPrerequisite: PREREQ }
+      { udid: UDID, name: "same-flow", project_root: tmpDir, executionPrerequisite: PREREQ }
     );
     await flowInsertEchoTool.execute(
       {},
@@ -279,7 +336,12 @@ describe("flow-start-recording edge cases", () => {
 
     const result = await flowStartRecordingTool.execute(
       {},
-      { name: "same-flow", project_root: tmpDir, executionPrerequisite: "Updated prereq" }
+      {
+        udid: UDID,
+        name: "same-flow",
+        project_root: tmpDir,
+        executionPrerequisite: "Updated prereq",
+      }
     );
 
     expect(result.restarted).toBe(true);
@@ -308,7 +370,7 @@ describe("flow-start-recording edge cases", () => {
   it("does not report a restart when the flow was not already recording", async () => {
     const result = await flowStartRecordingTool.execute(
       {},
-      { name: "fresh-start", project_root: tmpDir, executionPrerequisite: PREREQ }
+      { udid: UDID, name: "fresh-start", project_root: tmpDir, executionPrerequisite: PREREQ }
     );
 
     expect(result.restarted).toBeUndefined();
@@ -331,7 +393,7 @@ describe("flow-add-echo", () => {
   it("appends an echo entry to the flow file", async () => {
     await flowStartRecordingTool.execute(
       {},
-      { name: "echo-test", project_root: tmpDir, executionPrerequisite: PREREQ }
+      { udid: UDID, name: "echo-test", project_root: tmpDir, executionPrerequisite: PREREQ }
     );
     const result = await flowInsertEchoTool.execute(
       {},
@@ -361,7 +423,7 @@ describe("flow-add-echo", () => {
   it("appends multiple echo entries", async () => {
     await flowStartRecordingTool.execute(
       {},
-      { name: "multi-echo", project_root: tmpDir, executionPrerequisite: PREREQ }
+      { udid: UDID, name: "multi-echo", project_root: tmpDir, executionPrerequisite: PREREQ }
     );
     const first = await flowInsertEchoTool.execute(
       {},
@@ -396,7 +458,7 @@ describe("flow-add-echo", () => {
   it("throws when the recording is open under a different project root", async () => {
     await flowStartRecordingTool.execute(
       {},
-      { name: "wrong-root", project_root: tmpDir, executionPrerequisite: PREREQ }
+      { udid: UDID, name: "wrong-root", project_root: tmpDir, executionPrerequisite: PREREQ }
     );
 
     // Right name, wrong project — a different key, so no recording is found.
@@ -416,7 +478,7 @@ describe("flow-add-echo", () => {
 
 describe("a step the recorder refuses", () => {
   it("leaves the flow file exactly as it was, and the recording usable", async () => {
-    await flowStartRecordingTool.execute({}, { name: "poison", project_root: tmpDir });
+    await flowStartRecordingTool.execute({}, { udid: UDID, name: "poison", project_root: tmpDir });
     await flowInsertEchoTool.execute({}, { name: "poison", project_root: tmpDir, message: "one" });
 
     const err = await flowInsertEchoTool
@@ -443,7 +505,11 @@ describe("a step the recorder refuses", () => {
         project_root: { clientPath: clientRoot, presentOnHost: false, viaUpload: false },
       },
     } as unknown as ToolContext;
-    await flowStartRecordingTool.execute({}, { name: "poison", project_root: clientRoot }, ctx);
+    await flowStartRecordingTool.execute(
+      {},
+      { udid: UDID, name: "poison", project_root: clientRoot },
+      ctx
+    );
     await flowInsertEchoTool.execute(
       {},
       { name: "poison", project_root: clientRoot, message: "one" }
@@ -463,23 +529,22 @@ describe("a step the recorder refuses", () => {
     const tool = createFlowAddStepTool(registry);
     await flowStartRecordingTool.execute(
       {},
-      { name: "not-run", project_root: tmpDir, executionPrerequisite: PREREQ }
+      { udid: UDID, name: "not-run", project_root: tmpDir, executionPrerequisite: PREREQ }
     );
 
-    for (const text of ["{{output:code[0]}}", "{{output:code}}"]) {
-      const err = await tool
-        .execute(
-          {},
-          {
-            name: "not-run",
-            project_root: tmpDir,
-            command: "keyboard",
-            args: JSON.stringify({ text }),
-          }
-        )
-        .catch((e: unknown) => e as Error);
-      expect((err as Error).message).toContain("Nothing ran and no step was recorded");
-    }
+    const err = await tool
+      .execute({}, stepLine("not-run", '{ tool: keyboard, args: { text: "{{output:code[0]}}" } }'))
+      .catch((e: unknown) => e as Error);
+    expect((err as Error).message).toContain("Nothing ran");
+    expect((err as Error).message).toContain('has an invalid reference "{{output:code[0]}}"');
+
+    // No recorded script returned `code`, so the reference has no value.
+    const unset = await tool.execute(
+      {},
+      stepLine("not-run", '{ tool: keyboard, args: { text: "{{output:code}}" } }')
+    );
+    expect(unset.message).toMatch(/^Not recorded: \{\{output:code\}\} has no value/);
+    expect(unset).not.toHaveProperty("recorded");
     expect(registry.invokeTool).not.toHaveBeenCalled();
     expect(parseFlow(await onDisk("not-run")).steps).toEqual([]);
   });
@@ -489,18 +554,16 @@ describe("a step the recorder refuses", () => {
     const tool = createFlowAddStepTool(registry);
     await flowStartRecordingTool.execute(
       {},
-      { name: "resolved", project_root: tmpDir, executionPrerequisite: PREREQ }
+      { udid: UDID, name: "resolved", project_root: tmpDir, executionPrerequisite: PREREQ }
     );
     (await getRecordingSession(tmpDir, "resolved"))!.output = { otp: { code: 1234 } };
 
     await tool.execute(
       {},
-      {
-        name: "resolved",
-        project_root: tmpDir,
-        command: "keyboard",
-        args: '{"text":"{{output:otp.code}}","delayMs":"{{output:otp.code}}"}',
-      }
+      stepLine(
+        "resolved",
+        '{ tool: keyboard, args: { text: "{{output:otp.code}}", delayMs: "{{output:otp.code}}" } }'
+      )
     );
 
     // A whole-value reference keeps its JSON type, as the runner gives it.
@@ -522,7 +585,7 @@ describe("a step the recorder refuses", () => {
     const tool = createFlowAddStepTool(registry);
     await flowStartRecordingTool.execute(
       {},
-      { name: "hand-edited", project_root: tmpDir, executionPrerequisite: PREREQ }
+      { udid: UDID, name: "hand-edited", project_root: tmpDir, executionPrerequisite: PREREQ }
     );
     await fs.writeFile(
       path.join(flowsDirFor(tmpDir), "hand-edited.yaml"),
@@ -530,25 +593,16 @@ describe("a step the recorder refuses", () => {
     );
 
     const err = await tool
-      .execute(
-        {},
-        {
-          name: "hand-edited",
-          project_root: tmpDir,
-          command: "keyboard",
-          args: '{"text":"hi"}',
-        }
-      )
+      .execute({}, stepLine("hand-edited", "{ tool: keyboard, args: { text: hi } }"))
       .catch((e: unknown) => e as Error);
 
     const message = (err as Error).message;
     expect(registry.invokeTool).toHaveBeenCalledWith("keyboard", { text: "hi" });
-    // The call ran, so that half stands — but the field the scan refused is the
-    // hand-edited step's, and the wrap has to say so.
-    expect(message).toContain("`keyboard` call ran");
-    expect(message).toContain("an existing e2e test step failed validation");
+    // The step ran, so that half stands — but the field the scan refused is the
+    // hand-edited step's, and the message has to say so.
+    expect(message).toContain("The step ran and passed, but it was not recorded.");
     expect(message).toContain("Step 1 (`echo`)");
-    expect(message).not.toContain("its step failed validation");
+    expect(message).not.toContain("Step 2");
   });
 
   // The other half of that claim: the tool's description tells an agent a
@@ -561,15 +615,7 @@ describe("a step the recorder refuses", () => {
     const tool = createFlowAddStepTool(registry);
 
     const err = await tool
-      .execute(
-        {},
-        {
-          name: "never-started",
-          project_root: tmpDir,
-          command: "keyboard",
-          args: '{"text":"hi"}',
-        }
-      )
+      .execute({}, stepLine("never-started", "{ tool: keyboard, args: { text: hi } }"))
       .catch((e: unknown) => e as Error);
 
     expect(getFailureSignal(err as Error)?.error_code).toBe(FAILURE_CODES.FLOW_NO_ACTIVE_RECORDING);
@@ -581,26 +627,17 @@ describe("a step the recorder refuses", () => {
     const tool = createFlowAddStepTool(registry);
     await flowStartRecordingTool.execute(
       {},
-      { name: "prereq", project_root: tmpDir, executionPrerequisite: PREREQ }
+      { udid: UDID, name: "prereq", project_root: tmpDir, executionPrerequisite: PREREQ }
     );
 
     const err = await tool
-      .execute(
-        {},
-        {
-          name: "prereq",
-          project_root: tmpDir,
-          command: "restart-app",
-          args: '{"bundleId":"com.acme.notes"}',
-        }
-      )
+      .execute({}, stepLine("prereq", "launch: com.acme.notes"))
       .catch((e: unknown) => e as Error);
 
-    expect(registry.invokeTool).toHaveBeenCalledWith("restart-app", {
-      bundleId: "com.acme.notes",
-    });
+    // The file would refuse the launch, so the app does not restart first.
+    expect(registry.invokeTool).not.toHaveBeenCalled();
     expect((err as Error).message).toContain("must not declare executionPrerequisite");
-    expect((err as Error).message).not.toContain("already ran");
+    expect((err as Error).message).not.toContain("ran and passed");
     expect(getFailureSignal(err as Error)?.error_code).toBe(
       FAILURE_CODES.FLOW_E2E_HAS_PREREQUISITE
     );
@@ -618,16 +655,11 @@ describe("flow-add-step", () => {
 
     await flowStartRecordingTool.execute(
       {},
-      { name: "step-test", project_root: tmpDir, executionPrerequisite: PREREQ }
+      { udid: UDID, name: "step-test", project_root: tmpDir, executionPrerequisite: PREREQ }
     );
     const result = await tool.execute(
       {},
-      {
-        name: "step-test",
-        project_root: tmpDir,
-        command: "tap",
-        args: '{"x":0.5,"y":0.3}',
-      }
+      stepLine("step-test", "{ tool: tap, args: { x: 0.5, y: 0.3 } }")
     );
 
     expect(result.toolResult).toEqual({ tapped: true });
@@ -648,24 +680,18 @@ describe("flow-add-step", () => {
 
     await flowStartRecordingTool.execute(
       {},
-      { name: "recorded-line", project_root: tmpDir, executionPrerequisite: PREREQ }
+      { udid: UDID, name: "recorded-line", project_root: tmpDir, executionPrerequisite: PREREQ }
     );
     const result = await tool.execute(
       {},
-      {
-        name: "recorded-line",
-        project_root: tmpDir,
-        command: "tap",
-        args: '{"x":0.5,"y":0.3}',
-        delayMs: 500,
-      }
+      stepLine("recorded-line", "{ tool: tap, args: { x: 0.5, y: 0.3 }, delayMs: 50 }")
     );
 
     // `recorded` is the author's only per-step view of the file now that the
     // whole YAML is no longer echoed, and it must spell the step exactly the
     // way flow-finish-recording's summary does — including the pre-step sleep.
     expect(result.stepCount).toBe(1);
-    expect(result.recorded).toBe('1. tool: tap {"x":0.5,"y":0.3} (after 500ms)');
+    expect(result.recorded).toBe('1. tool: tap {"x":0.5,"y":0.3} (after 50ms)');
     expect(result.recorded).toBe(
       summarizeStep(parseFlow(await onDisk("recorded-line")).steps[0], 1)
     );
@@ -685,19 +711,14 @@ describe("flow-add-step", () => {
 
     await flowStartRecordingTool.execute(
       {},
-      { name: "running-total", project_root: tmpDir, executionPrerequisite: PREREQ }
+      { udid: UDID, name: "running-total", project_root: tmpDir, executionPrerequisite: PREREQ }
     );
 
-    const counts: number[] = [];
+    const counts: (number | undefined)[] = [];
     for (const y of [0.1, 0.2, 0.3]) {
       const result = await tool.execute(
         {},
-        {
-          name: "running-total",
-          project_root: tmpDir,
-          command: "tap",
-          args: JSON.stringify({ x: 0.5, y }),
-        }
+        stepLine("running-total", `{ tool: tap, args: { x: 0.5, y: ${y} } }`)
       );
       counts.push(result.stepCount);
       // The number `recorded` opens with IS the reported count, so the author
@@ -708,40 +729,6 @@ describe("flow-add-step", () => {
     expect(counts).toEqual([1, 2, 3]);
     // …and the total tracks the file, not just itself.
     expect(parseFlow(await onDisk("running-total")).steps).toHaveLength(3);
-  });
-
-  it("records a double-tap's clickCount as `times`, surfaced in the recorded line", async () => {
-    // The clickCount→times rewrite (so a recorded double-tap replays as one,
-    // not a single tap) only fires on a `gesture-tap` command, so the raw-tool
-    // tests above never reach it. Selector capture can't resolve a device under
-    // the mock, so the coordinates are kept — all this case needs to drive the
-    // rewrite and confirm the ×N reaches the recorded line.
-    const registry = createMockRegistry({ "gesture-tap": { result: { tapped: true } } });
-    const tool = createFlowAddStepTool(registry);
-
-    await flowStartRecordingTool.execute(
-      {},
-      { name: "double-tap", project_root: tmpDir, executionPrerequisite: PREREQ }
-    );
-    const result = await tool.execute(
-      {},
-      {
-        name: "double-tap",
-        project_root: tmpDir,
-        command: "gesture-tap",
-        args: JSON.stringify({
-          udid: "00000000-0000-0000-0000-0000000000ab",
-          x: 0.5,
-          y: 0.3,
-          clickCount: 2,
-        }),
-      }
-    );
-
-    const step = parseFlow(await onDisk("double-tap")).steps[0];
-    expect(step).toEqual({ kind: "tap", x: 0.5, y: 0.3, times: 2 });
-    expect(result.recorded).toBe("1. tap: (0.5, 0.3) ×2");
-    expect(result.recorded).toBe(summarizeStep(step, 1));
   });
 
   it("finish-recording's summary carries the same delay/times spellings as `recorded`", async () => {
@@ -757,31 +744,15 @@ describe("flow-add-step", () => {
 
     await flowStartRecordingTool.execute(
       {},
-      { name: "summary-labels", project_root: tmpDir, executionPrerequisite: PREREQ }
+      { udid: UDID, name: "summary-labels", project_root: tmpDir, executionPrerequisite: PREREQ }
     );
     const delayed = await tool.execute(
       {},
-      {
-        name: "summary-labels",
-        project_root: tmpDir,
-        command: "screenshot",
-        args: "{}",
-        delayMs: 250,
-      }
+      stepLine("summary-labels", "{ tool: screenshot, args: {}, delayMs: 25 }")
     );
     const doubled = await tool.execute(
       {},
-      {
-        name: "summary-labels",
-        project_root: tmpDir,
-        command: "gesture-tap",
-        args: JSON.stringify({
-          udid: "00000000-0000-0000-0000-0000000000ab",
-          x: 0.5,
-          y: 0.3,
-          clickCount: 2,
-        }),
-      }
+      stepLine("summary-labels", "tap: { on: { x: 0.5, y: 0.3 }, times: 2 }")
     );
 
     const finished = await flowFinishRecordingTool.execute(
@@ -790,12 +761,11 @@ describe("flow-add-step", () => {
     );
 
     expect(finished.summary).toEqual([
-      "1. tool: screenshot {} (after 250ms)",
+      "1. tool: screenshot {} (after 25ms)",
       "2. tap: (0.5, 0.3) ×2",
     ]);
     // The finished summary and each step's `recorded` line are the same
-    // spelling. This whole-array compare works only because neither step is an
-    // `await-ui-element`, which adds a `warning:` line with no counterpart.
+    // spelling.
     expect(finished.summary).toEqual([delayed.recorded, doubled.recorded]);
   });
 
@@ -808,13 +778,9 @@ describe("flow-add-step", () => {
 
     await flowStartRecordingTool.execute(
       {},
-      { name: "tele-step", project_root: tmpDir, executionPrerequisite: PREREQ }
+      { udid: UDID, name: "tele-step", project_root: tmpDir, executionPrerequisite: PREREQ }
     );
-    await tool.execute(
-      {},
-      { name: "tele-step", project_root: tmpDir, command: "tap", args: '{"x":0.5}' },
-      ctx
-    );
+    await tool.execute({}, stepLine("tele-step", "{ tool: tap, args: { x: 0.5 } }"), ctx);
 
     expect(recordChildInvocation).toHaveBeenCalledOnce();
     const childId = recordChildInvocation.mock.calls[0]![0];
@@ -836,15 +802,12 @@ describe("flow-add-step", () => {
 
     await flowStartRecordingTool.execute(
       {},
-      { name: "fail-test", project_root: tmpDir, executionPrerequisite: PREREQ }
+      { udid: UDID, name: "fail-test", project_root: tmpDir, executionPrerequisite: PREREQ }
     );
-    await expect(
-      tool.execute(
-        {},
-        { name: "fail-test", project_root: tmpDir, command: "tap", args: '{"x":0.5}' }
-      )
-    ).rejects.toThrow('Tool "tap" failed');
+    const result = await tool.execute({}, stepLine("fail-test", "{ tool: tap, args: { x: 0.5 } }"));
 
+    expect(result.message).toMatch(/^Not recorded: .*Tool "tap" failed/);
+    expect(result).not.toHaveProperty("recorded");
     const content = await readFlowFile("fail-test");
     const flow = parseFlow(content);
     expect(flow.steps).toEqual([]);
@@ -858,9 +821,9 @@ describe("flow-add-step", () => {
 
     await flowStartRecordingTool.execute(
       {},
-      { name: "no-args", project_root: tmpDir, executionPrerequisite: PREREQ }
+      { udid: UDID, name: "no-args", project_root: tmpDir, executionPrerequisite: PREREQ }
     );
-    await tool.execute({}, { name: "no-args", project_root: tmpDir, command: "screenshot" });
+    await tool.execute({}, stepLine("no-args", "tool: screenshot"));
 
     const content = await readFlowFile("no-args");
     const flow = parseFlow(content);
@@ -875,154 +838,10 @@ describe("flow-add-step", () => {
     const tool = createFlowAddStepTool(registry);
 
     await expect(
-      tool.execute(
-        {},
-        { name: "not-recording", project_root: tmpDir, command: "tap", args: '{"x":0.5}' }
-      )
+      tool.execute({}, stepLine("not-recording", "{ tool: tap, args: { x: 0.5 } }"))
     ).rejects.toThrow("No active recording");
     // The step must not run either — the recording is resolved first.
     expect(registry.invokeTool).not.toHaveBeenCalled();
-  });
-
-  it("records a restart-app as a portable launch step (device id dropped)", async () => {
-    const registry = createMockRegistry({
-      "restart-app": { result: { restarted: true, bundleId: "com.acme.app" } },
-    });
-    const tool = createFlowAddStepTool(registry);
-
-    await flowStartRecordingTool.execute({}, { name: "launch-rewrite", project_root: tmpDir });
-    const result = await tool.execute(
-      {},
-      {
-        name: "launch-rewrite",
-        project_root: tmpDir,
-        command: "restart-app",
-        args: '{"udid":"ABC","bundleId":"com.acme.app"}',
-      }
-    );
-
-    // Ran live with the full args…
-    expect(registry.invokeTool).toHaveBeenCalledWith("restart-app", {
-      udid: "ABC",
-      bundleId: "com.acme.app",
-    });
-    // …but recorded the launch directive, making this a standalone flow.
-    const steps = parseFlow(await onDisk("launch-rewrite")).steps;
-    expect(steps).toEqual([{ kind: "launch", app: "com.acme.app" }]);
-    // The rewrite is invisible in the raw result (which echoes restart-app's
-    // own output), so `recorded` is what tells the author a launch was stored
-    // rather than the tool call they made.
-    expect(result.recorded).toBe("1. launch: com.acme.app");
-    expect(result.recorded).toBe(summarizeStep(steps[0], 1));
-  });
-
-  it("keeps a restart-app with extra args (e.g. activity) as a raw tool step", async () => {
-    const registry = createMockRegistry({
-      "restart-app": { result: { restarted: true } },
-    });
-    const tool = createFlowAddStepTool(registry);
-
-    await flowStartRecordingTool.execute({}, { name: "launch-activity", project_root: tmpDir });
-    await tool.execute(
-      {},
-      {
-        name: "launch-activity",
-        project_root: tmpDir,
-        command: "restart-app",
-        args: '{"udid":"ABC","bundleId":"com.acme.app","activity":".Main"}',
-      }
-    );
-
-    expect(parseFlow(await onDisk("launch-activity")).steps).toEqual([
-      {
-        kind: "tool",
-        name: "restart-app",
-        args: { bundleId: "com.acme.app", activity: ".Main" },
-      },
-    ]);
-  });
-
-  it("records a restart-app with launchArgs on iOS as a native + ios { app, args } launch", async () => {
-    const registry = createMockRegistry({
-      "restart-app": { result: { restarted: true } },
-    });
-    const tool = createFlowAddStepTool(registry);
-
-    await flowStartRecordingTool.execute({}, { name: "launch-ios-args", project_root: tmpDir });
-    await tool.execute(
-      {},
-      {
-        name: "launch-ios-args",
-        project_root: tmpDir,
-        command: "restart-app",
-        args: JSON.stringify({
-          udid: "00000000-0000-0000-0000-0000000000ab",
-          bundleId: "com.acme.app",
-          launchArgs: ["-Flag", "YES"],
-        }),
-      }
-    );
-
-    expect(parseFlow(await onDisk("launch-ios-args")).steps).toEqual([
-      {
-        kind: "launch",
-        app: {
-          native: "com.acme.app",
-          ios: { app: "com.acme.app", args: ["-Flag", "YES"] },
-        },
-      },
-    ]);
-  });
-
-  it.each([
-    ["iOS", "00000000-0000-0000-0000-0000000000ab"],
-    ["Android", "emulator-5554"],
-  ])("records a restart-app with empty launchArgs on %s as a bare launch", async (_p, udid) => {
-    const registry = createMockRegistry({
-      "restart-app": { result: { restarted: true } },
-    });
-    const tool = createFlowAddStepTool(registry);
-
-    await flowStartRecordingTool.execute({}, { name: "launch-empty-args", project_root: tmpDir });
-    await tool.execute(
-      {},
-      {
-        name: "launch-empty-args",
-        project_root: tmpDir,
-        command: "restart-app",
-        args: JSON.stringify({ udid, bundleId: "com.acme.app", launchArgs: [] }),
-      }
-    );
-
-    expect(parseFlow(await onDisk("launch-empty-args")).steps).toEqual([
-      { kind: "launch", app: "com.acme.app" },
-    ]);
-  });
-
-  it("keeps a restart-app with launchArgs off iOS as a raw tool step", async () => {
-    const registry = createMockRegistry({
-      "restart-app": { result: { restarted: true } },
-    });
-    const tool = createFlowAddStepTool(registry);
-
-    await flowStartRecordingTool.execute({}, { name: "launch-android-args", project_root: tmpDir });
-    await tool.execute(
-      {},
-      {
-        name: "launch-android-args",
-        project_root: tmpDir,
-        command: "restart-app",
-        args: '{"udid":"emulator-5554","bundleId":"com.acme.app","launchArgs":["-Flag"]}',
-      }
-    );
-
-    expect(parseFlow(await onDisk("launch-android-args")).steps).toEqual([
-      {
-        kind: "tool",
-        name: "restart-app",
-        args: { bundleId: "com.acme.app", launchArgs: ["-Flag"] },
-      },
-    ]);
   });
 
   it("rejects a leading launch recorded into a prerequisite-bearing recording", async () => {
@@ -1035,491 +854,15 @@ describe("flow-add-step", () => {
     // contradictory, so the append must fail and record nothing.
     await flowStartRecordingTool.execute(
       {},
-      { name: "contradiction", project_root: tmpDir, executionPrerequisite: PREREQ }
+      { udid: UDID, name: "contradiction", project_root: tmpDir, executionPrerequisite: PREREQ }
     );
     await expect(
-      tool.execute(
-        {},
-        {
-          name: "contradiction",
-          project_root: tmpDir,
-          command: "restart-app",
-          args: '{"bundleId":"com.acme.app"}',
-        }
-      )
+      tool.execute({}, stepLine("contradiction", "launch: com.acme.app"))
     ).rejects.toThrow(/must not declare executionPrerequisite/i);
 
+    expect(registry.invokeTool).not.toHaveBeenCalled();
     const flow = parseFlow(await readFlowFile("contradiction"));
     expect(flow.steps).toEqual([]);
-  });
-
-  async function writeSiblingFlow(name: string, yaml: string): Promise<void> {
-    await fs.writeFile(path.join(tmpDir, ".argent", "e2e", `${name}.yaml`), yaml, "utf8");
-  }
-
-  it("records a flow-execute of a sibling fragment as a run: directive", async () => {
-    const registry = createMockRegistry({
-      "flow-execute": { result: { ok: true, steps: [] } },
-    });
-    const tool = createFlowAddStepTool(registry);
-
-    await flowStartRecordingTool.execute({}, { name: "compose-test", project_root: tmpDir });
-    await writeSiblingFlow("login", "steps:\n  - echo: hi\n");
-
-    const result = await tool.execute(
-      {},
-      {
-        name: "compose-test",
-        project_root: tmpDir,
-        command: "flow-execute",
-        args: JSON.stringify({
-          name: "login",
-          project_root: tmpDir,
-          device: "ABC",
-          prerequisiteAcknowledged: true,
-        }),
-      }
-    );
-
-    // Ran the fragment live to set up state…
-    expect(result.toolResult).toEqual({ ok: true, steps: [] });
-    // …but recorded the portable composition directive, not the raw tool call.
-    const steps = parseFlow(await onDisk("compose-test")).steps;
-    expect(steps).toEqual([{ kind: "run", flow: "login.yaml" }]);
-    // Same reason as the launch rewrite: `recorded` is the only place the
-    // author sees that a `run:` went in instead of a raw flow-execute step.
-    expect(result.recorded).toBe("1. run: login.yaml");
-    expect(result.recorded).toBe(summarizeStep(steps[0], 1));
-  });
-
-  it("records a run: directive when the target is a standalone flow", async () => {
-    const registry = createMockRegistry({
-      "flow-execute": { result: { ok: true, steps: [] } },
-    });
-    const tool = createFlowAddStepTool(registry);
-
-    await flowStartRecordingTool.execute({}, { name: "compose-e2e", project_root: tmpDir });
-    await writeSiblingFlow("other-e2e", "steps:\n  - launch: com.acme.app\n  - echo: hi\n");
-
-    await tool.execute(
-      {},
-      {
-        name: "compose-e2e",
-        project_root: tmpDir,
-        command: "flow-execute",
-        args: JSON.stringify({ name: "other-e2e", project_root: tmpDir, device: "ABC" }),
-      }
-    );
-
-    // standalone flows now compose via run: just like fragments — their launch runs inline.
-    expect(parseFlow(await onDisk("compose-e2e")).steps).toEqual([
-      { kind: "run", flow: "other-e2e.yaml" },
-    ]);
-  });
-
-  it("keeps the raw flow-execute step when the target is not a sibling", async () => {
-    const registry = createMockRegistry({
-      "flow-execute": { result: { ok: true, steps: [] } },
-    });
-    const tool = createFlowAddStepTool(registry);
-
-    await flowStartRecordingTool.execute({}, { name: "compose-missing", project_root: tmpDir });
-
-    const result = await tool.execute(
-      {},
-      {
-        name: "compose-missing",
-        project_root: tmpDir,
-        command: "flow-execute",
-        args: JSON.stringify({ name: "elsewhere", project_root: tmpDir }),
-      }
-    );
-
-    expect(result.message).toMatch(/could not resolve/i);
-    expect(parseFlow(await onDisk("compose-missing")).steps).toEqual([
-      { kind: "tool", name: "e2e-execute", args: { name: "elsewhere", project_root: tmpDir } },
-    ]);
-  });
-
-  it("strips the device id from a raw flow-execute step (issue #607)", async () => {
-    // Deliberately a target that is NOT a resolvable sibling: a resolvable one
-    // records as `run:`, which carries no args at all and so could never show
-    // this. The raw fallback is the form that kept the record-time device id and
-    // pinned every replay to it.
-    const registry = createMockRegistry({
-      "flow-execute": { result: { ok: true, steps: [] } },
-    });
-    const tool = createFlowAddStepTool(registry);
-
-    await flowStartRecordingTool.execute({}, { name: "compose-pinned", project_root: tmpDir });
-
-    await tool.execute(
-      {},
-      {
-        name: "compose-pinned",
-        project_root: tmpDir,
-        command: "flow-execute",
-        args: JSON.stringify({ name: "elsewhere", project_root: tmpDir, device: "ABC" }),
-      }
-    );
-
-    expect(parseFlow(await onDisk("compose-pinned")).steps).toEqual([
-      { kind: "tool", name: "e2e-execute", args: { name: "elsewhere", project_root: tmpDir } },
-    ]);
-  });
-
-  it("keeps the raw flow-execute step when another project_root resolves the name", async () => {
-    const registry = createMockRegistry({
-      "flow-execute": { result: { ok: true, steps: [] } },
-    });
-    const tool = createFlowAddStepTool(registry);
-
-    await flowStartRecordingTool.execute({}, { name: "compose-twin", project_root: tmpDir });
-    // Two projects, each holding a different flow named "twin". The nested call
-    // named the OTHER project's root, so that is the copy that ran live — while
-    // a `run: twin` step resolves beside the recording at replay. Recording one
-    // would swap the flow under the same name, both runs green and nothing said.
-    await writeSiblingFlow("twin", "steps:\n  - echo: mine\n");
-    const otherRoot = path.join(tmpDir, "other-project");
-    const otherTwin = path.join(otherRoot, ".argent", "e2e", "twin.yaml");
-    await fs.mkdir(path.dirname(otherTwin), { recursive: true });
-    await fs.writeFile(otherTwin, "steps:\n  - echo: theirs\n", "utf8");
-
-    const args = { name: "twin", project_root: otherRoot };
-    const result = await tool.execute(
-      {},
-      {
-        name: "compose-twin",
-        project_root: tmpDir,
-        command: "flow-execute",
-        args: JSON.stringify(args),
-      }
-    );
-
-    // The live invoke ran the other project's copy…
-    expect(registry.invokeTool).toHaveBeenCalledWith("flow-execute", args);
-    // …so the recorded step must be the raw call that reproduces it — naming
-    // both files, since either one alone reads as the flow the author meant.
-    // Both anchors are canonicalized before the comparison (the recording's
-    // real file on one side, the executed path on the other), so the message
-    // quotes the realpath'd spellings — on macOS tmpdir lives behind the
-    // /var → /private/var symlink, which these paths carry as written.
-    expect(result.message).toContain(await fs.realpath(otherTwin));
-    expect(result.message).toContain(
-      await fs.realpath(path.join(tmpDir, ".argent", "e2e", "twin.yaml"))
-    );
-    expect(result.message).toMatch(/would replay a different e2e test/);
-    expect(parseFlow(await onDisk("compose-twin")).steps).toEqual([
-      { kind: "tool", name: "e2e-execute", args },
-    ]);
-  });
-
-  // The two casing cases below decide off the flows dir LISTING, which returns
-  // stored bytes on every platform, so they hold identically on case-sensitive
-  // (Linux CI) and case-insensitive (APFS, NTFS) filesystems — where before the
-  // gate the recorder read the case-folded file and baked its phantom spelling
-  // into the committed YAML. The mock registry stands in for a flow-execute
-  // that accepted the name; the real one refuses this spelling itself (see
-  // "saved-flow name spelling"), so these pin the recorder's own guarantee
-  // about the YAML it writes rather than borrowing that tool's.
-  it("keeps the raw flow-execute step for a name the flows dir would case-fold", async () => {
-    const registry = createMockRegistry({
-      "flow-execute": { result: { ok: true, steps: [] } },
-    });
-    const tool = createFlowAddStepTool(registry);
-
-    await flowStartRecordingTool.execute({}, { name: "compose-name-casing", project_root: tmpDir });
-    await writeSiblingFlow("frag", "steps:\n  - echo: hi\n");
-
-    const args = { name: "Frag", project_root: tmpDir };
-    const result = await tool.execute(
-      {},
-      {
-        name: "compose-name-casing",
-        project_root: tmpDir,
-        command: "flow-execute",
-        args: JSON.stringify(args),
-      }
-    );
-
-    // `run: Frag` names a flow no case-sensitive checkout can find, so the raw
-    // step is kept and the warning hands back the recordable spelling.
-    expect(result.message).toContain('case-insensitively to "frag.yaml"');
-    expect(result.message).toContain('re-run it as name "frag" to record it');
-    expect(parseFlow(await onDisk("compose-name-casing")).steps).toEqual([
-      { kind: "tool", name: "e2e-execute", args },
-    ]);
-  });
-
-  it("suggests a rename when the on-disk sibling's own extension case is unnameable", async () => {
-    const registry = createMockRegistry({
-      "flow-execute": { result: { ok: true, steps: [] } },
-    });
-    const tool = createFlowAddStepTool(registry);
-
-    await flowStartRecordingTool.execute({}, { name: "compose-name-rename", project_root: tmpDir });
-    // frag.YAML is reachable by no name at all — this route always builds
-    // "<name>.yaml" — so the only honest recovery is the rename.
-    await fs.writeFile(
-      path.join(tmpDir, ".argent", "e2e", "frag.YAML"),
-      "steps:\n  - echo: hi\n",
-      "utf8"
-    );
-
-    const args = { name: "frag", project_root: tmpDir };
-    const result = await tool.execute(
-      {},
-      {
-        name: "compose-name-rename",
-        project_root: tmpDir,
-        command: "flow-execute",
-        args: JSON.stringify(args),
-      }
-    );
-
-    expect(result.message).toContain('case-insensitively to "frag.YAML"');
-    expect(result.message).toContain(
-      'rename "frag.YAML" to "frag.yaml" to record it — e2e test files must be lowercase .yaml'
-    );
-    expect(result.message).not.toContain("re-run it as name");
-    expect(parseFlow(await onDisk("compose-name-rename")).steps).toEqual([
-      { kind: "tool", name: "e2e-execute", args },
-    ]);
-  });
-
-  it("composes a sibling saved under a mixed-case name under that exact name", async () => {
-    // Byte-for-byte is the contract — not lowercasing: a sibling really saved
-    // as MixedCase.yaml composes as `run: MixedCase`.
-    const registry = createMockRegistry({
-      "flow-execute": { result: { ok: true, steps: [] } },
-    });
-    const tool = createFlowAddStepTool(registry);
-
-    await flowStartRecordingTool.execute({}, { name: "compose-name-mixed", project_root: tmpDir });
-    await writeSiblingFlow("MixedCase", "steps:\n  - echo: hi\n");
-
-    await tool.execute(
-      {},
-      {
-        name: "compose-name-mixed",
-        project_root: tmpDir,
-        command: "flow-execute",
-        args: JSON.stringify({ name: "MixedCase", project_root: tmpDir }),
-      }
-    );
-
-    expect(parseFlow(await onDisk("compose-name-mixed")).steps).toEqual([
-      { kind: "run", flow: "MixedCase.yaml" },
-    ]);
-  });
-
-  // A root the recorder cannot anchor is not a root it can check the name
-  // against, so it declines to compose rather than compose on an unverified
-  // identity. flow-execute's schema requires project_root and its resolver
-  // demands an absolute one, so only a direct execute() caller reaches this —
-  // and the relative case mocks the server's cwd to make the root name the
-  // sibling, the one shape a cwd-anchored comparison would let through.
-  it.each<[string, string | undefined, string]>([
-    ["is missing", undefined, "(got none)"],
-    ["is relative", ".", '(got ".")'],
-  ])("keeps the raw flow-execute step when project_root %s", async (_shape, root, detail) => {
-    const registry = createMockRegistry({
-      "flow-execute": { result: { ok: true, steps: [] } },
-    });
-    const tool = createFlowAddStepTool(registry);
-
-    await flowStartRecordingTool.execute({}, { name: "compose-unanchored", project_root: tmpDir });
-    await writeSiblingFlow("login", "steps:\n  - echo: hi\n");
-
-    const args = root === undefined ? { name: "login" } : { name: "login", project_root: root };
-    const cwdSpy = vi.spyOn(process, "cwd").mockReturnValue(tmpDir);
-    try {
-      if (root !== undefined) {
-        expect(path.resolve(flowsDirFor(root), "login.yaml")).toBe(
-          path.join(tmpDir, ".argent", "e2e", "login.yaml")
-        );
-      }
-      const result = await tool.execute(
-        {},
-        {
-          name: "compose-unanchored",
-          project_root: tmpDir,
-          command: "flow-execute",
-          args: JSON.stringify(args),
-        }
-      );
-
-      expect(result.message).toContain(`project_root must be an absolute path ${detail}`);
-      expect(parseFlow(await onDisk("compose-unanchored")).steps).toEqual([
-        { kind: "tool", name: "e2e-execute", args },
-      ]);
-    } finally {
-      cwdSpy.mockRestore();
-    }
-  });
-
-  // The runner resolves a recorded `run:` against the CANONICAL containing
-  // file's directory (scopeFlowDir in flow-run.ts), so when the recording is
-  // itself a symlink the recorder must validate the sibling beside the real
-  // file — AND confirm it is the same file the live sub-invoke executed from
-  // the flows-dir spelling. The three tests below pin the accept, reject, and
-  // divergence directions of those anchors. The base
-  // is realpath'd so the only spelling/real divergence is the test's own
-  // symlink: macOS's tmpdir lives behind the /var → /private/var symlink,
-  // which would otherwise make every path here diverge from its canonical
-  // form for reasons unrelated to what's being tested.
-  async function symlinkedRecordingSetup(): Promise<{ base: string; vault: string }> {
-    const base = await fs.realpath(tmpDir);
-    const vault = path.join(base, "vault");
-    const flowsDir = path.join(base, ".argent", "e2e");
-    await fs.mkdir(vault, { recursive: true });
-    await fs.mkdir(flowsDir, { recursive: true });
-    // The real file must exist before the recording starts: flow-start-recording
-    // writes THROUGH .argent/e2e/rec.yaml, which is a symlink into vault/.
-    await fs.writeFile(path.join(vault, "rec.yaml"), "steps: []\n", "utf8");
-    await fs.symlink(path.join(vault, "rec.yaml"), path.join(flowsDir, "rec.yaml"));
-    return { base, vault };
-  }
-
-  it("validates the run: sibling beside a symlinked recording's real file", async () => {
-    const registry = createMockRegistry({
-      "flow-execute": { result: { ok: true, steps: [] } },
-    });
-    const tool = createFlowAddStepTool(registry);
-
-    const { base, vault } = await symlinkedRecordingSetup();
-    // The fragment's real file lives in vault/, beside the recording's real
-    // file, with the flows dir carrying a symlink to it — the same vault
-    // layout the recording itself models. The live sub-invoke resolves the
-    // flows-dir spelling (getFlowPath under project_root) and the runner's
-    // canonical anchor (scopeFlowDir in flow-run.ts) resolves the vault file;
-    // both canonicalize to this one file, so the composition is sound. Vault
-    // only would leave the flows-dir path — the one the live sub-invoke reads
-    // — nonexistent, a layout the shipped path cannot produce.
-    await fs.writeFile(path.join(vault, "frag.yaml"), "steps:\n  - echo: hi\n", "utf8");
-    await fs.symlink(path.join(vault, "frag.yaml"), path.join(base, ".argent", "e2e", "frag.yaml"));
-    await flowStartRecordingTool.execute({}, { name: "rec", project_root: base });
-
-    const result = await tool.execute(
-      {},
-      {
-        name: "rec",
-        project_root: base,
-        command: "flow-execute",
-        args: JSON.stringify({ name: "frag", project_root: base }),
-      }
-    );
-
-    // Anchored beside the symlink's spelling this would miss the fragment and
-    // demote a perfectly replayable composition to a raw tool step.
-    expect(result.message).not.toMatch(/could not resolve/i);
-    expect(parseFlow(await onDisk("rec", base)).steps).toEqual([
-      { kind: "run", flow: "frag.yaml" },
-    ]);
-  });
-
-  it("keeps the raw step when the sibling exists only beside the symlink's spelling", async () => {
-    const registry = createMockRegistry({
-      "flow-execute": { result: { ok: true, steps: [] } },
-    });
-    const tool = createFlowAddStepTool(registry);
-
-    const { base } = await symlinkedRecordingSetup();
-    // A decoy beside the symlink's SPELLING only — replay resolves `run:`
-    // beside the real file, where nothing exists, so recording this as `run:`
-    // would report success for a step that cannot replay.
-    await fs.writeFile(
-      path.join(base, ".argent", "e2e", "frag.yaml"),
-      "steps:\n  - echo: decoy\n",
-      "utf8"
-    );
-    await flowStartRecordingTool.execute({}, { name: "rec", project_root: base });
-
-    const result = await tool.execute(
-      {},
-      {
-        name: "rec",
-        project_root: base,
-        command: "flow-execute",
-        args: JSON.stringify({ name: "frag", project_root: base }),
-      }
-    );
-
-    expect(result.message).toMatch(/could not resolve/i);
-    expect(parseFlow(await onDisk("rec", base)).steps).toEqual([
-      { kind: "tool", name: "e2e-execute", args: { name: "frag", project_root: base } },
-    ]);
-  });
-
-  it("keeps the raw step when the flows-dir file and the real-file sibling diverge", async () => {
-    const registry = createMockRegistry({
-      "flow-execute": { result: { ok: true, steps: [] } },
-    });
-    const tool = createFlowAddStepTool(registry);
-
-    const { base, vault } = await symlinkedRecordingSetup();
-    // frag.yaml exists at BOTH spellings as two DIFFERENT real files. The live
-    // sub-invoke runs the flows-dir one (getFlowPath under project_root); a
-    // recorded `run:` would replay the vault one (scopeFlowDir in flow-run.ts
-    // anchors at the canonical containing dir). Recording `run:` here would
-    // report success for a step naming a flow that never ran — the raw step,
-    // which replays via name + project_root, is the only honest record.
-    await fs.writeFile(
-      path.join(base, ".argent", "e2e", "frag.yaml"),
-      "steps:\n  - echo: decoy\n",
-      "utf8"
-    );
-    await fs.writeFile(path.join(vault, "frag.yaml"), "steps:\n  - echo: real\n", "utf8");
-    await flowStartRecordingTool.execute({}, { name: "rec", project_root: base });
-
-    const result = await tool.execute(
-      {},
-      {
-        name: "rec",
-        project_root: base,
-        command: "flow-execute",
-        args: JSON.stringify({ name: "frag", project_root: base }),
-      }
-    );
-
-    expect(result.message).toMatch(/not the file the live e2e-execute ran/i);
-    expect(parseFlow(await onDisk("rec", base)).steps).toEqual([
-      { kind: "tool", name: "e2e-execute", args: { name: "frag", project_root: base } },
-    ]);
-  });
-
-  it("records a flow-execute of a sibling e2e_test_path as a run: directive", async () => {
-    const registry = createMockRegistry({
-      "flow-execute": { result: { ok: true, steps: [] } },
-    });
-    const tool = createFlowAddStepTool(registry);
-
-    await flowStartRecordingTool.execute({}, { name: "compose-path", project_root: tmpDir });
-    await writeSiblingFlow("login", "steps:\n  - echo: hi\n");
-    const sibling = path.join(tmpDir, ".argent", "e2e", "login.yaml");
-
-    await tool.execute(
-      {},
-      {
-        name: "compose-path",
-        project_root: tmpDir,
-        command: "flow-execute",
-        args: JSON.stringify({ e2e_test_path: sibling, project_root: tmpDir }),
-      }
-    );
-
-    expect(parseFlow(await onDisk("compose-path")).steps).toEqual([
-      { kind: "run", flow: "login.yaml" },
-    ]);
-    // The live sub-invoke runs the sibling by name, as the recorded run: does…
-    const nested = (registry.invokeTool as any).mock.calls[0][1];
-    expect(nested).toEqual({ name: "login", project_root: tmpDir });
-    // …which a real tool-server resolves to that same file.
-    expect(await resolveFlowSource(nested)).toEqual({
-      filePath: sibling,
-      flowName: "login",
-      viaUpload: false,
-    });
   });
 
   it("runs and records a tool step that names an e2e_test_path, without a link", async () => {
@@ -1527,18 +870,19 @@ describe("flow-add-step", () => {
     registry.registerTool(flowReadPrerequisiteTool as never);
     const tool = createFlowAddStepTool(registry);
 
-    await flowStartRecordingTool.execute({}, { name: "prereq-path", project_root: tmpDir });
+    await flowStartRecordingTool.execute(
+      {},
+      { udid: UDID, name: "prereq-path", project_root: tmpDir }
+    );
     const target = path.join(tmpDir, "elsewhere.yaml");
     await fs.writeFile(target, "executionPrerequisite: Signed in\nsteps:\n  - echo: hi\n", "utf8");
 
     const result = await tool.execute(
       {},
-      {
-        name: "prereq-path",
-        project_root: tmpDir,
-        command: "e2e-read-prerequisite",
-        args: JSON.stringify({ e2e_test_path: target, project_root: tmpDir }),
-      }
+      stepLine(
+        "prereq-path",
+        `{ tool: e2e-read-prerequisite, args: { e2e_test_path: "${target}", project_root: "${tmpDir}" } }`
+      )
     );
 
     expect(result.toolResult).toEqual({
@@ -1555,461 +899,6 @@ describe("flow-add-step", () => {
     ]);
   });
 
-  it("names the e2e_test_path the author wrote when the rewritten call is rejected", async () => {
-    const registry = new Registry();
-    registry.registerTool(createRunFlowTool(registry) as never);
-    const tool = createFlowAddStepTool(registry);
-    registry.registerTool(tool as never);
-
-    await flowStartRecordingTool.execute({}, { name: "reframe", project_root: tmpDir });
-    await writeSiblingFlow("login", "steps:\n  - echo: hi\n");
-    const sibling = path.join(tmpDir, ".argent", "e2e", "login.yaml");
-
-    const authored = await tool
-      .execute(
-        {},
-        {
-          name: "reframe",
-          project_root: tmpDir,
-          command: "flow-execute",
-          args: JSON.stringify({ e2e_test_path: sibling, project_root: tmpDir, platform: "iOS" }),
-        }
-      )
-      .then(() => undefined)
-      .catch((err: unknown) => (err as Error).message);
-
-    expect(authored).toContain("`platform`");
-    expect(authored).toContain("You sent: `e2e_test_path`, `project_root`, `platform`.");
-    expect(authored).not.toContain("`name`");
-
-    const byName = await tool
-      .execute(
-        {},
-        {
-          name: "reframe",
-          project_root: tmpDir,
-          command: "flow-execute",
-          args: JSON.stringify({ name: "login", project_root: tmpDir, platform: "iOS" }),
-        }
-      )
-      .then(() => undefined)
-      .catch((err: unknown) => (err as Error).message);
-
-    expect(byName).toContain("You sent: `name`, `project_root`, `platform`.");
-
-    expect(parseFlow(await onDisk("reframe")).steps).toEqual([]);
-  });
-
-  it("rejects a mis-cased sibling e2e_test_path, naming the on-disk spelling", async () => {
-    const registry = createMockRegistry({
-      "flow-execute": { result: { ok: true, steps: [] } },
-    });
-    const tool = createFlowAddStepTool(registry);
-
-    await flowStartRecordingTool.execute({}, { name: "compose-casing", project_root: tmpDir });
-    await writeSiblingFlow("sibling", "steps:\n  - echo: hi\n");
-
-    // Every lexical check accepts "Sibling.yaml", and a case-insensitive
-    // filesystem would open sibling.yaml for it — so before the readdir gate
-    // the recorder baked `run: Sibling` into committed YAML, a name no
-    // case-sensitive checkout can resolve. The gate compares against the
-    // directory LISTING, which returns stored bytes on every platform, so this
-    // rejects deterministically on both filesystem flavors.
-    const err = await tool
-      .execute(
-        {},
-        {
-          name: "compose-casing",
-          project_root: tmpDir,
-          command: "flow-execute",
-          args: JSON.stringify({
-            e2e_test_path: path.join(tmpDir, ".argent", "e2e", "Sibling.yaml"),
-            project_root: tmpDir,
-          }),
-        }
-      )
-      .then(
-        () => null,
-        (e: unknown) => e as Error
-      );
-
-    // The refusal must name the phantom spelling, the real directory entry,
-    // and hand back the recordable on-disk basename.
-    expect(err?.message).toContain("Cannot record an e2e-execute of e2e_test_path");
-    expect(err?.message).toContain('case-insensitively to "sibling.yaml"');
-    expect(err?.message).toContain('pass e2e_test_path with the on-disk basename "sibling.yaml"');
-    // Rejected before the live sub-invoke and the append: nothing ran, nothing recorded.
-    expect(registry.invokeTool).not.toHaveBeenCalled();
-    expect(parseFlow(await readFlowFile("compose-casing")).steps).toEqual([]);
-  });
-
-  it("suggests a rename when the on-disk sibling's own extension case is unrecordable", async () => {
-    const registry = createMockRegistry({
-      "flow-execute": { result: { ok: true, steps: [] } },
-    });
-    const tool = createFlowAddStepTool(registry);
-
-    await flowStartRecordingTool.execute({}, { name: "compose-rename", project_root: tmpDir });
-    // The sibling's REAL name trips the lowercase-extension arm, so the
-    // message must ask for a rename, not point at an e2e_test_path this same
-    // ladder refuses.
-    await fs.writeFile(
-      path.join(tmpDir, ".argent", "e2e", "frag.YAML"),
-      "steps:\n  - echo: hi\n",
-      "utf8"
-    );
-
-    const err = await tool
-      .execute(
-        {},
-        {
-          name: "compose-rename",
-          project_root: tmpDir,
-          command: "flow-execute",
-          args: JSON.stringify({
-            e2e_test_path: path.join(tmpDir, ".argent", "e2e", "frag.yaml"),
-            project_root: tmpDir,
-          }),
-        }
-      )
-      .then(
-        () => null,
-        (e: unknown) => e as Error
-      );
-
-    expect(err?.message).toContain('case-insensitively to "frag.YAML"');
-    expect(err?.message).toContain(
-      'rename "frag.YAML" to "frag.yaml" to record it — e2e test files must be lowercase .yaml'
-    );
-    expect(registry.invokeTool).not.toHaveBeenCalled();
-    expect(parseFlow(await readFlowFile("compose-rename")).steps).toEqual([]);
-  });
-
-  it("rejects an e2e_test_path outside the recording's flow directory without running it", async () => {
-    const registry = createMockRegistry({
-      "flow-execute": { result: { ok: true, steps: [] } },
-    });
-    const tool = createFlowAddStepTool(registry);
-
-    await flowStartRecordingTool.execute({}, { name: "compose-outside", project_root: tmpDir });
-    const outside = path.join(tmpDir, "elsewhere.yaml");
-    await fs.writeFile(outside, "steps:\n  - echo: hi\n", "utf8");
-
-    await expect(
-      tool.execute(
-        {},
-        {
-          name: "compose-outside",
-          project_root: tmpDir,
-          command: "flow-execute",
-          args: JSON.stringify({ e2e_test_path: outside, project_root: tmpDir }),
-        }
-      )
-    ).rejects.toThrow(/not in the recording's e2e test directory/i);
-
-    expect(registry.invokeTool).not.toHaveBeenCalled();
-    expect(parseFlow(await readFlowFile("compose-outside")).steps).toEqual([]);
-  });
-
-  it("says a relative sibling e2e_test_path was resolved against the tool server's cwd", async () => {
-    const registry = createMockRegistry({
-      "flow-execute": { result: { ok: true, steps: [] } },
-    });
-    const tool = createFlowAddStepTool(registry);
-
-    await flowStartRecordingTool.execute({}, { name: "compose-relative", project_root: tmpDir });
-    await writeSiblingFlow("login", "steps:\n  - echo: hi\n");
-
-    await expect(
-      tool.execute(
-        {},
-        {
-          name: "compose-relative",
-          project_root: tmpDir,
-          command: "flow-execute",
-          args: JSON.stringify({ e2e_test_path: ".argent/e2e/login.yaml", project_root: tmpDir }),
-        }
-      )
-    ).rejects.toThrow(
-      `or the project's other e2e test directory, as the tool server resolves a relative path ` +
-        `against its own cwd ("${process.cwd()}"), not the calling agent's - pass the absolute path.`
-    );
-
-    expect(registry.invokeTool).not.toHaveBeenCalled();
-    expect(parseFlow(await readFlowFile("compose-relative")).steps).toEqual([]);
-  });
-
-  it('rejects a sibling e2e_test_path containing a ".." segment without running it', async () => {
-    const registry = createMockRegistry({
-      "flow-execute": { result: { ok: true, steps: [] } },
-    });
-    const tool = createFlowAddStepTool(registry);
-
-    await flowStartRecordingTool.execute({}, { name: "compose-dotdot", project_root: tmpDir });
-    await writeSiblingFlow("login", "steps:\n  - echo: hi\n");
-    // Assembled by hand — path.join would collapse the "..". Every resolve-based
-    // check downstream accepts this string: it folds back to the sibling
-    // login.yaml lexically, but a symlinked "sub" would make the kernel open a
-    // different file than the rewritten name runs.
-    const dotdot = [tmpDir, ".argent", "e2e", "sub", "..", "login.yaml"].join(path.sep);
-
-    await expect(
-      tool.execute(
-        {},
-        {
-          name: "compose-dotdot",
-          project_root: tmpDir,
-          command: "flow-execute",
-          args: JSON.stringify({ e2e_test_path: dotdot, project_root: tmpDir }),
-        }
-      )
-    ).rejects.toThrow(/must not contain "\.\." segments/);
-
-    expect(registry.invokeTool).not.toHaveBeenCalled();
-    expect(parseFlow(await readFlowFile("compose-dotdot")).steps).toEqual([]);
-  });
-
-  // The flows dir already supplies the CLI's "dir/" shape, so these vary the
-  // basename: path.extname reads each as an extensionless dotfile, and the
-  // extension arm would claim ".yaml" is missing from a path that ends in it.
-  it.each([[".yaml"], [".YAML"], [".Yaml"]])(
-    "names the missing stem, not the extension, for a sibling named %s",
-    async (basename) => {
-      const registry = createMockRegistry({
-        "flow-execute": { result: { ok: true, steps: [] } },
-      });
-      const tool = createFlowAddStepTool(registry);
-
-      await flowStartRecordingTool.execute({}, { name: "compose-stemless", project_root: tmpDir });
-      const stemless = path.join(tmpDir, ".argent", "e2e", basename);
-
-      const record = () =>
-        tool.execute(
-          {},
-          {
-            name: "compose-stemless",
-            project_root: tmpDir,
-            command: "flow-execute",
-            args: JSON.stringify({ e2e_test_path: stemless, project_root: tmpDir }),
-          }
-        );
-      await expect(record()).rejects.toThrow('Invalid e2e test name ""');
-      await expect(record()).rejects.not.toThrow(/must use the (lowercase )?\.yaml extension/);
-
-      expect(registry.invokeTool).not.toHaveBeenCalled();
-      expect(parseFlow(await readFlowFile("compose-stemless")).steps).toEqual([]);
-    }
-  );
-
-  it("still blames the extension when a sibling's stem carries the wrong case", async () => {
-    // The companion to the case above: extname is non-empty here, so this input
-    // must keep reaching the lowercase-extension arm.
-    const registry = createMockRegistry({
-      "flow-execute": { result: { ok: true, steps: [] } },
-    });
-    const tool = createFlowAddStepTool(registry);
-
-    await flowStartRecordingTool.execute({}, { name: "compose-cased", project_root: tmpDir });
-
-    await expect(
-      tool.execute(
-        {},
-        {
-          name: "compose-cased",
-          project_root: tmpDir,
-          command: "flow-execute",
-          args: JSON.stringify({
-            e2e_test_path: path.join(tmpDir, ".argent", "e2e", "Login.YAML"),
-            project_root: tmpDir,
-          }),
-        }
-      )
-    ).rejects.toThrow('e2e test files must use the lowercase .yaml extension, not ".YAML"');
-
-    expect(registry.invokeTool).not.toHaveBeenCalled();
-  });
-
-  it("rejects a sibling e2e_test_path that the call's project_root does not resolve to", async () => {
-    const registry = createMockRegistry({
-      "flow-execute": { result: { ok: true, steps: [] } },
-    });
-    const tool = createFlowAddStepTool(registry);
-
-    await flowStartRecordingTool.execute({}, { name: "compose-mismatch", project_root: tmpDir });
-    await writeSiblingFlow("login", "steps:\n  - echo: hi\n");
-
-    await expect(
-      tool.execute(
-        {},
-        {
-          name: "compose-mismatch",
-          project_root: tmpDir,
-          command: "flow-execute",
-          args: JSON.stringify({
-            e2e_test_path: path.join(tmpDir, ".argent", "e2e", "login.yaml"),
-            project_root: path.join(tmpDir, "other-project"),
-          }),
-        }
-      )
-    ).rejects.toThrow(/does not resolve "login" to it/);
-
-    expect(registry.invokeTool).not.toHaveBeenCalled();
-    expect(parseFlow(await readFlowFile("compose-mismatch")).steps).toEqual([]);
-  });
-
-  // path.resolve anchors a relative project_root at the tool SERVER's cwd — a
-  // directory with no relationship to the calling agent's — so a resolve-based
-  // comparison would accept or reject the same call depending on where the
-  // server was started. Pin the deterministic contract: a relative root is
-  // refused outright, EVEN when it would resolve the sibling correctly against
-  // this very process's cwd (the one shape a cwd-anchored comparison would let
-  // through). Each case mocks the cwd to make the root line up with tmpDir.
-  it.each([
-    ['"."', (dir: string) => ({ root: ".", cwd: dir })],
-    [
-      "a bare directory name",
-      (dir: string) => ({ root: path.basename(dir), cwd: path.dirname(dir) }),
-    ],
-  ])(
-    "rejects a relative project_root (%s) even when it resolves against the server's cwd",
-    async (_shape, build) => {
-      const registry = createMockRegistry({
-        "flow-execute": { result: { ok: true, steps: [] } },
-      });
-      const tool = createFlowAddStepTool(registry);
-
-      await flowStartRecordingTool.execute({}, { name: "compose-relative", project_root: tmpDir });
-      await writeSiblingFlow("login", "steps:\n  - echo: hi\n");
-      const sibling = path.join(tmpDir, ".argent", "e2e", "login.yaml");
-
-      const { root, cwd } = build(tmpDir);
-      const cwdSpy = vi.spyOn(process, "cwd").mockReturnValue(cwd);
-      try {
-        // Sanity: under this cwd the relative root DOES name the sibling, so a
-        // cwd-anchored comparison would have accepted the call.
-        expect(path.resolve(flowsDirFor(root), "login.yaml")).toBe(sibling);
-
-        await expect(
-          tool.execute(
-            {},
-            {
-              name: "compose-relative",
-              project_root: tmpDir,
-              command: "flow-execute",
-              args: JSON.stringify({ e2e_test_path: sibling, project_root: root }),
-            }
-          )
-        ).rejects.toThrow(/project_root must be an absolute path/);
-      } finally {
-        cwdSpy.mockRestore();
-      }
-
-      // Rejected before the rewrite and the live sub-invoke: the args were
-      // never forwarded (mutated or otherwise) and nothing was recorded.
-      expect(registry.invokeTool).not.toHaveBeenCalled();
-      expect(parseFlow(await readFlowFile("compose-relative")).steps).toEqual([]);
-    }
-  );
-
-  it("names the absolute-path requirement when project_root is missing", async () => {
-    const registry = createMockRegistry({
-      "flow-execute": { result: { ok: true, steps: [] } },
-    });
-    const tool = createFlowAddStepTool(registry);
-
-    await flowStartRecordingTool.execute({}, { name: "compose-rootless", project_root: tmpDir });
-    await writeSiblingFlow("login", "steps:\n  - echo: hi\n");
-
-    await expect(
-      tool.execute(
-        {},
-        {
-          name: "compose-rootless",
-          project_root: tmpDir,
-          command: "flow-execute",
-          args: JSON.stringify({
-            e2e_test_path: path.join(tmpDir, ".argent", "e2e", "login.yaml"),
-          }),
-        }
-      )
-    ).rejects.toThrow(/project_root must be an absolute path \(got none\)/);
-
-    expect(registry.invokeTool).not.toHaveBeenCalled();
-    expect(parseFlow(await readFlowFile("compose-rootless")).steps).toEqual([]);
-  });
-
-  // The two shapes add-step must NOT rewrite: naming both sources, or neither,
-  // is flow-execute's schema to judge. The both-sources case is the dangerous
-  // one — rewriting it would delete e2e_test_path and overwrite the caller's name
-  // with the stem, so a call asking for "checkout" would run and record "login"
-  // with nothing to say the requested name was discarded.
-  it.each([
-    [
-      "names both sources",
-      (sibling: string, root: string) => ({
-        name: "checkout",
-        e2e_test_path: sibling,
-        project_root: root,
-      }),
-    ],
-    ["names neither source", (_sibling: string, root: string) => ({ project_root: root })],
-  ])("hands a flow-execute that %s to flow-execute verbatim", async (_shape, buildArgs) => {
-    // flow-execute refuses both shapes on the source count, so the sub-invoke
-    // fails and nothing is recorded; the throwing mock stands in for that.
-    const registry = createMockRegistry({ "flow-execute": { result: null, throws: true } });
-    const tool = createFlowAddStepTool(registry);
-
-    await flowStartRecordingTool.execute({}, { name: "compose-ambiguous", project_root: tmpDir });
-    // For the both-sources shape, a genuinely rewritable target: every check
-    // downstream of the bail-out accepts this e2e_test_path, so the bail-out is the
-    // only thing standing between the caller's "checkout" and a swap to "login".
-    await writeSiblingFlow("login", "steps:\n  - echo: hi\n");
-    const args = buildArgs(path.join(tmpDir, ".argent", "e2e", "login.yaml"), tmpDir);
-
-    await expect(
-      tool.execute(
-        {},
-        {
-          name: "compose-ambiguous",
-          project_root: tmpDir,
-          command: "flow-execute",
-          args: JSON.stringify(args),
-        }
-      )
-    ).rejects.toThrow();
-
-    // The nested call must reach flow-execute exactly as written — no e2e_test_path
-    // deleted, no name substituted…
-    expect(registry.invokeTool).toHaveBeenCalledWith("flow-execute", args);
-    // …so that a real tool-server is the one that rejects it.
-    const nested = (registry.invokeTool as any).mock.calls[0][1];
-    await expect(resolveFlowSource(nested)).rejects.toThrow("Pass exactly one e2e test source");
-    expect(parseFlow(await readFlowFile("compose-ambiguous")).steps).toEqual([]);
-  });
-
-  it("throws on invalid JSON in args", async () => {
-    const registry = createMockRegistry({
-      tap: { result: { ok: true } },
-    });
-    const tool = createFlowAddStepTool(registry);
-
-    await flowStartRecordingTool.execute(
-      {},
-      { name: "bad-json", project_root: tmpDir, executionPrerequisite: PREREQ }
-    );
-    await expect(
-      tool.execute(
-        {},
-        { name: "bad-json", project_root: tmpDir, command: "tap", args: "not valid json {{{" }
-      )
-    ).rejects.toThrow();
-
-    // Flow file should remain unchanged (no step recorded)
-    const content = await readFlowFile("bad-json");
-    const flow = parseFlow(content);
-    expect(flow.steps).toEqual([]);
-  });
-
   it("keeps the devices list when recording a scoped teardown, so the YAML stays scoped", async () => {
     // `devices` is a scope, not a target: with it stripped, a correctly scoped
     // teardown recorded as a bare `- tool: stop-all-simulator-servers`, which
@@ -2018,50 +907,53 @@ describe("flow-add-step", () => {
     // machine. Replay rebinds the scope to the run device regardless, so
     // keeping it costs portability nothing.
     const registry = createMockRegistry({
-      "stop-all-simulator-servers": { result: { stopped: 1 } },
+      "stop-all-simulator-servers": {
+        result: { stopped: 1 },
+        inputSchema: { properties: { devices: {} } },
+      },
     });
     const tool = createFlowAddStepTool(registry);
 
-    await flowStartRecordingTool.execute({}, { name: "teardown-test", project_root: tmpDir });
+    await flowStartRecordingTool.execute(
+      {},
+      { udid: UDID, name: "teardown-test", project_root: tmpDir }
+    );
     await tool.execute(
       {},
-      {
-        name: "teardown-test",
-        project_root: tmpDir,
-        command: "stop-all-simulator-servers",
-        args: JSON.stringify({ devices: ["00000000-HOST-DEVICE-ID"] }),
-      }
+      stepLine(
+        "teardown-test",
+        `{ tool: stop-all-simulator-servers, args: { devices: [${UDID}] } }`
+      )
     );
 
-    // Ran live with the real devices to stop…
+    // Ran live scoped to the recording's device…
     expect(registry.invokeTool).toHaveBeenCalledWith("stop-all-simulator-servers", {
-      devices: ["00000000-HOST-DEVICE-ID"],
+      devices: [UDID],
     });
     // …and the recorded step still reads as the scoped teardown it was.
     expect(parseFlow(await onDisk("teardown-test")).steps).toEqual([
       {
         kind: "tool",
         name: "stop-all-simulator-servers",
-        args: { devices: ["00000000-HOST-DEVICE-ID"] },
+        args: { devices: [UDID] },
       },
     ]);
   });
 
-  it("propagates error when tool is not registered in the registry", async () => {
+  it("does not record a step whose tool is not registered in the registry", async () => {
     const registry = createMockRegistry({}); // no tools registered
     const tool = createFlowAddStepTool(registry);
 
     await flowStartRecordingTool.execute(
       {},
-      { name: "missing-tool", project_root: tmpDir, executionPrerequisite: PREREQ }
+      { udid: UDID, name: "missing-tool", project_root: tmpDir, executionPrerequisite: PREREQ }
     );
-    await expect(
-      tool.execute(
-        {},
-        { name: "missing-tool", project_root: tmpDir, command: "nonexistent-tool", args: "{}" }
-      )
-    ).rejects.toThrow('Tool "nonexistent-tool" not found');
+    const result = await tool.execute(
+      {},
+      stepLine("missing-tool", "{ tool: nonexistent-tool, args: {} }")
+    );
 
+    expect(result.message).toMatch(/^Not recorded: .*Tool "nonexistent-tool" not found/);
     // Flow file should remain unchanged
     const content = await readFlowFile("missing-tool");
     const flow = parseFlow(content);
@@ -2075,7 +967,7 @@ describe("flow-finish-recording", () => {
   it("returns summary with prerequisite and clears that recording", async () => {
     await flowStartRecordingTool.execute(
       {},
-      { name: "finish-test", project_root: tmpDir, executionPrerequisite: PREREQ }
+      { udid: UDID, name: "finish-test", project_root: tmpDir, executionPrerequisite: PREREQ }
     );
     await flowInsertEchoTool.execute(
       {},
@@ -2104,11 +996,16 @@ describe("flow-finish-recording", () => {
   it("leaves other recordings in progress untouched", async () => {
     await flowStartRecordingTool.execute(
       {},
-      { name: "finish-one", project_root: tmpDir, executionPrerequisite: PREREQ }
+      { udid: UDID, name: "finish-one", project_root: tmpDir, executionPrerequisite: PREREQ }
     );
     await flowStartRecordingTool.execute(
       {},
-      { name: "keep-going", project_root: tmpDir, executionPrerequisite: PREREQ }
+      {
+        udid: OTHER_UDID,
+        name: "keep-going",
+        project_root: tmpDir,
+        executionPrerequisite: PREREQ,
+      }
     );
 
     await flowFinishRecordingTool.execute({}, { name: "finish-one", project_root: tmpDir });
@@ -2132,7 +1029,7 @@ describe("flow-finish-recording", () => {
   it("handles empty flow", async () => {
     await flowStartRecordingTool.execute(
       {},
-      { name: "empty", project_root: tmpDir, executionPrerequisite: PREREQ }
+      { udid: UDID, name: "empty", project_root: tmpDir, executionPrerequisite: PREREQ }
     );
     const result = await flowFinishRecordingTool.execute(
       {},
@@ -2146,7 +1043,7 @@ describe("flow-finish-recording", () => {
   it("calling finish twice throws on the second call", async () => {
     await flowStartRecordingTool.execute(
       {},
-      { name: "double-finish", project_root: tmpDir, executionPrerequisite: PREREQ }
+      { udid: UDID, name: "double-finish", project_root: tmpDir, executionPrerequisite: PREREQ }
     );
     await flowFinishRecordingTool.execute({}, { name: "double-finish", project_root: tmpDir });
 
@@ -2159,7 +1056,7 @@ describe("flow-finish-recording", () => {
   it("returns the file path so the agent knows where it was written", async () => {
     await flowStartRecordingTool.execute(
       {},
-      { name: "path-check", project_root: tmpDir, executionPrerequisite: PREREQ }
+      { udid: UDID, name: "path-check", project_root: tmpDir, executionPrerequisite: PREREQ }
     );
     const result = await flowFinishRecordingTool.execute(
       {},
@@ -2178,16 +1075,13 @@ describe("flow-finish-recording", () => {
 
     await flowStartRecordingTool.execute(
       {},
-      { name: "summary-test", project_root: tmpDir, executionPrerequisite: PREREQ }
+      { udid: UDID, name: "summary-test", project_root: tmpDir, executionPrerequisite: PREREQ }
     );
     await flowInsertEchoTool.execute(
       {},
       { name: "summary-test", project_root: tmpDir, message: "Before tap" }
     );
-    await addStep.execute(
-      {},
-      { name: "summary-test", project_root: tmpDir, command: "tap", args: '{"x":0.5}' }
-    );
+    await addStep.execute({}, stepLine("summary-test", "{ tool: tap, args: { x: 0.5 } }"));
 
     const result = await flowFinishRecordingTool.execute(
       {},
@@ -2202,7 +1096,7 @@ describe("flow-finish-recording", () => {
   it("summarizes a hand-written idle step as the wait it is", async () => {
     await flowStartRecordingTool.execute(
       {},
-      { name: "idle-summary", project_root: tmpDir, executionPrerequisite: PREREQ }
+      { udid: UDID, name: "idle-summary", project_root: tmpDir, executionPrerequisite: PREREQ }
     );
     await fs.writeFile(
       path.join(tmpDir, ".argent", "e2e", "idle-summary.yaml"),
@@ -2222,7 +1116,7 @@ describe("flow-finish-recording", () => {
     const name = "gesture-target-summary";
     await flowStartRecordingTool.execute(
       {},
-      { name, project_root: tmpDir, executionPrerequisite: PREREQ }
+      { udid: UDID, name, project_root: tmpDir, executionPrerequisite: PREREQ }
     );
 
     await fs.writeFile(
@@ -2267,7 +1161,7 @@ describe("flow-finish-recording", () => {
     const name = "swipe-options-summary";
     await flowStartRecordingTool.execute(
       {},
-      { name, project_root: tmpDir, executionPrerequisite: PREREQ }
+      { udid: UDID, name, project_root: tmpDir, executionPrerequisite: PREREQ }
     );
 
     // Raw YAML on purpose: `momentum: true` is normalized to absent by the
@@ -2302,7 +1196,7 @@ describe("flow-finish-recording", () => {
     const name = "text-comparison-summary";
     await flowStartRecordingTool.execute(
       {},
-      { name, project_root: tmpDir, executionPrerequisite: PREREQ }
+      { udid: UDID, name, project_root: tmpDir, executionPrerequisite: PREREQ }
     );
 
     await fs.writeFile(
@@ -2355,7 +1249,7 @@ describe("flow-finish-recording", () => {
     const name = "when-text-guard-summary";
     await flowStartRecordingTool.execute(
       {},
-      { name, project_root: tmpDir, executionPrerequisite: PREREQ }
+      { udid: UDID, name, project_root: tmpDir, executionPrerequisite: PREREQ }
     );
 
     const guarded: FlowStep[] = [{ kind: "echo", message: "guarded" }];
@@ -2432,24 +1326,18 @@ describe("flow-execute", () => {
     // Build a flow
     await flowStartRecordingTool.execute(
       {},
-      { name: "run-test", project_root: tmpDir, executionPrerequisite: PREREQ }
+      { udid: UDID, name: "run-test", project_root: tmpDir, executionPrerequisite: PREREQ }
     );
     await flowInsertEchoTool.execute(
       {},
       { name: "run-test", project_root: tmpDir, message: "Tap button" }
     );
-    await addStep.execute(
-      {},
-      { name: "run-test", project_root: tmpDir, command: "tap", args: '{"x":0.5}' }
-    );
+    await addStep.execute({}, stepLine("run-test", "{ tool: tap, args: { x: 0.5 } }"));
     await flowInsertEchoTool.execute(
       {},
       { name: "run-test", project_root: tmpDir, message: "Take screenshot" }
     );
-    await addStep.execute(
-      {},
-      { name: "run-test", project_root: tmpDir, command: "screenshot", args: "{}" }
-    );
+    await addStep.execute({}, stepLine("run-test", "{ tool: screenshot, args: {} }"));
     await flowFinishRecordingTool.execute({}, { name: "run-test", project_root: tmpDir });
 
     // Reset mock call counts
@@ -2907,7 +1795,7 @@ describe("flow-execute", () => {
     // Start recording a different flow
     await flowStartRecordingTool.execute(
       {},
-      { name: "recording", project_root: tmpDir, executionPrerequisite: PREREQ }
+      { udid: UDID, name: "recording", project_root: tmpDir, executionPrerequisite: PREREQ }
     );
     const before = await getRecordingSession(tmpDir, "recording");
     expect(before).toBeDefined();
@@ -2932,10 +1820,7 @@ describe("flow-execute", () => {
       { name: "recording", project_root: tmpDir, message: "still recording" }
     );
     expect(result.message).toContain("recording");
-    await addStep.execute(
-      {},
-      { name: "recording", project_root: tmpDir, command: "tap", args: '{"x":0.9}' }
-    );
+    await addStep.execute({}, stepLine("recording", "{ tool: tap, args: { x: 0.9 } }"));
 
     // …and they land in the original flow's file, not the replayed project's.
     expect(parseFlow(await readFlowFile("recording")).steps).toEqual([
@@ -3258,31 +2143,41 @@ describe("flow-read-prerequisite", () => {
   });
 });
 
-describe("the flow-add-step schema the CLI tests hand-copy", () => {
+describe("the e2e-add-step schema the CLI tests hand-copy", () => {
   // Three CLI test files encode this schema as a fixture — `run-help.test.ts`,
   // `flag-parser.test.ts` and `run-flow-add-step-payload.test.ts` — because
   // `@argent/cli` does not depend on the tool-server and so cannot derive it.
   // That makes drift silent in the direction that matters: relaxing the real
-  // schema here (making `project_root` optional, renaming `args`) leaves all
+  // schema here (making `project_root` optional, reviving `args`) leaves all
   // three green while the CLI's `--args` handling and help output are decided
   // by a schema nothing resembles any more.
   //
   // So the guard lives on this side, where the schema is. If this fails,
   // update those three fixtures in the same change.
-  const CLI_FIXTURE_PROPERTIES = ["name", "project_root", "command", "args", "delayMs", "shutdown"];
-  const CLI_FIXTURE_REQUIRED = ["name", "project_root", "command"];
+  const CLI_FIXTURE_PROPERTIES = [
+    "name",
+    "project_root",
+    "step",
+    "udid",
+    "tree",
+    "shutdown",
+    "when",
+  ];
+  const CLI_FIXTURE_RETIRED = ["command", "args", "delayMs"];
+  const CLI_FIXTURE_REQUIRED = ["name", "project_root", "step", "udid"];
 
   it("still declares exactly the properties and required keys those fixtures encode", () => {
     const schema = zodObjectToJsonSchema(
       createFlowAddStepTool({} as unknown as Registry).zodSchema!
-    ) as { properties: Record<string, unknown>; required?: string[] };
+    ) as { properties: Record<string, { not?: object }>; required?: string[] };
 
-    expect(Object.keys(schema.properties).sort()).toEqual([...CLI_FIXTURE_PROPERTIES].sort());
+    expect(Object.keys(schema.properties).sort()).toEqual(
+      [...CLI_FIXTURE_PROPERTIES, ...CLI_FIXTURE_RETIRED].sort()
+    );
     expect([...(schema.required ?? [])].sort()).toEqual([...CLI_FIXTURE_REQUIRED].sort());
-    // `parseFlags` branches on this one specifically: a tool that declares its
-    // own `args` must not also advertise the whole-payload `--args <json>`
-    // escape hatch.
-    expect(schema.properties["args"]).toMatchObject({ type: "string" });
+    // The retired shape the CLI and the MCP adapter match: an empty `not`.
+    for (const key of CLI_FIXTURE_RETIRED) expect(schema.properties[key]?.not).toEqual({});
+    expect(schema).not.toHaveProperty("additionalProperties");
   });
 });
 
@@ -3294,9 +2189,9 @@ describe("the flow-add-step schema the CLI tests hand-copy", () => {
 // summary that drops them misdescribes the file. flow-step-definitions.test.ts
 // pins one case per kind; these add the `delayMs` shapes that reach the
 // renderer only through a parse — `soon`, `.nan`, `"2000"` are not numbers and
-// `-5` is below `flow-add-step`'s `min(0)`. (`0` is not one of them: the
-// recorder can record it and `serializeFlow` writes it back out; it is here
-// because it is the falsy number the runner's own gate turns on.)
+// `-5` is negative. (`0` is not one of them: a step line can carry it and
+// `serializeFlow` writes it back out; it is here because it is the falsy number
+// the runner's own gate turns on.)
 describe("summarizeStep rendering", () => {
   it("renders a tap's times count", () => {
     // A recorded selector spells the id key `identifier`; selectorToYaml maps it
@@ -3310,8 +2205,8 @@ describe("summarizeStep rendering", () => {
   it("renders the count it was given, across the range the file can carry", () => {
     // Every other assertion that renders a count uses `times: 2`, so replacing
     // `×${step.times}` with a constant `×2` left the whole suite green. The rest
-    // of the range is reachable: gesture-tap takes clickCount up to 10,
-    // flow-add-step records it as `times`, and parseTapTimes admits 2..10. Under
+    // of the range is reachable: gesture-tap takes clickCount up to 10, a
+    // `tap:` step takes it as `times`, and parseTapTimes admits 2..10. Under
     // that mutation a recorded triple-tap renders `×2` on the `recorded` line —
     // the author's only per-step view of what was appended.
     expect(summarizeStep({ kind: "tap", selector: { identifier: "b" }, times: 3 }, 1)).toBe(
@@ -3333,12 +2228,10 @@ describe("summarizeStep rendering", () => {
   });
 
   it("renders a multi-field selector independently of its key order", () => {
-    // This render is also the step anchor. The anchor compares an in-memory
-    // selector, whose key order comes from the source object, with one from
-    // `parseSelector`, whose key order comes from the zod schema. If the two
-    // spellings render differently, the recording loses every verdict, and
-    // nothing in the payload shows it. Today `deriveSelector` returns one field
-    // on every branch, so nothing else pins this.
+    // A step's `recorded` line renders the in-memory selector, whose key order
+    // comes from the source object; the finish summary renders the one from
+    // `parseSelector`, whose key order comes from the zod schema. The two must
+    // read the same.
     const a = summarizeStep({ kind: "tap", selector: { identifier: "b", text: "Go" } }, 1);
     const b = summarizeStep({ kind: "tap", selector: { text: "Go", identifier: "b" } }, 1);
     expect(a).toBe(b);

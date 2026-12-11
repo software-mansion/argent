@@ -15,6 +15,7 @@ const CONTENT_ROLES = new Set([
   // purpose: as its catch-all fallback, requiring it to carry its own
   // label/value before we emit a line keeps decorative groupings out.
   "AXButton",
+  "AXSwitch",
   "AXStaticText",
   "AXImage",
   "AXLink",
@@ -45,7 +46,7 @@ function fmtCoord(n: number): string {
 }
 
 // A tree prints this on every row, so the numbers are not separated by spaces.
-function fmtFrame(f: DescribeFrame): string {
+export function fmtFrame(f: DescribeFrame): string {
   return `(${fmtCoord(f.x)},${fmtCoord(f.y)},${fmtCoord(f.width)},${fmtCoord(f.height)})`;
 }
 
@@ -158,7 +159,7 @@ function fmtLocation(n: DescribeNode, fullFrame: boolean): string {
   return `@(${fmtCoord(cx)},${fmtCoord(cy)})`;
 }
 
-function escapeForLine(s: string): string {
+export function escapeForLine(s: string): string {
   // Escape rather than strip: a raw newline/tab breaks the one-line-per-node
   // shape callers grep, and escaping keeps the original character recoverable.
   return s.replace(/\\/g, "\\\\").replace(/\n/g, "\\n").replace(/\r/g, "\\r").replace(/\t/g, "\\t");
@@ -298,6 +299,11 @@ function normalizeLabel(s: string | undefined): string {
 
 const DECORATIVE_CHEVRON_RE = /^(chevron(\.(right|left|forward|backward))?|disclosure)$/i;
 
+// A switch carries the button trait too, so it gets the rules of a button.
+function isButtonRole(role: string): boolean {
+  return role === "AXButton" || role === "AXSwitch";
+}
+
 /**
  * Drops redundant flat iOS elements whose content and tap target are already
  * represented by an enclosing control:
@@ -308,6 +314,7 @@ const DECORATIVE_CHEVRON_RE = /^(chevron(\.(right|left|forward|backward))?|discl
  * - Non-interactive `AXStaticText`/`AXImage` nodes whose text is already
  *   contained in an enclosing `AXButton`/`AXGroup`/`AXLink` label (unless they
  *   carry a distinct identifier, value, hint, or state flag).
+ * An `AXSwitch` counts as an `AXButton` in each rule.
  */
 function pruneFlatDuplicates(nodes: DescribeNode[]): DescribeNode[] {
   const drop = new Set<number>();
@@ -343,7 +350,7 @@ function pruneFlatDuplicates(nodes: DescribeNode[]): DescribeNode[] {
       // Outer AXGroup cell shadowing an identical interactive button/link.
       if (
         a.role === "AXGroup" &&
-        (b.role === "AXButton" || b.role === "AXLink") &&
+        (isButtonRole(b.role) || b.role === "AXLink") &&
         !a.value &&
         !a.hint &&
         !a.disabled &&
@@ -360,7 +367,7 @@ function pruneFlatDuplicates(nodes: DescribeNode[]): DescribeNode[] {
 
       // Decorative disabled disclosure chevron inside a button row.
       if (
-        a.role === "AXButton" &&
+        isButtonRole(a.role) &&
         b.disabled &&
         !b.value &&
         !b.identifier &&
@@ -377,7 +384,7 @@ function pruneFlatDuplicates(nodes: DescribeNode[]): DescribeNode[] {
 
   for (let i = 0; i < stage1.length; i++) {
     const a = stage1[i]!;
-    if ((a.role !== "AXButton" && a.role !== "AXGroup" && a.role !== "AXLink") || !a.label) {
+    if ((!isButtonRole(a.role) && a.role !== "AXGroup" && a.role !== "AXLink") || !a.label) {
       continue;
     }
     const aNorm = normalizeLabel(a.label);
@@ -433,7 +440,7 @@ function isIosScrollBar(n: DescribeNode): boolean {
   );
 }
 
-const ASCII_LETTER_RE = /^[A-Za-z]$/;
+const KEY_GRAPHEMES = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 const KEYBOARD_UTILITY_MARKERS = new Set([
   "shift",
   "more",
@@ -461,16 +468,43 @@ const KEYBOARD_ACTION_MARKERS = new Set([
   "hide keyboard",
 ]);
 
-function isKeyboardLetterKey(n: DescribeNode): boolean {
+function isSingleCharacter(label: string): boolean {
+  return label.trim() !== "" && Array.from(KEY_GRAPHEMES.segment(label)).length === 1;
+}
+
+function isUnidentifiedKey(n: DescribeNode): boolean {
   return (
     (n.role === "AXGroup" || n.role === "AXButton") &&
-    typeof n.label === "string" &&
-    ASCII_LETTER_RE.test(n.label) &&
+    !!n.label &&
+    !n.identifier &&
     !n.value &&
     n.frame.y >= 0.42 &&
     n.frame.width <= 0.16 &&
     n.frame.height <= 0.16
   );
+}
+
+function isKeyboardCharacterKey(n: DescribeNode): boolean {
+  return isUnidentifiedKey(n) && typeof n.label === "string" && isSingleCharacter(n.label);
+}
+
+interface KeyRow {
+  y: number;
+  height: number;
+  keys: DescribeNode[];
+  characters: Set<string>;
+}
+
+function isInRow(row: KeyRow, f: DescribeFrame): boolean {
+  return Math.abs(row.y - f.y) <= 0.015 && Math.abs(row.height - f.height) <= 0.015;
+}
+
+function unionFrame(frames: readonly DescribeFrame[]): DescribeFrame {
+  const x = Math.min(...frames.map((f) => f.x));
+  const y = Math.min(...frames.map((f) => f.y));
+  const right = Math.max(...frames.map((f) => f.x + f.width));
+  const bottom = Math.max(...frames.map((f) => f.y + f.height));
+  return { x, y, width: right - x, height: bottom - y };
 }
 
 function matchingKeyboardMarker(n: DescribeNode, markers: ReadonlySet<string>): string | undefined {
@@ -484,8 +518,9 @@ function matchingKeyboardMarker(n: DescribeNode, markers: ReadonlySet<string>): 
 }
 
 /**
- * Collapses the 26+ individual letter/modifier keys of an iOS system software
- * keyboard into a single summary line while keeping submit/action keys (Return,
+ * Collapses the character and modifier keys of an iOS system software keyboard
+ * (any script, plus the digit and symbol pages) into a single summary line with
+ * the keyboard's frame, while keeping submit/action keys (Return,
  * Search, Done, Go, Next, Send, delete, Dismiss). Requires UIKit system-keyboard
  * utility and action identifiers in the same band so app-drawn and web keyboards
  * (word games, custom PIN pads, A-Z filter chips) are never collapsed.
@@ -523,95 +558,86 @@ function collapseSoftwareKeyboard(
     return nodes.map(formatNode);
   }
 
-  // Group single-letter keys into horizontal rows (matching y and height within
-  // 0.015 so thin app buttons sitting right above the top key row never merge
-  // into it) and keep only contiguous QWERTY rows (>= 5 distinct letters per
-  // row) stacked above the verified UIKit utility/action keys.
-  const letterKeys = nodes.filter(isKeyboardLetterKey);
-  const rows: { y: number; height: number; keys: DescribeNode[]; letters: Set<string> }[] = [];
-  for (const k of letterKeys.slice().sort((a, b) => a.frame.y - b.frame.y)) {
-    const row = rows.find(
-      (r) => Math.abs(r.y - k.frame.y) <= 0.015 && Math.abs(r.height - k.frame.height) <= 0.015
-    );
+  // Group single-character keys into horizontal rows (matching y and height
+  // within 0.015 so thin app buttons sitting right above the top key row never
+  // merge into it) and keep only contiguous key rows (>= 5 distinct characters
+  // per row) stacked above the verified UIKit utility/action keys.
+  const characterKeys = nodes.filter(isKeyboardCharacterKey);
+  const rows: KeyRow[] = [];
+  for (const k of characterKeys.slice().sort((a, b) => a.frame.y - b.frame.y)) {
+    const row = rows.find((r) => isInRow(r, k.frame));
     if (row) {
       row.keys.push(k);
-      row.letters.add(k.label!.toLowerCase());
+      row.characters.add(k.label!.toLowerCase());
     } else {
       rows.push({
         y: k.frame.y,
         height: k.frame.height,
         keys: [k],
-        letters: new Set([k.label!.toLowerCase()]),
+        characters: new Set([k.label!.toLowerCase()]),
       });
     }
   }
 
-  const keyboardLetterNodes = new Set<DescribeNode>();
-  const distinctLetters = new Set<string>();
-  const matchedRowYs: number[] = [];
+  const matchedRows: KeyRow[] = [];
   let anchorY = utilityMaxY;
-  for (const row of rows.filter((r) => r.letters.size >= 5).sort((a, b) => b.y - a.y)) {
-    // Standard iOS alphabet keyboards have 3 letter rows; stop once 3 rows are
+  for (const row of rows.filter((r) => r.characters.size >= 5).sort((a, b) => b.y - a.y)) {
+    // iOS keyboards have 3 character rows on every page; stop once 3 rows are
     // matched so a row of app letter chips or quiz buttons directly above the
     // keyboard is never folded into it.
-    if (matchedRowYs.length >= 3) break;
+    if (matchedRows.length >= 3) break;
     if (row.y > utilityMaxY + 0.05) continue;
     const gap = anchorY - row.y;
     let maxGap: number;
-    if (matchedRowYs.length === 0) {
+    if (matchedRows.length === 0) {
       maxGap = 0.2;
-    } else if (matchedRowYs.length === 1) {
+    } else if (matchedRows.length === 1) {
       // Allow headroom for landscape iPhone (~0.11–0.125) and iPad (~0.10–0.11) row pitches.
       maxGap = 0.15;
     } else {
-      const rowPitch = matchedRowYs[0]! - matchedRowYs[1]!;
+      const rowPitch = matchedRows[0]!.y - matchedRows[1]!.y;
       maxGap = Math.min(0.15, Math.max(0.03, rowPitch * 1.45));
     }
     if (gap > maxGap) break;
     anchorY = row.y;
-    matchedRowYs.push(row.y);
-    for (const k of row.keys) {
-      keyboardLetterNodes.add(k);
-      distinctLetters.add(k.label!.toLowerCase());
-    }
+    matchedRows.push(row);
   }
-  if (distinctLetters.size < 18) {
+  if (new Set(matchedRows.flatMap((r) => [...r.characters])).size < 18) {
     return nodes.map(formatNode);
   }
 
-  let minX = Infinity;
-  let maxX = -Infinity;
-  let minY = Infinity;
-  for (const k of keyboardLetterNodes) {
-    if (k.frame.x < minX) minX = k.frame.x;
-    const right = k.frame.x + k.frame.width;
-    if (right > maxX) maxX = right;
-    if (k.frame.y < minY) minY = k.frame.y;
-  }
+  const keyRows = unionFrame(matchedRows.flatMap((r) => r.keys.map((k) => k.frame)));
   // A software keyboard spans most of the screen width; a narrow vertical A-Z
   // index strip does not.
-  if (maxX - minX < 0.6) {
+  if (keyRows.width < 0.6) {
     return nodes.map(formatNode);
   }
 
-  const bandTop = minY - 0.015;
+  const bandTop = keyRows.y - 0.015;
   const isBandKey = (n: DescribeNode): boolean =>
     n.frame.y >= bandTop &&
     (n.role === "AXGroup" || n.role === "AXButton") &&
     n.frame.height <= 0.16 &&
     n.frame.width <= 0.6;
 
-  const isCollapsedKey = (n: DescribeNode): boolean => {
-    if (keyboardLetterNodes.has(n)) return true;
-    return isBandKey(n) && matchingKeyboardMarker(n, KEYBOARD_UTILITY_MARKERS) !== undefined;
-  };
+  const isWithinKeyRows = (f: DescribeFrame): boolean =>
+    f.x >= keyRows.x - 0.015 && f.x + f.width <= keyRows.x + keyRows.width + 0.015;
 
+  // Keys named in words (the `123` page's "ampersand") sit in the matched rows.
+  const isCollapsedKey = (n: DescribeNode): boolean =>
+    (isUnidentifiedKey(n) &&
+      isWithinKeyRows(n.frame) &&
+      matchedRows.some((r) => isInRow(r, n.frame))) ||
+    (isBandKey(n) && matchingKeyboardMarker(n, KEYBOARD_UTILITY_MARKERS) !== undefined);
+
+  const collapsed = new Set(nodes.filter(isCollapsedKey));
+  const keyboardFrame = fmtFrame(unionFrame([...collapsed].map((n) => n.frame)));
   const lines: string[] = [];
   let insertedSummary = false;
   for (const n of nodes) {
-    if (isCollapsedKey(n)) {
+    if (collapsed.has(n)) {
       if (!insertedSummary) {
-        lines.push(`  [software keyboard visible (y>=${fmtCoord(minY)}) — use \`keyboard\` tool]`);
+        lines.push(`  [software keyboard visible ${keyboardFrame} — use \`keyboard\` tool]`);
         insertedSummary = true;
       }
       continue;
@@ -742,9 +768,18 @@ function isDefaultRoot(root: DescribeNode): boolean {
   );
 }
 
+function isMacosSource(source: DescribeSource): boolean {
+  return source === "macos-devtools" || source === "macos-fallback";
+}
+
+/** What a frame of a tree from `source` is: on a Mac app, fractions of the app window. */
+export function frameLegend(source: DescribeSource): string {
+  return isMacosSource(source) ? "Frame: (x,y,w,h) [0,1] app window" : "Frame: (x,y,w,h) [0,1]";
+}
+
 export function formatDescribeTree(root: DescribeNode, opts: FormatDescribeOptions): string {
   const raw = opts.raw === true;
-  const isMacos = opts.source === "macos-devtools" || opts.source === "macos-fallback";
+  const isMacos = isMacosSource(opts.source);
   // The iOS providers emit a flat list of leaves under a synthetic root; the
   // sources below return a real parent/child tree, whose descendants beyond
   // depth 1 are only visible in nested mode.
@@ -777,7 +812,7 @@ export function formatDescribeTree(root: DescribeNode, opts: FormatDescribeOptio
     // A Mac app has no touch gestures at all.
     header.push(
       raw
-        ? `Source: ${opts.source} | Mode: ${mode} | Frame: (x,y,w,h) [0,1] app window`
+        ? `Source: ${opts.source} | Mode: ${mode} | ${frameLegend(opts.source)}`
         : `Source: ${opts.source} | Mode: ${mode} | Coords: @(x,y) click, (x,y,w,h) bounds [0,1] app window`
     );
     header.push(
@@ -786,7 +821,7 @@ export function formatDescribeTree(root: DescribeNode, opts: FormatDescribeOptio
   } else {
     header.push(
       raw
-        ? `Source: ${opts.source} | Mode: ${mode} | Frame: (x,y,w,h) [0,1]`
+        ? `Source: ${opts.source} | Mode: ${mode} | ${frameLegend(opts.source)}`
         : `Source: ${opts.source} | Mode: ${mode} | Coords: @(x,y) tap, (x,y,w,h) bounds [0,1]`
     );
   }
