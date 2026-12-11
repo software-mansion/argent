@@ -15,11 +15,11 @@ You need macOS on Apple silicon or Linux, and an account in the [Argent Cloud da
 
 ## Set up with an AI agent <span className="recommended-badge">Recommended</span>
 
-Start your agent and paste this prompt. The agent uses the Argent Cloud CLI that Argent includes. If Argent is not installed, the agent installs the standalone CLI. Then the agent asks you to log in:
+Start your agent and paste this prompt. The agent uses the Argent Cloud CLI that Argent includes. If Argent is not installed, the agent installs the standalone CLI. If you are not already signed in, the agent runs `argent cloud login` and shows you a sign-in URL and a confirmation code:
 
-1. Run `argent cloud login` in your own terminal. With the standalone CLI, run `argent-cloud login`.
-2. Sign in to the dashboard in the browser that opens.
-3. Click **Allow**.
+1. Open the sign-in URL in your browser and sign in to the dashboard.
+2. Confirm that the code matches what the agent printed.
+3. Click **Allow**, then tell the agent you approved the sign-in.
 
 <Prompt label="Paste this prompt into your agent">
 {`
@@ -37,10 +37,14 @@ Follow https://docs.swmansion.com/argent/docs/cloud/fundamentals/installation/
      - Otherwise, run \`curl -fsSL https://github.com/software-mansion/argent-cloud/releases/latest/download/install.sh | sh\`.
        If the shell does not find \`argent-cloud\`, add \`~/.local/bin\` to PATH.
    - After you install the standalone CLI, run \`argent-cloud --version\`. Then use \`argent-cloud\` in place of \`argent cloud\` in every command below.
-2. If the environment has ARGENT_CLOUD_API_KEY or SIM_REMOTE_API_KEY, run \`argent cloud login\`.
-   Otherwise, ask me to run \`argent cloud login\` in my own terminal and sign in through the browser.
-   Wait until I confirm. Never ask for, print, or store an API key.
-   Then run \`argent cloud acquire --platform ios\`.
+2. Run \`argent cloud login --background --no-browser\`. Never ask for, print, or store an API key.
+   - If an older CLI rejects those flags, run \`argent cloud login\` instead.
+   - If the command exits 0, you are logged in.
+   - If the command exits 3, read the sign-in URL and confirmation code from stderr.
+     Show me both and wait until I confirm I clicked Allow.
+     Then run \`argent cloud status\`, retrying briefly if it still exits 3 or reports a pending sign-in.
+   - If an older CLI or server requires a terminal, ask me to run \`argent cloud login\` on this computer. Wait until I confirm.
+   - After login succeeds, run \`argent cloud acquire --platform ios\`.
 3. Run \`argent cloud simctl list devices available\` and select an iPhone.
    Run \`argent cloud simctl bootstatus <UDID> -b\` to boot it and wait for the boot to complete.
 4. If you have Argent tools, confirm the simulator shows up in list-devices as a remote device.
@@ -85,7 +89,7 @@ argent cloud login
 argent cloud acquire --platform ios
 ```
 
-`login` opens the [Argent Cloud dashboard](https://dashboard.argent.swmansion.com/) in your browser. Sign in with your dashboard account. Click **Allow**. In CI or without a browser, log in with an API key. See [Log in with an API key](/docs/cloud/fundamentals/installation#log-in-with-an-api-key).
+`login` prints a sign-in URL and an 8-character confirmation code (`XXXX-XXXX`). When you run it locally in a terminal, it also opens the [Argent Cloud dashboard](https://dashboard.argent.swmansion.com/) in your browser. Sign in with your dashboard account, confirm the code, and click **Allow**. Over SSH, open the printed URL on any computer. In other remote environments, pass `--no-browser`. In CI or for unattended automation, log in with an API key. See [Sign in with your account](/docs/cloud/fundamentals/installation#sign-in-with-your-account) and [Log in with an API key](/docs/cloud/fundamentals/installation#log-in-with-an-api-key).
 
 `acquire` reserves a session for you and prints its ID:
 

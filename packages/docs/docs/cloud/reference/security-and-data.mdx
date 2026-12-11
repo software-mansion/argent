@@ -33,7 +33,7 @@ The CLI keeps the login token in the daemon’s memory. It never writes an API k
 
 ## Signing in with your account
 
-When you sign in with your account, `argent cloud login` opens the dashboard in your browser. The CLI receives the sign-in on a port bound to `127.0.0.1`. Only programs on your computer can reach that port. The dashboard asks you to click **Allow** every time. The sign-in works only for the `login` command that started it.
+When you sign in with your account, `argent cloud login` starts a one-time device authorization with the server. With device authorization, the CLI prints a sign-in URL and an 8-character confirmation code (`XXXX-XXXX`). It opens no local listening port. Confirm that the code in the dashboard matches your terminal before you click **Allow**. The dashboard asks you to click **Allow** every time. The daemon holds the private device code, polls until you approve, and installs the login. Each authorization works once and expires after 10 minutes. Against an older server without device authorization, foreground terminal `login` falls back to a local `127.0.0.1` callback port.
 
 The CLI saves the sign-in in one file per server in `~/.config/argent-cloud/sessions/`. If you set `XDG_CONFIG_HOME`, the CLI uses `$XDG_CONFIG_HOME/argent-cloud/sessions/`. Only your user account can read the file. `login` refuses a file that other users can read. The saved sign-in is the only credential that the CLI writes to disk.
 

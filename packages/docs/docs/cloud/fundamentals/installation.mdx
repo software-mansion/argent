@@ -97,11 +97,21 @@ argent cloud acquire --platform ios
 
 ### Sign in with your account
 
-In a terminal, `argent cloud login` opens the [Argent Cloud dashboard](https://dashboard.argent.swmansion.com/) in your browser. Sign in with your dashboard account. If you belong to several organizations, select one. Click **Allow**. `login` waits up to 5 minutes. Press Ctrl-C to cancel it.
+`argent cloud login` prints a sign-in URL and an 8-character confirmation code (`XXXX-XXXX`). When you run `login` locally in a terminal, the CLI also opens the [Argent Cloud dashboard](https://dashboard.argent.swmansion.com/) in your browser.
 
-Over SSH, `login` prints the address instead of opening a browser. Open it in a browser on any computer and click **Allow**. The browser then goes to an address that starts with `http://127.0.0.1:` and does not load. Copy that whole address and paste it into `login`.
+1. Open the sign-in URL if your browser does not open it.
+2. Sign in with your dashboard account.
+3. Confirm that the code in the browser matches your terminal.
+4. If you belong to several organizations, select one.
+5. Click **Allow**.
 
-The CLI saves the sign-in. A later `login` uses the saved sign-in and does not open a browser, even after a reboot. A running daemon renews the saved sign-in every hour. All daemons on your computer that connect to the same server share the saved sign-in.
+`login` completes automatically after you click **Allow** on any computer. You do not need to paste a callback URL. In a terminal, `login` waits up to 10 minutes. Press Ctrl-C to cancel it. Pass `--no-browser` if you do not want the CLI to open a browser. Against an older server without device authorization, foreground `login` in a terminal falls back to a local `127.0.0.1` callback with a 5-minute wait and no confirmation code. Without a terminal or with `--background`, `login` exits with code `1` against an older server.
+
+Over SSH (when `SSH_CONNECTION`, `SSH_TTY`, or `SSH_CLIENT` is non-empty), `login` does not open a browser. In other remote environments where no local browser should open—for example, in tmux or with `t3code`—pass `--no-browser`. Open the printed URL on any computer, confirm the code, and click **Allow**.
+
+Without a terminal (for example, in an AI coding agent) and with `CI` unset, `login` checks for a saved sign-in first. If a saved sign-in exists, the CLI reuses it automatically. Otherwise, `login` prints the sign-in URL and confirmation code, polls in the background through the daemon, and exits with code `3`. The agent can give you the URL and code directly. The daemon polls about every 3 seconds until it finishes the sign-in. After you click **Allow** in your browser, run `argent cloud status` (retrying briefly while `status` still reports a pending sign-in) before you run `argent cloud acquire`. Pass `--wait` to wait in the foreground without a terminal, or `--background` to poll in the background from a terminal.
+
+The CLI saves the sign-in. A later `login` reuses the saved sign-in and does not start browser sign-in, even without a terminal or after a reboot. A running daemon renews the saved sign-in every hour. All daemons on your computer that connect to the same server share the saved sign-in.
 
 The saved sign-in ends in these cases:
 
@@ -125,7 +135,7 @@ Open a new terminal to load the key. Then run `argent cloud login`. The CLI alwa
 
 To keep the key out of your shell profile, skip the `export` line. Run `argent cloud login --api-key`. The CLI asks for the key and hides the input.
 
-In CI (`CI` set) or without a terminal (for example, in a script or an agent), `login` never opens the browser. Pass a credential such as an API key there. Do not commit the key to a repository. In CI, supply it as a secret. See [GitHub Actions](/docs/cloud/integrations/github-actions#the-api-key).
+In CI (`CI` set and non-empty), `login` never starts browser sign-in. Pass a credential such as an API key or OIDC there. Do not commit an API key to a repository. In CI, supply the API key as a secret. See [GitHub Actions](/docs/cloud/integrations/github-actions#the-api-key).
 
 ## Argent before 0.38.0
 
