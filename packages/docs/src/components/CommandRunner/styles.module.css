@@ -251,7 +251,7 @@
 }
 
 .linePass {
-  color: var(--swm-green-light-100);
+  color: var(--swm-green-dark-120);
 }
 
 :root[data-theme="dark"] .linePass {

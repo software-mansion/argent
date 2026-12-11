@@ -82,11 +82,13 @@ export default function CommandRunner(): React.ReactElement {
               <TerminalCommand command={selected.command} />
               <RunButton hasRun={hasRun} running={stage.clip !== null} onClick={run} />
             </div>
-            {hasRun ? (
-              <TerminalOutput key={stage.playId} text={selected.output} />
-            ) : (
-              <p className={styles.outputHint}>Run a command to see its recorded output.</p>
-            )}
+            <div aria-live="polite">
+              {hasRun ? (
+                <TerminalOutput key={stage.playId} text={selected.output} />
+              ) : (
+                <p className={styles.outputHint}>Run a command to see its recorded output.</p>
+              )}
+            </div>
           </div>
         </div>
         <Phone stage={stage} onClipEnd={finishClip} />
