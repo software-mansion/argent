@@ -370,8 +370,8 @@ function printHelp(): void {
       `  window when more than one is installed, or pass --agent. The window streams a\n` +
       `  running simulator, or offers an in-window picker to boot one. Lens ends when\n` +
       `  you close the agent.\n\n` +
-      `  If this terminal isn't iTerm or Terminal.app (e.g. tmux / VS Code), the agent\n` +
-      `  opens in a new window instead.\n\n` +
+      `  If this terminal is not interactive (e.g. output is piped) or node-pty is\n` +
+      `  unavailable, the agent opens in a new iTerm or Terminal.app window instead.\n\n` +
       `Options:\n` +
       `  -a, --agent <id>       Agent to bind: ${agentIds().join(", ")}\n` +
       `  -t, --terminal <app>   Terminal for the new-window fallback (iterm preferred)\n` +
