@@ -347,6 +347,13 @@ describe("claimTargets", () => {
 });
 
 describe("claimPickedDevice", () => {
+  it("counts a call without a session on the device it picked until the call ends", async () => {
+    const done = await claimPickedDevice(undefined, SIM);
+    expect(deviceClaims.holdOf(SIM)).toEqual({ until: "call" });
+    done();
+    expect(deviceClaims.holdOf(SIM)).toBeUndefined();
+  });
+
   it("claims a device a tool picked, refuses another session's, and skips a caller without one", async () => {
     const done = await claimPickedDevice("a", SIM);
     try {

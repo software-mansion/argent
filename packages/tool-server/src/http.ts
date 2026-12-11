@@ -1291,7 +1291,7 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
             parsedData
           );
           res.status(409).json({
-            error: deviceInUseMessage(claim.device),
+            error: deviceInUseMessage(claim.device, claim.hold),
             error_code: FAILURE_CODES.DEVICE_IN_USE,
             error_kind: "validation",
           });
@@ -1302,6 +1302,8 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
           endClaim(false, undefined);
           return;
         }
+      } else if (!session) {
+        endClaim = await deviceClaims.callWithoutSession(claimTargets(parsedData));
       }
 
       const controller = new AbortController();
@@ -1440,6 +1442,8 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
         if (signingNote) {
           notes.push(signingNote);
         }
+        const handOverNote = deviceClaims.handOverNote(def.id, claimTargets(parsedData));
+        if (handOverNote) notes.push(handOverNote);
         // A tool can raise a per-call note by returning this reserved key. It
         // rides the envelope rather than the result body because clients render
         // image results as image blocks plus a "Saved:" line and drop every

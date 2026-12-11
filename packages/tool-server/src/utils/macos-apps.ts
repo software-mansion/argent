@@ -1,4 +1,4 @@
-import { execFile, execFileSync } from "node:child_process";
+import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -29,6 +29,7 @@ import { trackedMacosAppsFile, type MacosAppKind } from "./macos-app-kind";
 import { PS_BIN } from "./vega-process";
 import { argentHomeDir } from "@argent/configuration-core";
 import { argentHomeId } from "./argent-home-id";
+import { darwinUserDir } from "./darwin-user-dir";
 
 const execFileAsync = promisify(execFile);
 
@@ -107,15 +108,8 @@ function macosLibraryRoot(): string {
  * sandboxes may write. Null when macOS does not name one.
  */
 function macosSocketDir(): string | null {
-  try {
-    const cache = execFileSync("/usr/bin/getconf", ["DARWIN_USER_CACHE_DIR"], {
-      encoding: "utf8",
-      timeout: 5_000,
-    }).trim();
-    return cache ? path.join(cache, `argent-${argentHomeId()}`) : null;
-  } catch {
-    return null;
-  }
+  const cache = darwinUserDir("DARWIN_USER_CACHE_DIR");
+  return cache ? path.join(cache, `argent-${argentHomeId()}`) : null;
 }
 
 const BOOTSTRAP_NAME = "libArgentInjectionBootstrap.dylib";

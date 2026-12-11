@@ -197,6 +197,23 @@ export function deviceIdOwningUrn(
   return undefined;
 }
 
+/** The device ids, as callers spelled them, that services in `urns` of `namespaces` run on. */
+export function deviceIdsOfServices(
+  urns: Iterable<string>,
+  namespaces: readonly string[]
+): string[] {
+  const ids = new Set<string>();
+  for (const urn of urns) {
+    for (const namespace of namespaces) {
+      const portion = deviceIdPortion(urn, namespace);
+      if (portion === undefined) continue;
+      const suffix = URN_SUFFIXES.find((each) => each && portion.endsWith(each)) ?? "";
+      ids.add(portion.slice(0, portion.length - suffix.length));
+    }
+  }
+  return [...ids];
+}
+
 /** Whether `urn` belongs to any of `namespaces`, regardless of which device. */
 export function isDeviceServiceUrn(urn: string, namespaces: readonly string[]): boolean {
   return namespaces.some((ns) => urn.startsWith(`${ns}:`));

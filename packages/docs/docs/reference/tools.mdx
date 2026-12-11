@@ -322,15 +322,15 @@ A failure during a change can leave some settings changed. Use the undo argument
 
 ### Device claims
 
-A device claim prevents two sessions of one tool-server from using one device:
+A device claim prevents two sessions from using one device, also when they use different tool-servers:
 
 - Each MCP connection is one session. Subagents that use the MCP connection of their editor share its session.
 - A CLI or SDK process is a session when `ARGENT_SESSION` is set. Processes with the same value share one session. This session is different from the session of an MCP connection.
 - A tool call that names a device claims the device for its session. `e2e-execute` without `device` and `native-profiler-launch-analysis` without `device_id` claim the device that they select. `e2e-execute` also claims each Chromium instance that it starts, until the run ends. `boot-device` claims the device that it starts, restarts or reuses, also when the call names an AVD, image or app path. By `avdName`, it claims the running emulator that it reuses or restarts before it does so.
 - A call from a different session to a claimed device fails with `DEVICE_IN_USE`. The error names the device and does not name the other session. Two MCP connections (such as two editors or two agent CLIs) cannot use one device at the same time.
-- A call without a session claims no device and is never refused, also when it names a device.
+- A call without a session claims no device and is never refused, also when it names a device. While it runs, a different tool-server does not take the device.
 - `list-devices` adds `claim: "this session"` or `claim: "another session"` to a claimed device.
-- Each tool-server keeps its own claims, and each [Argent home](/docs/reference/configuration#argent-home) starts its own tool-server. A session of a different tool-server (such as one with a different `ARGENT_HOME_DIR`) does not see them.
+- The tool-servers of one user share their claims. Each [Argent home](/docs/reference/configuration#argent-home) and each install starts its own tool-server. A call to a device that a different tool-server claims fails with `DEVICE_IN_USE`, and the error says when that claim ends. A tool-server that does not answer within 3 seconds claims no device for that call.
 
 A claim ends when one of these events occurs:
 
@@ -339,7 +339,20 @@ A claim ends when one of these events occurs:
 - No call of the session to the device is in progress, no network capture, screen recording or profiler session that the session started on the device runs, and the last call ended more than 60 seconds ago. This also frees the device of an MCP server that was killed. A capture runs from a successful `network-capture-start`, `screen-recording-start`, `react-profiler-start` or `native-profiler-start`, also one recorded with `e2e-add-step`, until the matching stop call, for at most 30 minutes. A screen recording runs for at most its `timeLimitSeconds`. A live e2e recording keeps the claim of the session that started it, until the recording ends or for 30 minutes after its last call. When a capture reaches its limit, the 60 seconds count from that moment, so the session can still call the stop tool. `stop-all-simulator-servers` ends the captures on the devices that it stops. A `react-profiler-start` that answers `already_running` starts no capture.
 - A different emulator, Chromium instance or boot of a phone now answers on the device id, and the session made no call since that start. Android gives the serial of an emulator that stopped to the next emulator on the same port, and a new Chromium instance can use the port of an old one. Argent checks this when a different session uses or lists the device.
 
-The claims are in the memory of the tool-server. A restart of the tool-server removes all claims.
+The claims are in the memory of the tool-server. A restart of the tool-server removes its own claims.
+
+When a claim of a different tool-server ends, the next call takes the device. Before that call runs, the other tool-server stops its services on the device, for example the Android helper and the simulator-server, as `stop-all-simulator-servers` does for that device. This also deletes the network captures, network logs, and profiler sessions of that tool-server on the device. Until then, the other tool-server keeps these services, so its own next call to the device does not start them again. After the hand-over, the next call on the other tool-server that reads this data (such as `view-network-logs`) gets a note with the time of the hand-over. A tool-server that is killed frees its devices at once. A tool-server that stops frees its devices once it has stopped its services.
+
+The tool-servers find each other in a private folder of the user: `argent-leases` in the macOS user temp folder (`getconf DARWIN_USER_TEMP_DIR`), and `/tmp/argent-leases-<uid>` on Linux. Each tool-server keeps its own claims in these cases:
+
+- On Windows.
+- On macOS, `getconf DARWIN_USER_TEMP_DIR` fails.
+- The tool-server cannot create the folder, or the folder belongs to a different user or is a link.
+- The tool-server cannot listen on or connect to a socket in the folder, for example in a sandbox that blocks Unix sockets.
+- The other tool-server has a different `/tmp`, for example in a container, a snap or Flatpak app, or a systemd service with `PrivateTmp`.
+- The other tool-server is of an Argent version that does not share claims.
+
+Except on Windows, a tool-server that cannot use the folder writes a message about this to its log.
 
 ## Inspecting the screen
 

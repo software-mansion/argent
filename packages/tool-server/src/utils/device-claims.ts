@@ -18,6 +18,7 @@ import {
 } from "./device-info";
 import { externalNativeId } from "./external-devices";
 import { isCloudAndroidDeviceId } from "./cloud-android/leases";
+import { DeviceLeases, type Hold, type LeaseHolder } from "./device-leases";
 
 const CLAIM_IDLE_SECONDS = 60;
 const CLAIM_IDLE_TIMEOUT_MS = CLAIM_IDLE_SECONDS * 1_000;
@@ -35,6 +36,20 @@ const CAPTURE_STOPS: Readonly<Record<string, string>> = {
   "native-profiler-stop": "native-profiler-start",
 };
 const CAPTURE_STARTS = new Set(Object.values(CAPTURE_STOPS));
+/** Tools that read what this tool-server clears when it hands a device over. */
+const READS_CAPTURED_DATA = new Set([
+  "view-network-logs",
+  "view-network-request-details",
+  "native-network-logs",
+  "await-network-request",
+  "network-capture-stop",
+  "react-profiler-stop",
+  "react-profiler-status",
+  "react-profiler-analyze",
+  "native-profiler-stop",
+  "native-profiler-analyze",
+  "profiler-combined-report",
+]);
 const RECORDED_STEP_TOOL = "e2e-add-step";
 
 export const RELEASE_DEVICE_TOOL_ID = "release-device";
@@ -104,15 +119,22 @@ interface Claim {
 
 export type ClaimResult =
   | { ok: true; done: (succeeded?: boolean, result?: unknown) => void }
-  | { ok: false; device: string };
+  | { ok: false; device: string; hold?: Hold };
 
 /**
  * Which session drives each device. A claim lasts while its session keeps
  * calling: it ends on release, or once the device has had no call in flight
  * for {@link CLAIM_IDLE_TIMEOUT_MS}, or once its id names another boot.
  */
-export class DeviceClaims {
+export class DeviceClaims implements LeaseHolder {
   private readonly claims = new Map<string, Claim>();
+  /** Devices with a claim under way, which another tool-server may not take meanwhile. */
+  private readonly taking = new Map<string, number>();
+  /** Devices with a call without a session under way, which another tool-server may not take meanwhile. */
+  private readonly withoutSession = new Map<string, number>();
+  /** When each device was handed over to another tool-server, until a call that reads captured data learns it. */
+  private readonly handedOver = new Map<string, number>();
+  private leases?: DeviceLeases;
 
   constructor(
     private readonly idleTimeoutMs = CLAIM_IDLE_TIMEOUT_MS,
@@ -121,9 +143,27 @@ export class DeviceClaims {
   ) {}
 
   /**
+   * Shares the claims with the other tool-servers of this OS user through
+   * `dir`. Before another one takes a device, `free` stops what this one runs
+   * on it.
+   */
+  shareAcrossServers(dir: string, free: (device: string) => Promise<void>): void {
+    this.leases = new DeviceLeases(dir, this, (device) => {
+      this.handedOver.set(device, this.now());
+      return free(device);
+    });
+  }
+
+  /** Hands every device back to the other tool-servers. */
+  stopSharing(): void {
+    this.leases?.close();
+    this.leases = undefined;
+  }
+
+  /**
    * Claims every device for `session` for the length of one call of `toolId`,
-   * or names the first one another session holds. Call `done` when the call
-   * ends, saying whether it succeeded.
+   * or names the first one another session or tool-server holds. Call `done`
+   * when the call ends, saying whether it succeeded.
    */
   async claim(
     session: string,
@@ -131,13 +171,45 @@ export class DeviceClaims {
     toolId?: string,
     args?: unknown
   ): Promise<ClaimResult> {
+    const keys = devices.map(foldCase);
+    this.count(this.taking, keys, 1);
+    try {
+      const here = await this.firstHeldHere(session, devices);
+      if (here !== undefined) return { ok: false, device: here };
+      const elsewhere = await this.leases?.take(keys);
+      if (elsewhere) {
+        const device = devices[keys.indexOf(elsewhere.device)] ?? elsewhere.device;
+        return { ok: false, device, hold: elsewhere.hold };
+      }
+      return await this.claimHere(session, devices, toolId, args);
+    } finally {
+      this.count(this.taking, keys, -1);
+    }
+  }
+
+  /** The first of `devices` another session of this tool-server holds. */
+  private async firstHeldHere(
+    session: string,
+    devices: readonly string[]
+  ): Promise<string | undefined> {
     for (const device of devices) {
       const claim = this.liveClaim(device);
       if (claim === undefined || claim.session === session) continue;
-      if (!(await this.isAnotherBoot(claim))) return { ok: false, device };
+      if (!(await this.isAnotherBoot(claim))) return device;
       this.drop(claim);
-      return this.claim(session, devices, toolId, args);
+      return this.firstHeldHere(session, devices);
     }
+    return undefined;
+  }
+
+  private async claimHere(
+    session: string,
+    devices: readonly string[],
+    toolId?: string,
+    args?: unknown
+  ): Promise<ClaimResult> {
+    const here = await this.firstHeldHere(session, devices);
+    if (here !== undefined) return { ok: false, device: here };
 
     const held = devices.map((device) => this.hold(device, session));
     return {
@@ -173,6 +245,33 @@ export class DeviceClaims {
   }
 
   /**
+   * Holds `devices` against other tool-servers for a call without a session,
+   * until the returned function is called. Such a call is never refused.
+   */
+  async callWithoutSession(devices: readonly string[]): Promise<() => void> {
+    const keys = devices.map(foldCase);
+    this.count(this.withoutSession, keys, 1);
+    if (keys.length > 0) await this.leases?.beVisible();
+    return () => this.count(this.withoutSession, keys, -1);
+  }
+
+  /** Says once, to a call of `toolId` that reads captured data, which of `devices` another tool-server took. */
+  handOverNote(toolId: string, devices: readonly string[]): string | undefined {
+    if (!READS_CAPTURED_DATA.has(toolId)) return undefined;
+    const lines: string[] = [];
+    for (const device of devices) {
+      const at = this.handedOver.get(foldCase(device));
+      if (at === undefined) continue;
+      this.handedOver.delete(foldCase(device));
+      lines.push(
+        `Another Argent tool-server took device ${device} at ${new Date(at).toISOString()}, ` +
+          `so this tool-server cleared its network captures, network logs, and profiler sessions on it.`
+      );
+    }
+    return lines.length > 0 ? lines.join("\n") : undefined;
+  }
+
+  /**
    * Ends the capture holds on `devices`, or on every device, once their
    * captures were stopped. A live recording keeps its hold: stopping the
    * captures does not end it.
@@ -204,11 +303,38 @@ export class DeviceClaims {
 
   async ownerOf(device: string, session: string | undefined): Promise<ClaimOwner | undefined> {
     const claim = this.liveClaim(device);
-    if (!claim) return undefined;
-    if (claim.session === session) return "this session";
-    if (!(await this.isAnotherBoot(claim))) return "another session";
-    this.drop(claim);
-    return undefined;
+    if (claim) {
+      if (claim.session === session) return "this session";
+      if (!(await this.isAnotherBoot(claim))) return "another session";
+      this.drop(claim);
+    }
+    return (await this.leases?.peek(foldCase(device))) ? "another session" : undefined;
+  }
+
+  async dropStaleBoot(device: string): Promise<void> {
+    const claim = this.liveClaim(device);
+    if (claim && (await this.isAnotherBoot(claim))) this.drop(claim);
+  }
+
+  isTaking(device: string): boolean {
+    return this.taking.has(device);
+  }
+
+  holdOf(device: string): Hold | undefined {
+    const claim = this.liveClaim(device);
+    if (!claim) return this.withoutSession.has(device) ? { until: "call" } : undefined;
+    const captureEnd = Math.max(0, ...claim.captures.values());
+    if (claim.activeCalls > 0 && captureEnd <= this.now()) return { until: "call" };
+    const inMs = Math.max(claim.lastUsedAt, captureEnd) + this.idleTimeoutMs - this.now();
+    return { until: captureEnd > claim.lastUsedAt ? "capture" : "idle", inMs };
+  }
+
+  private count(counts: Map<string, number>, keys: readonly string[], change: 1 | -1): void {
+    for (const key of keys) {
+      const count = (counts.get(key) ?? 0) + change;
+      if (count > 0) counts.set(key, count);
+      else counts.delete(key);
+    }
   }
 
   private async isAnotherBoot(claim: Claim): Promise<boolean> {
@@ -309,8 +435,8 @@ function captureHoldMs(result: unknown): number | undefined {
 
 /** Refuses a call with `DEVICE_IN_USE`; the HTTP layer answers it with 409. */
 export class DeviceInUseError extends Error {
-  constructor(device: string) {
-    super(deviceInUseMessage(device));
+  constructor(device: string, hold?: Hold) {
+    super(deviceInUseMessage(device, hold));
     this.name = "DeviceInUseError";
     withFailureSignal(this, {
       error_code: FAILURE_CODES.DEVICE_IN_USE,
@@ -351,10 +477,26 @@ export function parseSession(header: string | undefined): string | null | undefi
   return isValidSession(session) ? session : null;
 }
 
-export function deviceInUseMessage(device: string): string {
+export function deviceInUseMessage(device: string, hold?: Hold): string {
+  if (!hold) {
+    return (
+      `Device ${device} is in use by another Argent session. Pick another device from list-devices, ` +
+      `retry after ${CLAIM_IDLE_SECONDS} s (the claim ends once the device is idle that long), or ask the user.`
+    );
+  }
   return (
-    `Device ${device} is in use by another Argent session. Pick another device from list-devices, ` +
-    `retry after ${CLAIM_IDLE_SECONDS} s (the claim ends once the device is idle that long), or ask the user.`
+    `Device ${device} is in use by another Argent tool-server (a different install or Argent home). ` +
+    `${holdEnd(hold)} Pick another device from list-devices, retry later, or ask the user.`
+  );
+}
+
+function holdEnd(hold: Hold): string {
+  if (hold.until === "call")
+    return `Its claim ends at most ${CLAIM_IDLE_SECONDS} s after its current call.`;
+  if (hold.until === "idle") return `Its claim ends in ${Math.ceil(hold.inMs / 1_000)} s.`;
+  return (
+    `Its claim ends ${CLAIM_IDLE_SECONDS} s after its capture stops, ` +
+    `at the latest in ${Math.ceil(hold.inMs / 60_000)} min.`
   );
 }
 
@@ -371,10 +513,10 @@ export async function claimPickedDevice(
   session: string | undefined,
   deviceId: string
 ): Promise<() => void> {
-  if (!session) return () => {};
+  if (!session) return deviceClaims.callWithoutSession([claimKey(deviceId)]);
   const claim = await deviceClaims.claim(session, [claimKey(deviceId)]);
   if (!claim.ok) {
-    throw new DeviceInUseError(claim.device);
+    throw new DeviceInUseError(claim.device, claim.hold);
   }
   return claim.done;
 }
