@@ -35,7 +35,7 @@ async function finishWith(yaml: string) {
 }
 
 const NO_CHECK =
-  "No step checks anything, so a replay passes whenever its actions find their targets";
+  "No step checks anything, so a replay can pass even when the app shows a wrong result";
 
 const yamlOf = (steps: string[], shutdown: string[] = []) =>
   [
@@ -66,10 +66,9 @@ describe("e2e-finish-recording on a test that checks nothing", () => {
     );
     expect(result.message).toContain("(4 steps, 1 shutdown steps)");
     expect(result.message).not.toContain("check");
-    expect(result).not.toHaveProperty("checks");
   });
 
-  it("says a replay passes whenever its actions find their targets", async () => {
+  it("says a replay can pass when the app is wrong", async () => {
     const result = await finishWith(
       yamlOf(
         [

@@ -148,10 +148,11 @@ Returns the final \`e2eTestFile\`, \`savedTo\`, step summary, any \`fragmentShut
         `Finished recording "${params.name}" e2e test (${flow.steps.length} steps` +
         (flow.shutdown ? `, ${flow.shutdown.length} shutdown steps` : "") +
         `)` +
-        // Only when nothing could fail the replay on app state: the one fact
-        // worth tokens on every finish is that the test proves nothing.
+        // Only when no step checks: the one fact worth tokens on every finish
+        // is that the test proves nothing. Worded as "can pass", not "passes
+        // whenever...": an action on a disabled or covered target still fails.
         (checksNothing(flow)
-          ? ". No step checks anything, so a replay passes whenever its actions find their targets"
+          ? ". No step checks anything, so a replay can pass even when the app shows a wrong result"
           : "") +
         (ran ? `. ${fragmentShutdownNote(ran)}` : "") +
         (notRun.length > 0

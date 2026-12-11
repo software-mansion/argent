@@ -100,35 +100,35 @@ Pass exactly one e2e test source: name (under project_root) or e2e_test_path.`,
       // State of this tool-server, not of the file: e2e-execute refuses the
       // test until its recording is finished.
       const recordingOpen = await openRecordingRefusal(root, ctx);
-      const open: CheckProblem[] = recordingOpen ? [recordingOpen] : [];
-      const parsed = parseForCheck(root.text);
-      if ("problems" in parsed) return { problems: [...open, ...parsed.problems] };
-      const { flow } = parsed;
-      let canonical: string;
-      try {
-        canonical = rootTestCanonical(registry, root, flow, params.name);
-        runBaselineDir(root, canonical, root.flowName);
-      } catch (err) {
-        const code = getFailureSignal(err)?.error_code;
-        return {
-          problems: [
-            ...open,
+      const problems = await fileProblems();
+      return { problems: recordingOpen ? [recordingOpen, ...problems] : problems };
+
+      async function fileProblems(): Promise<CheckProblem[]> {
+        const parsed = parseForCheck(root.text);
+        if ("problems" in parsed) return parsed.problems;
+        const { flow } = parsed;
+        let canonical: string;
+        try {
+          canonical = rootTestCanonical(registry, root, flow, params.name);
+          runBaselineDir(root, canonical, root.flowName);
+        } catch (err) {
+          const code = getFailureSignal(err)?.error_code;
+          return [
             {
               ...(code !== undefined && { code }),
               message: err instanceof Error ? err.message : String(err),
             },
-          ],
-        };
+          ];
+        }
+        return checkFlow({
+          flow,
+          flowName: root.flowName,
+          canonical,
+          schemas: callableSchemas(registry),
+          project: root.project,
+          vars: params.vars,
+        });
       }
-      const problems = await checkFlow({
-        flow,
-        flowName: root.flowName,
-        canonical,
-        schemas: callableSchemas(registry),
-        project: root.project,
-        vars: params.vars,
-      });
-      return { problems: [...open, ...problems] };
     },
   };
 }

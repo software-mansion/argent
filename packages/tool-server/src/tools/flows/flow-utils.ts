@@ -5139,7 +5139,7 @@ async function followDanglingLink(linkPath: string): Promise<string> {
     // `realpath` to have refused the whole path.
     const real = await fs.realpath(resolved).catch(() => null);
     if (real !== null) return real;
-    const targetDir = await realDir(path.dirname(resolved));
+    const targetDir = await fs.realpath(path.dirname(resolved)).catch(() => path.dirname(resolved));
     current = path.join(targetDir, path.basename(resolved));
   }
   return current;

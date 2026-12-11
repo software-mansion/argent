@@ -1384,10 +1384,12 @@ Each tool except `e2e-set-vars` and `e2e-tree` also answers to its old `flow-*` 
 
 When recording with `shutdown: true`, `stepCount` counts entries in the shutdown list. In `e2e-add-step` and `e2e-add-script`, `recorded` starts with `shutdown`. `e2e-finish-recording` reports the count as `shutdownSteps` when the list has entries. See [Record shutdown steps](/docs/reference/e2e-yaml#record-shutdown-steps).
 
-When no step of the e2e test can fail a replay on app state, the `e2e-finish-recording` message says that a replay passes whenever the actions find their targets. Steps that can fail a replay on app state:
+When no step of the e2e test checks anything, the `e2e-finish-recording` message says that a replay can pass even when the app shows a wrong result. These steps check, or can check:
 
-- `await` with a UI condition, `assert`, and `snapshot`. Argent counts these steps also in `when:` blocks and in the `shutdown:` list.
-- `run:`, `script:`, and `tool:` steps, because they can check things.
+- `await` with a UI condition, `assert`, and `snapshot`.
+- `run:`, `script:`, and `tool:` steps.
+
+Argent also looks for these steps in `when:` blocks and in the `shutdown:` list.
 
 While a recording of an e2e test is open, `e2e-execute` of that e2e test fails with `FLOW_RECORDING_OPEN` before it uses a device. Call `e2e-finish-recording` first.
 

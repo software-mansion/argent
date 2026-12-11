@@ -551,8 +551,7 @@ export function summarizeShutdownStep(step: FlowStep, n: number | string): strin
 
 /**
  * Whether no step of the file, `shutdown:` and `when:` blocks included, checks
- * or may check anything. Only then does a replay pass whenever its actions find
- * their targets: a `shutdown:` check fails the run too, and a `run:`,
+ * or may check anything: a `shutdown:` check fails the run too, and a `run:`,
  * `script:`, or `tool:` step may check what its kind does not show.
  */
 export function checksNothing(flow: FlowFile): boolean {

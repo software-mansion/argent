@@ -300,9 +300,11 @@ describe("e2e-execute on a test whose recording is open", () => {
   it("refuses a run over a link of a test whose recording the client persists", async () => {
     const reg = registry();
     // A project root this host does not have: the recording lives in memory.
-    // Spelled under the unresolved temp dir (a symlink on macOS), so the key
-    // differs from the spelling and only the session's filePath matches.
-    const clientRoot = path.join(os.tmpdir(), `not-on-this-host-${path.basename(root)}`, "project");
+    // Spelled through a symlink, so the key resolves it and only the session's
+    // filePath matches the client's spelling.
+    await fs.mkdir(path.join(root, "real"));
+    await fs.symlink(path.join(root, "real"), path.join(root, "alias"));
+    const clientRoot = path.join(root, "alias", "not-on-this-host", "project");
     const clientFile = path.join(clientRoot, ".argent", "e2e", "remote.yaml");
     await flowStartRecordingTool.execute(
       {},
