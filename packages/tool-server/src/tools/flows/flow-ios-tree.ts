@@ -754,6 +754,7 @@ export async function queryIosSimulatorFlowTree(
     source: "ax-service",
     screen: tree.screen,
     ...(tree.foregroundApp ? { foregroundApp: tree.foregroundApp } : {}),
+    ...(tree.interfaceOrientation ? { interfaceOrientation: tree.interfaceOrientation } : {}),
     ...(tree.flowTruncated ? { truncated: true } : {}),
     ...(hit && "cause" in hit ? { hitCheckMissing: hit } : {}),
   };

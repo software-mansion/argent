@@ -259,9 +259,11 @@ export interface DescribeTreeData {
   // and the region `scroll-to` swipes in under an app's dialog: never matched,
   // never quoted. Set by the Android flow tree (see `FlowCover`).
   cover?: FlowCover;
-  // The foreground app the iOS simulator flow tree was read from, so that a
-  // settle can ask its injected library whether a transition is in flight.
+  // The foreground app the iOS simulator flow tree was read from, and the
+  // orientation its frames are upright in, so that a settle can ask its
+  // injected library whether it would drop a touch at a point of the tree.
   foregroundApp?: string;
+  interfaceOrientation?: UiOrientation;
   // The iOS simulator flow tree would have asked the app's injected library
   // what covers its elements, and the library could not answer: the read has
   // the keyboard's covers only. A runner gate waits on it, then reports

@@ -470,7 +470,14 @@ When the name in a `tool:` step is not a tool, `argent e2e check` and the run na
 
 `scroll-to` also sees content with no label move, for example a grid of images. When the UI tree cannot show where the scroll ended, the step compares the screen before and after one more scroll. The scroll ends when the screen did not change. On an iOS simulator this happens when the list shows no scroll bar, because snapped cards land on the same frames.
 
-Before a gesture, Argent waits until the UI tree stops changing. On an iOS simulator, Argent also waits while the app opens or closes a screen (for example, a sheet, an alert, or a pushed screen). iOS ignores a touch during this animation, but the UI tree already shows the final positions. Argent gets this state from its library in the app, so the wait does not occur in a system app such as Settings. After 3 seconds, Argent stops waiting and sends the gesture.
+Before a gesture, Argent waits until the UI tree stops changing. On an iOS simulator, Argent also waits while the app opens or closes a screen (for example, a sheet, an alert, or a pushed screen). iOS ignores a touch during this animation, but the UI tree already shows the final positions. Argent also waits while an animation at the point of the gesture makes iOS ignore the touch or send it to a different view. For example, a bar slides in, a button fades in, or a panel slides away. Argent checks these points:
+
+- The target of a `tap`, `long-press`, or `type`
+- The center of the element of a `pinch` or `rotate`
+- The point where a `swipe` starts
+- The `from` element of a `scroll-to`
+
+An animation that does not move the control, or an animation inside the control (for example, a spinning icon in a button), does not delay the gesture. Argent gets this state from its library in the app, so the wait does not occur in a system app such as Settings. After 3 seconds, Argent stops waiting and sends the gesture.
 
 An element that another element covers at its center, where a tap there would go, counts as hidden for `assert`, `await`, and `when`. `exists` still finds it. A `text` condition on an element around it does not read its text, unless the on-screen keyboard is the cover. When a `visible` check fails on a covered element, the reason names the cover (for example, `it is covered by dialog id=dlg`).
 

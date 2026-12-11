@@ -1004,6 +1004,8 @@ describe("queryIosSimulatorFlowTree", () => {
     expect(data.screen).toEqual({ width: 874, height: 402 });
     // Nothing downstream turns the frames again.
     expect(data).not.toHaveProperty("uiOrientation");
+    // A settle turns the points it asks about back with it.
+    expect(data.interfaceOrientation).toBe("landscapeRight");
   });
 
   it("notes the interface orientation it read, so the next touch need not ask", async () => {
