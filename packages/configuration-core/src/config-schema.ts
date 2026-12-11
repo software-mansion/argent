@@ -33,9 +33,10 @@ export interface ConfigDefinition<T = unknown> {
    */
   readonly cliOnly?: boolean;
   /**
-   * The client reads it, on the machine of the editor, and the tool-server
-   * never does. With a linked tool-server those are two machines, so the
-   * `set-config` tool refuses the key there: it would write the wrong one.
+   * The client reads it (the MCP server or the `argent` command), on the
+   * machine of the user, and the tool-server never does. With a linked
+   * tool-server those are two machines, so the `set-config` tool refuses the
+   * key there: it would write the wrong one.
    */
   readonly readByClient?: boolean;
   /**
@@ -155,6 +156,8 @@ export const CONFIG_SCHEMA: readonly ConfigDefinition[] = [
     description: "Coding-agent id remembered by `argent lens` to skip the picker.",
     scopes: ["project", "global"],
     parse: asString,
+    // Only `argent lens` reads it, on the machine where the user runs that command.
+    readByClient: true,
     merge: "prioritize-local",
     example: "claude",
   },

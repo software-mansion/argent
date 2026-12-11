@@ -256,15 +256,19 @@ describe("set-config", () => {
 
   it("writes a project value into the project the agent names", async () => {
     const result = await setConfig({
-      key: "lens.agent",
-      value: "claude",
+      key: "ios.additionalDeviceSets",
+      value: '["~/DeviceSets/ci"]',
       scope: "project",
       project_root: project,
     });
-    expect(readJson(projectFile("config.json"))).toEqual({ lens: { agent: "claude" } });
+    expect(readJson(projectFile("config.json"))).toEqual({
+      ios: { additionalDeviceSets: ["~/DeviceSets/ci"] },
+    });
     expect(fs.existsSync(globalFile("config.json"))).toBe(false);
-    expect(result).toMatchObject({ value: "claude", effective: null });
-    expect(result.message).toContain(`not from ${project}. It reads lens.agent as (unset).`);
+    expect(result).toMatchObject({ value: ["~/DeviceSets/ci"], effective: null });
+    expect(result.message).toContain(
+      `not from ${project}. It reads ios.additionalDeviceSets as (unset).`
+    );
   });
 
   it("reports a key the client reads as a client in that project reads it", async () => {
@@ -290,6 +294,16 @@ describe("set-config", () => {
     expect(removed.message).toContain(
       `In ${project}, recordings.directory is ~/Movies after the project and global values merge.`
     );
+
+    // `argent lens` reads lens.agent, in the project where the user runs it.
+    const agent = await setConfig({
+      key: "lens.agent",
+      value: "claude",
+      scope: "project",
+      project_root: project,
+    });
+    expect(agent).toMatchObject({ value: "claude", effective: "claude" });
+    expect(agent.message).not.toContain("tool-server");
   });
 
   it("leaves a key the client reads to the user over a link", async () => {
@@ -309,11 +323,19 @@ describe("set-config", () => {
         linked
       )
     ).rejects.toThrow("`argent config set recordings.directory <value> --scope project`");
+    await expect(setConfig({ key: "lens.agent", value: "claude" }, linked)).rejects.toThrow(
+      /^lens\.agent is read on the user's machine, .* Ask the user to run `argent config set lens\.agent <value>` on their machine\.$/
+    );
     expect(fs.existsSync(globalFile("config.json"))).toBe(false);
 
     // A key the tool-server reads is still written, on its machine.
-    const result = await setConfig({ key: "lens.agent", value: "claude" }, linked);
-    expect(readJson(globalFile("config.json"))).toEqual({ lens: { agent: "claude" } });
+    const result = await setConfig(
+      { key: "ios.additionalDeviceSets", value: '["~/DeviceSets/ci"]' },
+      linked
+    );
+    expect(readJson(globalFile("config.json"))).toEqual({
+      ios: { additionalDeviceSets: ["~/DeviceSets/ci"] },
+    });
     expect(result.message).toContain("The file is on the machine of the linked tool-server.");
   });
 
@@ -394,7 +416,12 @@ describe("settings tools as a step of a linked run", () => {
     ).rejects.toThrow(refused);
     await expect(
       setConfig(
-        { key: "lens.agent", value: "claude", scope: "project", project_root: project },
+        {
+          key: "ios.additionalDeviceSets",
+          value: '["~/DeviceSets/ci"]',
+          scope: "project",
+          project_root: project,
+        },
         step
       )
     ).rejects.toThrow(refused);
@@ -406,6 +433,9 @@ describe("settings tools as a step of a linked run", () => {
     await expect(
       setConfig({ key: "recordings.directory", value: "~/Movies" }, step)
     ).rejects.toThrow(/^recordings\.directory is read on the user's machine/);
+    await expect(setConfig({ key: "lens.agent", value: "claude" }, step)).rejects.toThrow(
+      /^lens\.agent is read on the user's machine/
+    );
     expect(fs.existsSync(globalFile("config.json"))).toBe(false);
 
     const result = await setFlag({ name: "argent-lens", enabled: true }, step);
