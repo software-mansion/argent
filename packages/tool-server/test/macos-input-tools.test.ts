@@ -390,6 +390,130 @@ describe("keyboard and paste on a Mac app", () => {
     expect(urns.every((u) => u === MAC_URN)).toBe(true);
   });
 
+  /**
+   * A focused field as the library reports it: Command-A selects all its text
+   * when the app has Select All, Backspace deletes the selection or one character.
+   */
+  const field = (text: string, opts: { selectAll?: boolean; takesText?: boolean } = {}) => {
+    const state = { text, selected: 0 };
+    const handlers = {
+      "Input.textFocus": () =>
+        opts.takesText === false
+          ? { takesText: false }
+          : {
+              takesText: true,
+              empty: state.text === "",
+              allSelected: state.selected === state.text.length,
+            },
+      "Input.key": (p: Record<string, unknown>) => {
+        const command = Array.isArray(p.modifiers) && p.modifiers.includes("command");
+        if (p.text === "a" && command && opts.selectAll !== false)
+          state.selected = state.text.length;
+        if (p.key === "backspace")
+          state.text = state.text.slice(0, state.text.length - Math.max(state.selected, 1));
+        return {};
+      },
+    };
+    return { state, handlers };
+  };
+  const keyCalls = (calls: { method: string; params: unknown }[]) =>
+    calls.filter((c) => c.method === "Input.key").map((c) => c.params);
+
+  it("keyboard clear selects all and deletes it, checking the field before each key", async () => {
+    const { state, handlers } = field("old");
+    const { invoke, calls } = harness(handlers);
+    await expect(invoke("keyboard", { clear: true, text: "hi", delayMs: 0 })).resolves.toEqual({
+      typed: "hi",
+      keys: 2,
+      cleared: true,
+    });
+    expect(calls.map((c) => c.method)).toEqual([
+      "Input.textFocus",
+      "Input.key",
+      "Input.textFocus",
+      "Input.key",
+      "Input.textFocus",
+      "Input.key",
+      "Input.key",
+    ]);
+    expect(keyCalls(calls).slice(0, 2)).toEqual([
+      { text: "a", modifiers: ["command"] },
+      { key: "backspace" },
+    ]);
+    expect(state.text).toBe("");
+  });
+
+  it("keyboard clear presses nothing in an empty field", async () => {
+    const { invoke, calls } = harness(field("").handlers);
+    await expect(invoke("keyboard", { clear: true })).resolves.toEqual({
+      typed: "",
+      keys: 0,
+      cleared: true,
+    });
+    expect(keyCalls(calls)).toEqual([]);
+  });
+
+  it("keyboard clear presses nothing when the keys would not go to a text field", async () => {
+    // A focused list: Command-A would select every row, and Backspace delete them.
+    const { invoke, calls } = harness(field("row", { takesText: false }).handlers);
+    const err = await errorOf(invoke("keyboard", { clear: true, text: "hi" }));
+    expect(getFailureSignal(err)?.error_code).toBe(FAILURE_CODES.FILL_NO_FOCUSED_FIELD);
+    expect(err?.message).toContain("call keyboard again");
+    expect(keyCalls(calls)).toEqual([]);
+  });
+
+  it("keyboard clear deletes nothing when Command-A did not select the text", async () => {
+    const { state, handlers } = field("old", { selectAll: false });
+    const { invoke, calls } = harness(handlers);
+    const err = await errorOf(invoke("keyboard", { clear: true, text: "hi" }));
+    expect(getFailureSignal(err)?.error_code).toBe(FAILURE_CODES.FILL_NOT_VERIFIED);
+    expect(keyCalls(calls)).toEqual([{ text: "a", modifiers: ["command"] }]);
+    expect(state.text).toBe("old");
+  });
+
+  it("keyboard clear deletes nothing when it cannot tell that Command-A selected the text", async () => {
+    const { invoke, calls } = harness({
+      "Input.textFocus": () => ({ takesText: true, empty: false, allSelected: null }),
+    });
+    const err = await errorOf(invoke("keyboard", { clear: true }));
+    expect(getFailureSignal(err)?.error_code).toBe(FAILURE_CODES.FILL_NOT_VERIFIED);
+    expect(keyCalls(calls)).toEqual([{ text: "a", modifiers: ["command"] }]);
+  });
+
+  it("keyboard clear stops when Command-A moved the focus out of the field", async () => {
+    let focus = { takesText: true, empty: false, allSelected: false };
+    const { invoke, calls } = harness({
+      "Input.textFocus": () => focus,
+      "Input.key": () => {
+        focus = { takesText: false, empty: false, allSelected: false };
+        return {};
+      },
+    });
+    const err = await errorOf(invoke("keyboard", { clear: true }));
+    expect(err?.message).toContain("no longer in a text field");
+    expect(keyCalls(calls)).toEqual([{ text: "a", modifiers: ["command"] }]);
+  });
+
+  it("keyboard clear fails when the field is not read back empty", async () => {
+    const { invoke } = harness({
+      "Input.textFocus": () => ({ takesText: true, empty: false, allSelected: true }),
+    });
+    const err = await errorOf(invoke("keyboard", { clear: true, text: "hi" }));
+    expect(getFailureSignal(err)?.error_code).toBe(FAILURE_CODES.FILL_NOT_VERIFIED);
+    expect(err?.message).toContain("not read back empty");
+  });
+
+  it("keyboard clear asks for a restart when the app runs an older library", async () => {
+    const { invoke, calls } = harness({
+      "Input.textFocus": () => {
+        throw new Error("Unsupported method: Input.textFocus");
+      },
+    });
+    const err = await errorOf(invoke("keyboard", { clear: true }));
+    expect(getFailureSignal(err)?.error_code).toBe(FAILURE_CODES.MACOS_APP_LIBRARY_OUTDATED);
+    expect(keyCalls(calls)).toEqual([]);
+  });
+
   it("keyboard rejects an unknown key name before anything is sent", async () => {
     const { invoke, calls } = harness();
     const err = await errorOf(invoke("keyboard", { key: "hyper" }));

@@ -13,7 +13,12 @@ import {
 } from "@argent/registry";
 import { FileInputError, resolveFileInputs } from "../../file-inputs";
 import { escapeInline, flowNameCasingError, hostFileArgumentStat } from "./flow-utils";
-import { ClientProjectAccess, resolveSavedTest, type ProjectAccess } from "./project-access";
+import {
+  ClientProjectAccess,
+  resolveSavedTest,
+  StagedBaselines,
+  type ProjectAccess,
+} from "./project-access";
 
 /** The stage each step kind an upload cannot carry is refused under. */
 export const UPLOAD_STAGE_BY_KIND = {
@@ -186,8 +191,11 @@ export async function prepareToolStepInputs(
   toolId: string,
   args: Record<string, unknown>
 ): Promise<PreparedToolStep> {
-  if (project instanceof ClientProjectAccess && canonicalToolId(toolId) === "e2e-execute") {
-    return prepareNestedFlow(registry, project, toolId, args);
+  // A step line stages only its own snapshots: a nested run writes into the
+  // files of the call, which return to the client once the step is saved.
+  const sent = project instanceof StagedBaselines ? project.inner : project;
+  if (sent instanceof ClientProjectAccess && canonicalToolId(toolId) === "e2e-execute") {
+    return prepareNestedFlow(registry, sent, toolId, args);
   }
   const files = toolStepFilePaths(registry, toolId, args).filter(
     ({ spec }) => spec.unwrapWhenSet === undefined || args[spec.unwrapWhenSet] === undefined

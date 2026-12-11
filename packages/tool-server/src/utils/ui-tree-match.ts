@@ -1,9 +1,13 @@
 import { z } from "zod";
-import type { DescribeFrame, DescribeNode } from "../tools/describe/contract";
+import {
+  getDescribeTapPoint,
+  type DescribeFrame,
+  type DescribeNode,
+} from "../tools/describe/contract";
 
 /**
- * Shared tree matching: `await-ui-element`, the flow directives (`tap`, `type`,
- * `assert`) and the recorder's reverse lookup all resolve selectors through it.
+ * Shared tree matching: `await-ui-element` and the flow directives (`tap`,
+ * `type`, `assert`) resolve selectors through it.
  *
  * Reading order — what `after` and `next` mean by "follows", the match a
  * `text` condition reads first, the pick of an `any: true` selector — is the
@@ -74,6 +78,23 @@ export type Selector = z.infer<typeof selectorSchema> & {
    */
   textMatches?: string;
   /**
+   * Flow-only state fields (`{ id: wifi, checked: true }` in flow YAML), type
+   * level like `textMatches`. `true` needs the state; `false` needs it absent,
+   * and for `checked` also a checkable element (see {@link isCheckable}). A
+   * state is not an own field: alone it names no element.
+   */
+  selected?: boolean;
+  checked?: boolean;
+  disabled?: boolean;
+  /**
+   * Flow-only content scope (`{ id: row, has: { text: "Buy milk" } }` in flow
+   * YAML) — Playwright's `has`, CSS `:has()`: the node's frame must hold the
+   * frame of a DISTINCT element matching this selector (the reverse of
+   * {@link within}, with the same frame test). Names a row by a text inside it
+   * when the row repeats. Resolved by {@link findAll}.
+   */
+  has?: Selector;
+  /**
    * Flow-only container scope (`{ text: "Delete", within: { id: "card" } }` in
    * flow YAML): the node's frame must sit inside the frame of a DISTINCT
    * element matching this selector. Geometric, not tree-ancestry: the flow
@@ -120,12 +141,19 @@ export function assertText(node: DescribeNode): string {
   return node.subtreeText ?? nodeText(node);
 }
 
+// Case-insensitive, with every run of whitespace read as one space: a label
+// joined with a no-break space ("Hubert\u00A0Gancarczyk") prints as a plain
+// space in `describe`, and a selector typed from that print must still match.
+function foldText(text: string): string {
+  return text.replace(/\s+/g, " ").toLowerCase();
+}
+
 function includesCI(haystack: string | undefined, needle: string): boolean {
-  return Boolean(haystack) && haystack!.toLowerCase().includes(needle.toLowerCase());
+  return Boolean(haystack) && foldText(haystack!).includes(foldText(needle));
 }
 
 function equalsCI(actual: string | undefined, expected: string): boolean {
-  return (actual ?? "").toLowerCase() === expected.toLowerCase();
+  return foldText(actual ?? "") === foldText(expected);
 }
 
 /**
@@ -178,6 +206,38 @@ function hasOwnConstraint(selector: Selector): boolean {
   );
 }
 
+/**
+ * The element has an on/off state: a switch, a checkbox, a radio button, a
+ * pressed web button. Android and a Mac app set `checkable`; an iOS simulator
+ * and Chromium's `describe` set only `checked`, when they read the state.
+ */
+export function isCheckable(node: Pick<DescribeNode, "checkable" | "checked">): boolean {
+  return node.checkable === true || node.checked !== undefined;
+}
+
+/** A checkable element's "0"/"1" value is its state, not text it shows. */
+export function isToggleValue(
+  node: Pick<DescribeNode, "checkable" | "checked" | "value">
+): boolean {
+  return isCheckable(node) && (node.value === "0" || node.value === "1");
+}
+
+function matchesState(node: DescribeNode, selector: Selector): boolean {
+  if (selector.selected !== undefined && (node.selected === true) !== selector.selected) {
+    return false;
+  }
+  if (selector.disabled !== undefined && (node.disabled === true) !== selector.disabled) {
+    return false;
+  }
+  if (selector.checked !== undefined) {
+    if (selector.checked ? node.checked !== true : !isCheckable(node) || node.checked === true) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/** The selector's own text, id, and role, not its states (see {@link resolveSelector}). */
 function matchNodeWithRegex(
   node: DescribeNode,
   selector: Selector,
@@ -233,7 +293,7 @@ export function matchNode(node: DescribeNode, selector: Selector): boolean {
 const WITHIN_EPS = 0.005;
 
 /** Is `inner` contained in `outer`, within {@link WITHIN_EPS} per edge? */
-export function frameWithin(inner: DescribeFrame, outer: DescribeFrame): boolean {
+function frameWithin(inner: DescribeFrame, outer: DescribeFrame): boolean {
   return (
     inner.x >= outer.x - WITHIN_EPS &&
     inner.y >= outer.y - WITHIN_EPS &&
@@ -247,7 +307,7 @@ export function frameWithin(inner: DescribeFrame, outer: DescribeFrame): boolean
 // on a flow tree of up to 12k nodes — and findAll re-runs on every settle/poll.
 // Above a small container count, index the containers in a coarse uniform grid
 // so a candidate only tests the containers registered in its own top-left cell.
-// Only a `within` selector ever builds this.
+// Only a `within` or `has` selector ever builds this.
 const CONTAINMENT_GRID_N = 16; // cells per axis over the normalized [0,1]² frame
 const CONTAINMENT_GRID_MIN = 32; // fewer containers than this: a direct scan wins
 
@@ -293,6 +353,37 @@ function containmentTester(containers: DescribeNode[]): (node: DescribeNode) => 
     return (
       bucket !== undefined && bucket.some((c) => c !== node && frameWithin(node.frame, c.frame))
     );
+  };
+}
+
+/**
+ * The `has` side of {@link containmentTester}: a predicate `holds(node)`, true
+ * when a DISTINCT element of `anchors` sits inside the node's frame. Above
+ * {@link CONTAINMENT_GRID_MIN} anchors, each is registered in the cell of its
+ * top-left corner, and a node reads only the cells its frame covers, padded
+ * by {@link WITHIN_EPS}: an anchor inside the frame has its corner there.
+ */
+function holderTester(anchors: DescribeNode[]): (node: DescribeNode) => boolean {
+  const inside = (node: DescribeNode) => (a: DescribeNode) =>
+    a !== node && frameWithin(a.frame, node.frame);
+  if (anchors.length < CONTAINMENT_GRID_MIN) return (node) => anchors.some(inside(node));
+  const cells = new Map<number, DescribeNode[]>();
+  for (const a of anchors) {
+    const key = gridCell(a.frame.y) * CONTAINMENT_GRID_N + gridCell(a.frame.x);
+    const bucket = cells.get(key);
+    if (bucket) bucket.push(a);
+    else cells.set(key, [a]);
+  }
+  return (node) => {
+    const f = node.frame;
+    const colEnd = gridCell(f.x + f.width + WITHIN_EPS);
+    const rowEnd = gridCell(f.y + f.height + WITHIN_EPS);
+    for (let row = gridCell(f.y - WITHIN_EPS); row <= rowEnd; row++) {
+      for (let col = gridCell(f.x - WITHIN_EPS); col <= colEnd; col++) {
+        if (cells.get(row * CONTAINMENT_GRID_N + col)?.some(inside(node))) return true;
+      }
+    }
+    return false;
   };
 }
 
@@ -356,10 +447,10 @@ function afterTester(anchors: DescribeNode[]): (node: DescribeNode) => boolean {
 // Ranking among an anchor's followers. Position first, then frame AREA so that
 // coincident top-left corners — a container and the label leaf flush inside it,
 // an everyday flattened-tree shape — resolve to the smaller, more specific
-// element (the "smallest frame wins" doctrine `selectorToFrame` and
-// `nodeAtPoint` rank by), then the individual extents, which separate shapes
-// equal area cannot. Only frames identical on all four fields fall back to tree
-// order, and those are indistinguishable to act on anyway.
+// element (the "smallest frame wins" doctrine `selectorToFrame` ranks by), then
+// the individual extents, which separate shapes equal area cannot. Only frames
+// identical on all four fields fall back to tree order, and those are
+// indistinguishable to act on anyway.
 function comparePick(a: DescribeFrame, b: DescribeFrame): number {
   return frameArea(a) - frameArea(b) || a.width - b.width || a.height - b.height;
 }
@@ -423,14 +514,88 @@ function nearestAfter(candidates: DescribeNode[], anchors: DescribeNode[]): Desc
 // Every relation requires a DISTINCT node (`a within a` needs two nested
 // elements), and each nests: `within: { id: b, within: c }` resolves c's
 // containers first, then keeps only the b's sitting inside one of them.
-export function findAll(root: DescribeNode, selector: Selector): DescribeNode[] {
+//
+// `matchFieldValues` is for a `type` step's `into` only (see
+// {@link resolveSelector}).
+export function findAll(
+  root: DescribeNode,
+  selector: Selector,
+  matchFieldValues = false
+): DescribeNode[] {
+  return resolveSelector(allNodes(root), selector, matchFieldValues);
+}
+
+/** Every node under `root`, in tree order, without the root itself. */
+function allNodes(root: DescribeNode): DescribeNode[] {
   const all: DescribeNode[] = [];
   const collect = (node: DescribeNode): void => {
     all.push(node);
     for (const child of node.children) collect(child);
   };
   for (const child of root.children) collect(child);
-  return resolveSelector(all, selector);
+  return all;
+}
+
+/**
+ * When `node` matches `selector` only through a scope (`has`, `within`,
+ * `after`, `next`) whose text matched a part of a label or value: that scope, its
+ * relation, and the anchor it matched when one can be named. Undefined when `node` also matches
+ * with each scope's text matched whole ({@link matchesWholeText}).
+ */
+export function partScopeAnchor(
+  root: DescribeNode,
+  selector: Selector,
+  node: DescribeNode,
+  matchFieldValues = false
+): PartScope | undefined {
+  if (!SELECTOR_RELATIONS.some((relation) => selector[relation] !== undefined)) return undefined;
+  const all = allNodes(root);
+  if (resolveSelector(all, selector, matchFieldValues, true).includes(node)) return undefined;
+  return partAnchorIn(all, selector, node, matchFieldValues);
+}
+
+interface PartScope {
+  scope: Selector;
+  relation: SelectorRelation;
+  anchor?: DescribeNode;
+}
+
+function partAnchorIn(
+  all: DescribeNode[],
+  selector: Selector,
+  node: DescribeNode,
+  matchFieldValues = false
+): PartScope | undefined {
+  const scoped = SELECTOR_RELATIONS.filter((relation) => selector[relation] !== undefined);
+  // The scopes the node needs a part match in: with that scope alone matched
+  // whole, the node no longer resolves. All of them when no one scope alone
+  // loses it.
+  const needPart = scoped.filter(
+    (relation) => !resolveSelector(all, selector, matchFieldValues, relation).includes(node)
+  );
+  let first: PartScope | undefined;
+  for (const relation of needPart.length > 0 ? needPart : scoped) {
+    const scope = selector[relation]!;
+    const whole = wholeAnchors(all, scope);
+    for (const anchor of resolveSelector(all, scope)) {
+      if (whole.includes(anchor)) continue;
+      if (!RELATION_RESOLVERS[relation]([node], [anchor]).includes(node)) continue;
+      // The anchor's own text is whole: the part match is in its own scope.
+      if (matchesWholeText(anchor, scope)) {
+        const inner = partAnchorIn(all, scope, anchor);
+        if (inner) return inner;
+        continue;
+      }
+      return { scope, relation, anchor };
+    }
+    first ??= { scope, relation };
+  }
+  return first;
+}
+
+/** The matches of a scope with its text, and the texts of its own scopes, matched whole. */
+function wholeAnchors(all: DescribeNode[], scope: Selector): DescribeNode[] {
+  return resolveSelector(all, scope, false, true).filter((n) => matchesWholeText(n, scope));
 }
 
 /**
@@ -439,13 +604,36 @@ export function findAll(root: DescribeNode, selector: Selector): DescribeNode[] 
  * serializer and loose-alternative expansion so the layers cannot drift on
  * which keys are relations.
  */
-export const SELECTOR_RELATIONS = ["within", "after", "next"] as const;
+export const SELECTOR_RELATIONS = ["has", "within", "after", "next"] as const;
 
 export type SelectorRelation = (typeof SELECTOR_RELATIONS)[number];
 
+// An Android leaf with no label of its own: a row that took the text of its
+// title and summary, or a view kept only for its tap.
+function labelNotOwn(n: DescribeNode): boolean {
+  return n.borrowedLabel === true || n.tapOnly === true;
+}
+
 /**
- * How each scope narrows a match set. `within` and `after` are per-node
- * predicates; `next` reduces the SET, which is why the order above applies it
+ * `matches` less each leaf that `givesWay` marks and that holds another match it
+ * does not mark: the title, not the row around it, is what a `text` check reads,
+ * what `next`/`after` count from and what `next` picks. A `within` scope keeps
+ * the row, since a row as a scope is the point of it, and a tap with a field
+ * already takes the smaller exact match.
+ */
+function preferInner(
+  matches: DescribeNode[],
+  givesWay: (n: DescribeNode) => boolean = labelNotOwn
+): DescribeNode[] {
+  if (!matches.some(givesWay)) return matches;
+  return matches.filter(
+    (n) => !givesWay(n) || !matches.some((m) => !givesWay(m) && frameWithin(m.frame, n.frame))
+  );
+}
+
+/**
+ * How each scope narrows a match set. `has`, `within`, and `after` are
+ * per-node predicates; `next` reduces the SET, which is why the order above applies it
  * last — `{ any: true, next: X, within: Y }` means "the first element inside Y
  * that follows X", not "the first element after X, if it is inside Y".
  *
@@ -456,27 +644,122 @@ const RELATION_RESOLVERS: Record<
   SelectorRelation,
   (matches: DescribeNode[], scope: DescribeNode[]) => DescribeNode[]
 > = {
+  // An anchor with no area marks no place: a frame clamped to a screen edge
+  // with no height would be held by any frame that reaches that edge.
+  has: (matches, scope) => matches.filter(holderTester(scope.filter(isVisible))),
   within: (matches, scope) => matches.filter(containmentTester(scope)),
-  after: (matches, scope) => matches.filter(afterTester(scope)),
-  next: (matches, scope) => nearestAfter(matches, scope),
+  after: (matches, scope) => matches.filter(afterTester(preferInner(scope))),
+  next: (matches, scope) => nearestAfter(preferInner(matches), preferInner(scope)),
 };
 
-/** Own-field matches from `all`, narrowed by every scope the selector carries. */
-function resolveSelector(all: DescribeNode[], selector: Selector): DescribeNode[] {
+/**
+ * Own-field matches from `all`, narrowed by every scope the selector carries,
+ * then by its states.
+ *
+ * A text field that matches only by the text it holds (`typedValue`) is no
+ * match: after typing "Paris", `tap: { text: Paris }` means the result that
+ * shows it, not the field. The field still matches by its id, label or role.
+ * `matchFieldValues` keeps such a match for the selector itself, never for its
+ * scopes: a `type` step's `into` names the field it types into.
+ */
+function resolveSelector(
+  all: DescribeNode[],
+  selector: Selector,
+  matchFieldValues = false,
+  // Keep only the scope matches whose text is matched whole (see
+  // `partScopeAnchor`): in every scope, or in the named one.
+  wholeScopes: boolean | SelectorRelation = false
+): DescribeNode[] {
   const regex = selectorTextRegex(selector);
-  let matches = all.filter((n) => matchNodeWithRegex(n, selector, regex));
+  let matches = all.filter(
+    (n) =>
+      matchNodeWithRegex(n, selector, regex) &&
+      (matchFieldValues ||
+        n.typedValue !== true ||
+        matchNodeWithRegex({ ...n, value: undefined }, selector, regex))
+  );
   for (const relation of SELECTOR_RELATIONS) {
     const scope = selector[relation];
     if (scope === undefined) continue;
-    matches = RELATION_RESOLVERS[relation](matches, resolveSelector(all, scope));
+    const whole = wholeScopes === true || wholeScopes === relation;
+    const anchors = whole ? wholeAnchors(all, scope) : resolveSelector(all, scope);
+    matches = RELATION_RESOLVERS[relation](matches, anchors);
   }
-  return matches;
+  // The states last: `{ role: Switch, checked: true, next: X }` asks whether
+  // the switch next to X is on, not for the next switch after X that is on.
+  return matches.filter((n) => matchesState(n, selector));
 }
 
 // describe prunes off-screen nodes, so a non-zero frame area stands in for
 // "visible".
 export function isVisible(node: DescribeNode): boolean {
   return node.frame.width > 0 && node.frame.height > 0;
+}
+
+/**
+ * Whether the user sees the element: it has an on-screen frame, the platform
+ * does not report it as hidden from the user (`hidden`, Android), and nothing
+ * covers its center (`coveredBy`), where a tap would go to the cover. What the
+ * `visible` and `hidden` conditions read. An action still takes a hidden or
+ * covered element, so the node pick reads {@link isVisible}.
+ */
+export function isShown(node: DescribeNode): boolean {
+  return isVisible(node) && node.hidden !== true && node.coveredBy === undefined;
+}
+
+/** The longest label {@link coverName} quotes in full. */
+const COVER_LABEL_MAX = 40;
+
+/**
+ * The name of an element that covers another, for `coveredBy`: the role, the
+ * label in double quotes, then `id=` the identifier, each when there is one.
+ * Each run of white space in the label is one space (a Flutter label holds
+ * line breaks). A label longer than 40 characters keeps its first 40 and ends
+ * with `...`.
+ * For example `menuitem "Rename"` or `Button "Allow" id=allow_button`.
+ */
+export function coverName(cover: { role: string; label?: string; identifier?: string }): string {
+  const parts = [cover.role];
+  const label = cover.label?.replace(/\s+/g, " ").trim();
+  if (label) {
+    const chars = Array.from(label);
+    parts.push(
+      `"${chars.length > COVER_LABEL_MAX ? `${chars.slice(0, COVER_LABEL_MAX).join("")}...` : label}"`
+    );
+  }
+  if (cover.identifier) parts.push(`id=${cover.identifier}`);
+  return parts.join(" ");
+}
+
+/** The `coveredBy` of an app element where the on-screen keyboard draws. */
+export const KEYBOARD_COVER = "the keyboard";
+
+/**
+ * Give `coveredBy: "the keyboard"` to each element of `root` with an
+ * on-screen frame that is not a part of the keyboard and whose center is where
+ * the keyboard draws. It replaces a cover the platform found there, since the
+ * keyboard is above every app window. `coverWindow` stays: a sheet under the
+ * keyboard still covers the element when the keyboard closes, and a scroll
+ * cannot move it. An element in `above` is not covered: a
+ * window drawn over the keyboard holds it (an Android popup can be). Keys that
+ * carry a cover of their own do not draw (see {@link drawnKeyboard}). Changes
+ * the nodes of `root` in place.
+ */
+export function stampKeyboardCovers(root: DescribeNode, above?: ReadonlySet<DescribeNode>): void {
+  const drawn = drawnKeyboard(root);
+  if (drawn.length === 0) return;
+  const walk = (node: DescribeNode): void => {
+    if (
+      node.keyboard !== true &&
+      !above?.has(node) &&
+      isVisible(node) &&
+      drawsAt(drawn, getDescribeTapPoint(node.frame))
+    ) {
+      node.coveredBy = KEYBOARD_COVER;
+    }
+    for (const child of node.children) walk(child);
+  };
+  for (const child of root.children) walk(child);
 }
 
 // The nodes of the frontmost `layer` among `nodes`: a match in a Mac app's open
@@ -487,23 +770,87 @@ function frontmost(nodes: DescribeNode[]): DescribeNode[] {
   return top === 0 ? nodes : nodes.filter((n) => n.layer === top);
 }
 
-// The element a reader "sees first": in the frontmost layer, smallest (y, then
-// x), matching the order format-tree renders flat iOS leaves in.
-export function firstInReadingOrder(matches: DescribeNode[]): DescribeNode | undefined {
-  let best: DescribeNode | undefined;
-  let bestFrame: DescribeFrame | undefined;
-  for (const n of frontmost(matches)) {
-    const f = n.frame;
-    if (
-      bestFrame === undefined ||
-      f.y < bestFrame.y ||
-      (f.y === bestFrame.y && f.x < bestFrame.x)
-    ) {
-      best = n;
-      bestFrame = f;
+// Whether the vertical center of `a` lies within the vertical extent of `b`.
+function centerWithin(a: DescribeFrame, b: DescribeFrame): boolean {
+  const center = a.y + a.height / 2;
+  return center >= b.y && center <= b.y + b.height;
+}
+
+// Top edge, then left edge, then the larger frame first, then the taller one,
+// so only equal frames tie; `major` picks the axis that leads.
+function compareReading(major: "x" | "y"): (a: DescribeNode, b: DescribeNode) => number {
+  const minor = major === "y" ? "x" : "y";
+  return (a, b) =>
+    a.frame[major] - b.frame[major] ||
+    a.frame[minor] - b.frame[minor] ||
+    frameArea(b.frame) - frameArea(a.frame) ||
+    b.frame.height - a.frame.height;
+}
+const BY_Y = compareReading("y");
+const BY_X = compareReading("x");
+
+/**
+ * `nodes` in reading order, grouped into rows. Sorted by top edge, then left
+ * edge, then the larger frame first; a node joins the row of the node that
+ * starts the row when the vertical center of each lies within the vertical
+ * extent of the other, so a row's switch whose top is above its title's still
+ * follows the title, and a full-screen container rarely shares a row. Each row
+ * is then sorted by left edge, then top edge, then the larger frame first. The
+ * sorts are stable: equal frames keep their order in `nodes`.
+ *
+ * The `e2e-tree` text lists a flow tree in this order, and a `text` check reads
+ * the first of its matches in it ({@link firstInReadingOrder}).
+ */
+export function readingRows(nodes: readonly DescribeNode[]): DescribeNode[][] {
+  const rows: DescribeNode[][] = [];
+  let start: DescribeFrame | undefined;
+  for (const node of [...nodes].sort(BY_Y)) {
+    if (start !== undefined && centerWithin(node.frame, start) && centerWithin(start, node.frame)) {
+      rows[rows.length - 1]!.push(node);
+    } else {
+      rows.push([node]);
+      start = node.frame;
     }
   }
-  return best;
+  for (const row of rows) row.sort(BY_X);
+  return rows;
+}
+
+// The nodes of the first row of {@link readingRows}, in their order in
+// `nodes`. Linear, since replay reads it on every `text` check and every
+// `any: true` action: the first row is the run of the sorted order from its
+// starter up to the first node that does not join it.
+function firstReadingRow(nodes: readonly DescribeNode[]): DescribeNode[] {
+  let starter: DescribeNode | undefined;
+  for (const n of nodes) if (starter === undefined || BY_Y(n, starter) < 0) starter = n;
+  if (starter === undefined) return [];
+  const start = starter;
+  const joins = (n: DescribeNode) =>
+    n === start || (centerWithin(n.frame, start.frame) && centerWithin(start.frame, n.frame));
+  // The first node after `start` in the stable sort that does not join its row.
+  let breakAt = nodes.length;
+  for (let i = 0; i < nodes.length; i++) {
+    const n = nodes[i]!;
+    if (joins(n) || (breakAt < nodes.length && BY_Y(n, nodes[breakAt]!) >= 0)) continue;
+    breakAt = i;
+  }
+  return nodes.filter((n, i) => {
+    if (!joins(n)) return false;
+    if (breakAt === nodes.length) return true;
+    const order = BY_Y(n, nodes[breakAt]!);
+    return order < 0 || (order === 0 && i < breakAt);
+  });
+}
+
+// The element a reader "sees first": in the frontmost layer, the first in
+// {@link readingRows}, so of several matches in one layer, the one `e2e-tree`
+// lists first.
+export function firstInReadingOrder(matches: DescribeNode[]): DescribeNode | undefined {
+  let first: DescribeNode | undefined;
+  for (const n of firstReadingRow(frontmost(matches))) {
+    if (first === undefined || BY_X(n, first) < 0) first = n;
+  }
+  return first;
 }
 
 const MAC_TEXT_FIELD_ROLES: ReadonlySet<string> = new Set([
@@ -523,11 +870,16 @@ export function macFieldText(node: DescribeNode, macos: boolean): string | undef
 
 const MAC_TEXT_ROLES: ReadonlySet<string> = new Set(["AXStaticText", "AXHeading", "AXLink"]);
 
-// The match a `text` check reads: the first visible one in reading order (the
-// first overall if none is visible). On a Mac app, not a text area around a
+// The match a `text` check reads: the first shown one in reading order (the
+// first overall if none is shown), not a row with a borrowed label around
+// another match (see `preferInner`). On a Mac app, not a text area around a
 // matching text: a web editor's value is the text of the paragraphs inside it,
 // so a selector for a paragraph's text reads that paragraph.
-export function textCheckTarget(matches: DescribeNode[], macos: boolean): DescribeNode | undefined {
+export function textCheckTarget(
+  candidates: DescribeNode[],
+  macos: boolean
+): DescribeNode | undefined {
+  const matches = preferInner(candidates);
   const read = macos
     ? matches.filter(
         (n) =>
@@ -537,13 +889,13 @@ export function textCheckTarget(matches: DescribeNode[], macos: boolean): Descri
           )
       )
     : matches;
-  return firstInReadingOrder(read.filter(isVisible)) ?? firstInReadingOrder(read);
+  return firstInReadingOrder(read.filter(isShown)) ?? firstInReadingOrder(read);
 }
 
 // Evaluated over ALL elements matching a selector. `visible` holds if ANY match
-// is on-screen; `hidden` only if NONE is; `text` reads the first VISIBLE match
-// in reading order (the first overall if none is visible), so a stale zero-area
-// node can't shadow the element the check meant to read, and the failure
+// is shown ({@link isShown}); `hidden` only if NONE is; `text` reads the first
+// shown match in reading order (the first overall if none is shown), so a stale
+// zero-area or hidden node can't shadow the element the check meant to read, and the failure
 // messages (flow assertReason, await-ui-element's timeout note) quote the same
 // node.
 export function evaluateCondition(
@@ -557,9 +909,9 @@ export function evaluateCondition(
     case "exists":
       return matches.length > 0;
     case "visible":
-      return matches.some(isVisible);
+      return matches.some(isShown);
     case "hidden":
-      return !matches.some(isVisible);
+      return !matches.some(isShown);
     case "text": {
       const first = textCheckTarget(matches, textFieldsShowText);
       if (first === undefined || expectedText === undefined) return false;
@@ -571,13 +923,12 @@ export function evaluateCondition(
       }
       // An element with no text at all reads as "", so `matches: '^$'` or a
       // negative lookahead can check an empty field. Selector matching still
-      // skips empty text, or `.*` would select every unlabeled view. Not an
-      // iOS text field: a secure field's text is never read, so a filled one
-      // reads "" there (an empty field reads its placeholder). Nor a Mac app's
-      // password field, whose text argent never reads.
+      // skips empty text, or `.*` would select every unlabeled view. Not a
+      // password field: the iOS tree drops a typed secret, so a filled one
+      // reads "" there, and argent never reads a Mac app's password text.
       if (
         textMatch === "matches" &&
-        (textFieldsShowText ? !first.password : first.role !== "AXTextField") &&
+        first.password !== true &&
         !assertText(first) &&
         !nodeText(first) &&
         uiTreeMatchInternals.createRegExp(expectedText).test("")
@@ -609,19 +960,32 @@ export function evaluateCondition(
  * nodes (children of an excluded node are still walked) — the end-of-scroll
  * check fingerprints only the scrolled region, so an animating node elsewhere
  * can't keep the fingerprint changing and mask the end of the scroll.
+ *
+ * `positions` adds where a scroller's content shows (`contentFrames`,
+ * `scrollPosition`), for that end check only: content with no label, such as
+ * a grid of images, moves no leaf. The settle leaves them out, so a banner
+ * with no labels that moves by itself does not hold up each step. A
+ * `positions` may also say what each `scrollPosition` entry adds (see
+ * {@link PositionPart}), so a carousel that scrolls by itself does not mask
+ * the end either.
  */
 export function treeFingerprint(
   root: DescribeNode,
-  include?: (node: DescribeNode) => boolean
+  include?: (node: DescribeNode) => boolean,
+  positions: boolean | PositionPart = false
 ): string {
   const parts: string[] = [];
   const round = (n: number): number => Math.round(n * 1000) / 1000;
+  const key = (f: DescribeFrame): string =>
+    `${round(f.x)},${round(f.y)},${round(f.width)},${round(f.height)}`;
   const walk = (node: DescribeNode): void => {
     if (!include || include(node)) {
-      const f = node.frame;
       parts.push(
-        `${node.role}|${round(f.x)},${round(f.y)},${round(f.width)},${round(f.height)}` +
-          `|${node.label ?? ""}|${node.value ?? ""}|${node.identifier ?? ""}`
+        `${node.role}|${key(node.frame)}` +
+          `|${node.label ?? ""}|${node.value ?? ""}|${node.identifier ?? ""}` +
+          (positions
+            ? `|${node.contentFrames?.map(key).join(";") ?? ""}|${scrollPositionIn(node, positions)}`
+            : "")
       );
     }
     for (const child of node.children) walk(child);
@@ -630,39 +994,106 @@ export function treeFingerprint(
   return parts.join("\n");
 }
 
+/**
+ * What a `scrollPosition` entry adds to the fingerprint: `value` is the entry
+ * after its frame (`left,top` on Chromium), `frame` the frame it starts with,
+ * else its node's. An empty string leaves the entry out.
+ */
+export type PositionPart = (value: string, frame: DescribeFrame) => string;
+
+/** A node's `scrollPosition`, each entry as `positions` takes it. */
+function scrollPositionIn(node: DescribeNode, positions: true | PositionPart): string {
+  const value = node.scrollPosition ?? "";
+  if (positions === true) return value;
+  return value
+    .split(";")
+    .map((entry) => {
+      const at = entry.indexOf("@");
+      if (at < 0) return positions(entry, node.frame);
+      const [x, y, width, height] = entry.slice(0, at).split(",").map(Number);
+      return positions(entry.slice(at + 1), { x: x!, y: y!, width: width!, height: height! });
+    })
+    .join(";");
+}
+
 export function frameContains(frame: DescribeFrame, x: number, y: number): boolean {
   return x >= frame.x && x <= frame.x + frame.width && y >= frame.y && y <= frame.y + frame.height;
 }
 
-function frameArea(frame: DescribeFrame): number {
+export function frameArea(frame: DescribeFrame): number {
   return frame.width * frame.height;
 }
 
 /**
- * Reverse lookup for recording: the smallest visible node of the frontmost
- * layer whose frame contains the tapped point: the most specific element (a
- * button over its container). Skips the synthetic root.
+ * The elements the on-screen keyboard draws: its visible ones, other than one
+ * whose frame holds every other. The input method's window on Android has
+ * containers as tall as the window (`android:id/parentPanel`), which pass a
+ * tap above the keys to the app. With gesture navigation, the window also
+ * draws its own navigation bar below these containers, so the containers are
+ * found by the other elements only. The navigation bar stays in the keyboard.
+ * A key that something covers does not draw: on iOS, a system alert hides the
+ * keyboard of the app under it, and the alert's buttons are not under keys.
  */
-export function nodeAtPoint(
-  root: DescribeNode,
-  point: { x: number; y: number }
-): DescribeNode | undefined {
-  let best: DescribeNode | undefined;
+function drawnKeyboard(root: DescribeNode): DescribeNode[] {
+  const keyboard: DescribeNode[] = [];
   const walk = (node: DescribeNode): void => {
-    if (isVisible(node) && frameContains(node.frame, point.x, point.y)) {
-      const layerDelta = (node.layer ?? 0) - (best?.layer ?? 0);
-      if (
-        best === undefined ||
-        layerDelta > 0 ||
-        (layerDelta === 0 && frameArea(node.frame) < frameArea(best.frame))
-      ) {
-        best = node;
-      }
+    if (node.keyboard === true && node.coveredBy === undefined && isVisible(node)) {
+      keyboard.push(node);
     }
     for (const child of node.children) walk(child);
   };
   for (const child of root.children) walk(child);
-  return best;
+  const span =
+    boundingFrame(keyboard.filter((n) => !isImeNavigationBar(n)).map((n) => n.frame)) ??
+    boundingFrame(keyboard.map((n) => n.frame));
+  return span === undefined ? [] : keyboard.filter((n) => !frameWithin(span, n.frame));
+}
+
+/** An element of the navigation bar that the input method's window draws on Android. */
+function isImeNavigationBar(node: DescribeNode): boolean {
+  return node.identifier?.startsWith("android:id/input_method_nav") === true;
+}
+
+/**
+ * Whether the keyboard whose elements are `drawn` draws at `point`. The
+ * keyboard is docked at the bottom of the UI, and below its top edge it covers
+ * the screen also between its elements: the gaps between the keys and the free
+ * strip of the bottom row have no element of their own, and do not pass a
+ * touch to the app either. So a point counts when it lies in the smallest
+ * frame holding the elements, below the top of one of them in its column. A
+ * tip that pops up above the keys covers its own column, not the strip beside
+ * it. Frames are in the UI's upright space (see the module comment), where the
+ * keyboard's top is up.
+ */
+function drawsAt(drawn: readonly DescribeNode[], point: { x: number; y: number }): boolean {
+  const frames = drawn.map((n) => n.frame);
+  const area = boundingFrame(frames);
+  if (area === undefined) return false;
+  return (
+    frameContains(area, point.x, point.y) &&
+    frames.some((f) => f.x <= point.x && point.x <= f.x + f.width && f.y <= point.y)
+  );
+}
+
+/** Whether the on-screen keyboard draws at `point` (see {@link drawsAt}). */
+export function keyboardDrawsAt(root: DescribeNode, point: { x: number; y: number }): boolean {
+  return drawsAt(drawnKeyboard(root), point);
+}
+
+/** The smallest frame holding every given frame; undefined for none. */
+export function boundingFrame(frames: readonly DescribeFrame[]): DescribeFrame | undefined {
+  if (frames.length === 0) return undefined;
+  let x1 = 1;
+  let y1 = 1;
+  let x2 = 0;
+  let y2 = 0;
+  for (const f of frames) {
+    x1 = Math.min(x1, f.x);
+    y1 = Math.min(y1, f.y);
+    x2 = Math.max(x2, f.x + f.width);
+    y2 = Math.max(y2, f.y + f.height);
+  }
+  return { x: x1, y: y1, width: x2 - x1, height: y2 - y1 };
 }
 
 // Does the regex consume the WHOLE non-empty string? The regex analog of an
@@ -702,91 +1133,256 @@ function exactFieldCount(
 }
 
 /**
- * The best visible match of a selector — the element a `tap`/`type` action
- * targets. An accessible container (e.g. a Touchable on iOS) aggregates
- * its descendants' labels, so a substring text selector matches the container
- * as well as the leaf carrying the text, and the container's centre can sit
- * over a different child entirely. Matches are therefore ranked: exact field
- * matches beat substring hits, then the smallest frame (mirroring
- * {@link nodeAtPoint}), with reading order as the final tiebreak. Only the
- * matches of the frontmost layer take part.
- *
- * The universal selector (flow YAML's `any: true`) is the case ranking cannot
- * serve: with no field to be exact about, "smallest" degenerates to whatever
- * hairline spacer the scope contains. A field-less selector names a REGION, so
- * its matches are read the way conditions read a match set — first in reading
- * order — keeping an action's target the element an `assert` would quote.
- *
- * {@link compareBelowPick} rather than {@link firstInReadingOrder}: both order
- * by (y, x), but a bare reading order leaves an exact positional tie to adapter
- * emission order, and two frames with different extents are two different tap
- * centres, so the tie continues into "most specific" instead.
+ * Whether the selector's text names the node's whole label or value, not a
+ * part of it: `text` equal to it as matching folds text, and `textMatches`
+ * consuming all of it. Only the text fields count, never the id or the role.
+ * True for a selector with no text field: it names no text, so no part of one.
  */
-export function selectorToNode(root: DescribeNode, selector: Selector): DescribeNode | undefined {
-  const visible = frontmost(findAll(root, selector).filter(isVisible));
-  if (visible.length === 0) return undefined;
-  if (!hasOwnConstraint(selector)) {
-    let first: DescribeNode | undefined;
-    for (const n of visible) {
-      if (first === undefined || compareBelowPick(n.frame, first.frame) < 0) first = n;
-    }
-    return first;
+export function matchesWholeText(node: DescribeNode, selector: Selector): boolean {
+  if (
+    selector.text !== undefined &&
+    !equalsCI(node.label, selector.text) &&
+    !equalsCI(node.value, selector.text)
+  ) {
+    return false;
   }
-  const fullTextRegex = fullConsumptionRegex(selector);
-  let best: DescribeNode | undefined;
-  let bestExact = -1;
-  for (const n of visible) {
-    const exact = exactFieldCount(n, selector, fullTextRegex);
-    if (best === undefined || exact !== bestExact) {
-      if (exact > bestExact) {
-        best = n;
-        bestExact = exact;
-      }
-      continue;
-    }
-    const areaDelta = frameArea(n.frame) - frameArea(best.frame);
-    const nf = n.frame;
-    const bf = best.frame;
-    if (areaDelta < 0 || (areaDelta === 0 && (nf.y < bf.y || (nf.y === bf.y && nf.x < bf.x)))) {
-      best = n;
-    }
-  }
-  return best;
+  const full = fullConsumptionRegex(selector);
+  return (
+    full === undefined ||
+    regexMatchesNonEmpty(full, node.label) ||
+    regexMatchesNonEmpty(full, node.value)
+  );
 }
 
-/** The frame of {@link selectorToNode}'s match. */
-export function selectorToFrame(root: DescribeNode, selector: Selector): DescribeFrame | undefined {
-  return selectorToNode(root, selector)?.frame;
+/** A visible match of a selector, as the target ranking compares it. */
+interface TargetCandidate {
+  node: DescribeNode;
+  /** How many of the selector's fields it matches exactly (see {@link exactFieldCount}). */
+  exact: number;
 }
-
-const GENERIC_ROLES = new Set([
-  "axgroup",
-  "group",
-  "view",
-  "other",
-  "axother",
-  "none",
-  "viewgroup",
-  "android.view.view",
-  "android.view.viewgroup",
-]);
 
 /**
- * The most stable selector identifying a node, used by the recorder to turn a
- * tapped element into a `tap: { selector }` step. Prefers identifier, then
- * text, then a non-generic role. Null when the node has nothing stable to match
- * on — the caller then keeps coordinates.
+ * One rule of the target ranking: negative when `a` ranks before `b`, positive
+ * after, 0 when this rule ties them and the next one decides. `byFields` is
+ * false for the universal selector (see {@link selectorToNode}).
  */
-export function deriveSelector(node: DescribeNode): Selector | null {
-  if (node.identifier && node.identifier.trim()) return { identifier: node.identifier };
-  // Label OR value individually — never nodeText's joined form: matchNode
-  // compares a text selector against label and value separately, so a joined
-  // "Volume 50%" would match nothing, not even the node it came from. Label
-  // first: a value like "50%" is the volatile part of a control. Icon-font
-  // labels are invisible in YAML (see hasVisibleText), so a node carrying only
-  // those falls through to role/coordinates.
-  const text = [node.label, node.value].map((t) => t?.trim()).find((t) => t && hasVisibleText(t));
-  if (text) return { text };
-  if (node.role && !GENERIC_ROLES.has(node.role.toLowerCase())) return { role: node.role };
-  return null;
+type TieBreak = (a: TargetCandidate, b: TargetCandidate, byFields: boolean) => number;
+
+/**
+ * The tie-breaks that pick an action's target among a selector's visible
+ * matches, in order: each one decides only between matches every earlier one
+ * left tied.
+ */
+const TARGET_TIE_BREAKS: readonly TieBreak[] = [
+  // A Mac app's front layer: a match in an open menu, sheet or alert beats a
+  // same-named control behind it.
+  (a, b) => (b.node.layer ?? 0) - (a.node.layer ?? 0),
+  // An app element before a key of the on-screen keyboard, also when the key
+  // matches more exactly: the app's "Done" button, not the return key "done",
+  // and a row "Google", not the return key "go". A test selects a key by its id.
+  (a, b) => Number(a.node.keyboard === true) - Number(b.node.keyboard === true),
+  // An app element before an element of a notification banner, also when the
+  // banner matches more exactly: a banner that shows a row's name for a few
+  // seconds does not take a tap meant for the row. A test selects the banner
+  // by text or id that the app does not show.
+  (a, b) => Number(a.node.banner === true) - Number(b.node.banner === true),
+  // An element the user sees before one Android reports as hidden from the
+  // user (transparent, or behind another window), also when the hidden one is
+  // smaller or matches more exactly: `tap: { text: Join }` taps the "Join now"
+  // button on screen, which a `visible` check passes on, not an invisible
+  // "Join". Also for a field-less selector.
+  (a, b) => Number(a.node.hidden === true) - Number(b.node.hidden === true),
+  // The most fields matched exactly, not as a substring: the leaf carrying the
+  // text beats the container whose aggregated label contains it.
+  (a, b) => b.exact - a.exact,
+  // A match nothing covers before a covered one (`coveredBy`), when both match
+  // as exactly: `tap: { id: likeBtn }` takes the like button a tap reaches, not
+  // its twin under the tab bar. After the exact count, unlike `hidden`: a cover
+  // can go away (a toast, a loading scrim), and the action waits for the
+  // element it names instead of taking a looser match beside it. Not for a
+  // field-less selector, which names a region read in reading order.
+  (a, b, byFields) =>
+    byFields ? Number(a.node.coveredBy !== undefined) - Number(b.node.coveredBy !== undefined) : 0,
+  // The smallest frame: a labelled container and the leaf inside it match the
+  // same text, and the leaf is the one meant. Not for a field-less selector,
+  // where it would degenerate to a hairline spacer.
+  (a, b, byFields) => (byFields ? frameArea(a.node.frame) - frameArea(b.node.frame) : 0),
+  // Reading order. A field-less selector's matches that tie this far go to
+  // {@link regionPick} instead.
+  (a, b, byFields) =>
+    byFields ? a.node.frame.y - b.node.frame.y || a.node.frame.x - b.node.frame.x : 0,
+];
+
+// A field-less selector's pick among its best-ranked matches: the first in
+// the first reading row, as a `text` check reads a match set
+// ({@link firstInReadingOrder}). A match flush at that one's top-left corner
+// ties it on position; the most specific frame then wins (two different
+// extents are two different tap centres), not adapter emission order.
+function regionPick(nodes: readonly DescribeNode[]): DescribeNode | undefined {
+  let first: DescribeNode | undefined;
+  for (const n of firstReadingRow(nodes)) if (first === undefined || BY_X(n, first) < 0) first = n;
+  if (first === undefined) return undefined;
+  const corner = first.frame;
+  let pick = first;
+  for (const n of nodes) {
+    if (n.frame.x === corner.x && n.frame.y === corner.y && comparePick(n.frame, pick.frame) < 0) {
+      pick = n;
+    }
+  }
+  return pick;
+}
+
+function compareTargets(a: TargetCandidate, b: TargetCandidate, byFields: boolean): number {
+  for (const tieBreak of TARGET_TIE_BREAKS) {
+    const order = tieBreak(a, b, byFields);
+    if (order !== 0) return order;
+  }
+  return 0;
+}
+
+/**
+ * A selector's best visible match — what a `tap`/`type` action targets —
+ * ranked by {@link TARGET_TIE_BREAKS}; matches every rule ties go to the first
+ * in tree order. An accessible container (e.g. a Touchable on iOS) aggregates
+ * its descendants' labels, so a substring text selector matches the container
+ * as well as the leaf carrying the text, and the container's centre can sit
+ * over a different child entirely: hence exact before smallest before reading
+ * order.
+ *
+ * The universal selector (flow YAML's `any: true`) is the case the field rules
+ * cannot serve: with no field to be exact about, "smallest" degenerates to
+ * whatever hairline spacer the scope contains. A field-less selector names a
+ * REGION, so its matches are read the way conditions read a match set — first
+ * in reading order — keeping an action's target the element an `assert` would
+ * quote. It still takes an app element before a key of the on-screen keyboard
+ * or an element of a notification banner: a region that reaches under the
+ * keyboard or a banner names the app's elements there.
+ * And it takes a match inside an Android view kept only for its tap over that
+ * view (see `preferInner`): a wrapper or a row starts above what it holds.
+ *
+ * `matchFieldValues` is as in {@link findAll}.
+ */
+export function selectorToNode(
+  root: DescribeNode,
+  selector: Selector,
+  matchFieldValues = false
+): DescribeNode | undefined {
+  const byFields = hasOwnConstraint(selector);
+  const fullTextRegex = fullConsumptionRegex(selector);
+  let best: TargetCandidate | undefined;
+  // Every match that ranks as `best`, for a field-less selector's region pick.
+  let tied: DescribeNode[] = [];
+  const visible = findAll(root, selector, matchFieldValues).filter(isVisible);
+  for (const node of byFields ? visible : preferInner(visible, (n) => n.tapOnly === true)) {
+    const candidate = {
+      node,
+      exact: byFields ? exactFieldCount(node, selector, fullTextRegex) : 0,
+    };
+    const order = best === undefined ? -1 : compareTargets(candidate, best, byFields);
+    if (order < 0) {
+      best = candidate;
+      tied = [node];
+    } else if (order === 0) {
+      tied.push(node);
+    }
+  }
+  return byFields ? best?.node : regionPick(tied);
+}
+
+/**
+ * The matches of `selector` that the selector names as well as `pick`, its
+ * target ({@link selectorToNode}), in reading order. One match: the selector
+ * names one element. More: an action takes `pick` by a rule the test does not
+ * state (the smallest frame, reading order, free before covered, shown before
+ * hidden, the front layer), and a change of the screen can make it take
+ * another. `pick` always counts (as the larger match with its id that holds it,
+ * if any: see below).
+ *
+ * A match counts when it has a frame and ties `pick` on the rules a test does
+ * state: as many of the selector's fields matched exactly (`{ text: Task }`
+ * names "Task", not "Tasks" beside it), a key of the keyboard only beside a
+ * key, and an element of a notification banner only beside one. Covered and hidden matches count: they take the action when the one
+ * shown goes. Matches that hold one another are one place (a row and its
+ * button, or an element the tree lists two times): of each nest only the
+ * smallest counts, and nothing that holds `pick`. A smaller match inside
+ * `pick` counts: `pick` is the larger one only because the smaller one is
+ * covered or hidden, and the smaller one takes the action once it shows. A match inside a
+ * larger one with its id is that one (SwiftUI gives a row's id to the views
+ * inside it), and counts as it. `matchFieldValues` is as in {@link findAll}.
+ *
+ * `others`: the picks of a bare string's other lookups that the action passed
+ * over because they were covered or hidden (see `flowSelectorPick`). Their
+ * matches count too: such a pick takes the action once its cover goes.
+ */
+export function countedMatches(
+  root: DescribeNode,
+  selector: Selector,
+  pick: DescribeNode,
+  matchFieldValues = false,
+  others: readonly { selector: Selector; node: DescribeNode }[] = []
+): DescribeNode[] {
+  const tied = new Set<DescribeNode>();
+  for (const p of [{ selector, node: pick }, ...others]) {
+    const byFields = hasOwnConstraint(p.selector);
+    const fullTextRegex = fullConsumptionRegex(p.selector);
+    const exact = (n: DescribeNode) =>
+      byFields ? exactFieldCount(n, p.selector, fullTextRegex) : 0;
+    const pickExact = exact(p.node);
+    for (const n of findAll(root, p.selector, matchFieldValues)) {
+      if (
+        isVisible(n) &&
+        (n.keyboard === true) === (p.node.keyboard === true) &&
+        (n.banner === true) === (p.node.banner === true) &&
+        exact(n) === pickExact
+      ) {
+        tied.add(n);
+      }
+    }
+  }
+  // `inner` lies in `outer`: within its frame, and its center inside it
+  // unslackened, so two small neighbors that overlap a little stay two.
+  const holds = (outer: DescribeNode, inner: DescribeNode): boolean => {
+    const cx = inner.frame.x + inner.frame.width / 2;
+    const cy = inner.frame.y + inner.frame.height / 2;
+    return (
+      frameWithin(inner.frame, outer.frame) &&
+      cx >= outer.frame.x &&
+      cx <= outer.frame.x + outer.frame.width &&
+      cy >= outer.frame.y &&
+      cy <= outer.frame.y + outer.frame.height
+    );
+  };
+  // The largest tied match with the id of `n` that holds it.
+  const owner = (n: DescribeNode): DescribeNode => {
+    let o = n;
+    for (const c of tied) {
+      if (
+        n.identifier &&
+        c.identifier === n.identifier &&
+        holds(c, n) &&
+        frameArea(c.frame) > frameArea(o.frame)
+      ) {
+        o = c;
+      }
+    }
+    return o;
+  };
+  const counted = [owner(pick)];
+  const rest = [...tied]
+    .filter((n) => n !== pick)
+    .sort((a, b) => frameArea(a.frame) - frameArea(b.frame));
+  for (const n of rest) {
+    const o = owner(n);
+    if (!counted.some((c) => c === o || holds(o, c))) counted.push(o);
+  }
+  return readingRows(counted).flat();
+}
+
+/** The frame of {@link selectorToNode}'s match. `matchFieldValues` is as in {@link findAll}. */
+export function selectorToFrame(
+  root: DescribeNode,
+  selector: Selector,
+  matchFieldValues = false
+): DescribeFrame | undefined {
+  return selectorToNode(root, selector, matchFieldValues)?.frame;
 }

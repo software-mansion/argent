@@ -9,7 +9,7 @@ sidebar_custom_props:
 
 # Interacting with apps
 
-Argent gives the agent control of the device. The agent taps, swipes, pinches, and types on mobile targets. The agent presses the remote on TV targets. The agent clicks, scrolls, and drags on desktop and web targets. The agent uses your app in the same way as a user.
+Argent lets your agent use your app as a person does. The agent reads the screen, taps buttons, types text, and checks the result. Ask the agent to check a change, reproduce a bug, or go through a flow from start to end.
 
 <Video
   src="/video/interact.mp4"
@@ -18,42 +18,46 @@ Argent gives the agent control of the device. The agent taps, swipes, pinches, a
   caption="The agent describes the screen, taps a photo, then pinches to zoom in on one person"
 />
 
-## One tool set for all platforms
+## What the agent can do
 
-The agent uses the same tools on iOS, Android, TV, Chromium, and Mac apps. Argent reads the device id and sends each action to the correct platform. Coordinates are fractions of the screen, from `0.0` to `1.0`. Thus the same instruction works on screens of different sizes. On a Mac app, coordinates are fractions of the app window with its sheets, alerts, and open menus.
+The agent uses the controls of each device:
 
-## Discovery before interaction
+- **Phones and tablets.** Tap, double-tap, swipe, pinch, rotate content, long press, and drag.
+- **TVs.** Press the arrow, select, back, home, and media buttons of the remote.
+- **Desktop and web apps.** Click, scroll with the mouse wheel, drag, and use the keyboard in Chromium and Electron apps.
+- **Mac apps.** Click, right-click, hover, drag, scroll, and choose menu commands. See [Mac apps](/docs/features/mac-apps).
 
-A pool manager can [prepare a local iOS simulator](/docs/reference/tools#accessibility-on-a-pre-booted-ios-simulator) before it starts the simulator. This lets the agent read system permission prompts from the first interaction.
+The agent finds each button and field by its label. Thus the agent reports what it pressed in words that you know, such as “the Sign In button.” After each action, the agent sees the new screen. If an action has no effect or shows an error, the agent sees that too.
 
-The agent does not read coordinates from a screenshot. Before a tap, the agent has the elements on the screen with their roles, labels, and positions. Each interaction tool returns these elements, or names the element tree that the agent already has, and attaches a screenshot when visual inspection is needed. The agent reads the screen separately only before the first action on a new screen. The source depends on the app:
+## Check a change or reproduce a bug
 
-- the accessibility tree on iOS, Android, TV, and Mac apps,
-- the DOM in Chromium and Electron apps,
-- the DOM of the page in an Android Chrome tab that has no accessibility tree.
+Give the agent a goal in your own words. The agent finds the way through the app.
 
-After a screen change, the action returns the element tree. The element tree also contains the hint of `describe` (for example, when the tree is not complete). The next tap needs no extra call. Through MCP, Argent attaches a screenshot automatically when the screen needs visual inspection:
+- “Open the app and go to the settings screen.”
+- “Scroll the list to the end. Tell me the last item.”
+- “Sign in, add an item to the cart, and check that the total updates.”
+- “Follow the steps in this bug report and tell me if the crash happens.”
 
-- the screen did not settle,
-- the tree is sparse, degraded, or unlabeled,
-- the action is a visual gesture,
-- the tree did not change after the action.
+When a flow works, ask the agent to record it as an [e2e test](/docs/features/e2e). The agent or a CI job can then replay the same steps.
 
-Each full screenshot and each full element tree has an id. When a captured screenshot or element tree matches the last full one, Argent sends a short note with that id in its place. When only a few elements change, Argent sends only the removed (`-`) and added (`+`) lines against that id. See the [configuration reference](/docs/reference/configuration#available-flags) for the flags that control automatic captures.
+## Open apps and links
 
-## Launching apps
+The agent opens your app by its bundle ID or package name. Thus each run starts from a known screen. The agent can also do these tasks:
 
-The agent opens an app by its bundle id or package name. The agent does not tap an icon on the Home screen. Thus each run starts from a known state. The agent also opens deep links by URL, restarts an app, and reinstalls an app with clean data. On an Apple simulator, a physical iPhone, or a Mac app, the agent can also give launch arguments to the app (for example, to turn on a feature flag).
+- Open a deep link.
+- Restart the app.
+- Reinstall the app with clean data, to test the first run.
+- Give launch arguments to the app (for example, to turn on a feature flag). This works on Apple simulators, physical iPhones, and Mac apps.
 
-## Gestures and text
+## Type text and passwords
 
-The agent taps, swipes, pinches, rotates content, and sends custom touch sequences for long press or drag and drop. On Chromium, the agent scrolls with the mouse wheel and drags with the mouse. In Mac apps, the agent drags, scrolls under a point, and [checks hover effects](/docs/features/mac-apps#hover-and-your-pointer). The agent taps a text field first, then types text and special keys such as enter or escape. When a user would use paste, the agent puts the text on the device clipboard and pastes it in one step. On a Mac app, Argent inserts the text without the clipboard of the Mac.
+The agent taps a text field first and then types into it. The agent can also press keys such as enter or escape. On iOS simulators, Android emulators, and Mac apps, the agent can paste text in one step.
 
-To type a credential, the agent uses a secret placeholder. Argent fills the value from your environment. The value does not enter the context of the agent. When Device Hub has opened a simulator, Argent types a secret instead of pasting it. The secret does not go to the Mac clipboard.
+To sign in, give the agent a placeholder for the password (for example, `{{secret:APP_PASSWORD}}`). Argent fills in the value from your environment. The password does not go into the agent conversation. See [Secrets](/docs/reference/configuration#secrets) for where to store the value.
 
 ## Permissions
 
-The agent grants, denies, or resets a runtime permission such as location, camera, or contacts. The agent does not navigate the Settings app. Then the agent launches the app again and sees the permission prompt. Thus a first-run permission flow is repeatable.
+The agent grants, denies, or resets a permission such as location, camera, or contacts. Then the agent opens the app again and sees the permission prompt. Thus you can test the first-run permission flow as many times as necessary.
 
 <Video
   src="/video/permissions.mp4"
@@ -62,11 +66,19 @@ The agent grants, denies, or resets a runtime permission such as location, camer
   caption="The agent resets the location permission, then relaunches the app to trigger the prompt again"
 />
 
+If the agent cannot see a system prompt on an iOS simulator that you started yourself, ask the agent to restart the simulator through Argent.
+
 ## Device state and hardware
 
-The agent also controls the device around the app. The agent rotates the device between portrait and landscape. The agent folds and unfolds a foldable iOS simulator or Android emulator. Screenshots, element trees, and taps use the panel that shows the UI. On an open iPhone Duo simulator, the agent can drag a full-screen app to either half of the display. The agent presses hardware buttons such as home, back, and volume. On TV targets, the agent presses the remote. The agent shakes the device to start the handler that your app binds to a shake (for example, a feedback sheet or the developer menu).
+The agent also controls the device around the app:
 
-Ask the agent to test your app in dark mode or at a larger text size. The agent can change [device-wide settings](/docs/reference/tools#system-settings) on local iOS simulators and Android emulators or devices, except on TVs. The change stays in effect after the test. Ask the agent to restore the previous settings if you need them back.
+- Rotate the device between portrait and landscape.
+- Fold and unfold a foldable iOS simulator or Android emulator.
+- Press hardware buttons, such as home, back, and volume.
+- Shake the device to open what your app shows on a shake, such as a feedback sheet or the developer menu.
+- Turn on dark mode or a larger text size on local iOS simulators and on Android emulators and devices. TVs do not support this.
+
+A settings change stays in effect after the test. Ask the agent to restore the previous settings when you need them back.
 
 <Video
   src="/video/shake.mp4"
@@ -75,31 +87,19 @@ Ask the agent to test your app in dark mode or at a larger text size. The agent 
   caption="The agent reads what shake is wired to in the code, then shakes the simulator to test it"
 />
 
-## Waiting and sequences
+## Several agents at the same time
 
-The agent does not take screenshots in a loop. The agent waits for a condition on the UI, such as “this element is visible” or “the screen stopped changing.” When the wait for an element ends, Argent returns the element tree and attaches a screenshot when visual inspection is needed.
-
-On an iOS simulator, the app’s own element tree omits system dialogs. Argent waits for the system accessibility tree before it confirms that a missing dialog has closed.
-
-If the agent knows several actions before the start, and there is nothing to examine between them, the agent runs them as one sequence. One call replaces several round trips.
-
-## Several agents on one machine
-
-Agents and scripts that use the same tool-server share its devices. Each editor connection to Argent is a session. Subagents in one editor share the session of that editor. When a session uses a device, Argent gives the device to that session. A different session that tries to use the device gets an error, and the agent selects a different device. Two MCP connections (such as two editors or two agent CLIs) cannot use one device at the same time. Argent frees the device when the session ends, when the agent calls `release-device`, or after 60 seconds without a call to the device. For a script, set `ARGENT_SESSION` to get the same protection. A script without `ARGENT_SESSION` never gets this error, also with `ARGENT_UDID` set. The script frees its devices with `argent run release-device`, which frees all of them without `--udid`. Otherwise, Argent frees them 60 seconds after the last call. See [Device claims](/docs/reference/tools#device-claims).
-
-## Example instructions
-
-- “Open the app and go to the settings screen.”
-- “Scroll the list to the end. Tell me the last item.”
-- “Type `hello` in the search field. Press enter.”
-- “Reset the camera permission and open the camera screen again.”
-- “Rotate the device to landscape and make a screenshot.”
+Each agent works on its own device. When one agent uses a device, a different agent gets an error for that device and selects a different one. Subagents in one editor share the devices of that editor. Argent frees a device when the agent disconnects, or 60 seconds after its last action. A live e2e recording keeps its device for up to 30 minutes without an action. See [Device claims](/docs/reference/tools#device-claims) for scripts and other details.
 
 ## Limits
 
-- TV targets are focus-driven. The agent does not use touch gestures on them.
-- Swipe is for touch targets. On Chromium and on [Mac apps](/docs/features/mac-apps), the agent scrolls and drags with the mouse.
-- Shake works on simulators and emulators only. Paste works on simulators, emulators, and Mac apps.
-- On Chromium, each action goes to the active tab.
+- On TVs, the agent moves the focus with the remote. The agent cannot tap the screen.
+- Swipe, pinch, and rotate are for touch screens. In Chromium and Mac apps, the agent scrolls and drags with the mouse.
+- Shake works only on iOS simulators and Android emulators. Paste works only on iOS simulators, Android emulators, and Mac apps. Shake and paste do not work on Apple TV, Android TV, Vega, and HarmonyOS devices.
+- In Chromium, the agent uses the active tab.
+- On a physical iPhone, the agent controls one app at a time. See [Physical devices](/docs/features/physical-devices#physical-iphones).
 
-The [tools reference](/docs/reference/tools) contains all tools, including the ones in the **Interacting** and **Devices and apps** groups.
+## Learn more
+
+- [How interaction works](/docs/reference/how-interaction-works) explains how the agent finds elements and how input reaches each device.
+- The [tools reference](/docs/reference/tools) lists all tools, including the ones in the **Interacting** and **Devices and apps** groups.

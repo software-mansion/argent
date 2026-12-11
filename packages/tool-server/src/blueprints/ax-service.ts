@@ -85,6 +85,12 @@ export interface AXTreeNode extends Omit<AXDescribeElement, "hint"> {
   placeholder?: string;
   /** The input shows its placeholder: it holds no text, and `value` is the placeholder. */
   hintShowing?: boolean;
+  /**
+   * Web content AX reports as not visible although its frame is on screen: no
+   * point of it shows, because a CSS `overflow` clips it or something covers it.
+   * Sent from `treeVersion` 4, for uncovered nodes under a web view only.
+   */
+  obscured?: boolean;
   /** Roots only. */
   bundleId?: string;
 }
@@ -95,9 +101,19 @@ export interface AXTreeResponse {
   /** See {@link AXDescribeResponse.interfaceOrientation}; sent from `treeVersion` 3. */
   interfaceOrientation?: UiOrientation;
   nodes: AXTreeNode[];
+  /**
+   * A cap cut the walk short, so a node past the cut is absent. A cut of the
+   * app under a system alert is not in it: see `coveredTruncated`.
+   */
   truncated: boolean;
+  /** A cap cut the walk of the app under a system alert, every node of which is covered. */
+  coveredTruncated?: boolean;
   foregroundApp?: string;
-  /** 2 and up: nodes carry elementType, placeholder, hintShowing and root bundleId. */
+  /**
+   * 2 and up: nodes carry elementType, placeholder, hintShowing and root bundleId.
+   * 3 and up: the response carries interfaceOrientation.
+   * 4 and up: web nodes AX reports as not visible carry obscured.
+   */
   treeVersion?: number;
 }
 
@@ -143,9 +159,20 @@ export interface AXServiceApi {
   /** The simulator lacks required accessibility preferences. AX reads may come back empty. */
   degraded: boolean;
   describe(): Promise<AXDescribeResponse>;
-  /** The front app's full hierarchy; while a system alert shows, the system app first and the app under it second. */
+  /**
+   * The front app's full hierarchy; while a system alert shows, the system app
+   * first and the app under it second. On iOS 27, which does not flag the
+   * alert, the daemon finds the alert in the system app's tree. A subtree that
+   * accessibility `children` leave out, such as the switch of an iOS Settings
+   * toggle row, is added under the node it belongs to.
+   */
   tree(): Promise<AXTreeResponse>;
-  /** Which app is in front, without a tree walk. */
+  /**
+   * Which app is in front, without a full tree walk: under a system alert, the
+   * app below it, also on iOS 27, which does not flag the alert. With the
+   * system app in front it searches the system app's tree for an alert, so
+   * `bundleId` is absent when that search could not finish.
+   */
   foregroundApp(timeoutMs?: number): Promise<AXForegroundAppResponse>;
   alertCheck(): Promise<boolean>;
   ping(): Promise<boolean>;
@@ -782,7 +809,7 @@ export const axServiceBlueprint: ServiceBlueprint<AXServiceApi, DeviceInfo> = {
           // A daemon that predates `tree` answers an envelope-level error.
           if (!(err instanceof Error) || err.message !== "unknown_command") throw err;
           throw new FailureError("ax-service predates `tree`; update argent", {
-            error_code: FAILURE_CODES.AX_QUERY_FAILED,
+            error_code: FAILURE_CODES.AX_TREE_UNSUPPORTED,
             failure_stage: "ax_service_tree",
             failure_area: "tool_server",
             error_kind: "unknown",
@@ -794,6 +821,7 @@ export const axServiceBlueprint: ServiceBlueprint<AXServiceApi, DeviceInfo> = {
           interfaceOrientation: asUiOrientation(result.interfaceOrientation),
           nodes: result.nodes ?? [],
           truncated: result.truncated === true,
+          coveredTruncated: result.coveredTruncated === true,
           foregroundApp: result.foregroundApp,
           treeVersion: result.treeVersion,
         };
