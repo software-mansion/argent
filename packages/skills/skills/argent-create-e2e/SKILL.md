@@ -7,7 +7,7 @@ description: Record, replay, or repair reusable Argent e2e tests. Use when verif
 
 Use `e2e-execute` to replay an existing test. Select the intended target and establish the entry state of a fragment before setting `prerequisiteAcknowledged: true`. Replay by name from the project root, or by absolute YAML path. From a terminal, use `argent e2e run <name>`.
 
-The syntax of every step is in `references/e2e-yaml.md`. Read its matching section before you send a step that the common steps below do not show. The references are in this skill's `references/` folder, next to this file: open them by that path and do not search the disk for them. If you loaded this skill with `get-skill`, call `get-skill` with `reference: "references/e2e-yaml.md"`.
+For unfamiliar steps, open [e2e YAML](references/e2e-yaml.md) relative to this file. If you loaded the skill via MCP, call `get-skill` with `name: "argent-create-e2e"` and `reference: "references/e2e-yaml.md"`.
 
 ## Record a test
 
