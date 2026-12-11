@@ -1386,14 +1386,15 @@ When recording with `shutdown: true`, `stepCount` counts entries in the shutdown
 
 `e2e-finish-recording` reports in `checks` what the main `steps:` list checks:
 
-| Field              | Value                                                                                                 |
-| ------------------ | ----------------------------------------------------------------------------------------------------- |
-| `unconditional`    | The number of checks that run on each replay: `await` with a UI condition, `assert`, and `snapshot`   |
-| `conditional`      | The number of checks in `when:` blocks. These checks run only when the guard holds                    |
-| `mayCheck`         | The numbers of the `run:`, `script:`, and `tool:` steps. Argent does not count what these steps check |
-| `uncheckedActions` | The numbers of the actions at the end of the list that no later step checks                           |
+| Field            | Value                                                                                                                                          |
+| ---------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| `unconditional`  | The number of checks that run on each replay: `await` with a UI condition, `assert`, and `snapshot`                                            |
+| `conditional`    | The number of checks in `when:` blocks. These checks run only when the guard holds                                                             |
+| `mayCheck`       | The numbers of the `run:`, `script:`, and `tool:` steps, and of the `when:` blocks that hold one. Argent does not count what these steps check |
+| `afterLastCheck` | The numbers of the actions after the last check of the list. A later action still fails when its target is missing                             |
+| `none`           | `true` when no step checks anything, in `steps:` or in `shutdown:`, and no step is a `run:`, `script:`, or `tool:` step                        |
 
-`await: { idle: true }`, `wait`, and `echo` are not checks. Argent does not count the `shutdown:` list. The step numbers are the numbers in `summary`. When no check runs on each replay and no step is in `mayCheck`, the message says that a replay passes when the actions find their targets.
+`await: { idle: true }`, `wait`, and `echo` are not checks. Argent does not count the checks of the `shutdown:` list, but a failed `shutdown:` step fails the replay. The step numbers are the numbers in `summary`. Argent leaves out `mayCheck` and `afterLastCheck` when they are empty, and `afterLastCheck` when a `when:` block or a step in `mayCheck` comes after the last check. When `none` is `true`, the message says that a replay passes when the actions find their targets.
 
 While a recording of an e2e test is open, `e2e-execute` of that e2e test fails with `FLOW_RECORDING_OPEN` before it uses a device. Call `e2e-finish-recording` first.
 

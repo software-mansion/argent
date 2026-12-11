@@ -34,7 +34,7 @@ async function finishWith(yaml: string) {
   return flowFinishRecordingTool.execute({}, { name: "t", project_root: root });
 }
 
-const NOTE = /No check runs|Nothing checks|may check/;
+const NOTE = /No step|after the last check|may check|when: block/;
 
 describe("e2e-finish-recording reports the checks of steps:", () => {
   it("counts the checks of a well-formed test and flags nothing", async () => {
@@ -59,7 +59,7 @@ describe("e2e-finish-recording reports the checks of steps:", () => {
     expect(result.message).not.toMatch(NOTE);
   });
 
-  it("says a test with no check passes whenever its actions find their targets", async () => {
+  it("says a test with no check anywhere passes whenever its actions find their targets", async () => {
     const result = await finishWith(
       [
         "version: 3",
@@ -70,15 +70,32 @@ describe("e2e-finish-recording reports the checks of steps:", () => {
         "  - await: { idle: true }",
         "  - wait: 500",
         "shutdown:",
+        "  - tap: { id: clear }",
+        "",
+      ].join("\n")
+    );
+    // idle and wait check nothing.
+    expect(result.checks).toEqual({ unconditional: 0, conditional: 0, none: true });
+    expect(result.message).toContain(
+      "No step checks anything, so a replay passes whenever its actions find their targets."
+    );
+  });
+
+  it("does not say a replay passes when a shutdown check can fail it", async () => {
+    const result = await finishWith(
+      [
+        "version: 3",
+        "steps:",
+        "  - launch: com.example.draw",
+        "  - tap: { id: rectangle-tool }",
+        "shutdown:",
         "  - assert: { visible: { id: canvas } }",
         "",
       ].join("\n")
     );
-    // The shutdown assert is cleanup, and idle and wait check nothing.
     expect(result.checks).toEqual({ unconditional: 0, conditional: 0 });
-    expect(result.message).toContain(
-      "No check runs on every replay, so a replay passes whenever its actions find their targets."
-    );
+    expect(result.message).toContain("No step outside shutdown: checks anything.");
+    expect(result.message).not.toContain("passes whenever");
   });
 
   it("names the actions after the last check, skipping neutral steps", async () => {
@@ -95,36 +112,52 @@ describe("e2e-finish-recording reports the checks of steps:", () => {
         "",
       ].join("\n")
     );
-    expect(result.checks).toEqual({
-      unconditional: 1,
-      conditional: 0,
-      uncheckedActions: [3, 5],
-    });
-    expect(result.message).toContain("Nothing checks the result of steps 3 and 5");
+    expect(result.checks).toEqual({ unconditional: 1, conditional: 0, afterLastCheck: [3, 5] });
+    expect(result.message).toContain("Steps 3 and 5, the last actions, come after the last check.");
   });
 
-  it("counts a check in a when: block as conditional only", async () => {
+  it("names nothing after the last check when a when: block ends the test", async () => {
+    const result = await finishWith(
+      [
+        "version: 3",
+        "steps:",
+        "  - await: { visible: { id: home-screen } }",
+        "  - tap: { id: star }",
+        "  - when: { visible: { id: starred } }",
+        "    steps:",
+        "      - tap: { id: close }",
+        "",
+      ].join("\n")
+    );
+    expect(result.checks).toEqual({ unconditional: 1, conditional: 0 });
+  });
+
+  it("counts checks in when: blocks, nested ones too, without saying none runs", async () => {
     const result = await finishWith(
       [
         "version: 3",
         "steps:",
         "  - launch: com.example.notes",
-        "  - tap: { id: star }",
-        "  - when: { visible: { id: starred } }",
+        "  - when: { platform: ios }",
         "    steps:",
-        "      - assert: { visible: { id: star, checked: true } }",
+        "      - assert: { visible: { id: star } }",
+        "  - when: { platform: chromium }",
+        "    steps:",
+        "      - when: { visible: { id: banner } }",
+        "        steps:",
+        "          - snapshot: banner",
         "",
       ].join("\n")
     );
-    expect(result.checks).toEqual({ unconditional: 0, conditional: 1 });
-    expect(result.message).toContain("plus 1 in when: blocks");
+    expect(result.checks).toEqual({ unconditional: 0, conditional: 2 });
+    expect(result.message).toContain("plus 2 in when: blocks");
     expect(result.message).toContain(
-      "No check runs on every replay, so a replay passes whenever its actions find their " +
-        "targets and no when: guard holds"
+      "Every check of steps: is in a when: block, so it runs only when its guard holds."
     );
+    expect(result.message).not.toContain("passes whenever");
   });
 
-  it("names run: and tool: steps as steps that may check, and claims no missing check", async () => {
+  it("names run:, script:, and tool: steps, in when: blocks too, as steps that may check", async () => {
     await fs.mkdir(path.join(root, ".argent", "e2e"), { recursive: true });
     await fs.writeFile(
       path.join(root, ".argent", "e2e", "login.yaml"),
@@ -139,15 +172,20 @@ describe("e2e-finish-recording reports the checks of steps:", () => {
         "  - tap: { id: compose }",
         "  - tool: await-ui-element",
         "    args: { condition: visible, selector: { text: Draft } }",
+        "  - when: { platform: chromium }",
+        "    steps:",
+        "      - script: { path: ../../scripts/seed.mjs }",
         "",
       ].join("\n")
     );
-    expect(result.checks).toEqual({ unconditional: 0, conditional: 0, mayCheck: [2, 4] });
-    expect(result.message).toContain("Steps 2 and 4 (run:, script:, or tool:) may check more");
-    expect(result.message).not.toMatch(/No check runs|Nothing checks/);
+    expect(result.checks).toEqual({ unconditional: 0, conditional: 0, mayCheck: [2, 4, 5] });
+    expect(result.message).toContain(
+      "Steps 2, 4, and 5 are or hold run:, script:, or tool: steps, which may check more than counted."
+    );
+    expect(result.message).not.toMatch(/No step|after the last check/);
   });
 
-  it("names an action after a tool: step as unchecked", async () => {
+  it("names no action after a tool: step that ends the checks", async () => {
     const result = await finishWith(
       [
         "version: 3",
@@ -159,11 +197,6 @@ describe("e2e-finish-recording reports the checks of steps:", () => {
         "",
       ].join("\n")
     );
-    expect(result.checks).toEqual({
-      unconditional: 0,
-      conditional: 0,
-      mayCheck: [2],
-      uncheckedActions: [3],
-    });
+    expect(result.checks).toEqual({ unconditional: 0, conditional: 0, mayCheck: [2] });
   });
 });

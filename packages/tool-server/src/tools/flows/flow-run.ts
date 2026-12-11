@@ -381,34 +381,32 @@ function preflightFailure(refusal: PreflightRefusal): FailureError {
  * The refusal of a top-level run whose root e2e test is the file of a live
  * recording. Every recorded step is on disk at once, so the run would pass like
  * a saved test while the finish's fragment cleanup, device release, and
- * summary never happen.
+ * summary never happen. `e2e-check` reports it too.
  */
-function openRecordingRefusal(root: RootTest, ctx: ToolContext | undefined): FailureError | null {
-  // A run nested in a step (a recorded `tool: e2e-execute`) carries the run
-  // stack of the step that started it; only a call from outside is refused.
-  if (ctx?.flowStack !== undefined) return null;
+export async function openRecordingRefusal(
+  root: RootTest,
+  ctx: ToolContext | undefined
+): Promise<PreflightRefusal | undefined> {
+  // A run that a `tool: e2e-execute` step starts, in a recording or a replay,
+  // carries the run stack of that step; only a call from outside is refused.
+  if (ctx?.flowStack !== undefined) return undefined;
   const files = [root.canonicalPath];
-  // Over a link the file is a temp copy here: match the client's paths, which a
-  // recording that the client persists is keyed by.
+  // Over a link the file is a temp copy here: match the client's paths.
   if (root.viaUpload) {
     const input = ctx?.fileInputs?.e2e_test_path ?? ctx?.fileInputs?.e2e_test_file;
     if (input) files.push(input.clientPath, ...(input.canonical ? [input.canonical] : []));
   }
   const session = recordingOfFile(files);
-  if (!session) return null;
+  if (!session) return undefined;
   const steps = session.flow.steps.length;
-  return new FailureError(
-    `The recording "${session.name}" (${steps} ${steps === 1 ? "step" : "steps"}) of this ` +
+  return {
+    code: FAILURE_CODES.FLOW_RECORDING_OPEN,
+    message:
+      `The recording "${session.name}" (${steps} ${steps === 1 ? "step" : "steps"}) of this ` +
       `e2e test is still open, so nothing ran. Call e2e-finish-recording with name ` +
       `"${session.name}" and project_root "${session.projectRoot}" first: it runs pending ` +
       `fragment cleanup, releases the device, and returns the summary. Then run the e2e test again.`,
-    {
-      error_code: FAILURE_CODES.FLOW_RECORDING_OPEN,
-      failure_stage: "flow_run_validate",
-      failure_area: "tool_server",
-      error_kind: "validation",
-    }
-  );
+  };
 }
 
 /**
@@ -1778,8 +1776,8 @@ Fails before the first step if a recording of the test is still open (call \`e2e
       const root = await readRootTest(params, ctx);
       // First, so no device is resolved or booted, and before the dispatch of
       // an older file to the version 2 runner below.
-      const recordingOpen = openRecordingRefusal(root, ctx);
-      if (recordingOpen) throw recordingOpen;
+      const recordingOpen = await openRecordingRefusal(root, ctx);
+      if (recordingOpen) throw preflightFailure(recordingOpen);
       const { filePath, flowName, viaUpload, shadowed, canonicalPath, project } = root;
       const clientProject = root.client?.project;
       const warning = shadowed ? { warning: e2eShadowWarning(filePath, shadowed) } : {};

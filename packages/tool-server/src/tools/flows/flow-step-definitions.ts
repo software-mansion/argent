@@ -1,4 +1,5 @@
 import {
+  blockSteps,
   describeSelector,
   describeTextExpectation,
   escapeInline,
@@ -264,8 +265,8 @@ function typedTextLabel(text: string): string {
 
 /**
  * How one flow step kind reads to a human — the recording summary and the run
- * report's target — owned by the kind itself, the way each tool owns its log
- * wording in `ToolDefinition.interaction`.
+ * report's target — and what it adds to a replay's evidence, owned by the kind
+ * itself, the way each tool owns its log wording in `ToolDefinition.interaction`.
  *
  * Both renderers are PROPERTY types, not method shorthand: a method's
  * parameters are checked bivariantly even under `strict`, which would let an
@@ -551,61 +552,90 @@ export function summarizeShutdownStep(step: FlowStep, n: number | string): strin
 
 /** What the main `steps:` list of an e2e test checks, as far as its step kinds tell. */
 export interface StepChecks {
-  /** Checks in `steps:` that run on every replay: `await` on a UI condition, `assert`, and `snapshot`. */
+  /** Checks in `steps:` outside `when:` blocks: `await` on a UI condition, `assert`, and `snapshot`. */
   unconditional: number;
-  /** Checks inside `when:` blocks, which run only when the guard holds. */
+  /** Checks inside `when:` blocks of `steps:`, which run only when the guard holds. */
   conditional: number;
-  /** The `run:`, `script:`, and `tool:` steps, numbered as `summary` numbers them: each may check something not counted. */
+  /**
+   * The steps that are, or are `when:` blocks that hold, `run:`, `script:`, or
+   * `tool:` steps, numbered as `summary` numbers them: each may check something
+   * not counted.
+   */
   mayCheck?: number[];
-  /** The actions at the end of `steps:` that no later step checks, numbered as `summary` numbers them. */
-  uncheckedActions?: number[];
+  /** The actions after the last check of `steps:`, numbered as `summary` numbers them. */
+  afterLastCheck?: number[];
+  /** No step of the file, `shutdown:` included, is or may be a check. */
+  none?: true;
 }
 
 /**
- * Counts the checks of `steps:` and finds the actions it ends on. `shutdown:`
- * is cleanup and stays out.
+ * Counts the checks of `steps:`. `shutdown:` is cleanup and is not counted, but
+ * a check there can fail a replay, so it rules out {@link StepChecks.none}.
  *
- * The rule never claims more than the step kinds show: a `run:`, `script:`, or
- * `tool:` step may check something, so it is named in `mayCheck` and is never
- * counted as a check or as an unchecked action. The trailing actions are the
- * actions after the last check, `mayCheck` step, or `when:` block, skipping
- * neutral steps; with none of those in `steps:`, there are no trailing actions
- * to name, since nothing in the test checks anything.
+ * The rule states only what the step kinds show:
+ * - A `run:`, `script:`, or `tool:` step may check something, so it is named in
+ *   `mayCheck`, also inside a `when:` block, and is never counted.
+ * - `afterLastCheck` names the actions after the last check of `steps:`,
+ *   skipping neutral steps. It is a fact about order, not a claim that nothing
+ *   verifies those actions: a later action fails when its target is missing. A
+ *   `mayCheck` step or a `when:` block after the last check ends the scan with
+ *   nothing named.
+ * - `none` holds only when no step anywhere is or may be a check. Only then
+ *   does a replay pass whenever its actions find their targets.
  */
 export function stepChecks(flow: FlowFile): StepChecks {
   let unconditional = 0;
+  let conditional = 0;
   const mayCheck: number[] = [];
   for (const [i, step] of flow.steps.entries()) {
-    const role = definitionOf(step).role;
-    if (role === "check") unconditional++;
-    else if (role === "opaque") mayCheck.push(i + 1);
+    const inner = blockSteps(step);
+    if (inner) {
+      conditional += countChecks(inner);
+      if (holdsOpaque(inner)) mayCheck.push(i + 1);
+    } else if (roleOf(step) === "check") unconditional++;
+    else if (roleOf(step) === "opaque") mayCheck.push(i + 1);
   }
-  const conditional = flow.steps.reduce(
-    (sum, step) => (step.kind === "when" ? sum + checksIn(step.steps) : sum),
-    0
-  );
-  const uncheckedActions: number[] = [];
-  let checkedEarlier = false;
+  const trailing: number[] = [];
+  let lastIsCheck = false;
   for (let i = flow.steps.length - 1; i >= 0; i--) {
-    const role = definitionOf(flow.steps[i]!).role;
-    if (role === "action") uncheckedActions.unshift(i + 1);
+    const role = roleOf(flow.steps[i]!);
+    if (role === "action") trailing.unshift(i + 1);
     else if (role !== "neutral") {
-      checkedEarlier = true;
+      lastIsCheck = role === "check";
       break;
     }
   }
+  const none =
+    unconditional + conditional === 0 &&
+    mayCheck.length === 0 &&
+    countChecks(flow.shutdown ?? []) === 0 &&
+    !holdsOpaque(flow.shutdown ?? []);
   return {
     unconditional,
     conditional,
     ...(mayCheck.length > 0 ? { mayCheck } : {}),
-    ...(checkedEarlier && uncheckedActions.length > 0 ? { uncheckedActions } : {}),
+    ...(lastIsCheck && trailing.length > 0 ? { afterLastCheck: trailing } : {}),
+    ...(none ? { none } : {}),
   };
 }
 
+function roleOf(step: FlowStep): StepRole {
+  return definitionOf(step).role;
+}
+
 /** The checks in `steps`, inside nested `when:` blocks too. */
-function checksIn(steps: readonly FlowStep[]): number {
+function countChecks(steps: readonly FlowStep[]): number {
   return steps.reduce((sum, step) => {
-    if (step.kind === "when") return sum + checksIn(step.steps);
-    return definitionOf(step).role === "check" ? sum + 1 : sum;
+    const inner = blockSteps(step);
+    if (inner) return sum + countChecks(inner);
+    return roleOf(step) === "check" ? sum + 1 : sum;
   }, 0);
+}
+
+/** Whether `steps` hold a `run:`, `script:`, or `tool:` step, inside nested `when:` blocks too. */
+function holdsOpaque(steps: readonly FlowStep[]): boolean {
+  return steps.some((step) => {
+    const inner = blockSteps(step);
+    return inner ? holdsOpaque(inner) : roleOf(step) === "opaque";
+  });
 }

@@ -10,6 +10,7 @@ import { flowVarsProblem } from "./flow-utils";
 import {
   displayFlowName,
   E2E_TEST_FILE_INPUTS,
+  openRecordingRefusal,
   readRootTest,
   rootTestCanonical,
   runBaselineDir,
@@ -96,8 +97,12 @@ Pass exactly one e2e test source: name (under project_root) or e2e_test_path.`,
     },
     async execute(_services, params, ctx?: ToolContext) {
       const root = await readRootTest(params, ctx);
+      // State of this tool-server, not of the file: e2e-execute refuses the
+      // test until its recording is finished.
+      const recordingOpen = await openRecordingRefusal(root, ctx);
+      const open: CheckProblem[] = recordingOpen ? [recordingOpen] : [];
       const parsed = parseForCheck(root.text);
-      if ("problems" in parsed) return parsed;
+      if ("problems" in parsed) return { problems: [...open, ...parsed.problems] };
       const { flow } = parsed;
       let canonical: string;
       try {
@@ -107,6 +112,7 @@ Pass exactly one e2e test source: name (under project_root) or e2e_test_path.`,
         const code = getFailureSignal(err)?.error_code;
         return {
           problems: [
+            ...open,
             {
               ...(code !== undefined && { code }),
               message: err instanceof Error ? err.message : String(err),
@@ -122,7 +128,7 @@ Pass exactly one e2e test source: name (under project_root) or e2e_test_path.`,
         project: root.project,
         vars: params.vars,
       });
-      return { problems };
+      return { problems: [...open, ...problems] };
     },
   };
 }

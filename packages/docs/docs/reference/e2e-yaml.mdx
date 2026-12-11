@@ -195,7 +195,7 @@ A `run:` fragment can also declare `requires`. When the run device does not sati
 
 When the file already holds a saved e2e test with steps, and no recording of it is live, `e2e-start-recording` fails with `FLOW_FILE_EXISTS` and changes nothing. Pass `overwrite: true` to replace the test. A recording that the client keeps (see [the tool-server API](/docs/reference/tool-server-api)) is not checked, because the tool-server cannot read the file.
 
-While a recording of an e2e test is open, `e2e-execute` of that e2e test fails with `FLOW_RECORDING_OPEN`, and no step runs. This is true for a run by `name` and for a run by path. Call `e2e-finish-recording` first. A step of a recording that runs an e2e test with `tool: e2e-execute` is not refused. A directory run continues with the next e2e test.
+While a recording of an e2e test is open, `e2e-execute` of that e2e test fails with `FLOW_RECORDING_OPEN`, and no step runs. This is true for a run by `name` and for a run by path. Call `e2e-finish-recording` first. A run that a `tool: e2e-execute` step starts, in a recording or in a replay, is not refused. `argent e2e run` reports the e2e test as `not run (recording open)`, and `argent e2e check` reports the open recording as a problem.
 
 ## Selectors
 
@@ -1609,6 +1609,7 @@ When Argent finds no e2e test and no invalid `suite.config.yaml` file, the array
 - A step or a `shutdown` step references a var that the e2e test and the `--var` options do not set, and the reference has no fallback. See [Vars](#vars).
 - The tool-server is remote, and the e2e test is not self-contained. For example, the e2e test has a `script:` step.
 - The project sets an `e2e.baselinesDirectory` outside its Git repository, or outside the project when there is no Git repository.
+- A recording of the e2e test is still open on the tool-server.
 
 When a file has steps that are not valid, the command reports each of these steps, also in `when:` blocks and in the `shutdown` list. Then the command does no other check of that file. For example, the command does not check the `requires` block, the other steps, or the files that the steps reach. A problem with the full file (for example, a YAML syntax error or an unknown top-level key) is one problem.
 

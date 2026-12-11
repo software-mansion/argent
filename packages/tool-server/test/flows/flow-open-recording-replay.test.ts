@@ -18,10 +18,15 @@ import {
 } from "@argent/registry";
 
 import { createRunFlowTool } from "../../src/tools/flows/flow-run";
+import { createCheckFlowTool } from "../../src/tools/flows/flow-check";
 import { createFlowAddStepTool } from "../../src/tools/flows/flow-add-step";
 import { flowStartRecordingTool } from "../../src/tools/flows/flow-start-recording";
 import { flowFinishRecordingTool } from "../../src/tools/flows/flow-finish-recording";
-import { __resetRecordingsForTesting, getRecordingSession } from "../../src/tools/flows/flow-utils";
+import {
+  __resetRecordingsForTesting,
+  getRecordingSession,
+  recordingOfFile,
+} from "../../src/tools/flows/flow-utils";
 
 const DEVICE = "chromium-cdp-9222";
 const OTHER_DEVICE = "chromium-cdp-9333";
@@ -136,6 +141,76 @@ describe("e2e-execute on a test whose recording is open", () => {
     expect(getFailureSignal(err)?.error_code).toBe(FAILURE_CODES.FLOW_RECORDING_OPEN);
   });
 
+  it("refuses a run of an upload of the recorded file, the way argent e2e run sends it", async () => {
+    const reg = registry();
+    await recordFourSteps(reg, "login");
+    const uploaded = path.join(root, "upload.yaml");
+    await fs.copyFile(file("login"), uploaded);
+
+    const err = await runTool(reg)
+      .execute(
+        {},
+        { e2e_test_path: uploaded, project_root: root, device: DEVICE },
+        {
+          artifacts: new ArtifactStore(),
+          fileInputs: {
+            e2e_test_path: {
+              clientPath: file("login"),
+              canonical: file("login"),
+              presentOnHost: false,
+              viaUpload: true,
+            },
+          },
+        }
+      )
+      .then(
+        () => undefined,
+        (e: unknown) => e
+      );
+    expect(getFailureSignal(err)?.error_code).toBe(FAILURE_CODES.FLOW_RECORDING_OPEN);
+  });
+
+  it("refuses a run before its first step: a script step leaves no trace", async () => {
+    const reg = registry();
+    await start("login");
+    const marker = path.join(root, "ran");
+    await fs.mkdir(path.join(root, "scripts"));
+    await fs.writeFile(
+      path.join(root, "scripts", "mark.mjs"),
+      `import { writeFileSync } from "node:fs";\nwriteFileSync(${JSON.stringify(marker)}, "");\n`
+    );
+    // A hand edit while the recording is open.
+    await fs.writeFile(
+      file("login"),
+      "version: 3\nsteps:\n  - script: { path: ../../scripts/mark.mjs }\n"
+    );
+
+    const err = await runByName(reg, "login").then(
+      () => undefined,
+      (e: unknown) => e
+    );
+    expect(getFailureSignal(err)?.error_code).toBe(FAILURE_CODES.FLOW_RECORDING_OPEN);
+    await expect(fs.access(marker)).rejects.toThrow();
+
+    await finish("login");
+    expect(await runByName(reg, "login")).toMatchObject({ ok: true });
+    await fs.access(marker);
+  });
+
+  it("reports the open recording from e2e-check", async () => {
+    const reg = registry();
+    await recordFourSteps(reg, "login");
+    const check = createCheckFlowTool(reg);
+
+    const open = await check.execute({}, { name: "login", project_root: root });
+    expect(open.problems).toEqual([
+      expect.objectContaining({ code: FAILURE_CODES.FLOW_RECORDING_OPEN }),
+    ]);
+
+    await finish("login");
+    expect((await check.execute({}, { name: "login", project_root: root })).problems).toEqual([]);
+  });
+
   it("refuses a run by a symlinked path to the recorded file", async () => {
     const reg = registry();
     await recordFourSteps(reg, "login");
@@ -205,6 +280,58 @@ describe("e2e-execute on a test whose recording is open", () => {
       );
     expect(getFailureSignal(err)?.error_code).toBe(FAILURE_CODES.FLOW_RECORDING_OPEN);
     expect(String(err)).toContain(`project_root "${clientRoot}"`);
+  });
+
+  it("refuses, then after the finish runs, a linked recording whose root was spelled through a symlink", async () => {
+    const reg = registry();
+    const real = path.join(root, "real");
+    await fs.mkdir(real);
+    const spelled = path.join(root, "spelled");
+    await fs.symlink(real, spelled);
+    // No .argent/e2e yet: the recording's key keeps the spelling.
+    const started = await flowStartRecordingTool.execute(
+      {},
+      { name: "linked", project_root: spelled, udid: DEVICE },
+      { artifacts: new ArtifactStore(), linked: true }
+    );
+    const saved = (started as { savedTo?: { path: string; content: string } }).savedTo;
+    expect(saved?.path).toBe(path.join(spelled, ".argent", "e2e", "linked.yaml"));
+    // The client writes the file on the same filesystem.
+    await fs.mkdir(path.dirname(saved!.path), { recursive: true });
+    await fs.writeFile(saved!.path, saved!.content);
+    const realFile = path.join(real, ".argent", "e2e", "linked.yaml");
+    const uploaded = path.join(root, "upload.yaml");
+    await fs.copyFile(realFile, uploaded);
+
+    const err = await runTool(reg)
+      .execute(
+        {},
+        { e2e_test_path: uploaded, project_root: real, device: DEVICE },
+        {
+          artifacts: new ArtifactStore(),
+          fileInputs: {
+            e2e_test_path: {
+              clientPath: realFile,
+              canonical: realFile,
+              presentOnHost: false,
+              viaUpload: true,
+            },
+          },
+        }
+      )
+      .then(
+        () => undefined,
+        (e: unknown) => e
+      );
+    expect(getFailureSignal(err)?.error_code).toBe(FAILURE_CODES.FLOW_RECORDING_OPEN);
+
+    // The refusal's remedy works: the recording is found by the same spelling.
+    await flowFinishRecordingTool.execute(
+      {},
+      { name: "linked", project_root: spelled },
+      { artifacts: new ArtifactStore(), linked: true }
+    );
+    expect(recordingOfFile([realFile])).toBeUndefined();
   });
 
   it("runs a nested e2e-execute in a step line, also of a test whose recording is open", async () => {

@@ -55,7 +55,7 @@ export const flowFinishRecordingTool: ToolDefinition<
 > = {
   id: "e2e-finish-recording",
   description: `Finish an open e2e recording. Use when all live steps are recorded and the YAML is ready to edit or replay. Runs pending fragment cleanup and releases the device.
-Returns the final \`e2eTestFile\`, \`savedTo\`, step summary, \`checks\` (what \`steps:\` checks on every replay, and the actions it leaves unchecked), any \`fragmentShutdown\` results, and in \`notRun\` the \`when:\` blocks for another platform, which did not run: replay on that platform before calling the test done. Fails if no recording is open for the given name and project.`,
+Returns the final \`e2eTestFile\`, \`savedTo\`, step summary, \`checks\` (the checks of \`steps:\`, and the actions after the last one), any \`fragmentShutdown\` results, and in \`notRun\` the \`when:\` blocks for another platform, which did not run: replay on that platform before calling the test done. Fails if no recording is open for the given name and project.`,
   zodSchema,
   destructive: true,
   openWorld: true,
@@ -194,21 +194,23 @@ function stepList(ns: readonly number[]): string {
 
 /** The finish message's sentences on what the test does not visibly check. */
 function checksNote(checks: StepChecks): string {
-  const { mayCheck, uncheckedActions } = checks;
-  if (checks.unconditional === 0 && !mayCheck) {
-    return (
-      `. No check runs on every replay, so a replay passes whenever its actions find their ` +
-      `targets` +
-      (checks.conditional > 0 ? " and no when: guard holds" : "")
-    );
+  const { mayCheck, afterLastCheck } = checks;
+  if (checks.none) {
+    return ". No step checks anything, so a replay passes whenever its actions find their targets";
   }
   return (
     (mayCheck
-      ? `. ${capitalize(stepList(mayCheck))} (run:, script:, or tool:) may check more than counted`
+      ? `. ${capitalize(stepList(mayCheck))} ${mayCheck.length === 1 ? "is or holds" : "are or hold"} ` +
+        `run:, script:, or tool: steps, which may check more than counted`
       : "") +
-    (uncheckedActions
-      ? `. Nothing checks the result of ${stepList(uncheckedActions)}, the last ` +
-        (uncheckedActions.length === 1 ? "action" : "actions")
+    (checks.unconditional === 0 && !mayCheck
+      ? checks.conditional > 0
+        ? ". Every check of steps: is in a when: block, so it runs only when its guard holds"
+        : ". No step outside shutdown: checks anything"
+      : "") +
+    (afterLastCheck
+      ? `. ${capitalize(stepList(afterLastCheck))}, the last ` +
+        `${afterLastCheck.length === 1 ? "action, comes" : "actions, come"} after the last check`
       : "")
   );
 }
