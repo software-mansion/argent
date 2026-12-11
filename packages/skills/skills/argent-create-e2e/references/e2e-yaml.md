@@ -44,33 +44,37 @@ Recorder action ambiguity and replay ranking differ. Check the returned match an
 
 The runner tree can include controls that `describe` omits. A cover can leave a node present but hidden. If the runner warns that it cut the tree, verify navigation with a visible element on the destination screen. For an absence check, reduce what the screen shows and repeat the check on a complete tree. Prefer IDs or full labels for the target and its scopes.
 
-An app control wins over a keyboard key when both match. If the app button and the key both say Done, `tap: { text: Done }` targets the app button. Use the key's ID to target the keyboard. Conditions exclude keyboard elements. To check a key itself, use `tool: await-ui-element`. For typed content, check the field's value using a `text` condition or an app validation marker.
+An app control wins over a keyboard key when both match. If the app button and the key both say Done, `tap: { text: Done }` targets the app button. Use the key's ID to target the keyboard. Conditions exclude keyboard elements. To check a key itself, use `tool: await-ui-element`. On an iOS simulator, an app element also wins over a notification banner; select a banner by text the app does not show. Unlike keys, conditions see banner text. For typed content, check the field's value using a `text` condition or an app validation marker.
 
 ## Directives
 
 Each entry contains one directive. In a file, `when:` includes its child `steps:` in that entry; record its children with the [`when` tag](#conditional-steps). Quote text containing `:` or `#`, and quote numbers and booleans intended as text.
 
-| Directive                 | Example or decision                                                                                                                         |
-| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
-| `launch`                  | `launch: com.example.notes`. See [launch forms](#file-shape-and-launch).                                                                    |
-| `tap`                     | `tap: { id: save-button }`. Put the target under `on` when adding options such as `times: 2`.                                               |
-| `long-press`              | `long-press: { on: { id: note }, duration: 700 }`. Duration is in milliseconds.                                                             |
-| `swipe`                   | `swipe: { from: { id: note }, direction: left }`. The direction is the finger's travel. Supply exactly one of `direction`, `by`, or `to`.   |
-| `type`                    | `type: { into: { id: query }, text: Notes, submit: false }`. The default sends Enter after typing.                                          |
-| `scroll-to`               | `scroll-to: { target: { id: advanced }, direction: down }`. Use `within` for a nested scroller and `from` to choose where its swipes begin. |
-| `pinch`                   | `pinch: { on: { id: map }, scale: 1.5 }`. Scale above 1 zooms in.                                                                           |
-| `rotate`                  | `rotate: { on: { id: canvas }, by: 90 }`. Positive degrees rotate clockwise. This is a touch gesture.                                       |
-| `fold`                    | `fold: half-open` or `fold: 120` on a foldable simulator or emulator. Recheck frames after a panel change.                                  |
-| `system-settings`         | `system-settings: { appearance: dark }`. See [cleanup](#cleanup-and-composition) for restoring device settings.                             |
-| `await`, `assert`, `wait` | See [checks and waits](#checks-and-waits).                                                                                                  |
-| `snapshot`                | See [Visual checks](visual-checks.md).                                                                                                      |
-| `run`                     | `run: login.yaml`. See [composition](#cleanup-and-composition).                                                                             |
-| `script`                  | See [Local scripts](local-scripts.md).                                                                                                      |
-| `when`                    | See [conditional steps](#conditional-steps).                                                                                                |
-| `echo`                    | `echo: Open Settings` adds context to the report.                                                                                           |
-| `tool`                    | `{ tool: tv-remote, args: { button: down, repeat: 3 } }`. Use the tool schema for its args.                                                 |
+| Directive                 | Example or decision                                                                                                                                                                    |
+| ------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `launch`                  | `launch: com.example.notes`. See [launch forms](#file-shape-and-launch).                                                                                                               |
+| `tap`                     | `tap: { on: { id: row }, times: 2 }` sends a double-tap or double-click. Put the selector or point under `on` when adding options.                                                     |
+| `long-press`              | `long-press: { on: { id: note }, duration: 700 }`. Duration is in milliseconds.                                                                                                        |
+| `swipe`                   | `swipe: { from: { id: note }, direction: left }`. The direction is the finger's travel. Supply exactly one of `direction`, `by`, or `to`.                                              |
+| `type`                    | `type: { into: { id: query }, text: Notes, submit: false }`. Types at the caret and keeps the field's text. Enter by default. See [Replace text in a field](#replace-text-in-a-field). |
+| `scroll-to`               | `scroll-to: { target: { id: advanced }, direction: down }`. Use `within` for a nested scroller and `from` to choose where its swipes begin.                                            |
+| `pinch`                   | `pinch: { on: { id: map }, scale: 1.5 }`. Scale above 1 zooms in.                                                                                                                      |
+| `rotate`                  | `rotate: { on: { id: canvas }, by: 90 }`. Positive degrees rotate clockwise. This is a touch gesture.                                                                                  |
+| `fold`                    | `fold: half-open` or `fold: 120` on a foldable simulator or emulator. Recheck frames after a panel change.                                                                             |
+| `system-settings`         | `system-settings: { appearance: dark }`. See [cleanup](#cleanup-and-composition) for restoring device settings.                                                                        |
+| `await`, `assert`, `wait` | See [checks and waits](#checks-and-waits).                                                                                                                                             |
+| `snapshot`                | See [Visual checks](visual-checks.md).                                                                                                                                                 |
+| `run`                     | `run: login.yaml`. See [composition](#cleanup-and-composition).                                                                                                                        |
+| `script`                  | See [Local scripts](local-scripts.md).                                                                                                                                                 |
+| `when`                    | See [conditional steps](#conditional-steps).                                                                                                                                           |
+| `echo`                    | `echo: Open Settings` adds context to the report.                                                                                                                                      |
+| `tool`                    | `{ tool: tv-remote, args: { button: down, repeat: 3 } }`. Use the tool schema for its args.                                                                                            |
 
 `tap`, `long-press`, and `type` do not scroll. `scroll-to` is a no-op if the target is already visible and uncovered. `swipe:` accepts exact `from` and `to` points. Its minimum `duration` is 150 ms, and it settles the UI around the gesture. Use `tool: gesture-swipe` for a touch gesture that needs a shorter duration or must bypass that settling. Record a check for the resulting state. A selector-less gesture can be dispatched with a warning during a tree outage. Its pass confirms dispatch, so check the resulting app state.
+
+### Replace text in a field
+
+Tap the field, send `{ tool: keyboard, args: { clear: true } }`, then `type:`. If `clear` fails, check that the tap focused the intended editable field. On a physical iPhone, `clear` deletes up to 100 characters before the caret. Verify that the field is empty before typing.
 
 ## Checks and waits
 

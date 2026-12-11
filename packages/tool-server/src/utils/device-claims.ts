@@ -11,7 +11,7 @@ import { runEmuConsole } from "./emulator-console";
 import { canonicalDeviceId } from "./debugger/device-alias";
 import { classifyDevice, isAndroidEmulatorSerial, parseChromiumCdpPort } from "./device-info";
 import { externalNativeId } from "./external-devices";
-import { CLOUD_ANDROID_DEVICE_ID } from "./cloud-android/leases";
+import { isCloudAndroidDeviceId } from "./cloud-android/leases";
 
 const CLAIM_IDLE_SECONDS = 60;
 const CLAIM_IDLE_TIMEOUT_MS = CLAIM_IDLE_SECONDS * 1_000;
@@ -331,7 +331,7 @@ export function claimTargets(args: unknown): string[] {
   const ids = [record.udid, record.device_id, record.device];
   if (Array.isArray(record.devices)) ids.push(...record.devices);
   const named = ids.filter(
-    (id): id is string => typeof id === "string" && id.length > 0 && id !== CLOUD_ANDROID_DEVICE_ID
+    (id): id is string => typeof id === "string" && id.length > 0 && !isCloudAndroidDeviceId(id)
   );
   return [...new Set(named.map(claimKey))];
 }

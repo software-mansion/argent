@@ -39,7 +39,9 @@ Describe the path you want to test. The agent starts a recording and writes each
 
 The agent labels key transitions with the action and expected result. Argent prints the labels in the replay report.
 
-When the agent has recorded the last step, the agent finishes the recording. Argent writes the e2e test to a file in the project.
+When the agent has recorded the last step, the agent finishes the recording. Argent writes the e2e test to a file in the project. When no step checks the app, Argent tells the agent. A replay of such an e2e test can pass even when the app shows a wrong result.
+
+Argent saves each step in the file when the step passes. But a replay of the e2e test fails until the agent finishes the recording, and no step runs. The finish runs the pending cleanup and releases the device.
 
 `argent link` and the `ARGENT_TOOLS_URL` variable send the tool calls of the agent to a tool-server. Both are a link. Over a link, Argent writes the e2e test file into the project on the computer of the agent. This is also true when the tool-server runs on the same computer, or when its computer has a directory at the same path.
 

@@ -47,7 +47,7 @@ import { fetchFlowTree, supportsFlowTree } from "./flow-tree";
 import { quotedText, textQuoter } from "../../utils/typed-secrets";
 import { elementLine, quotedCover, TREE_CUT } from "./flow-tree-text";
 import { holdsKeyboard, readIosSimulatorUiTree, SYSTEM_ALERT_COVER } from "./flow-ios-tree";
-import { iosTransitionInFlight, measureMissingLibrary } from "./flow-ios-hit";
+import { iosTouchesDropped, measureMissingLibrary, type Press } from "./flow-ios-hit";
 import {
   buildAppStateMessage,
   NATIVE_DEVTOOLS_CONNECT_BUDGET_MS,
@@ -334,11 +334,12 @@ export const SETTLE_TIMEOUT_MS = 3000;
 // `scroll-to` pays that on every one of its rounds.
 const SETTLE_MIN_READS = 2;
 
-// How often a settle re-reads while the app reports a view controller
-// transition in flight (see `iosTransitionInFlight`). Shorter than
-// SETTLE_POLL_MS: the tree has stopped changing, and only the transition is
-// waited out, so the step goes on soon after it ends.
-const TRANSITION_POLL_MS = 50;
+// How often a settle re-reads while the app would drop a touch (see
+// `iosTouchesDropped`): a view controller transition is in flight, or what the
+// step presses is in motion. Shorter than SETTLE_POLL_MS: the tree has stopped
+// changing, and only the transition or the animation is waited out, so the
+// step goes on soon after it ends.
+const HOLD_POLL_MS = 50;
 
 // `scroll-to`: a bounded number of momentum-free increments, each travelling
 // half the clip window along the scroll axis — < 1 viewport, so consecutive
@@ -484,6 +485,16 @@ function withoutKeyboard(tree: DescribeNode): DescribeNode {
 }
 
 /**
+ * The tree without the elements of notification banners, for `scroll-to`'s
+ * target check: no scroll brings a banner into view, and a banner that shows
+ * the target's text would end the scroll before the target shows.
+ */
+function withoutBanners(tree: DescribeNode): DescribeNode {
+  if (!tree.children.some((n) => n.banner === true)) return tree;
+  return { ...tree, children: tree.children.filter((n) => n.banner !== true) };
+}
+
+/**
  * Resolve a selector's matches honoring the bare-string `loose` fallback, for
  * the conditions: on the tree {@link withoutKeyboard}, so a lookup that finds
  * only a key finds nothing and the next one runs. A pass wins outright only
@@ -519,8 +530,10 @@ function flowFindAll(
  * not the iOS delete key with the id "delete"). Nor does a pick that Android
  * reports as hidden: a later lookup's shown element wins, as in
  * {@link flowFindAll}. Nor does a pick that something covers: a later lookup's
- * free element wins, and the covered one beats a hidden one. The first key
- * picked is the target only when no lookup picks an app element.
+ * free element wins, and the covered one beats a hidden one. Nor does an
+ * element of a notification banner: an app element that a banner covers waits
+ * for it to go. The first banner element picked, then the first key, is the
+ * target only when no lookup picks an app element.
  * `matchFieldValues`: a `type` step's `into`, which may name a text field by
  * the text it holds (see `findAll`).
  */
@@ -539,6 +552,7 @@ function flowSelectorPick(
   matchFieldValues = false
 ): SelectorPick | undefined {
   let key: SelectorPick | undefined;
+  let banner: SelectorPick | undefined;
   let hidden: SelectorPick | undefined;
   let covered: SelectorPick | undefined;
   // The covered and hidden picks, in lookup order.
@@ -555,12 +569,16 @@ function flowSelectorPick(
       key ??= pick;
       continue;
     }
+    if (pick.node.banner === true) {
+      banner ??= pick;
+      continue;
+    }
     if (pick.node.hidden !== true && pick.node.coveredBy === undefined) return withPassed(pick);
     blocked.push(pick);
     if (pick.node.hidden === true) hidden ??= pick;
     else covered ??= pick;
   }
-  const pick = covered ?? hidden ?? key;
+  const pick = covered ?? hidden ?? banner ?? key;
   return pick && withPassed(pick);
 }
 
@@ -699,9 +717,13 @@ function readFlowTree(env: ActionEnv): Promise<DescribeTreeData> {
  *
  * On an iOS simulator a stable tree is not enough: while UIKit presents or
  * dismisses a controller, the tree already holds the final frames and the
- * app drops every touch. So once two reads match, the app is asked whether a
- * transition is in flight ({@link iosTransitionInFlight}), and while it is the
- * settle keeps reading, every {@link TRANSITION_POLL_MS}, until the deadline.
+ * app drops every touch. The same holds for a point the step will press
+ * (`presses`, read off the stable tree) while an animation there makes UIKit
+ * drop the touch or send it to another view: the tree already reports the
+ * state the animation ends in. So once two reads match, the app is asked
+ * whether it would drop a touch ({@link iosTouchesDropped}), and while it would the
+ * settle keeps reading, every {@link HOLD_POLL_MS}, until the deadline, after
+ * which the press goes out as it would have without the check.
  *
  * Throws when EVERY read attempt failed: that is a tree-source outage
  * (`fetchFlowTree` refuses to degrade to a trimmed tree), not a mid-animation
@@ -726,7 +748,10 @@ function readFlowTree(env: ActionEnv): Promise<DescribeTreeData> {
  */
 export async function settleTree(
   env: ActionEnv,
-  opts: { skipProvenOutage?: boolean } = {}
+  opts: {
+    skipProvenOutage?: boolean;
+    presses?: (data: DescribeTreeData) => readonly Press[];
+  } = {}
 ): Promise<DescribeTreeData | undefined> {
   const deadline = Date.now() + SETTLE_TIMEOUT_MS;
   let prevFp: string | undefined;
@@ -756,23 +781,24 @@ export async function settleTree(
     // gesture would still be dispatched after cancellation with the step
     // recorded as a pass instead of the uniform aborted skip.
     if (env.signal?.aborted) return undefined;
-    let inTransition = false;
+    let dropping = false;
     if (data !== undefined) {
       const fp = treeFingerprint(data.tree);
       if (prevFp !== undefined && fp === prevFp) {
-        // An iOS app presenting or dismissing a controller drops a touch, and
-        // its tree already holds the final frames. Asked only once the tree
-        // stopped changing, so a still screen pays one call per settle. Raced
-        // against the signal like the read, so a wedged app cannot hold a
-        // cancelled run for the call's 1 s timeout.
+        // An iOS app presenting or dismissing a controller, or animating at
+        // a point the step presses, drops or misroutes a touch, and its tree
+        // already holds the final frames. Asked only once the tree stopped
+        // changing, so a still screen pays one call per settle. Raced against
+        // the signal like the read, so a wedged app cannot hold a cancelled
+        // run for the call's 1 s timeout.
         const check = await settleWithin(
-          iosTransitionInFlight(env.registry, env.device, data.foregroundApp),
+          iosTouchesDropped(env.registry, env.device, data, opts.presses?.(data)),
           undefined,
           env.signal
         );
         if (env.signal?.aborted) return undefined;
-        inTransition = check.type === "value" && check.value;
-        if (!inTransition) return data;
+        dropping = check.type === "value" && check.value;
+        if (!dropping) return data;
       }
       prevFp = fp;
       prevRead = data;
@@ -788,7 +814,7 @@ export async function settleTree(
       }
       return prevRead;
     }
-    const pollMs = inTransition ? TRANSITION_POLL_MS : SETTLE_POLL_MS;
+    const pollMs = dropping ? HOLD_POLL_MS : SETTLE_POLL_MS;
     if (!(await sleepOrAbort(pollMs, env.signal))) return undefined;
   }
 }
@@ -808,9 +834,10 @@ type TouchGesture = "tap" | "long-press" | "text" | "swipe" | "pinch" | "rotate"
  * `no-library`: on an iOS simulator, the read could not ask the app's library
  * what covers the element (`DescribeTreeData.hitCheckMissing`), so a press
  * there may not reach it; `state` is the remedy measured when the wait ended.
- * Not for a key of the keyboard, which the library does not judge, nor for a
- * connected library whose call failed: as before it answered at all, a
- * missed cover only means the next read asks again.
+ * Not for a key of the keyboard or an element of a notification banner, which
+ * the library does not judge, nor for a connected library whose call failed:
+ * as before it answered at all, a missed cover only means the next read asks
+ * again.
  */
 type TouchBlock =
   | { kind: "covered"; by: string; name: string }
@@ -829,7 +856,7 @@ function touchBlock(
     return { kind: "disabled" };
   }
   const missing = data.hitCheckMissing;
-  if (missing && missing.cause !== "no-answer" && node.keyboard !== true) {
+  if (missing && missing.cause !== "no-answer" && node.keyboard !== true && node.banner !== true) {
     return { kind: "no-library", missing };
   }
   return undefined;
@@ -949,6 +976,10 @@ function missingLibraryReason(missing: HitCheckMissing, cannot: string, state?: 
  * elements fails at once, on the first tree where every selector resolves and
  * nothing blocks.
  *
+ * Each settle holds the centers of the touched selectors' matches, and
+ * `press`, a point the step presses that no selector names, while the app
+ * would drop a touch there (see {@link settleTree}).
+ *
  * `warning`: on a cut tree, a target whose text matched only a part of its
  * element (see {@link partMatchWarning}). `truncated` on a miss: the source cut
  * the last tree the miss was judged on.
@@ -957,7 +988,8 @@ async function waitForFrames(
   env: ActionEnv,
   selectors: readonly (FlowSelector | undefined)[],
   matchFieldValues = false,
-  touched: readonly (TouchGesture | undefined)[] = []
+  touched: readonly (TouchGesture | undefined)[] = [],
+  press?: { x: number; y: number }
 ): Promise<{ frames: (DescribeFrame | undefined)[]; warning?: string } | "aborted" | FramesMiss> {
   const pending = selectors.flatMap((selector, i) => (selector ? [{ i, selector }] : []));
   if (pending.length === 0) return { frames: selectors.map(() => undefined) };
@@ -971,9 +1003,25 @@ async function waitForFrames(
   let blocked: FramesMiss["blocked"];
   let truncated: boolean | undefined;
   let noLibrary: HitCheckMissing | undefined;
+  // Where the step presses on a read, with the element it means to press.
+  const presses = (data: DescribeTreeData): Press[] => [
+    ...pending.flatMap(({ i, selector }) => {
+      if (touched[i] === undefined) return [];
+      const node = flowSelectorPick(data.tree, selector, matchFieldValues)?.node;
+      if (!node?.frame) return [];
+      return [
+        {
+          ...getDescribeTapPoint(node.frame),
+          ...(node.identifier ? { identifier: node.identifier } : {}),
+          ...(node.label ? { label: node.label } : {}),
+        },
+      ];
+    }),
+    ...(press ? [press] : []),
+  ];
   for (;;) {
     if (env.signal?.aborted) return "aborted";
-    const settled = await settleTree(env);
+    const settled = await settleTree(env, { presses });
     if (settled) {
       const tree = settled.tree;
       truncated = settled.truncated === true;
@@ -1769,9 +1817,10 @@ async function scrollToVisible(
         }
       }
     }
-    // Not a key: one that matches would end the scroll before the target shows.
-    // Nor in view while the keyboard covers it: a tap there would press a key.
-    const targetPick = flowSelectorPick(withoutKeyboard(tree), target);
+    // Not a key or a banner: one that matches would end the scroll before the
+    // target shows. Nor in view while the keyboard covers it: a tap there
+    // would press a key.
+    const targetPick = flowSelectorPick(withoutBanners(withoutKeyboard(tree)), target);
     const targetNode = targetPick?.node;
     env.onResolve?.({ selector: target, data: settled, node: targetNode });
     partWarning = partMatchWarning(env, settled, target, targetPick);
@@ -2747,6 +2796,10 @@ type GestureSettle = { aborted?: true; warning?: string };
  * outage. Only the outage path warns; a window that expired without converging
  * did settle.
  *
+ * `press` is the point the gesture presses (a coordinate tap, where a swipe
+ * puts the finger down): the settle holds it while the app would drop a touch
+ * there (see {@link settleTree}).
+ *
  * It is also the caller `skipProvenOutage` exists for: an app the tree source
  * refuses fails every read (an Apple system app, which flows drive by
  * coordinates for exactly that reason), so every step of such a flow arrives
@@ -2759,11 +2812,17 @@ type GestureSettle = { aborted?: true; warning?: string };
  * which motion it is waiting on, where a gesture waits on motion of unknown
  * origin that can move what sits under the point without touching it.
  */
-async function settleForGesture(env: ActionEnv): Promise<GestureSettle> {
+async function settleForGesture(
+  env: ActionEnv,
+  press?: { x: number; y: number }
+): Promise<GestureSettle> {
   let warning: string | undefined;
   if (supportsFlowTree(env.device.platform)) {
     try {
-      await settleTree(env, { skipProvenOutage: true });
+      await settleTree(env, {
+        skipProvenOutage: true,
+        ...(press ? { presses: () => [press] } : {}),
+      });
     } catch (err) {
       // tree-source outage — this gesture needs no frame from it, so dispatch
       // anyway. Untyped because a settle has nothing else to throw: every read
@@ -2830,7 +2889,7 @@ async function resolveTargetPoint(
   }
   const point = targetPointFromFrame(target, undefined);
   if ("fail" in point) return point;
-  const settle = await settleForGesture(env);
+  const settle = await settleForGesture(env, point);
   if (settle.aborted) return { fail: ABORTED_OUTCOME };
   return { point, ...warned(settle) };
 }
@@ -3162,7 +3221,17 @@ async function runSwipe(
   // The finger goes down on `from`, so nothing may cover it there; `to` is
   // where it lifts, and a swipe that ends over a cover still moves the view
   // it started in.
-  const frames = await waitForFrames(env, selectors, false, ["swipe", undefined]);
+  // Where the finger goes down when no selector names it: an authored point,
+  // or the default start below (before an unanchored `by` slides it).
+  const down =
+    step.from && "x" in step.from
+      ? { x: step.from.x, y: step.from.y }
+      : !step.from
+        ? step.direction
+          ? SWIPE_GEOMETRY[step.direction].start
+          : { x: 0.5, y: 0.5 }
+        : undefined;
+  const frames = await waitForFrames(env, selectors, false, ["swipe", undefined], down);
   if (frames === "aborted") return ABORTED_OUTCOME;
   if (!("frames" in frames)) return await targetMissReason(env, frames);
   const [fromFrame, toFrame] = frames.frames;
@@ -3172,7 +3241,7 @@ async function runSwipe(
   // the touch-down and whatever motion earlier steps left behind.
   let settle: GestureSettle = warned(frames);
   if (selectors.every((selector) => selector === undefined)) {
-    settle = await settleForGesture(env);
+    settle = await settleForGesture(env, down);
     if (settle.aborted) return ABORTED_OUTCOME;
   }
 

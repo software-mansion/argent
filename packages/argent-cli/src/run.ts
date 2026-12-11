@@ -112,7 +112,9 @@ function printToolHelp(meta: ToolMeta): void {
   console.log(formatSchemaUsage(withoutGlobalFlags(schema)));
   console.log("\nGlobal flags:");
   if (!hasOwnArgsField) {
-    console.log("  --args <json>          Pass the entire payload as JSON (overrides flags)");
+    console.log(
+      "  --args <json>          Pass the entire payload as JSON (flags override its fields)"
+    );
     console.log("  --args -               Read the entire payload as JSON from stdin");
   }
   console.log("  --<field>-json <json>  Pass a single field as JSON (objects/nested arrays)");

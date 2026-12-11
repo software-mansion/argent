@@ -2279,20 +2279,17 @@ describe("summarizeStep rendering", () => {
     );
   });
 
-  // `fromYamlStep` copies `delayMs` across without checking its type and
-  // `validateFlow` does not check it either, so a hand-edited non-number
-  // survives a parse and reaches the renderer. The line must describe what the
-  // RUNNER does with such a value — it gates on truthiness and hands the raw
-  // value to setTimeout — not what `typeof` says about it, since the two
-  // disagree in both directions.
+  // `fromYamlStep` keeps any number and any string that holds one, so a
+  // hand-edited `.nan` or a quoted number survives a parse and reaches the
+  // renderer. The line must describe what the RUNNER does with such a value —
+  // it gates on truthiness and hands the raw value to setTimeout — not what
+  // `typeof` says about it, since the two disagree in both directions.
   const toolStepWithDelay = (yamlDelay: string) =>
     parseFlow(
       `executionPrerequisite: ""\nsteps:\n  - tool: screenshot\n    args: {}\n    delayMs: ${yamlDelay}\n`
     ).steps[0];
 
   it("renders no delay for a hand-edited delayMs the runner will not sleep", () => {
-    // `soon` coerces to NaN, which setTimeout floors to an immediate tick.
-    expect(summarizeStep(toolStepWithDelay("soon"), 4)).toBe("4. tool: screenshot {}");
     // `.nan` IS a number, so a `typeof` check announced `(after NaNms)` — but
     // it is falsy, so the runner's gate skips the sleep entirely.
     expect(summarizeStep(toolStepWithDelay(".nan"), 4)).toBe("4. tool: screenshot {}");

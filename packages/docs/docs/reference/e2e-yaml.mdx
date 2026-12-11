@@ -195,6 +195,8 @@ A `run:` fragment can also declare `requires`. When the run device does not sati
 
 When the file already holds a saved e2e test with steps, and no recording of it is live, `e2e-start-recording` fails with `FLOW_FILE_EXISTS` and changes nothing. Pass `overwrite: true` to replace the test. A recording that the client keeps (see [the tool-server API](/docs/reference/tool-server-api)) is not checked, because the tool-server cannot read the file.
 
+While a recording of an e2e test is open, `e2e-execute` of that e2e test fails with `FLOW_RECORDING_OPEN`, and no step runs. This is true for a run by `name` and for a run by path. Call `e2e-finish-recording` first. A run that a `tool: e2e-execute` step starts, in a recording or in a replay, is not refused. `argent e2e run` reports the e2e test as `not run (recording open)`, and `argent e2e check` reports the open recording as a problem.
+
 ## Selectors
 
 A selector finds an element on the screen. Write a selector as an explicit map:
@@ -223,12 +225,14 @@ A bare string (for example, `tap: Save`) is a loose selector. It tries `id` firs
 
 When several elements match:
 
-| Directive type                                                                | Chosen element                                                                                                                                                                                                                                                                                |
-| ----------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Action (`tap`, `long-press`, `swipe`, `type`, `scroll-to`, `pinch`, `rotate`) | The most specific visible match: an app element before a key of the on-screen keyboard, then an element the user sees before one that Android reports as hidden, then exact text or id, then an element that nothing covers before a covered one, then the smallest frame, then reading order |
-| Condition (`await`, `assert`)                                                 | `exists` and `visible` hold when any match qualifies. `hidden` holds when no match qualifies. `text` reads the first visible match                                                                                                                                                            |
+| Directive type                                                                | Chosen element                                                                                                                                                                                                                                                                                                                                     |
+| ----------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Action (`tap`, `long-press`, `swipe`, `type`, `scroll-to`, `pinch`, `rotate`) | The most specific visible match: an app element before an element of a notification banner, and that before a key of the on-screen keyboard, then an element the user sees before one that Android reports as hidden, then exact text or id, then an element that nothing covers before a covered one, then the smallest frame, then reading order |
+| Condition (`await`, `assert`)                                                 | `exists` and `visible` hold when any match qualifies. `hidden` holds when no match qualifies. `text` reads the first visible match                                                                                                                                                                                                                 |
 
-While you record a step with `e2e-add-step`, an action whose selector matches several elements fails, and the answer lists the matches as `e2e-tree` lines. This applies to the element that the action presses: the target of `tap` and `long-press`, the `into` of `type`, the element of `pinch` and `rotate`, the `from` of `swipe` and `scroll-to`, and the `within` container of `scroll-to`. Add `within`, `next`, `has`, or a `role` until the selector matches only the element you mean. Matches that the selector names less well do not count: a less exact match (`Tasks` beside `{ text: Task }`) and a key of the keyboard beside an app element. Matches that hold one another count as one (a row and its button). A match inside the chosen element still counts: the step chose the larger one only because the smaller one is covered or hidden, and the smaller one takes the action once it shows. It does not count when it carries the id of the chosen element (SwiftUI gives a row's id to the views inside it). A covered or hidden match counts when it matches as exactly as the chosen element. For a bare string, a covered or hidden element that its id names counts beside an element that its text names. An `any: true` selector counts every element of its region, so in a recording it needs a scope that leaves one element, such as `next`. A replay, and a `run:` fragment in a recording, do not check this: they take the element in the table.
+While you record a step with `e2e-add-step`, an action whose selector matches several elements fails, and the answer lists the matches as `e2e-tree` lines. This applies to the element that the action presses: the target of `tap` and `long-press`, the `into` of `type`, the element of `pinch` and `rotate`, the `from` of `swipe` and `scroll-to`, and the `within` container of `scroll-to`. Add `within`, `next`, `has`, or a `role` until the selector matches only the element you mean. Matches that the selector names less well do not count: a less exact match (`Tasks` beside `{ text: Task }`) and a key of the keyboard or an element of a notification banner beside an app element. Matches that hold one another count as one (a row and its button). A match inside the chosen element still counts: the step chose the larger one only because the smaller one is covered or hidden, and the smaller one takes the action once it shows. It does not count when it carries the id of the chosen element (SwiftUI gives a row's id to the views inside it). A covered or hidden match counts when it matches as exactly as the chosen element. For a bare string, a covered or hidden element that its id names counts beside an element that its text names. An `any: true` selector counts every element of its region, so in a recording it needs a scope that leaves one element, such as `next`. A replay, and a `run:` fragment in a recording, do not check this: they take the element in the table.
+
+On an iOS simulator, a notification banner over the app is in the runner tree. Select it by text that the app does not show. When the app shows the same text, an action takes the app element, and waits while the banner covers it. `scroll-to` does not stop on a banner. Conditions see a banner: `assert: { hidden: { text: Alice } }` fails while a banner shows “Alice.”
 
 ### State fields
 
@@ -320,7 +324,7 @@ On an iOS simulator and on a physical iPhone, the runner and `describe` read one
   - A control in a view with no size (for example, a header button in a React Native view 0 points high).
   - A control in an element that the accessibility tree shows as one element (for example, a button in a list row).
 
-  Select such a control by its id or by its text. In React Native, its id can also be its `nativeID`. The runner does not add a control that has no id and no text, or a control that something covers. When the row shows the control's text, select the control by its id. Without an id, the runner does not add it.
+  Select such a control by its id or by its text. In React Native, its id can also be its `nativeID`. The runner does not add a control that has no id and no text, or a control that another element of the app covers. A control under a notification banner is added with the mark `covered`. When the row shows the control's text, select the control by its id. Without an id, the runner does not add it.
 
 - A selector does not match a text field by the text in the field. `describe` shows that text as the field's `value`. After a step types `Paris`, `tap: { text: Paris }` taps the element that shows `Paris`, not the field. Select the field by its id, its label or its role. Select an empty field also by its placeholder. To check the text in the field, use a `text` condition on the field. The `into` of a `type` step can also select the field by the text in it.
 
@@ -422,6 +426,7 @@ To enter text, use a `type` step, not taps on the letter keys. The `type` step a
 Copy control identifiers and `AX` roles from `e2e-tree`, which prints the runner tree.
 
 - **Select controls inside a window or dialog.** Windows, sheets, alerts, popovers, and scroll bars cannot be selector targets, even with an identifier. To wait for a sheet, select a button inside it.
+- **Select React Native text by its text.** In react-native-macos, a `Text` without a `testID` is an `AXStaticText` element. Text that names the nearest accessibility element around it is only in the label of that element. The text names the element when the label contains it as whole words, such as `Save` in a button named `Save draft`. It also names the element when it is the label plus symbols, such as `＋ New task` in a button named `New task`.
 - **Use identifiers for password fields.** Password fields expose no text value. An `id` or `role` selector can match them.
 - **Expect foreground controls to take priority.** When several elements match, menus and combo box lists come first, then the uppermost dialog, then the window. While you record, a match behind them still counts, so the step fails until a scope leaves one element. Text checks prefer a matching paragraph over its containing editor.
 - **Tap a point when position matters.** A click on a slider, a stepper, a disclosure triangle, or a canvas can do something different at the center of the element. For such a click, write `tap: { x, y }`. Find the point with a direct `gesture-tap` first, because `e2e-add-step` saves each step that passes. Then bring the control back to its start state before the agent sends the step.
@@ -433,10 +438,10 @@ Each step contains one directive. See [Shutdown](#shutdown) for cleanup after a 
 | Directive         | Shape                                                              | Description                                                                                                                          |
 | ----------------- | ------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------ |
 | `launch`          | `<app id>` or `{ native, ios, android, vega, chromium, macos }`    | Terminate and start the app, then wait until the app is ready                                                                        |
-| `tap`             | `<selector>`, `{ x, y }`, or `{ on, times, button, modifiers }`    | Tap an element or point. `times: 2` double-taps. `x`, `y` are normalized coordinates                                                 |
+| `tap`             | `<selector>`, `{ x, y }`, or `{ on, times, button, modifiers }`    | Tap an element or a point at normalized coordinates. `times: 2` double-taps (double-clicks on Chromium and Mac apps)                 |
 | `long-press`      | `<selector>`, `{ x, y }`, or `{ on, duration }`                    | Press and hold. `duration` in milliseconds, at most 10000                                                                            |
 | `swipe`           | `<direction>` or `{ from, direction, to, by, momentum, duration }` | Move one finger across the screen. `direction` is the travel of the finger. See [Swipe](#swipe)                                      |
-| `type`            | `{ into: <selector>, text, submit }`                               | Focus the element and type. Presses Enter unless `submit: false`                                                                     |
+| `type`            | `{ into: <selector>, text, submit }`                               | Focus a field and type. Use `submit: false` to skip Enter. See [Replace text in a field](#replace-text-in-a-field)                   |
 | `scroll-to`       | `{ target: <selector>, direction, within, from }`                  | Scroll until the target is visible and no other element covers its center. `direction` is `down` (default), `up`, `left`, or `right` |
 | `pinch`           | `{ on: <selector>, scale }`                                        | Pinch around the element, or the screen center when `on` is absent. `scale` > 1 zooms in                                             |
 | `rotate`          | `{ on: <selector>, by }`                                           | Two-finger rotation in degrees, clockwise positive. This is a gesture, not the device orientation                                    |
@@ -452,19 +457,34 @@ Each step contains one directive. See [Shutdown](#shutdown) for cleanup after a 
 | `echo`            | `<message>`                                                        | Print a message in the report                                                                                                        |
 | `tool`            | `<tool name>`, with `args:` and optional `delayMs:`                | Call any Argent tool with the given arguments                                                                                        |
 
+A `tool:` step puts the tool name in `tool:` and the arguments in `args:` beside it (`{ tool: keyboard, args: { text: hi } }`). Argent rejects these `tool:` steps when it reads the file, and the error shows the correct form:
+
+- `tool:` is not a string, or is empty. For example, `tool: { tool: keyboard, args: { text: hi } }` puts a mapping in `tool:`.
+- `args:` has a value that is not a mapping, for example, a list or a string.
+- `delayMs:` is not a number or a quoted number.
+
+When the name in a `tool:` step is not a tool, `argent e2e check` and the run name the tool with the closest name, when one is close enough. For example, the error names `keyboard` for `Keyboard`, `keybord`, `mcp__argent__keyboard`, and `keyboard {"text":"hi"}`. A run of a file older than `version: 3` on an iOS simulator gives only “not found.”
+
 `tap`, `type`, and `long-press` do not scroll. Add `scroll-to` before them when the target can be off-screen.
 
 `scroll-to` starts its swipe at a point that is not on a nested scroll container. Before it reports the end of the scroll, it swipes once more from a second point. It skips that swipe when an Android list says that it cannot scroll further. When only the screen can show the end, the step first sees the screen stop under swipes from the first point. Its later swipes start away from the first point too. When neither point moved anything, the reason says so. If the list can still move, set `from`: an element of the list that is not on the nested container, or a point, as for `swipe`. The point must be inside `within`. Each swipe starts at `from`. A `from` at the edge that the finger moves toward moves off it just far enough for a swipe, and the swipe stops at the edge of the screen. The step finds `from` only before its first swipe, so a target that already shows passes even when `from` does not show. With `from`, the step tries no second point. A target that its list cuts is still scrolled from where that list moves it.
 
 `scroll-to` also sees content with no label move, for example a grid of images. When the UI tree cannot show where the scroll ended, the step compares the screen before and after one more scroll. The scroll ends when the screen did not change. On an iOS simulator this happens when the list shows no scroll bar, because snapped cards land on the same frames.
 
-Before a gesture, Argent waits until the UI tree stops changing. On an iOS simulator, Argent also waits while the app opens or closes a screen (for example, a sheet, an alert, or a pushed screen). iOS ignores a touch during this animation, but the UI tree already shows the final positions. Argent gets this state from its library in the app, so the wait does not occur in a system app such as Settings. After 3 seconds, Argent stops waiting and sends the gesture.
+Before a gesture, Argent waits until the UI tree stops changing. On an iOS simulator, Argent also waits while the app opens or closes a screen (for example, a sheet, an alert, or a pushed screen). iOS ignores a touch during this animation, but the UI tree already shows the final positions. Argent also waits while an animation at the point of the gesture makes iOS ignore the touch or send it to a different view. For example, a bar slides in, a button fades in, or a panel slides away. Argent checks these points:
+
+- The target of a `tap`, `long-press`, or `type`
+- The center of the element of a `pinch` or `rotate`
+- The point where a `swipe` starts
+- The `from` element of a `scroll-to`
+
+An animation that does not move the control, or an animation inside the control (for example, a spinning icon in a button), does not delay the gesture. Argent gets this state from its library in the app, so the wait does not occur in a system app such as Settings. After 3 seconds, Argent stops waiting and sends the gesture.
 
 An element that another element covers at its center, where a tap there would go, counts as hidden for `assert`, `await`, and `when`. `exists` still finds it. A `text` condition on an element around it does not read its text, unless the on-screen keyboard is the cover. When a `visible` check fails on a covered element, the reason names the cover (for example, `it is covered by dialog id=dlg`).
 
 Argent finds such covers on:
 
-- An iOS simulator: an alert, a sheet, or a popover over the element, a system alert over the app, and the keyboard. Argent also finds covers with the hit test of the app, from the Argent library in the app. The hit test does not see a cover inside web, SwiftUI, or Flutter content. In an app built with SwiftUI, that includes its tab and navigation bars.
+- An iOS simulator: an alert, a sheet, or a popover over the element, a system alert over the app, a notification banner, and the keyboard. Argent also finds covers with the hit test of the app, from the Argent library in the app. The hit test does not see a cover inside web, SwiftUI, or Flutter content. In an app built with SwiftUI, that includes its tab and navigation bars.
 - A physical iPhone: only the keyboard.
 - Android: a view drawn over the element, a window above it, a system bar, and the keyboard. Argent calculates the cover from the touch area of each window and the draw order of the views. A view that draws above the element but does not take touches can give a false cover. A view that takes taps without being clickable does not count as a cover. Argent does not see a cover inside web content. In Flutter, which does not report the order it draws in, Argent does not mark one element over another; it still marks a window or a system bar over them.
 - Chromium, from the browser's own hit test. Argent does not see a cover inside a cross-origin frame or a closed shadow root. An element that shows nothing at that point, such as a transparent click target, is not a cover. Each read checks a bounded number of points, so on a crowded page some covers go unseen.
@@ -472,7 +492,7 @@ Argent finds such covers on:
 
 On an iOS simulator, the hit test needs the Argent library in the app. The controls that the accessibility tree leaves out also need it. The library connects a few seconds after the app starts. Until it connects, these steps wait for it:
 
-- A `tap`, `long-press`, `type`, `pinch`, or `rotate` step on an element, and the `from` end of a `swipe`. The step waits up to 15000 ms from its start. A key of the on-screen keyboard does not need the library.
+- A `tap`, `long-press`, `type`, `pinch`, or `rotate` step on an element, and the `from` end of a `swipe`. The step waits up to 15000 ms from its start. A key of the on-screen keyboard and an element of a notification banner do not need the library.
 - A condition whose selector has no match, because the element can be a control that only the library finds.
 - A `scroll-to` step when it would stop on its target. It does not scroll while it waits.
 - A `visible`, `hidden`, or `text` condition whose result a cover could change.
@@ -506,6 +526,19 @@ A direction in `swipe` and `scroll-to` is the direction that the user sees. Coor
 A `type` step can contain a `{{secret:NAME}}` placeholder. The tool-server fills the value at run time. The report of the step shows the placeholder, not the value. A [var](#vars) that holds a placeholder works the same way. See [Secrets](/docs/reference/configuration#secrets) and [Typed secrets in a report](#typed-secrets-in-a-report).
 
 A gesture that resolves no selector passes with a warning when the runner cannot read the UI tree. This covers a coordinate `tap`, a `swipe` with no selector at either end, and a `pinch` or `rotate` without `on`. The warning says that Argent sent the gesture, not that the gesture reached the element.
+
+### Replace text in a field
+
+The `type` step enters text at the cursor. To replace the entire value, tap the field, clear it with `keyboard`, and then type.
+
+```yaml
+- tap: { id: name }
+- tool: keyboard
+  args: { clear: true }
+- type: { into: { id: name }, text: Ada, submit: false }
+```
+
+`clear` requires a focused, editable field. Mac apps, HarmonyOS, TV targets, and Vega do not support it. On a physical iPhone, `clear` deletes up to 100 characters before the cursor. Check that the field is empty before typing.
 
 ### Typed secrets in a report
 
@@ -1004,7 +1037,7 @@ An e2e test that a `tool: e2e-execute` step runs uses its own baselines: in `__b
 
 Over a link, the baselines stay in the same directory in the project on the client. This is also true for the baselines of an e2e test that a `tool: e2e-execute` step runs. With the call, the client sends the baselines that the run compares. With `--update-baselines`, the client writes each new baseline when the run ends. See [E2E tests over a link](#e2e-tests-over-a-link).
 
-Use a snapshot for layout, color, spacing, typography, clipping, and icons. Do not use a snapshot as the only proof of navigation, data, or network behavior. Avoid timestamps, live data, ads, and animation in the captured region. The runner pins the mobile status bar during a visual run, and during a recording from `e2e-start-recording` to `e2e-finish-recording`.
+Use a snapshot for layout, color, spacing, typography, clipping, and icons. Do not use a snapshot as the only proof of navigation, data, or network behavior. Avoid timestamps, live data, ads, and animation in the captured region. The runner pins the mobile status bar during a visual run, and during a recording from `e2e-start-recording` to `e2e-finish-recording`. On an iOS simulator with a status bar override you set yourself, the runner keeps your override. When it cannot read the overrides of an iOS simulator, it does not pin the bar.
 
 ## Local scripts
 
@@ -1061,7 +1094,7 @@ Argent also gives the script the device of the run in three environment variable
 | `ARGENT_DEVICE_PLATFORM` | `ios`, `ios-remote`, `android`, `chromium`, `vega`, `harmony`, or `macos`                                             |
 | `ARGENT_DEVICE_KIND`     | `simulator`, `emulator`, `device`, `vvd` for a Vega Virtual Device, `app`, or `catalyst` for a Mac Catalyst app       |
 
-The kind `device` is a physical iPhone, a physical Android device, or a physical Fire TV. On HarmonyOS, `device` is each target that `hdc` connects to, also a booted emulator. `ARGENT_DEVICE_KIND` is `app` for a Chromium app and for a Mac app. The kind is `catalyst` for a Mac Catalyst app, as in `list-devices`.
+The kind `device` is a physical iPhone or a physical Android device. On HarmonyOS, `device` is each target that `hdc` connects to, also a booted emulator. `ARGENT_DEVICE_KIND` is `app` for a Chromium app and for a Mac app. The kind is `catalyst` for a Mac Catalyst app, as in `list-devices`.
 
 The script reads the variables from `process.env`. This script adds a photo to an iOS simulator and clears the data of an Android app:
 
@@ -1384,6 +1417,7 @@ The outcome line of an e2e test that produced a report gives the result, the ste
 | `not run (needs a newer Argent)`    | The e2e test file has a `version` that is higher than the version this Argent reads       |
 | `not run (no device resolved)`      | Argent did not resolve one device for the e2e test                                        |
 | `not run (requires not met)`        | The target does not satisfy the `requires` block. Single e2e test runs only               |
+| `not run (recording open)`          | A recording of the e2e test is open. Call `e2e-finish-recording` first                    |
 | `skipped (requires not met)`        | The target does not satisfy the `requires` block. Directory runs only                     |
 | `not run (rejected)`                | The tool-server rejected the e2e test for another reason                                  |
 | `not run (upload failed)`           | The upload of a `run:` fragment failed, so the CLI did not send the e2e test              |
@@ -1416,7 +1450,7 @@ Failed e2e tests (2)
     re-run: argent e2e run e2e/a-login.yaml --platform chromium
 
   ✗ sub/c-search.yaml › not run (invalid e2e test)
-    [Tool:e2e-execute] Unrecognized e2e test entry (unrecognized step kind): {"swipe-left":{"text":"Results"}}
+    [Tool:e2e-execute] Unrecognized e2e test entry (unrecognized step kind; write a directive such as `tap`, `type`, or `await`, or call a tool with { tool: <tool name>, args: { ... } } (args is optional)): {"swipe-left":{"text":"Results"}}
     re-run: argent e2e run e2e/sub/c-search.yaml --platform chromium
 
 FAIL — 4 e2e tests: 2 passed, 2 failed, 0 skipped (10.2s)
@@ -1608,6 +1642,7 @@ When Argent finds no e2e test and no invalid `suite.config.yaml` file, the array
 - A step or a `shutdown` step references a var that the e2e test and the `--var` options do not set, and the reference has no fallback. See [Vars](#vars).
 - The tool-server is remote, and the e2e test is not self-contained. For example, the e2e test has a `script:` step.
 - The project sets an `e2e.baselinesDirectory` outside its Git repository, or outside the project when there is no Git repository.
+- A recording of the e2e test is still open on the tool-server.
 
 When a file has steps that are not valid, the command reports each of these steps, also in `when:` blocks and in the `shutdown` list. Then the command does no other check of that file. For example, the command does not check the `requires` block, the other steps, or the files that the steps reach. A problem with the full file (for example, a YAML syntax error or an unknown top-level key) is one problem.
 
@@ -1704,19 +1739,18 @@ With `--json`, an error that gives exit code 2 writes one JSON object with `even
 
 The other files stay on the client.
 
-A `tool:` step can name a single file by an absolute path. Argent supports these extensions for file arguments, regardless of case:
+A file argument is an argument that a `tool:` step reads as one file, named by an absolute path with one of these extensions, in any case of letters:
 
-- `.png` or `.yaml`
-- `.wav`, `.mp3`, `.m4a`, `.aac`, `.caf`, `.aif`, `.aiff`, or `.flac` for audio
-
-For example, `baselinePath` of `screenshot-diff` takes a PNG file.
+- `.png`, for example `baselinePath` of `screenshot-diff`
+- `.yaml`, for example `e2e_test_path` of `e2e-read-prerequisite`
+- `.wav`, `.mp3`, `.m4a`, `.aac`, `.caf`, `.aif`, `.aiff`, or `.flac`, for the audio file of `audio-input`
 
 | E2E test content                                                                                                                                                               | Over a link                                                                                                                                                                                                                             |
 | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Directives that drive the device, `echo`, `when`                                                                                                                               | Runs                                                                                                                                                                                                                                    |
 | `run:`, `snapshot:`, a `tool:` step with a file argument                                                                                                                       | Runs. When the CLI or the tool-server is an older version, the tool-server rejects the e2e test before the first step                                                                                                                   |
 | `script:`                                                                                                                                                                      | The tool-server rejects the e2e test before the first step                                                                                                                                                                              |
-| A `tool:` step with a relative file path or an unsupported extension                                                                                                           | The tool-server rejects the e2e test before the first step. Use an absolute path with a supported extension                                                                                                                             |
+| A `tool:` step that names a file by a relative path, or a file with a different extension                                                                                      | The tool-server rejects the e2e test before the first step. Use an absolute path to a file with one of the extensions above                                                                                                             |
 | A `tool:` step that takes a directory, an app, or an output directory (for example, `react-profiler-component-source`, `reinstall-app`, or `screenshot-diff` with `outputDir`) | The tool-server rejects the e2e test before the first step                                                                                                                                                                              |
 | A `tool:` step that builds a file path from two or more arguments (for example, `e2e-read-prerequisite` with `name`)                                                           | The tool-server rejects the e2e test before the first step                                                                                                                                                                              |
 | `tool: e2e-execute` with `name` and an absolute `project_root` without a `..` segment                                                                                          | Runs. The CLI also uploads the e2e test that the step names, with its own files. The same rules apply to that e2e test. When the CLI or the tool-server is an older version, the tool-server rejects the e2e test before the first step |
@@ -1724,7 +1758,7 @@ For example, `baselinePath` of `screenshot-diff` takes a PNG file.
 | A `tool:` step that records an e2e test (for example, `e2e-add-step`)                                                                                                          | The tool-server rejects the e2e test before the first step                                                                                                                                                                              |
 | A relative `launch: { chromium: <path> }`                                                                                                                                      | The launch fails. Use an absolute path on the tool-server                                                                                                                                                                               |
 
-The rejections in the table apply to the e2e test file and to each fragment and nested e2e test that the CLI uploads. For each rejection, the error lists the steps that caused it. When an older CLI sends an e2e test with `run:` steps, `snapshot:` steps, nested e2e tests, or file arguments, the error also tells you to update the Argent CLI. For a `tool:` step that names a file by a relative path, the error tells you to use an absolute path. For an unsupported extension, check the list above.
+The rejections in the table apply to the e2e test file and to each fragment and nested e2e test that the CLI uploads. For each rejection, the error lists the steps that caused it. When an older CLI sends an e2e test with `run:` steps, `snapshot:` steps, nested e2e tests, or file arguments, the error also tells you to update the Argent CLI. For a `tool:` step that names a file by a relative path, the error tells you to use an absolute path. For a file with a different extension, the error lists the extensions that a `tool:` step can name over a link.
 
 The CLI uploads each fragment that a `run:` step names, and each nested e2e test that a `tool: e2e-execute` step names with `name`. This includes the steps in fragments, in nested e2e tests, and in `when:` blocks. The CLI uploads a fragment or a nested e2e test only when its real location is under one of these directories:
 
@@ -1762,7 +1796,7 @@ The CLI also uploads each file argument of the `tool:` steps in the e2e test, it
 The CLI does not upload these file arguments:
 
 - a file argument whose real location is outside the directories above
-- a name that links to a file with an unsupported extension
+- a name that links to a file without one of the extensions above
 - a file argument that is not on the client
 
 Such a file argument does not stop the e2e test before the first step. Its `tool:` step reports `error` when it runs. The tool-server never uses a file at the same path on its own computer.
@@ -1788,15 +1822,7 @@ When the CLI cannot connect to the tool-server that a link names, the e2e test d
 
 The `e2e-execute` tool takes one e2e test source: `name` for a saved e2e test, or `e2e_test_path` for any file. Without a link, the tool-server reads the file in place, and all step kinds run.
 
-Over a link, both sources send these files with the call, and the tool-server runs those copies:
-
-- the e2e test file
-- each `run:` fragment that the e2e test reaches
-- each nested e2e test, that is an e2e test that a `tool: e2e-execute` step names with `name` and an absolute `project_root`
-- the snapshot baselines of each run
-- the file arguments of the `tool:` steps
-
-The client sends these files with the rules of [E2E tests over a link](#e2e-tests-over-a-link). The `project_root` argument is the project root. When a run of the call updates baselines, the client writes each new baseline into the baseline directory of its e2e test when the run ends. When the client cannot write a baseline, the report shows `baseline not written` with the path and the reason, and the run fails. When the call sets `updateBaselines`, a `tool: e2e-execute` step in the e2e test also updates the baselines of its e2e test, unless the step sets `updateBaselines` itself.
+Over a link, the client sends the same files as `argent e2e run`, with the rules of [E2E tests over a link](#e2e-tests-over-a-link), and the tool-server runs those copies. This applies to both sources. The `project_root` argument is the project root. When a run of the call updates baselines, the client writes each new baseline into the baseline directory of its e2e test when the run ends. When the client cannot write a baseline, the report shows `baseline not written` with the path and the reason, and the run fails. When the call sets `updateBaselines`, a `tool: e2e-execute` step in the e2e test also updates the baselines of its e2e test, unless the step sets `updateBaselines` itself.
 
 Before the first step, Argent checks the e2e test and each fragment and nested e2e test that the client sends, at any depth. Argent rejects these:
 

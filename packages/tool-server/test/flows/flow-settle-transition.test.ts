@@ -38,12 +38,14 @@ vi.mock("../../src/tools/flows/flow-tree", () => ({
 
 vi.mock("../../src/tools/flows/flow-ios-hit", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../src/tools/flows/flow-ios-hit")>()),
-  iosTransitionInFlight: vi.fn(async (_registry: unknown, _device: unknown, app: unknown) => {
-    checks += 1;
-    const answer = await inFlight(checks);
-    events.push(`check ${String(app)} ${answer}`);
-    return answer;
-  }),
+  iosTouchesDropped: vi.fn(
+    async (_registry: unknown, _device: unknown, read: { foregroundApp?: string }) => {
+      checks += 1;
+      const answer = await inFlight(checks);
+      events.push(`check ${String(read.foregroundApp)} ${answer}`);
+      return answer;
+    }
+  ),
 }));
 
 import { SETTLE_TIMEOUT_MS } from "../../src/tools/flows/flow-actions";

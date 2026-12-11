@@ -5,7 +5,7 @@ import {
   deviceClaims,
   DeviceInUseError,
 } from "../../utils/device-claims";
-import { hasStatusBar } from "../../utils/status-bar";
+import { hasStatusBar, keepsUserStatusBar } from "../../utils/status-bar";
 import {
   __resetStatusBarHoldsForTesting,
   holdStatusBar,
@@ -129,7 +129,10 @@ export async function holdRecordingDevice(
   if ((await statusBar) !== null) return "pinned";
   // A cancelled call, or a failed pin of a status bar: the next recording call
   // tries again.
-  const failed = !opts.signal?.aborted && (await hasStatusBar(binding.device));
+  const failed =
+    !opts.signal?.aborted &&
+    (await hasStatusBar(binding.device)) &&
+    !(await keepsUserStatusBar(binding.device));
   if ((failed || opts.signal?.aborted) && binding.statusBar === statusBar) {
     delete binding.statusBar;
   }
