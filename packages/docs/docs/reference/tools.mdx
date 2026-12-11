@@ -9,32 +9,32 @@ sidebar_custom_props:
 
 # Tools reference
 
-Argent exposes its capabilities to the coding agent as MCP tools. You rarely call these by hand, but knowing what exists tells you what you can ask for.
+Argent gives the coding agent its capabilities as MCP tools. This page lists each tool with its parameters, limits, and platform support, so you know what you can ask the agent to do.
 
 Run `argent tools` to list them from the terminal, `argent tools describe <name>` for the full schema of one, and `argent run <name>` to invoke one directly.
 
 ## Devices and apps
 
-| Tool                         | Description                                                                                                                                                                                                             |
-| ---------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `list-devices`               | List iOS simulators, Android emulators and devices, Chromium apps, Mac apps, Vega (Fire TV) devices, and, with the `harmonyos` flag, HarmonyOS phones and emulators                                                     |
-| `boot-device`                | Boot a simulator, emulator, Vega Virtual Device, or, with the `harmonyos` flag, a HarmonyOS emulator, spawn an Electron app, or start a Mac app                                                                         |
-| `release-device`             | End the [device claim](#device-claims) of the session                                                                                                                                                                   |
-| `launch-app`                 | Open an app by bundle id (iOS) or package name (Android)                                                                                                                                                                |
-| `restart-app`                | Terminate then relaunch an app                                                                                                                                                                                          |
-| `reinstall-app`              | Install or reinstall an app, clearing app data and runtime permissions                                                                                                                                                  |
-| `open-url`                   | Open a URL or URL scheme on the device                                                                                                                                                                                  |
-| `settings-permissions`       | Grant, deny, or reset a runtime permission without navigating the Settings UI                                                                                                                                           |
-| `system-settings`            | Read or change [device-wide settings](#system-settings)                                                                                                                                                                 |
-| `rotate`                     | Set the device orientation to portrait or either landscape                                                                                                                                                              |
-| `fold`                       | Fold or unfold a foldable iOS simulator or Android emulator to a posture or a hinge angle                                                                                                                               |
-| `shake`                      | Shake the device                                                                                                                                                                                                        |
-| `network-conditions`         | Add latency, limit the download and upload speed, or set the network offline                                                                                                                                            |
-| `button`                     | Press a hardware button: home, back, power, volume, app switch, action button                                                                                                                                           |
-| `tv-remote`                  | Press a TV remote or D-pad button on Apple TV, Android TV, or Vega                                                                                                                                                      |
-| `stop-simulator-server`      | Stop the transport session for one device and free its resources                                                                                                                                                        |
-| `stop-all-simulator-servers` | Stop the services Argent runs for a device: simulator servers, native devtools, TV daemons, screen recordings, profilers, debugger sessions, network capture and its requests (not on Vega), the Android throttle proxy |
-| `stop-metro`                 | Stop the Metro bundler listening on a given port                                                                                                                                                                        |
+| Tool                         | Description                                                                                                                                                                                                        |
+| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `list-devices`               | List iOS simulators, Android emulators and devices, Chromium apps, Mac apps, Vega (Fire TV) devices, and, with the `harmonyos` flag, HarmonyOS phones and emulators                                                |
+| `boot-device`                | Boot a simulator, emulator, Vega Virtual Device, or, with the `harmonyos` flag, a HarmonyOS emulator, spawn an Electron app, or start a Mac app                                                                    |
+| `release-device`             | End the [device claim](#device-claims) of the session                                                                                                                                                              |
+| `launch-app`                 | Open an app by bundle id (iOS) or package name (Android)                                                                                                                                                           |
+| `restart-app`                | Terminate then relaunch an app                                                                                                                                                                                     |
+| `reinstall-app`              | Install or reinstall an app, clearing app data and runtime permissions                                                                                                                                             |
+| `open-url`                   | Open a URL or URL scheme on the device                                                                                                                                                                             |
+| `settings-permissions`       | Grant, deny, or reset a runtime permission without navigating the Settings UI                                                                                                                                      |
+| `system-settings`            | Read or change [device-wide settings](#system-settings)                                                                                                                                                            |
+| `rotate`                     | Set the device orientation: portrait, either landscape, or upside down                                                                                                                                             |
+| `fold`                       | Fold or unfold a foldable iOS simulator or Android emulator to a posture or a hinge angle                                                                                                                          |
+| `shake`                      | Shake the device                                                                                                                                                                                                   |
+| `network-conditions`         | Add latency, limit the download and upload speed, or set the network offline                                                                                                                                       |
+| `button`                     | Press a hardware button: home, back, power, volume, app switch, action button                                                                                                                                      |
+| `tv-remote`                  | Press a TV remote or D-pad button on Apple TV, Android TV, or Vega                                                                                                                                                 |
+| `stop-simulator-server`      | Stop the transport session for one device and free its resources                                                                                                                                                   |
+| `stop-all-simulator-servers` | Stop the services Argent runs for a device: simulator-server, native devtools, accessibility, TV daemons, Chromium CDP, screen recordings, profilers, debugger sessions, network capture (not on Vega), throttling |
+| `stop-metro`                 | Stop the Metro bundler listening on a given port                                                                                                                                                                   |
 
 `list-devices` returns `devices` and, when one applies, `notes`. Each device has a `platform`, a `kind`, and a `state`:
 
@@ -203,7 +203,18 @@ See [Physical devices](/docs/features/physical-devices#physical-iphones) for sig
 
 A device that is not running does not get the fields.
 
-All agents that use the same Argent installation share one tool-server. Thus, a different agent can be the agent that uses the device. The fields are for information only, and Argent does not refuse a device because of them. The fields do not show devices that other Argent installations or other programs use. Tools that only run a platform command, such as `reinstall-app`, do not count as use. Native profiling, `native-network-logs` and `network-conditions` on Android, and screen recording do not count as use. On a Mac app, `native-profiler-start` counts as use. On Android, `keyboard` does not count as use, and `describe` counts only when the Argent helper app reads the screen. On Android TV, `tv-remote` does not count as use. On a local device, `screen-recording-start` counts as use. `boot-device` does not count as use while the device boots. A debugger session does not count as use when the agent connects it with a `logicalDeviceId`. This occurs when two or more devices share one Metro server. A HarmonyOS device never gets the fields. On a Vega device, only debugger tools and network tools count as use.
+All agents that use the same Argent installation share one tool-server, so the user of the device can be a different agent. The fields are for information only, and Argent does not refuse a device because of them. They do not show devices that other Argent installations or other programs use.
+
+These calls do not count as use:
+
+- Tools that only run a platform command, such as `reinstall-app`.
+- Native profiling, screen recording, and on Android `native-network-logs` and `network-conditions`. Exceptions: `native-profiler-start` on a Mac app and `screen-recording-start` on a local device count as use.
+- `keyboard` on Android, and `describe` on Android when the Argent helper app does not read the screen.
+- `tv-remote` on Android TV.
+- `boot-device` while the device boots.
+- A debugger session that the agent connects with a `logicalDeviceId`, which happens when two or more devices share one Metro server.
+
+A HarmonyOS device never gets the fields. On a Vega device, only debugger tools and network tools count as use.
 
 With `macos-apps` enabled, `list-devices` includes Mac apps that Argent started and that are still running. See [Mac app IDs and kinds](#start-and-restart-an-app).
 
@@ -435,9 +446,18 @@ The summary lists the overall status, the percentage of changed pixels, up to 10
 | `screen-recording-start` | Start recording the screen to an h264 mp4                                                    |
 | `screen-recording-stop`  | Stop the recording and retrieve the video                                                    |
 
+`screen-recording-start` stops the recording by itself after `timeLimitSeconds` (default 180, from 1 to 600). By default, it collapses stretches where the screen does not change for 1 second (`trimStatic: false` keeps real time), and it draws touch markers (`showTouches`, not on a physical iPhone).
+
 `gesture-tap`, `gesture-swipe`, `gesture-scroll`, `gesture-drag`, and `gesture-custom` require position coordinates from 0 to 1, inclusive, not pixels. Argent rejects coordinates outside this range before sending input and names the invalid coordinate. This also applies to calls in `run-sequence` and e2e steps. On a local iOS simulator, `gesture-custom` accepts `edge` for a system gesture. Use `top`, `right`, `bottom`, or `left` in upright screen coordinates. Send one finger with `Down`, optional `Move` events, and `Up`. After a simulator-server restart, the first `Down` can take up to 35 seconds. The `deltaX` and `deltaY` scroll distances can be negative or greater than 1.
 
-Argent rejects a `gesture-custom` call with an empty `events` list. To observe a pressed state on a simulator or emulator, send a `gesture-custom` train that ends without `Up`. The result has `held: true` and the finger stays down, so `screenshot`, `describe` or `await-ui-element` can capture the pressed state. The next `gesture-custom` call for the same device continues that contact: start it with `Move` or `Up`. Any tool that starts a new touch, such as `gesture-tap`, `gesture-swipe` or a `gesture-custom` call that starts with `Down`, first lifts the held finger. If Argent cannot lift the held finger, the new tool fails and does not send its touch, and the next new touch tries to lift the finger again. While a `gesture-custom` call runs on a simulator or emulator, a new touch from another call waits until it ends. `screenshot` and `describe` do not wait. If no call lifts the finger, Argent lifts it after 30 seconds. If that lift fails, Argent tries again a few times, and the finger stays held until a lift succeeds, so the next new touch still lifts it first. Stopping the device's simulator-server lifts the finger if it can and then forgets it. If the simulator-server stops while a `gesture-custom` call runs, Argent does not keep the finger that call leaves down, so the next touch goes to the new simulator-server. Argent lifts the held finger at the point where it is held, so the app treats it as a real release and can activate the pressed element. To release without activating it, send `Move` away from the element and then `Up`. This does not apply to `edge` gestures or to a physical iPhone.
+Argent rejects a `gesture-custom` call with an empty `events` list. To observe a pressed state on a simulator or emulator, send a `gesture-custom` train that ends without `Up`. The result has `held: true` and the finger stays down, so `screenshot`, `describe`, or `await-ui-element` can capture the pressed state. This does not apply to `edge` gestures or to a physical iPhone.
+
+- The next `gesture-custom` call for the same device continues that contact: start it with `Move` or `Up`.
+- Any tool that starts a new touch, such as `gesture-tap`, `gesture-swipe`, or a `gesture-custom` call that starts with `Down`, first lifts the held finger. If Argent cannot lift it, the new tool fails without its touch, and the next new touch tries again.
+- Argent lifts the finger at the point where it is held, so the app treats it as a real release and can activate the pressed element. To release without activating it, send `Move` away from the element and then `Up`.
+- If no call lifts the finger, Argent lifts it after 30 seconds. If that lift fails, Argent tries again a few times, and the finger stays held until a lift succeeds.
+- While a `gesture-custom` call runs on a simulator or emulator, a new touch from another call waits until it ends. `screenshot` and `describe` do not wait.
+- Stopping the simulator-server of the device lifts the finger if it can and then forgets it. If the simulator-server stops while a `gesture-custom` call runs, Argent forgets the finger that the call leaves down, so the next touch goes to the new simulator-server.
 
 A `keyboard` call must have `text`, `key`, or `clear: true`. Argent rejects a call without them, and a call with only an empty `text`. In `keyboard`, pass `repeat` with a named `key` to press that key from 1 to 100 times in one call. Argent rejects `repeat` when `key` is omitted. Pass `clear: true` to clear the focused text field before Argent types `text`, or pass `clear: true` alone to empty the field. Argent rejects `clear: true` with `key`. TV targets, Vega, and HarmonyOS do not support `clear: true`. On physical iPhones, `clear: true` deletes up to 100 characters before the caret without readback verification and omits `cleared: true`. On Mac apps, `clear: true` presses `command+a` and then `backspace`. It deletes nothing when `command+a` does not select all the text in the field, for example in an app without an Edit > Select All menu item.
 
@@ -554,7 +574,7 @@ The audio tool needs an iOS simulator on the same Mac as the tool-server or on A
 | `network-capture-stop`         | Stop network capture or mark the end of a Chromium capture window                                                                                   |
 | `await-network-request`        | Wait for a matching request in the current capture window, or check that none is sent                                                               |
 
-When the expression of `debugger-evaluate` returns a Promise, Argent waits up to 10 seconds and returns the value it resolves to. A rejection fails the call with the reason. On Vega and on React Native 0.75 and older, the result is the internal fields of the Promise. In string results, object keys, and thrown runtime exceptions, each value of a [secret](/docs/reference/configuration#secrets) shows as its `{{secret:NAME}}` placeholder; see [Secrets in tool results](/docs/reference/configuration#secrets-in-tool-results).
+When the expression of `debugger-evaluate` returns a Promise, Argent waits up to 10 seconds and returns the value it resolves to. A rejection fails the call with the reason. A Promise that is still pending after 10 seconds fails the call with `DEBUGGER_CDP_REQUEST_TIMEOUT`. On Vega and on React Native 0.75 and older, the result is the internal fields of the Promise. In string results, object keys, and thrown runtime exceptions, a secret value shows as its `{{secret:NAME}}` placeholder (see [Secrets in tool results](/docs/reference/configuration#secrets-in-tool-results)).
 
 For react-native-macos and Mac Catalyst apps, see [JavaScript debugging on a Mac app](#javascript-debugging-on-a-mac-app).
 
@@ -636,7 +656,7 @@ On Mac apps, keep `macos-app-<bundle id>` for start, stop, and JS reads. Omit `l
 
 Native logs exclude requests to the Metro port on loopback addresses and, on Android, `10.0.2.2`. Requests to Metro on a LAN address can still appear. The JavaScript log filters local Metro bundle and development traffic.
 
-Argent redacts sensitive headers. In the results of the network tools, each value of a [secret](/docs/reference/configuration#secrets) shows as its `{{secret:NAME}}` placeholder; see [Secrets in tool results](/docs/reference/configuration#secrets-in-tool-results). Text previews show up to 1,000 characters with a truncation notice when needed. Argent omits binary response bodies and binary native request bodies. If an upload is still in progress, read the details again after it ends.
+Argent redacts sensitive headers. In the results of the network tools, a secret value shows as its `{{secret:NAME}}` placeholder (see [Secrets in tool results](/docs/reference/configuration#secrets-in-tool-results)). Text previews show up to 1,000 characters with a truncation notice when needed. Argent omits binary response bodies and binary native request bodies. If an upload is still in progress, read the details again after it ends.
 
 Read native bodies before the app exits. Argent can reuse recently read bodies, up to 64 per app, subject to retention limits. On Apple platforms, some inline UTF-8 request bodies survive the process without a prior read.
 
@@ -797,7 +817,7 @@ On a Mac, native capture requires a supported build started by Argent. Quit a co
 | `chromium-tabs`    | List, switch, open, and close tabs or `BrowserWindow`s |
 | `chromium-cookies` | Read and write cookies, including `HttpOnly` ones      |
 
-In `chromium-cookies` (`get`) and `chromium-storage` (`get`) results, each value of a [secret](/docs/reference/configuration#secrets) shows as its `{{secret:NAME}}` placeholder; see [Secrets in tool results](/docs/reference/configuration#secrets-in-tool-results).
+In the `get` results of `chromium-cookies` and `chromium-storage`, a secret value shows as its `{{secret:NAME}}` placeholder (see [Secrets in tool results](/docs/reference/configuration#secrets-in-tool-results)).
 
 ### Network capture on Chromium and Electron
 
@@ -1260,7 +1280,7 @@ See [Mac app limits](/docs/features/mac-apps#limits) for unsupported app types a
 
 If Argent cannot read the UI hangs table from an Instruments trace, `profiler-load`, `profiler-stack-query`, and `profiler-combined-report` report missing hang data. An empty table gives a count of zero hangs.
 
-Argent caps Instruments recordings at 10 minutes on iOS simulators, physical iPhones, and [Mac apps](#profiling-a-mac-app). Call `native-profiler-stop` to recover the available trace after the cap or an unexpected exit.
+Argent caps a native profiler recording at 10 minutes: Instruments on iOS simulators, physical iPhones, and [Mac apps](#profiling-a-mac-app), and Perfetto on Android. Call `native-profiler-stop` to recover the available trace after the cap or an unexpected exit.
 
 On a physical iPhone, `native-profiler-start` requires an installed development build with debugging enabled. Pass the bundle ID as `app_process` to select the app. If you omit it, Argent chooses its current app if it still runs, or the only running development app.
 
@@ -1284,7 +1304,13 @@ The report of `react-profiler-analyze` contains these items:
 
 When a session has no hot commits, the other modes of `profiler-commit-query` return a message that tells the agent to use `render_counts`.
 
-While a profiler that `react-profiler-start` or `native-profiler-start` started records on a device, interaction tools on that device return no automatic screenshot or element tree. The tool-server sets `profiling: true` on the tool-call response, and the MCP server and `argent run` with `--capture` or `--out` return a note in place of the capture. An explicit `describe` call returns its tree and no note. Call `screenshot` or `describe` to see the screen. Through the MCP server and `argent run` with `--capture` or `--out`, an interaction tool still waits until the screen stops changing before it returns, so a `screenshot` or `describe` called next shows the screen after the interaction. The skip ends when the profiler stops, when the 10-minute recording cap ends the capture, when the app reloads its JavaScript during a React profile, or when the profiler session ends. On an Android emulator or device, Argent also sets the simulator-server of the device to on-demand screenshots while a profiler records. On an emulator, a `screenshot` then takes one frame in about 100 ms. On a physical device, a `screenshot` takes about 150 ms to 200 ms. It starts the screen capture for a short time. Interaction tools do not start the screen capture. When the last profiler on the device stops, Argent sets the simulator-server back to the default mode. An older simulator-server ignores the setting and keeps the default mode.
+While a profiler that `react-profiler-start` or `native-profiler-start` started records on a device, interaction tools on that device return no automatic screenshot or element tree:
+
+- The tool-server sets `profiling: true` on the tool-call response. The MCP server and `argent run` with `--capture` or `--out` return a note in place of the capture.
+- An interaction tool still waits until the screen stops changing before it returns, so a `screenshot` or `describe` called next shows the screen after the interaction. An explicit `describe` call returns its tree and no note.
+- The skip ends when the profiler stops, when the 10-minute recording cap ends the capture, when the app reloads its JavaScript during a React profile, or when the profiler session ends.
+
+On an Android emulator or device, Argent also sets the simulator-server of the device to on-demand screenshots while a profiler records. A `screenshot` then takes about 100 ms on an emulator, and about 150 ms to 200 ms on a physical device, because it starts the screen capture for a short time. Interaction tools do not start the screen capture. When the last profiler on the device stops, Argent sets the simulator-server back to the default mode. An older simulator-server ignores the setting and keeps the default mode.
 
 On a shared Metro, `react-profiler-start` may ask for Metro’s `logicalDeviceId` to select an iOS or Android target. Interaction tools still take the device ID. Argent matches a recording that uses a `logicalDeviceId` to a device in three steps.
 
@@ -1491,7 +1517,7 @@ On Windows, a path such as `\team\$archive` starts at the root of the client’s
 
 When the editor cancels a tool call, the MCP server cancels the call on the tool-server. Some tools stop (for example, `e2e-execute`, `run-sequence`, and `await-ui-element`). Other tools continue to the end. After the cancel, the MCP server does not save the files of the result, except for `screen-recording-stop` and `native-profiler-stop`.
 
-## Footnotes
+## MCP annotations
 
 Argent sends three MCP annotations with each tool: `readOnlyHint`, `destructiveHint`, and `openWorldHint`. Each one is `true` or `false`.
 
