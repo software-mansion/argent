@@ -363,9 +363,7 @@ describe("the Argent Cloud client's lease verbs", () => {
         },
       ],
     });
-    await expect(androidConfigs(CONFIG, { timeoutMs: 5_000 })).rejects.toMatchObject({
-      kind: "failed",
-    });
+    expect(await androidConfigs(CONFIG, { timeoutMs: 5_000 })).toBeNull();
     delete process.env.FAKE_CONFIGS;
 
     process.env.FAKE_CONFIGS_OUTDATED = "1";

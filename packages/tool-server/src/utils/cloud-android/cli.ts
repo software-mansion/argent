@@ -271,9 +271,10 @@ export async function acquire(
 
 /**
  * Reads the available Android presets and API levels through the CLI
- * (`argent-cloud configs --platform android --json`), returning `null` only
- * when the client predates `configs`. Transient or malformed-output failures
- * throw so callers do not cache them as "unsupported".
+ * (`argent-cloud configs --platform android --json`), returning `null` when
+ * the client predates `configs` or prints an unusable catalog payload.
+ * Transient failures (timeouts, daemon/network errors) throw so callers do not
+ * cache them as "unsupported".
  */
 export async function androidConfigs(
   config: CloudAndroidConfig,
@@ -286,14 +287,11 @@ export async function androidConfigs(
     if (err instanceof ArgentCloudCliError && err.kind === "outdated") return null;
     throw err;
   }
-  const parsed = parseAndroidCatalog(parse<unknown>(stdout, "configs"));
-  if (!parsed) {
-    throw new ArgentCloudCliError(
-      `\`${argentCloudCommand()} configs --json\` printed an invalid Android catalog`,
-      "failed"
-    );
+  try {
+    return parseAndroidCatalog(parse<unknown>(stdout, "configs"));
+  } catch {
+    return null;
   }
-  return parsed;
 }
 
 /** Moves the hinge of a leased foldable cloud Android emulator. */

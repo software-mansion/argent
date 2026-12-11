@@ -214,7 +214,7 @@ let adb: CloudAndroidAdb = defaultAdb;
 let cli: CloudAndroidCli = defaultCli;
 const DEFAULT_TIMING = {
   statusMs: STATUS_INTERVAL_MS,
-  listingBudgetMs: LISTING_ACCESS_BUDGET_MS,
+  discoveryBudgetMs: LISTING_ACCESS_BUDGET_MS,
 };
 let timing = DEFAULT_TIMING;
 
@@ -268,6 +268,8 @@ const leases = new Map<string, Lease>();
 const endedSerials = new Map<string, string>();
 let lastOrphanSweep = 0;
 const acquireLocks = new Map<string, Promise<unknown>>();
+/** Active/queued `force: true` boots per account key; disables fast-path reuse while non-zero. */
+const forcingConfigs = new Map<string, number>();
 /** The adoption of the session's leases, once per credential. */
 const adoptions = new Map<string, Promise<void>>();
 /** Credentials whose session this process ran `acquire` in, for the shutdown. */
@@ -982,160 +984,176 @@ async function leaseWithin(
   }
   const key = cloudAndroidConfigKey(config);
   const rawRequestKey = rawAndroidConfigRequestKey(androidConfig);
+  const allowAdoptedFallback = !force;
   let triedCatalog = false;
-  const needsCatalogForMatch = () =>
-    leasesOf(config).some((l) => l.androidConfig !== undefined) &&
-    !hasFreshCatalogCache(config) &&
-    !matchingLease(config, androidConfig, cachedCatalogFor(config), {
-      allowAdoptedFallback: false,
-    }) &&
-    resolveAndroidConfigRequestKey(androidConfig, null) === null;
-  // Warm the catalog outside the acquire lock when a held lease already exists.
-  if (needsCatalogForMatch()) {
+  const warmCatalogForMatchOnce = async (): Promise<void> => {
+    if (triedCatalog) return;
+    if (
+      !leasesOf(config).some((l) => l.androidConfig !== undefined) ||
+      hasFreshCatalogCache(config) ||
+      matchingLease(config, androidConfig, cachedCatalogFor(config), {
+        allowAdoptedFallback: false,
+      }) ||
+      resolveAndroidConfigRequestKey(androidConfig, null) !== null
+    ) {
+      return;
+    }
     triedCatalog = true;
     await untilAborted(
-      cloudAndroidCatalog(config, { waitMs: Math.min(timing.listingBudgetMs, budget()) }),
+      cloudAndroidCatalog(config, { waitMs: Math.min(timing.discoveryBudgetMs, budget()) }),
       signal
     );
-  }
+  };
+  // Warm the catalog outside the acquire lock when a held lease already exists.
+  await warmCatalogForMatchOnce();
   // Fast-path reuse of an already-ready, healthy emulator without waiting
   // behind another configuration's acquire (which may sit in the router queue
-  // at the plan limit for minutes). Uses a single abortable state read so an
-  // offline lease falls through to the lock's retry/replacement loop once.
-  if (!force) {
+  // at the plan limit for minutes). Skipped while a `force` boot is queued or
+  // running on this account so callers receive the fresh replacement instead.
+  if (!force && !forcingConfigs.has(key)) {
     const fastMatch = matchingLease(config, androidConfig, cachedCatalogFor(config));
     if (fastMatch && fastMatch.ready && !fastMatch.ended) {
       const state = await untilAborted(
         adb.state(fastMatch.serial).catch(() => null),
         signal
       );
-      if (state === "device" && fastMatch.ready && !fastMatch.ended && !signal.aborted) {
+      if (
+        state === "device" &&
+        fastMatch.ready &&
+        !fastMatch.ended &&
+        !forcingConfigs.has(key) &&
+        !signal.aborted
+      ) {
         return reuse(fastMatch);
       }
     }
     signal.throwIfAborted();
   }
-  return untilAborted(
-    withKeyedLock(acquireLocks, key, async () => {
-      signal.throwIfAborted();
-      // Recheck inside the lock for concurrent boots where the first caller
-      // acquired a lease while the second waited with a cold catalog (but never
-      // wait a second time if this call already waited on the catalog fetch).
-      if (!triedCatalog && needsCatalogForMatch()) {
-        triedCatalog = true;
-        await untilAborted(
-          cloudAndroidCatalog(config, { waitMs: Math.min(timing.listingBudgetMs, budget()) }),
-          signal
-        );
-      }
-      let existing: Lease | undefined = matchingLease(
-        config,
-        androidConfig,
-        cachedCatalogFor(config)
-      );
-      if (existing && !force) {
-        if (await answers(existing, signal)) return reuse(existing);
+  if (force) forcingConfigs.set(key, (forcingConfigs.get(key) ?? 0) + 1);
+  try {
+    return await untilAborted(
+      withKeyedLock(acquireLocks, key, async () => {
         signal.throwIfAborted();
-        // Never under a call that is still driving it.
-        if (existing.inFlight > 0) throw inUse(existing);
-        const verdict = await untilAborted(clientHolds(existing), signal);
-        if (verdict === "unknown") throw notAnswering(existing);
-        await endLease(existing, "it no longer answered over adb", verdict === "held");
-        if (!existing.released) throw unreachable("release the emulator that stopped answering");
-        existing = undefined;
-      }
-      // Another session's call may be driving it right now.
-      if (existing && existing.inFlight > 0) throw inUse(existing);
-
-      assertLocalAdbServer();
-      try {
-        if (!(await adb.readPublicKey()).trim()) throw new Error("empty key");
-      } catch {
-        throw cloudFailure(
-          `adb has no public key at ${adbKeyPath()}. Run \`adb start-server\` once to create it.`,
-          FAILURE_CODES.CLOUD_ANDROID_ADB_KEY_MISSING,
-          "cloud_android_adb_key",
-          "dependency_missing"
+        await warmCatalogForMatchOnce();
+        let existing: Lease | undefined = matchingLease(
+          config,
+          androidConfig,
+          cachedCatalogFor(config),
+          { allowAdoptedFallback }
         );
-      }
-      // Last moment a cancelled `force` can leave the current emulator alone.
-      signal.throwIfAborted();
-      if (existing && existing.inFlight > 0) throw inUse(existing);
-      if (existing) {
-        await endLease(existing, "replaced by a fresh lease (boot-device with force)", true);
-        if (!existing.released) throw unreachable("release the current emulator first");
-      }
+        if (existing && !force) {
+          if (await answers(existing, signal)) return reuse(existing);
+          signal.throwIfAborted();
+          // Never under a call that is still driving it.
+          if (existing.inFlight > 0) throw inUse(existing);
+          const verdict = await untilAborted(clientHolds(existing), signal);
+          if (verdict === "unknown") throw notAnswering(existing);
+          await endLease(existing, "it no longer answered over adb", verdict === "held");
+          if (!existing.released) throw unreachable("release the emulator that stopped answering");
+          existing = undefined;
+        }
+        // Another session's call may be driving it right now.
+        if (existing && existing.inFlight > 0) throw inUse(existing);
 
-      // An earlier emulator the client may still bill: release it first, and
-      // lease nothing beside it.
-      if (unclean.has(key) && !(await untilAborted(releaseUntracked(config), signal))) {
-        throw unreachable("release an earlier emulator first");
-      }
+        assertLocalAdbServer();
+        try {
+          if (!(await adb.readPublicKey()).trim()) throw new Error("empty key");
+        } catch {
+          throw cloudFailure(
+            `adb has no public key at ${adbKeyPath()}. Run \`adb start-server\` once to create it.`,
+            FAILURE_CODES.CLOUD_ANDROID_ADB_KEY_MISSING,
+            "cloud_android_adb_key",
+            "dependency_missing"
+          );
+        }
+        // Last moment a cancelled `force` can leave the current emulator alone.
+        signal.throwIfAborted();
+        if (existing && existing.inFlight > 0) throw inUse(existing);
+        if (existing) {
+          await endLease(existing, "replaced by a fresh lease (boot-device with force)", true);
+          if (!existing.released) throw unreachable("release the current emulator first");
+        }
 
-      usedSessions.set(key, config);
-      let granted: CliLease;
-      try {
-        granted = await cli.acquire(config, {
-          adbKeyPath: adbKeyPath(),
-          timeoutSecs: Math.max(0, Math.floor((deadline - Date.now() - ATTACH_RESERVE_MS) / 1000)),
-          timeoutMs: Math.max(0, deadline - Date.now()),
-          signal,
-          ...(androidConfig ? { androidConfig } : {}),
-        });
-      } catch (err) {
-        if (signal.aborted) {
-          // The client may have been granted the lease just before it stopped.
+        // An earlier emulator the client may still bill: release it first, and
+        // lease nothing beside it.
+        if (unclean.has(key) && !(await untilAborted(releaseUntracked(config), signal))) {
+          throw unreachable("release an earlier emulator first");
+        }
+
+        usedSessions.set(key, config);
+        let granted: CliLease;
+        try {
+          granted = await cli.acquire(config, {
+            adbKeyPath: adbKeyPath(),
+            timeoutSecs: Math.max(
+              0,
+              Math.floor((deadline - Date.now() - ATTACH_RESERVE_MS) / 1000)
+            ),
+            timeoutMs: Math.max(0, deadline - Date.now()),
+            signal,
+            ...(androidConfig ? { androidConfig } : {}),
+          });
+        } catch (err) {
+          if (signal.aborted) {
+            // The client may have been granted the lease just before it stopped.
+            unclean.add(key);
+            void releaseUntracked(config);
+            throw signal.reason;
+          }
+          throw acquireFailure(err);
+        }
+        if (signal.aborted || closing) {
+          if ("session" in config) pendingReleases.set(granted.lease_id, config);
+          unclean.add(key);
+          await releaseUntracked(config);
+          signal.throwIfAborted();
+          throw shutdown.signal.reason as Error;
+        }
+        let lease: Lease;
+        try {
+          lease = track(config, granted, rawRequestKey);
+        } catch (err) {
+          if ("session" in config) pendingReleases.set(granted.lease_id, config);
+          // Unmarked, the emulator would be visible to every other tool-server
+          // of this account: give it back instead.
           unclean.add(key);
           void releaseUntracked(config);
-          throw signal.reason;
+          throw cloudFailure(
+            `${describe(err)} The lease was given back.`,
+            FAILURE_CODES.CLOUD_ANDROID_CONNECT_FAILED,
+            "cloud_android_marker",
+            "unsupported"
+          );
         }
-        throw acquireFailure(err);
-      }
-      if (signal.aborted || closing) {
-        if ("session" in config) pendingReleases.set(granted.lease_id, config);
-        unclean.add(key);
-        await releaseUntracked(config);
-        signal.throwIfAborted();
-        throw shutdown.signal.reason as Error;
-      }
-      let lease: Lease;
-      try {
-        lease = track(config, granted, rawRequestKey);
-      } catch (err) {
-        if ("session" in config) pendingReleases.set(granted.lease_id, config);
-        // Unmarked, the emulator would be visible to every other tool-server
-        // of this account: give it back instead.
-        unclean.add(key);
-        void releaseUntracked(config);
-        throw cloudFailure(
-          `${describe(err)} The lease was given back.`,
-          FAILURE_CODES.CLOUD_ANDROID_CONNECT_FAILED,
-          "cloud_android_marker",
-          "unsupported"
-        );
-      }
-      log(`leased ${lease.instanceId} at ${lease.serial}`);
-      try {
-        await attach(lease, deadline, signal);
-        lease.ready = true;
-      } catch (err) {
-        // Not awaited: a cancelled call answers at once, and the release goes out beside it.
-        void endLease(
-          lease,
-          signal.aborted ? "the call was cancelled" : "it could not be connected",
-          true
-        );
-        throw err;
-      }
-      return {
-        serial: lease.serial,
-        instanceId: lease.instanceId,
-        reused: false,
-        ...(lease.androidConfig ? { config: lease.androidConfig } : {}),
-      };
-    }),
-    signal
-  );
+        log(`leased ${lease.instanceId} at ${lease.serial}`);
+        try {
+          await attach(lease, deadline, signal);
+          lease.ready = true;
+        } catch (err) {
+          // Not awaited: a cancelled call answers at once, and the release goes out beside it.
+          void endLease(
+            lease,
+            signal.aborted ? "the call was cancelled" : "it could not be connected",
+            true
+          );
+          throw err;
+        }
+        return {
+          serial: lease.serial,
+          instanceId: lease.instanceId,
+          reused: false,
+          ...(lease.androidConfig ? { config: lease.androidConfig } : {}),
+        };
+      }),
+      signal
+    );
+  } finally {
+    if (force) {
+      const remaining = (forcingConfigs.get(key) ?? 1) - 1;
+      if (remaining <= 0) forcingConfigs.delete(key);
+      else forcingConfigs.set(key, remaining);
+    }
+  }
 }
 
 /** The caller's emulators, for `list-devices`. */
@@ -1200,11 +1218,11 @@ export async function cloudAndroidListing(): Promise<{
 }> {
   const config = cloudAndroidConfig();
   if (!config) return { offer: false, held: new Map() };
-  const access = await cloudAndroidAccess({ config, waitMs: timing.listingBudgetMs });
+  const access = await cloudAndroidAccess({ config, waitMs: timing.discoveryBudgetMs });
   if (!access.granted) return { offer: false, held: new Map() };
   const [, catalog] = await Promise.all([
-    Promise.race([adopt(config), delay(timing.listingBudgetMs, undefined, { ref: false })]),
-    cloudAndroidCatalog(config, { waitMs: timing.listingBudgetMs }),
+    Promise.race([adopt(config), delay(timing.discoveryBudgetMs, undefined, { ref: false })]),
+    cloudAndroidCatalog(config, { waitMs: timing.discoveryBudgetMs }),
   ]);
   const mine = new Map<string, CloudAndroidHeldEntry>(
     leasesOf(config).map((lease) => [
@@ -1328,6 +1346,7 @@ export async function releaseCloudAndroidLeases(): Promise<void> {
 export function __forgetCloudAndroidCatalogForTesting(): void {
   catalogCache.clear();
   catalogInFlight.clear();
+  forcingConfigs.clear();
 }
 
 /** Lets a test start over after {@linkcode releaseCloudAndroidLeases}. */
@@ -1344,6 +1363,7 @@ export function __reopenCloudAndroidForTesting(): void {
   endedSerials.clear();
   catalogCache.clear();
   catalogInFlight.clear();
+  forcingConfigs.clear();
   if (statusTimer) clearInterval(statusTimer);
   statusTimer = null;
 }

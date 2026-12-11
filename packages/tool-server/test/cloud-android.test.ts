@@ -957,7 +957,7 @@ describe("boot-device with the Argent Cloud Android id", () => {
   });
 
   it("gives adoption its own listing window even after a slow login", async () => {
-    __setCloudAndroidTimingForTesting({ listingBudgetMs: 150 });
+    __setCloudAndroidTimingForTesting({ discoveryBudgetMs: 150 });
     useKey("invited-android-only");
     router.behavior.loginDelayMs = 100;
     client.held.push({
@@ -1057,6 +1057,27 @@ describe("boot-device with the Argent Cloud Android id", () => {
     const freshApi35 = (await leaseCloudAndroidEmulator({ timeoutMs: 10_000 }))!;
     expect(freshApi35).toMatchObject({ reused: false, config: PIXEL_7_CONFIG });
     expect(client.calls.filter((c) => c === "acquire")).toHaveLength(1);
+
+    // 5. With no usable catalog (503), `force: true` does not release an adopted
+    //    phone whose device/API level cannot be confirmed against the catalog.
+    __reopenCloudAndroidForTesting();
+    forgetCloudAndroidAccess();
+    router.behavior.configs = { status: 503, body: { error: "unavailable" } };
+    client.calls = [];
+    client.held = [
+      {
+        lease_id: "adopted-api34",
+        platform: "android",
+        instance_id: "host1/emu-34",
+        adb_serial: FIRST_SERIAL,
+        held_here: true,
+        config: { ...PIXEL_7_CONFIG, api_level: 34 },
+      },
+    ];
+    client.acquire.push({ config: PIXEL_7_CONFIG });
+    await leaseCloudAndroidEmulator({ timeoutMs: 10_000, force: true });
+    expect(releases()).toEqual([]);
+    expect(client.calls.filter((c) => c === "acquire")).toHaveLength(1);
   });
 
   it("reuses a held configuration immediately without waiting behind another configuration's blocked acquire", async () => {
@@ -1084,7 +1105,7 @@ describe("boot-device with the Argent Cloud Android id", () => {
   });
 
   it("waits at most once on a slow /android/configs fetch during boot-device", async () => {
-    __setCloudAndroidTimingForTesting({ listingBudgetMs: 80 });
+    __setCloudAndroidTimingForTesting({ discoveryBudgetMs: 80 });
     useKey("paid-invited");
     client.acquire.push({ config: PIXEL_7_CONFIG });
     await leaseCloudAndroidEmulator({ timeoutMs: 10_000 });
@@ -1130,7 +1151,7 @@ describe("boot-device with the Argent Cloud Android id", () => {
 
     // Slow fetch: first listing returns without catalog after its budget, and the
     // background fetch finishes and populates the cache for the next listing.
-    __setCloudAndroidTimingForTesting({ listingBudgetMs: 60 });
+    __setCloudAndroidTimingForTesting({ discoveryBudgetMs: 60 });
     __forgetCloudAndroidCatalogForTesting();
     const beforeSlow = requestsTo("/android/configs").length;
     router.behavior.configs = { status: 200, body: SAMPLE_CATALOG, delayMs: 130 };

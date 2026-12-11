@@ -229,6 +229,17 @@ function isReady(read: Snapshot, expected: string | undefined): boolean {
  * where it should. The first read waits a poll: the console answered before
  * the guest reacted.
  */
+async function withLeaseCheck<T>(work: Promise<T>, assertLease?: () => void): Promise<T> {
+  try {
+    const value = await work;
+    assertLease?.();
+    return value;
+  } catch (err) {
+    assertLease?.();
+    throw err;
+  }
+}
+
 async function awaitSettled(
   serial: string,
   expected: string | undefined,
@@ -242,8 +253,7 @@ async function awaitSettled(
   while (Date.now() < deadline) {
     await sleep(POLL_MS, signal);
     assertLease?.();
-    const read = await readSnapshot(serial);
-    assertLease?.();
+    const read = await withLeaseCheck(readSnapshot(serial), assertLease);
     const same = read.state === last?.state && read.awake === last?.awake;
     if (!isReady(read, expected)) agreeing = 0;
     else agreeing = agreeing > 0 && same ? agreeing + 1 : 1;
@@ -277,8 +287,7 @@ async function dismissFoldLockScreen(
   const deadline = Date.now() + DISMISS_TIMEOUT_MS;
   for (;;) {
     assertLease?.();
-    const { keyguard } = await readSnapshot(serial);
-    assertLease?.();
+    const { keyguard } = await withLeaseCheck(readSnapshot(serial), assertLease);
     if (keyguard === false) {
       if (++clear >= STABLE_READS) return undefined;
     } else {
@@ -295,7 +304,7 @@ async function dismissFoldLockScreen(
         attempts++;
         lastAttempt = Date.now();
         assertLease?.();
-        await shell(serial, "wm dismiss-keyguard");
+        await withLeaseCheck(shell(serial, "wm dismiss-keyguard"), assertLease);
       }
     }
     await sleep(POLL_MS, signal);
@@ -368,7 +377,7 @@ async function fold(
   // Re-check live cloud lease identity inside the lock in case `force` or a
   // release ended or replaced the lease (even at the same loopback serial).
   assertLease?.();
-  const states = await readDeviceStates(serial);
+  const states = await withLeaseCheck(readDeviceStates(serial), assertLease);
   const byId = new Map([...states].map(([name, id]) => [id, name]));
   const supported = POSTURES.filter((p) => states.has(EMULATOR_POSTURES[p].state));
   if (supported.length === 0) {
@@ -390,7 +399,7 @@ async function fold(
 
   // A lock screen already up before the fold is not the fold's to clear. One
   // this read cannot see counts as down.
-  const before = await readSnapshot(serial);
+  const before = await withLeaseCheck(readSnapshot(serial), assertLease);
 
   let cloudFolded: AndroidFolded | undefined;
   signal?.throwIfAborted();

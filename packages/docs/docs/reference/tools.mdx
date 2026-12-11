@@ -40,7 +40,9 @@ Run `argent tools` to list them from the terminal, `argent tools describe <name>
 
 - An Android AVD that does not run is an entry with kind `avd`, state `stopped`, and no serial. `boot-device` starts it by its `avdName`.
 - An AVD that runs is listed once, as its emulator with kind `emulator` and a serial.
-- An Argent Cloud Android target has kind `cloud`, state `stopped`, `cloud: true`, and `udid` set to `argent-cloud:android:<preset>` (with `formFactor`, `screen`, `apiLevels`, and `foldable: true` on foldable presets). Without a catalog, `list-devices` shows one generic entry with `udid: "argent-cloud:android"` while no hosted Android emulator is running. A running Argent Cloud Android emulator appears as an Android entry with `kind: "device"`, `cloud: true`, `instanceId`, optional `config`, and `foldable: true` when foldable.
+- An Argent Cloud Android preset has kind `cloud`, state `stopped`, `cloud: true`, and `udid` set to `argent-cloud:android:<preset>`. Each preset includes `formFactor`, `screen`, `apiLevels`, and `foldable: true` on foldables.
+- Without a catalog, `list-devices` shows one generic entry (`udid: "argent-cloud:android"`) while no hosted Android emulator runs.
+- A running Argent Cloud Android emulator has kind `device`, `cloud: true`, `instanceId`, optional `config`, and `foldable: true` when foldable.
 - A Chromium app has kind `app`. An iOS simulator, local or remote, has kind `simulator`.
 
 `notes` is a list of short texts for the agent. Each note applies only to this call:

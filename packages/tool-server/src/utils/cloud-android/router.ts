@@ -137,5 +137,5 @@ export async function androidConfigs(
   }
   if (res.status !== 200) return { status: "unavailable" };
   const catalog = parseAndroidCatalog(await readJson(res));
-  return catalog ? { status: "ok", catalog } : { status: "unavailable" };
+  return catalog ? { status: "ok", catalog } : { status: "unsupported" };
 }
