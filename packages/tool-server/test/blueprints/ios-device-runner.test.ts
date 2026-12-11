@@ -19,6 +19,7 @@ import {
   killRunnerProcess,
   launchRunner,
   resolveRunnerSigningConfig,
+  runnerListenerFailure,
   waitForRunnerListeningPort,
 } from "../../src/utils/ios-device/runner-build";
 import { readRunnerCrashSummary } from "../../src/utils/ios-device/runner-crash";
@@ -38,6 +39,7 @@ vi.mock("../../src/utils/ios-device/runner-build", () => ({
   killStaleRunnersForDevice: vi.fn(async () => {}),
   launchRunner: vi.fn(),
   resolveRunnerSigningConfig: vi.fn(async () => SIGNING_CONFIG),
+  runnerListenerFailure: vi.fn(() => null),
   waitForRunnerListeningPort: vi.fn(async () => RUNNER_PORT),
 }));
 
@@ -602,6 +604,44 @@ describe("CoreDevice runner bootstrap", () => {
     );
     expect(createRunnerClient).toHaveBeenCalledWith(
       expect.objectContaining({ udid: DEVICE_UDID, port: RUNNER_PORT })
+    );
+  });
+});
+
+describe("ios-device-runner blueprint: a listener that cannot bind the tunnel address", () => {
+  const BIND_FAILURE = "POSIXErrorCode(rawValue: 49): Can't assign requested address";
+
+  function failListenerOnce(child: EventEmitter) {
+    vi.mocked(waitForRunnerReady).mockImplementationOnce(() => {
+      queueMicrotask(() => child.emit("exit", 65));
+      return new Promise<void>(() => {});
+    });
+    vi.mocked(runnerListenerFailure).mockReturnValueOnce(BIND_FAILURE);
+  }
+
+  it("retries once on the tunnel address CoreDevice reports now", async () => {
+    const { child } = stubLaunch();
+    failListenerOnce(child);
+    vi.mocked(ensureDeviceReady)
+      .mockResolvedValueOnce("fdb0:c49:ce5f::1")
+      .mockResolvedValueOnce("fdb0:c49:ce5f::9");
+
+    await callFactory();
+    expect(launchRunner).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(launchRunner).mock.calls[0]![0].tunnelAddress).toBe("fdb0:c49:ce5f::1");
+    expect(vi.mocked(launchRunner).mock.calls[1]![0].tunnelAddress).toBe("fdb0:c49:ce5f::9");
+  });
+
+  it("names the address and the reason when the address has not changed", async () => {
+    const { child } = stubLaunch();
+    failListenerOnce(child);
+    vi.mocked(ensureDeviceReady).mockResolvedValue("fdb0:c49:ce5f::1");
+
+    const error = (await rejectionOf(callFactory())) as Error;
+    vi.mocked(ensureDeviceReady).mockResolvedValue(null);
+    expect(launchRunner).toHaveBeenCalledTimes(1);
+    expect(error.message).toContain(
+      `could not listen on the device's tunnel address fdb0:c49:ce5f::1: ${BIND_FAILURE}`
     );
   });
 });

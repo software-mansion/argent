@@ -33,6 +33,7 @@ final class RunnerHTTPServer {
     /// interface is unavailable). Carries the failure description.
     private let onListenerFailure: (String) -> Void
     private var listener: NWListener?
+    private var listenerFailureReported = false
     private let tunnelAddress: String?
 
     init(
@@ -81,14 +82,11 @@ final class RunnerHTTPServer {
                     "ARGENT_RUNNER_LISTENING port=%d",
                     Int(self?.listener?.port?.rawValue ?? 0)
                 )
-            case .failed(let error):
-                // A failed listener can never receive another command. Hand the
-                // failure to the session so it ends as a failed test, and the
-                // host observes a failing exit instead of a silent hang or a
-                // green run that never served.
-                let description = String(describing: error)
-                NSLog("ARGENT_RUNNER_LISTENER_FAILED error=%@", description)
-                self?.onListenerFailure(description)
+            case .waiting(let error), .failed(let error):
+                // Neither state serves a command, and a tunnel address the device
+                // lacks waits forever. Hand the failure to the session so the host
+                // sees a failing exit instead of a silent hang.
+                self?.reportListenerFailure(String(describing: error))
             default:
                 break
             }
@@ -102,6 +100,14 @@ final class RunnerHTTPServer {
 
         self.listener = listener
         listener.start(queue: queue)
+    }
+
+    /// Runs on `queue`. Only the first report ends the session.
+    private func reportListenerFailure(_ description: String) {
+        guard !listenerFailureReported else { return }
+        listenerFailureReported = true
+        NSLog("ARGENT_RUNNER_LISTENER_FAILED error=%@", description)
+        onListenerFailure(description)
     }
 
     /// Stops accepting connections.
