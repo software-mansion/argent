@@ -565,7 +565,7 @@ type ViewInspectorMethod =
   | "ViewHierarchy.userInteractableViewAtPoint"
   | "ViewHierarchy.describeScreen"
   | "ViewHierarchy.hitTestPoints"
-  | "ViewHierarchy.transitionInFlight";
+  | "ViewHierarchy.touchesDropped";
 
 type InspectorMethod = ViewInspectorMethod | "Application.getState";
 
@@ -1253,13 +1253,13 @@ export const nativeDevtoolsBlueprint: ServiceBlueprint<NativeDevtoolsApi, Device
       // Application.getState probe and the interactive point queries) keeps the
       // 5s ceiling so one-shot agent tools stay snappy on a wedged app. The e2e
       // runner's hit test rides along each tree read, which goes on without its
-      // answer, so it waits 1s at most, as does its transition check, which a
-      // settle asks once its tree stops changing.
+      // answer, so it waits 1s at most, as does its touch check (a transition,
+      // or motion at the points a step presses), which a settle asks once its
+      // tree stops changing.
       const timeoutMs =
         method === "ViewHierarchy.getFullHierarchy"
           ? 15_000
-          : method === "ViewHierarchy.hitTestPoints" ||
-              method === "ViewHierarchy.transitionInFlight"
+          : method === "ViewHierarchy.hitTestPoints" || method === "ViewHierarchy.touchesDropped"
             ? 1_000
             : 5_000;
       return sendRpc(targetBundleId, "ViewInspector", method, params, timeoutMs);
