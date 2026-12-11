@@ -113,6 +113,7 @@ import { createDescribeTool } from "../src/tools/describe";
 import { createForegroundAppTool } from "../src/tools/foreground-app";
 import { createUiTreeTool } from "../src/tools/ui-tree";
 import { axServiceBlueprint } from "../src/blueprints/ax-service";
+import { readIosSimulatorUiTree } from "../src/tools/flows/flow-ios-tree";
 import {
   nativeDevtoolsBlueprint,
   nativeDevtoolsRef,
@@ -1447,6 +1448,29 @@ describe("the ax-service factory while Xcode's install is pending", () => {
       expect(fs.existsSync(socketPath)).toBe(false);
     } finally {
       listen.mockRestore();
+    }
+  });
+});
+
+describe("an e2e tree read while Xcode's install is pending", () => {
+  // The refusal comes from the boot-state probe, before the start is measured,
+  // and boot-device is refused the same way, so the reason must not send the
+  // test there.
+  it("keeps the setup instructions and gives no reboot remedy", async () => {
+    pending.simctl = true;
+    const registry = new Registry();
+    registry.registerBlueprint(axServiceBlueprint);
+    try {
+      const err = await readIosSimulatorUiTree(registry, SIMULATOR).catch((e: unknown) => e);
+
+      const { message } = err as Error;
+      expect(message).toContain(
+        new XcodeFirstLaunchPendingError("simctl").message.replace(/\.$/, "")
+      );
+      expect(message).not.toMatch(/boot-device/);
+      expect(xcrunCalls()).toEqual([]);
+    } finally {
+      await registry.dispose();
     }
   });
 });

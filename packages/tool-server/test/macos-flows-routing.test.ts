@@ -23,6 +23,14 @@ vi.mock("../src/tools/flows/flow-tree", async (importOriginal) => ({
 import { useMacosAppsFlag } from "./helpers/macos-apps-flag";
 import { createFlowTestHarness, n, screen } from "./flows/harness";
 import { useAutoAdvancingClock } from "./helpers/auto-clock";
+import { readMacosTree } from "../src/tools/describe/platforms/macos";
+import { adaptMacosTreeForFlows } from "../src/tools/flows/flow-macos-tree";
+import {
+  fakeMacosLibrary,
+  findWireNode,
+  probeTree,
+  windowRoot,
+} from "./helpers/macos-tree-fixture";
 
 useAutoAdvancingClock();
 
@@ -96,6 +104,96 @@ describe("scroll-to on a Mac app", () => {
     }
   );
 
+  it("wheels a row its scroll area cuts at the center of that scroll area", async () => {
+    // The probe app's flow tree, its table scrolled by `dy`: at 0, row 8
+    // crosses the bottom edge of appkit.scroll (0.269-0.5063).
+    const flowAt = async (dy: number) => {
+      const tree = probeTree();
+      const shift = (node: Record<string, unknown>) => {
+        const f = node.normalizedFrame as { y: number };
+        node.normalizedFrame = { ...f, y: f.y - dy };
+        for (const c of node.children as Record<string, unknown>[]) shift(c);
+      };
+      shift(findWireNode(windowRoot(tree), (node) => node.identifier === "appkit.table")!);
+      return adaptMacosTreeForFlows(await readMacosTree(fakeMacosLibrary({ trees: [tree] }).api));
+    };
+    const [cut, scrolled] = [await flowAt(0), await flowAt(0.11865)];
+    let wheels = 0;
+    currentTree = () => (wheels === 0 ? cut : scrolled);
+    const result = await runSteps(
+      [{ kind: "scroll-to", target: { text: "row 8" }, direction: "down" }],
+      (call) => {
+        if (call.tool === "gesture-scroll") wheels++;
+      }
+    );
+    expect(result.ok).toBe(true);
+    expect(result.calls.map((c) => c.tool)).toEqual(["gesture-scroll"]);
+    const args = result.calls[0]!.args as Record<string, number>;
+    // The scroll area's center, half its height: not the window's center.
+    expect(args.x).toBeCloseTo(0.244);
+    expect(args.y).toBeCloseTo(0.38765);
+    expect(args.deltaY).toBeCloseTo(0.11865);
+  });
+
+  it("wheels off a nested scroll view at the center of the window", async () => {
+    let wheels = 0;
+    currentTree = () =>
+      screen([
+        n({
+          role: "AXScrollArea",
+          identifier: "list",
+          scrollable: true,
+          frame: { x: 0, y: 0.05, width: 1, height: 0.95 },
+        }),
+        n({
+          role: "AXScrollArea",
+          identifier: "tabs",
+          scrollable: true,
+          frame: { x: 0, y: 0.45, width: 1, height: 0.1 },
+        }),
+        ...(wheels > 0
+          ? [
+              n({
+                role: "AXStaticText",
+                value: "row 15",
+                frame: { x: 0.1, y: 0.7, width: 0.8, height: 0.05 },
+              }),
+            ]
+          : []),
+      ]);
+    const result = await runSteps(
+      [{ kind: "scroll-to", target: { text: "row 15" }, direction: "down" }],
+      (call) => {
+        if (call.tool === "gesture-scroll") wheels++;
+      }
+    );
+    expect(result.ok).toBe(true);
+    expect(result.calls.map((c) => c.args)).toEqual([expect.objectContaining({ x: 0.5, y: 0.75 })]);
+  });
+
+  it("fails at once under a sheet, which the wheel cannot move, and sends no wheel", async () => {
+    currentTree = () =>
+      screen([
+        n({
+          role: "AXRow",
+          label: "row 15",
+          frame: { x: 0.1, y: 0.5, width: 0.8, height: 0.05 },
+          coveredBy: "the sheet",
+          coverWindow: true,
+        }),
+      ]);
+    const result = await runSteps([
+      { kind: "scroll-to", target: { text: "row 15" }, direction: "down" },
+    ]);
+    expect(result.steps[0]).toMatchObject({
+      status: "fail",
+      reason:
+        'text="row 15" is covered by the sheet, which scrolling cannot move, so no scroll was ' +
+        "sent. Add a step before this one that dismisses it.",
+    });
+    expect(result.calls.map((c) => c.tool)).toEqual([]);
+  });
+
   it("ends the scroll over nothing that scrolls, and says to name the container", async () => {
     currentTree = () =>
       screen([
@@ -113,9 +211,42 @@ describe("scroll-to on a Mac app", () => {
     );
     expect(result.steps[0]).toMatchObject({
       status: "fail",
-      reason: expect.stringMatching(/nothing scrolls.*within:/),
+      reason:
+        'nothing scrolls where scroll-to swiped in the screen (2 start points), so text="row 15" ' +
+        "cannot be scrolled into view; name its scroll container in within:, or set from: to a " +
+        "point on it",
     });
-    expect(result.calls.map((c) => c.tool)).toEqual(["gesture-scroll"]);
+    // The center, then a second start point.
+    expect(result.calls.map((c) => c.tool)).toEqual(["gesture-scroll", "gesture-scroll"]);
+  });
+
+  it("ends the scroll when the second start point refuses after a wheel at the first", async () => {
+    // A small list at its end under the center; nothing scrolls at the second point.
+    let wheels = 0;
+    currentTree = () =>
+      screen([
+        n({
+          role: "AXScrollArea",
+          identifier: "list",
+          scrollable: true,
+          scrollPosition: "1",
+          frame: { x: 0.4, y: 0.4, width: 0.2, height: 0.2 },
+        }),
+      ]);
+    const result = await runSteps(
+      [{ kind: "scroll-to", target: { text: "row 99" }, direction: "down" }],
+      (call) => {
+        if (call.tool !== "gesture-scroll") return;
+        wheels++;
+        if (wheels > 1) throw new Error("No scrollable view at the point");
+      }
+    );
+    expect(result.steps[0]).toMatchObject({
+      status: "fail",
+      reason: expect.stringMatching(/^reached the end of the scroll without finding text="row 99"/),
+    });
+    // The wheel at the first point moved nothing either.
+    expect(result.steps[0]!.reason).toContain("(no swipe from 2 start points moved the content");
   });
 
   it("still errors on any other gesture-scroll failure", async () => {
@@ -311,7 +442,7 @@ describe("type on a Mac app", () => {
   );
 
   it("looks once and types on a source outside the focus set (the control)", async () => {
-    const { result, readsAfterTap, focusSeenBeforeKeys } = await typeRun("ax-service");
+    const { result, readsAfterTap, focusSeenBeforeKeys } = await typeRun("vega-automation");
     expect(result.ok).toBe(true);
     expect(readsAfterTap).toBe(1);
     expect(focusSeenBeforeKeys).toBe(false);

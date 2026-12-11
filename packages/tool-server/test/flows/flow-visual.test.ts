@@ -44,6 +44,8 @@ const h = vi.hoisted(() => ({
   /** What the waitForFrame mock resolves a cropOn selector to. */
   cropFrame: undefined as
     undefined | "aborted" | { x: number; y: number; width: number; height: number },
+  /** The warning the waitForFrame mock gives with the frame (a part match on a cut tree). */
+  cropWarning: undefined as undefined | string,
   /** When set, the waitForFrame mock rejects with this (a tree-source outage). */
   cropFrameError: null as null | Error,
   dimensionMismatch: null as null | {
@@ -52,16 +54,14 @@ const h = vi.hoisted(() => ({
   },
 }));
 
-vi.mock("../../src/tools/flows/flow-actions", async (importOriginal) => ({
-  // The real offscreenHint: cropOn failures must surface the directives'
-  // standard not-found reason, so the tests assert against the real text.
-  offscreenHint: (await importOriginal<typeof import("../../src/tools/flows/flow-actions")>())
-    .offscreenHint,
+vi.mock("../../src/tools/flows/flow-actions", () => ({
   settleTree: vi.fn(async () => ({})),
   invokeOnDevice: vi.fn(async () => ({ image: { hostPath: h.shotPath } })),
   waitForFrame: vi.fn(async () => {
     if (h.cropFrameError) throw h.cropFrameError;
-    return h.cropFrame;
+    if (h.cropFrame === undefined) return { fail: { ok: false, reason: CROP_MISS } };
+    if (h.cropFrame === "aborted") return { fail: { ok: false, aborted: true } };
+    return { frame: h.cropFrame, ...(h.cropWarning ? { warning: h.cropWarning } : {}) };
   }),
 }));
 
@@ -90,6 +90,9 @@ vi.mock("../../src/tools/flows/flow-pixels", () => ({
   settlesOnPixels: vi.fn(async () => false),
   settleOnPixels: vi.fn(async () => "still"),
 }));
+
+/** The reason the waitForFrame mock gives for a cropOn miss. */
+const CROP_MISS = 'no visible element matched selector text="Header"';
 
 const env = {
   device: { platform: "ios", id: "SIM" },
@@ -583,6 +586,18 @@ describe("runSnapshot cropOn", () => {
   beforeEach(async () => {
     await writeRealPng(h.shotPath, 100, 200);
     h.cropFrame = frame;
+    h.cropWarning = undefined;
+  });
+
+  it("carries the crop element's warning onto the outcome", async () => {
+    h.cropWarning = "The UI tree was cut at a size limit, and ...";
+    await fs.mkdir(path.dirname(cropBaselinePath()), { recursive: true });
+    await writeRealPng(cropBaselinePath(), 50, 50);
+
+    const r = await runSnapshot(env, opts({ cropOn }));
+
+    expect(r.status).toBe("pass");
+    expect(r.warning).toBe(h.cropWarning);
   });
 
   it("stores the cropped region as the baseline, keyed by the full capture", async () => {
@@ -598,6 +613,40 @@ describe("runSnapshot cropOn", () => {
     // selector hash (crop identity). Content: the crop.
     expect(r.snapshotKey).toBe(cropKey);
     await expect(pngSize(cropBaselinePath())).resolves.toEqual({ w: 50, h: 50 });
+  });
+
+  it("keys a crop with a state apart from the same crop without one", async () => {
+    const r = await runSnapshot(
+      env,
+      opts({ updateBaselines: true, cropOn: { ...cropOn, loose: false, checked: true } })
+    );
+    const stateless = await runSnapshot(
+      env,
+      opts({ updateBaselines: true, cropOn: { ...cropOn, loose: false } })
+    );
+    expect(r.snapshotKey).toMatch(/^home__ios-100x200-crop-[0-9a-f]{8}$/);
+    expect(r.snapshotKey).not.toBe(stateless.snapshotKey);
+  });
+
+  it("keeps the key of a scoped crop, and keys a `has` crop apart", async () => {
+    // [own, any, within, after, next]: the format before `has`, recomputed
+    // independently, so committed baselines of scoped crops keep their names.
+    const card = [null, null, "card", null, false];
+    const scopedKey = `home__ios-100x200-crop-${createHash("sha256")
+      .update(JSON.stringify(["Header", null, null, null, false, false, card, null, null]))
+      .digest("hex")
+      .slice(0, 8)}`;
+    const scoped = { text: "Header", within: { identifier: "card" } };
+
+    const r = await runSnapshot(env, opts({ updateBaselines: true, cropOn: scoped }));
+    const withHas = await runSnapshot(
+      env,
+      opts({ updateBaselines: true, cropOn: { ...scoped, has: { text: "Title" } } })
+    );
+
+    expect(r.snapshotKey).toBe(scopedKey);
+    expect(withHas.snapshotKey).toMatch(/^home__ios-100x200-crop-[0-9a-f]{8}$/);
+    expect(withHas.snapshotKey).not.toBe(scopedKey);
   });
 
   it("compares the cropped image and sweeps the crop scratch dir on a pass", async () => {
@@ -689,15 +738,14 @@ describe("runSnapshot cropOn", () => {
     expect(r.artifacts?.baseline).toMatchObject({ filename: `${cropKey}.png` });
   });
 
-  it("fails with the standard not-found reason without capturing when cropOn never resolves", async () => {
+  it("fails with the reason of the miss without capturing when cropOn never resolves", async () => {
     h.cropFrame = undefined;
     vi.mocked(invokeOnDevice).mockClear();
 
     const r = await runSnapshot(env, opts({ cropOn }));
 
     expect(r.status).toBe("fail");
-    expect(r.reason).toContain('no visible element matched selector text="Header"');
-    expect(r.reason).toContain("scroll-to");
+    expect(r.reason).toBe(CROP_MISS);
     expect(vi.mocked(invokeOnDevice)).not.toHaveBeenCalled();
   });
 

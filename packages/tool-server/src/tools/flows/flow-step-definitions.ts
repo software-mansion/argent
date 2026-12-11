@@ -1,9 +1,11 @@
 import {
+  blockSteps,
   describeSelector,
   describeTextExpectation,
   escapeInline,
   selectorToYaml,
   SELECTOR_RELATIONS,
+  SELECTOR_STATES,
   swipeByLabel,
   type FlowFile,
   type FlowSelector,
@@ -30,13 +32,9 @@ interface UiCondition {
 // Spell selectors the way the flow FILE does (`id`, bare string for loose): the
 // summary is read before hand-editing the YAML, so the spellings must agree.
 //
-// Key ORDER is normalised on top of that. This render is also the step ANCHOR
-// ({@link stepAnchor}), which compares a selector built in memory — whose key
-// order is the source object's — against one that came back through
-// `parseSelector`, whose key order is the zod schema's. Two spellings of one
-// selector would then render differently and drop every verdict in the
-// recording. `deriveSelector` returns a single-field selector on every branch
-// today, so sorting removes a dependency rather than fixes a live bug.
+// Key ORDER is normalised on top of that, so a selector built in memory and the
+// same selector read back through `parseSelector` (whose key order is the zod
+// schema's) render the same.
 function yamlSelectorLabel(sel: FlowSelector): string {
   const yaml = selectorToYaml(sel);
   if (typeof yaml !== "object" || yaml === null) return escapeInline(JSON.stringify(yaml));
@@ -115,6 +113,9 @@ function selectorLabel(sel: FlowSelector): string {
   if (sel.textMatches !== undefined) parts.push(`/${escapeInline(sel.textMatches)}/`);
   if (sel.identifier) parts.push(`id=${escapeInline(sel.identifier)}`);
   if (sel.role) parts.push(`role=${escapeInline(sel.role)}`);
+  for (const state of SELECTOR_STATES) {
+    if (sel[state] !== undefined) parts.push(`${state}=${sel[state]}`);
+  }
   // Each relational scope renders after the fields, parenthesized and
   // recursive, so two steps that differ only by scope don't collapse to the
   // same target label in the report — the scope shape `describeSelector` gives
@@ -161,7 +162,7 @@ function gestureTargetLabel(
  *
  * Undefined only for a step carrying no travel, which `parseFlow` rejects
  * ("swipe needs exactly one of `direction`, `to`, or `by`") and nothing else
- * builds — `swipe` has no recorder spelling.
+ * builds.
  */
 function swipeLabel(
   step: Extract<FlowStep, { kind: "swipe" }>,
@@ -214,9 +215,9 @@ function renderToolArgs(args: Record<string, unknown>): string {
 /**
  * The pre-step sleep a replay performs, when the step carries one.
  *
- * A runtime check is needed because `fromYamlStep` copies `delayMs` across
- * unvalidated and `validateFlow` does not check it, so a hand-edited non-number
- * survives a parse. The check has to be the RUNNER's, though, not a `typeof`:
+ * A runtime check is needed because `fromYamlStep` keeps any number and any
+ * string that holds one, so a hand-edited `.nan` or quoted number survives a
+ * parse. The check has to be the RUNNER's, though, not a `typeof`:
  * flow-run gates on truthiness and hands the raw value to `setTimeout`
  * (`if (step.delayMs && !(await sleepOrAbort(step.delayMs, …)))`), which coerces
  * it. A quoted `delayMs: "2000"` is not a number and sleeps two real seconds;
@@ -245,9 +246,7 @@ function delayLabel(step: Extract<FlowStep, { kind: "tool" }>): string {
  * 20 MiB. Same ceiling `parseFlow` puts on the entry it echoes
  * (`MAX_ENTRY_RENDER_CHARS`); it still shows a real field entry whole.
  *
- * The SUMMARY keeps the text entire: it is also {@link stepAnchor}, so eliding
- * there would collide two steps differing only past the cap and drop the
- * recording's verdicts on both.
+ * The recording summary keeps the text entire.
  */
 const MAX_TARGET_TEXT_CHARS = 200;
 
@@ -266,8 +265,8 @@ function typedTextLabel(text: string): string {
 
 /**
  * How one flow step kind reads to a human — the recording summary and the run
- * report's target — owned by the kind itself, the way each tool owns its log
- * wording in `ToolDefinition.interaction`.
+ * report's target — and whether it can fail a replay on app state, owned by the
+ * kind itself, the way each tool owns its log wording in `ToolDefinition.interaction`.
  *
  * Both renderers are PROPERTY types, not method shorthand: a method's
  * parameters are checked bivariantly even under `strict`, which would let an
@@ -291,18 +290,28 @@ interface FlowStepDefinition<S extends FlowStep> {
    * a step that addresses nothing (`echo`, `wait`, `launch`, `tool`, `idle`).
    */
   target: (step: S) => string | undefined;
+  /** Whether the step can fail a replay on app state, for {@link checksNothing}. */
+  role: StepRole;
 }
+
+/**
+ * - `check`: fails the replay when the app or the output is not as expected.
+ * - `opaque`: may check something the step kind does not show (`run:`,
+ *   `script:`, `tool:`).
+ * - `other`: drives the device or waits, and fails only when it cannot
+ *   (`await: { idle: true }` included: it waits for stillness and says nothing
+ *   about what is on screen). A `when:` block's own role; its steps have theirs.
+ */
+type StepRole = "check" | "opaque" | "other";
 
 /** `tap` and `long-press` address a point the same way: a selector, else raw coordinates. */
 const POINT_GESTURE_STEP: FlowStepDefinition<Extract<FlowStep, { kind: "tap" | "long-press" }>> = {
+  role: "other",
   // `times` (tap) and `duration` (long-press) change what replays, so a summary
-  // line that drops them misdescribes the file. `times` has a second reason:
-  // `tap` is one of the kinds the recorder builds, and the recorder echoes this
-  // line alone rather than the growing YAML, so it is the author's only per-step
-  // view of what was appended. `long-press` has no recorder path, so it reaches
-  // an author only through flow-finish-recording's `summary`, which returns
-  // `flowFile` beside it. Neither kind carries a `delayMs` (only `tool` steps
-  // do), so no delayLabel here.
+  // line that drops them misdescribes the file. A step line echoes this line
+  // alone rather than the growing YAML, so it is the author's only per-step
+  // view of what was appended. Neither kind carries a `delayMs` (only `tool`
+  // steps do), so no delayLabel here.
   //
   // Four replay-affecting fields render on neither surface — `type.submit`,
   // `await.timeout`, `idle.timeout`, `idle.stableFor` — so a summary line alone
@@ -333,6 +342,7 @@ const POINT_GESTURE_STEP: FlowStepDefinition<Extract<FlowStep, { kind: "tap" | "
 
 /** `await` and `assert` differ only in how long the runner waits, never in how they read. */
 const UI_CONDITION_STEP: FlowStepDefinition<Extract<FlowStep, { kind: "await" | "assert" }>> = {
+  role: "check",
   summary: (step) => yamlConditionLabel(step),
   target: (step) => conditionLabel(step, selectorLabel),
 };
@@ -345,6 +355,7 @@ const FLOW_STEP_DEFINITIONS: {
   [K in FlowStep["kind"]]: FlowStepDefinition<Extract<FlowStep, { kind: K }>>;
 } = {
   "tool": {
+    role: "opaque",
     summary: (step) =>
       `${escapeInline(String(step.name))} ${renderToolArgs(step.args)}${delayLabel(step)}`,
     // Carries its subject in a report field of its own (`tool`) that renderers
@@ -352,11 +363,13 @@ const FLOW_STEP_DEFINITIONS: {
     target: () => undefined,
   },
   "echo": {
+    role: "other",
     summary: (step) => escapeInline(step.message),
     // As for `tool`, but the field is `message`.
     target: () => undefined,
   },
   "launch": {
+    role: "other",
     summary: (step) =>
       escapeInline(typeof step.app === "string" ? step.app : JSON.stringify(step.app)),
     // A launch's app id may be per-platform (`appIdForPlatform`), and a step
@@ -364,12 +377,14 @@ const FLOW_STEP_DEFINITIONS: {
     target: () => undefined,
   },
   "run": {
+    role: "opaque",
     summary: (step) => escapeInline(step.flow),
     // The as-written path (control characters escaped), so a report line shows
     // what the flow references (`run ../shared/login.yaml`), not just the attribution stem.
     target: (step) => escapeInline(step.flow),
   },
   "when": {
+    role: "other",
     summary: (step) => {
       // Pluralize like flow-run's skip reason so the two surfaces agree.
       const count = step.steps.length;
@@ -381,6 +396,7 @@ const FLOW_STEP_DEFINITIONS: {
   "tap": POINT_GESTURE_STEP,
   "long-press": POINT_GESTURE_STEP,
   "swipe": {
+    role: "other",
     // `momentum` and `duration` change what replays, so the summary spells them
     // as it spells tap's `times`. A report target names what the step acts on,
     // so they ride the summary alone.
@@ -398,6 +414,7 @@ const FLOW_STEP_DEFINITIONS: {
     target: (step) => swipeLabel(step, selectorLabel),
   },
   "type": {
+    role: "other",
     summary: (step) =>
       `${yamlSelectorLabel(step.into)} ← ${escapeInline(JSON.stringify(step.text))}`,
     // The typed text rides along, the way an await/assert target carries its
@@ -408,6 +425,7 @@ const FLOW_STEP_DEFINITIONS: {
   "await": UI_CONDITION_STEP,
   "assert": UI_CONDITION_STEP,
   "idle": {
+    role: "other",
     summaryKind: "await",
     summary: () => "screen idle",
     // The report already prints the kind, and this step addresses nothing
@@ -415,13 +433,16 @@ const FLOW_STEP_DEFINITIONS: {
     target: () => undefined,
   },
   "wait": {
+    role: "other",
     summary: (step) => `${step.ms}ms`,
     target: () => undefined,
   },
   "scroll-to": {
+    role: "other",
     summary: (step) =>
       `${yamlSelectorLabel(step.target)} (${step.direction})` +
-      (step.within ? ` within ${yamlSelectorLabel(step.within)}` : ""),
+      (step.within ? ` within ${yamlSelectorLabel(step.within)}` : "") +
+      (step.from ? ` from ${gestureTargetLabel(step.from, yamlSelectorLabel)}` : ""),
     target: (step) => {
       const dir = step.direction !== "down" ? ` (${step.direction})` : "";
       // Named the way flow-actions spells it in its own failure reason ("scroll
@@ -430,10 +451,12 @@ const FLOW_STEP_DEFINITIONS: {
       // different things — this one anchors the gesture, that one narrows which
       // element matches. A step carrying both renders both.
       const container = step.within ? ` in scroll container (${selectorLabel(step.within)})` : "";
-      return `${selectorLabel(step.target)}${dir}${container}`;
+      const from = step.from ? ` from ${gestureTargetLabel(step.from, selectorLabel)}` : "";
+      return `${selectorLabel(step.target)}${dir}${container}${from}`;
     },
   },
   "pinch": {
+    role: "other",
     summary: (step) =>
       `scale ${step.scale}${step.selector ? ` on ${yamlSelectorLabel(step.selector)}` : ""}`,
     target: (step) => {
@@ -442,6 +465,7 @@ const FLOW_STEP_DEFINITIONS: {
     },
   },
   "rotate": {
+    role: "other",
     summary: (step) =>
       `by ${step.by}°${step.selector ? ` on ${yamlSelectorLabel(step.selector)}` : ""}`,
     target: (step) => {
@@ -450,14 +474,17 @@ const FLOW_STEP_DEFINITIONS: {
     },
   },
   "fold": {
+    role: "other",
     summary: foldLabel,
     target: foldLabel,
   },
   "system-settings": {
+    role: "other",
     summary: systemSettingsLabel,
     target: systemSettingsLabel,
   },
   "script": {
+    role: "opaque",
     // `path` is the as-written, flow-relative spelling (parseScriptPath rejects
     // absolute and drive-relative forms), so both surfaces name the file the
     // author would open. `timeout` rides the summary alone: it changes what
@@ -468,11 +495,13 @@ const FLOW_STEP_DEFINITIONS: {
     target: (step) => escapeInline(step.path),
   },
   "output-check": {
+    role: "check",
     summaryKind: "assert",
     summary: (step) => outputCheckLabel(step.check),
     target: (step) => outputCheckLabel(step.check),
   },
   "snapshot": {
+    role: "check",
     // `name` interpolates raw on both surfaces. It becomes a baseline filename,
     // so `parseFlow` gates it on FLOW_NAME_PATTERN (letters, digits, `_`, `-`)
     // — and that parse is the only thing that builds a snapshot step, so no
@@ -503,9 +532,9 @@ export function stepTarget(step: FlowStep): string | undefined {
 /**
  * One recorded step, rendered the way the flow FILE spells it. Shared with the
  * recorder, which echoes just the line it appended instead of the whole growing
- * file.
+ * file. `n` is its number, or its path in `when:` blocks, such as `4.2`.
  */
-export function summarizeStep(step: FlowStep, n: number): string {
+export function summarizeStep(step: FlowStep, n: number | string): string {
   const def = definitionOf(step);
   return `${n}. ${def.summaryKind ?? step.kind}: ${def.summary(step)}`;
 }
@@ -516,24 +545,22 @@ export function summarizeSteps(flow: FlowFile): string[] {
 }
 
 /** {@link summarizeStep} for the `n`th step of a `shutdown:` list. */
-export function summarizeShutdownStep(step: FlowStep, n: number): string {
+export function summarizeShutdownStep(step: FlowStep, n: number | string): string {
   return `shutdown ${summarizeStep(step, n)}`;
 }
 
 /**
- * WHICH step this is, told apart from where it sits.
- *
- * The same renderer as the summary, on a fixed number, so the identity does not
- * move with the position.
- *
- * The anchor rests on {@link summarizeStep} being STABLE across a
- * serialize-then-parse round trip. Of flow-finish-recording's two comparisons,
- * the per-verdict one always puts a raw in-memory step against a parsed one;
- * the whole-file one does so in client persist mode, host mode having re-parsed
- * both sides. Every field it reads has to survive that trip — including the
- * selector, whose key order {@link yamlSelectorLabel} sorts because the round
- * trip does not preserve it.
+ * Whether no step of the file, `shutdown:` and `when:` blocks included, checks
+ * or may check anything: a `shutdown:` check fails the run too, and a `run:`,
+ * `script:`, or `tool:` step may check what its kind does not show.
  */
-export function stepAnchor(step: FlowStep): string {
-  return summarizeStep(step, 0);
+export function checksNothing(flow: FlowFile): boolean {
+  return !mayFail(flow.steps) && !mayFail(flow.shutdown ?? []);
+}
+
+function mayFail(steps: readonly FlowStep[]): boolean {
+  return steps.some((step) => {
+    const inner = blockSteps(step);
+    return inner ? mayFail(inner) : definitionOf(step).role !== "other";
+  });
 }

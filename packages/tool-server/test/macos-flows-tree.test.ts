@@ -9,7 +9,11 @@ import {
   projectMacosDescribeTree,
   readMacosTree,
 } from "../src/tools/describe/platforms/macos";
-import { adaptMacosTreeForFlows, queryMacosTree } from "../src/tools/flows/flow-macos-tree";
+import {
+  adaptMacosTreeForFlows,
+  describeMacosForJudging,
+  queryMacosTree,
+} from "../src/tools/flows/flow-macos-tree";
 import { fetchFlowTree } from "../src/tools/flows/flow-tree";
 import { resolveDevice } from "../src/utils/device-info";
 import {
@@ -17,8 +21,8 @@ import {
   evaluateCondition,
   findAll,
   firstInReadingOrder,
-  nodeAtPoint,
   selectorToFrame,
+  selectorToNode,
   type Selector,
 } from "../src/utils/ui-tree-match";
 import { useMacosAppsFlag } from "./helpers/macos-apps-flag";
@@ -252,7 +256,6 @@ describe("macOS flow tree projection", () => {
   });
 
   it("lists a container after its children, where describe lists it before them", async () => {
-    // The order the recorder's `text` tie clause relies on (flow-add-step).
     const { describe, flow } = await bothTrees();
     const rowIndex = flow.children.findIndex(
       (n) => n.role === "AXRow" && n.subtreeText === "row 1"
@@ -383,6 +386,24 @@ describe("macOS describe and flow trees of one read", () => {
     expect(walk(counted).find((n) => n.children.some(byId("web-button")))!.scrollHidden).toBe(3);
   });
 
+  it("marks the row a scroll area cuts in the flow tree only", async () => {
+    const { describe, flow } = await bothTrees();
+    // Row 8 (0.4935-0.5185) crosses the bottom edge of appkit.scroll (0.269-0.5063).
+    const row8 = leaf(flow, byText("row 8"))!;
+    expect(row8).toMatchObject({
+      clipBounds: { y: expect.closeTo(0.269, 6), height: expect.closeTo(0.2373, 6) },
+      // At the center of the scroll area.
+      clipAnchors: { y: { x: expect.closeTo(0.244, 6), y: expect.closeTo(0.38765, 6) } },
+    });
+    // Row 4 shows whole, clear of both edges along y.
+    expect(leaf(flow, byText("row 4"))!.clipAnchors?.y).toBeUndefined();
+    // Outside every scroll area.
+    expect(leaf(flow, byId("appkit.button"))!.clipBounds).toBeUndefined();
+    const described = JSON.stringify(describe);
+    expect(described).toContain('"row 8"');
+    expect(described).not.toMatch(/clipBounds|clipAnchors|scrollWindow/);
+  });
+
   it("counts what a dropped scroll area hides in the scroller around it", async () => {
     const tree = probeTree();
     const group = findWireNode(windowRoot(tree), byWireId("settings.scroll"))!.children as Json[];
@@ -490,13 +511,12 @@ describe("macOS describe and flow trees of one read", () => {
       expect(selectorToFrame(t, { text: "Cancel" })).toEqual(frame("alert.cancel"));
       expect(firstInReadingOrder(findAll(t, { text: "Cancel" }))?.identifier).toBe("alert.cancel");
       expect(selectorToFrame(t, { text: "Apply" })).toEqual(frame("modal.apply"));
-      expect(nodeAtPoint(t, { x: 0.35, y: 0.21 })?.identifier).toBe("ctx.delete");
     }
   });
 
   it("adds the identified views on screen, and drops what lies outside the window", async () => {
     const views = probeTree();
-    // A canvas or a chart: a view with no text, which the recorder must not take for text.
+    // A canvas or a chart: a view with no text, which the tree must not take for text.
     (views.extraViews as Json[]).push({
       identifier: "lab.canvas",
       text: "",
@@ -600,6 +620,99 @@ describe("macOS describe and flow trees of one read", () => {
     }
   });
 
+  it("adds the text views on screen as static text, for selectors and `has`", async () => {
+    const tree = probeTree();
+    tree.textViews = [
+      { text: "Box title", visibleNormalizedFrame: rect(0.27, 0.89, 0.08, 0.02) },
+      // Nothing of it shows, it draws only white space, or it is a secure field: no element.
+      { text: "Scrolled away", visibleNormalizedFrame: null },
+      { text: " \n ", visibleNormalizedFrame: rect(0.4, 0.89, 0.08, 0.02) },
+      {
+        text: "hunter2",
+        class: "NSSecureTextField",
+        visibleNormalizedFrame: rect(0.5, 0.89, 0.08, 0.02),
+      },
+    ];
+    const { describe, flow } = await bothTrees({ trees: [tree] });
+    for (const t of [describe, flow]) {
+      expect(findAll(t, { text: "Box title" })).toEqual([
+        expect.objectContaining({ role: "AXStaticText", label: "Box title" }),
+      ]);
+      expect(findAll(t, { text: "Box title" })[0]!.identifier).toBeUndefined();
+      expect(findAll(t, { text: "Scrolled away" })).toEqual([]);
+      expect(findAll(t, { text: "hunter2" })).toEqual([]);
+      expect(findAll(t, { identifier: "rn.box", has: { text: "Box title" } })).toHaveLength(1);
+    }
+    expect(
+      describe.children.filter(
+        (n) => n.role === "AXStaticText" && !n.identifier && !n.label?.trim()
+      )
+    ).toEqual([]);
+  });
+
+  // React Native content in native sheets: its text and testID views rank with the controls of
+  // the same sheet, as deep as the tree nests that sheet, so an exact match there beats a looser one.
+  it("ranks text and identified views with the sheet they are in", async () => {
+    const tree = probeTree();
+    (windowRoot(tree).children as Json[]).push(
+      axNode("AXSheet", rect(0.2, 0.2, 0.6, 0.5), {}, [
+        axNode("AXButton", rect(0.5, 0.6, 0.2, 0.05), { description: "Delete all" }),
+        axNode("AXSheet", rect(0.3, 0.3, 0.4, 0.3), {}, [
+          axNode("AXButton", rect(0.4, 0.5, 0.2, 0.05), { description: "Save draft" }),
+        ]),
+      ])
+    );
+    tree.textViews = [
+      // An alert or a sheet on the window, and a sheet on that sheet.
+      {
+        text: "Delete",
+        kind: "window",
+        attached: 1,
+        visibleNormalizedFrame: rect(0.21, 0.25, 0.08, 0.04),
+      },
+      {
+        text: "Save",
+        kind: "window",
+        attached: 2,
+        visibleNormalizedFrame: rect(0.31, 0.35, 0.08, 0.04),
+      },
+    ];
+    tree.extraViews = [
+      {
+        identifier: "sheet.title",
+        kind: "window",
+        attached: 1,
+        text: "Delete all",
+        visibleNormalizedFrame: rect(0.21, 0.3, 0.08, 0.04),
+      },
+    ];
+    const { flow } = await bothTrees({ trees: [tree] });
+    for (const text of ["Delete", "Save"]) {
+      expect(selectorToNode(flow, { text })).toEqual(
+        expect.objectContaining({ role: "AXStaticText", label: text })
+      );
+    }
+    expect(findAll(flow, { identifier: "sheet.title" })[0]!.layer).toBe(1);
+  });
+
+  // An alert as its own root (app-modal, or any window in the fallback walk): its text ranks with its buttons.
+  it("ranks a text view with the root of its window kind", async () => {
+    const tree = probeTree();
+    (tree.windows as Json[]).push({
+      kind: "alert",
+      root: axNode("AXWindow", rect(0.3, 0.3, 0.4, 0.3), {}, [
+        axNode("AXButton", rect(0.5, 0.5, 0.15, 0.05), { description: "Remove all" }),
+      ]),
+    });
+    tree.textViews = [
+      { text: "Remove", kind: "alert", visibleNormalizedFrame: rect(0.32, 0.35, 0.1, 0.04) },
+    ];
+    const { flow } = await bothTrees({ trees: [tree] });
+    expect(selectorToNode(flow, { text: "Remove" })).toEqual(
+      expect.objectContaining({ role: "AXStaticText", label: "Remove", layer: 2 })
+    );
+  });
+
   it("lets an AppKit identifier neither match nor shield, and never makes a sheet a leaf", async () => {
     const tree = probeTree();
     findWireNode(windowRoot(tree), byWireId("appkit.table"))!.identifier = "_NS:87";
@@ -661,19 +774,22 @@ describe("queryMacosTree", () => {
     expect(lib.calls.map((c) => c.method)).toEqual(["Accessibility.getTree", "Web.tree"]);
   });
 
-  it("reads with the judging limits, and describe with the library's defaults", async () => {
+  it("reads with the judging limits and covers, describe and the await tools without covers", async () => {
     expect(MACOS_JUDGING_LIMITS).toEqual({ maxNodes: 12_000, maxItems: 12_000 });
     const flowLib = fakeMacosLibrary();
     await queryMacosTree(macosRegistry(flowLib.api), device);
     const describeLib = fakeMacosLibrary();
     await describeMacos(macosRegistry(describeLib.api), device);
-    for (const [lib, max] of [
-      [flowLib, 12_000],
-      [describeLib, 3000],
+    const awaitLib = fakeMacosLibrary();
+    await describeMacosForJudging(macosRegistry(awaitLib.api), device, "await-ui-element");
+    for (const [lib, max, covers] of [
+      [flowLib, 12_000, { covers: true }],
+      [describeLib, 3000, {}],
+      [awaitLib, 12_000, {}],
     ] as const) {
       expect(lib.calls.map((c) => [c.method, c.params])).toEqual([
-        ["Accessibility.getTree", { maxNodes: max }],
-        ["Web.tree", { webView: 0, maxItems: max }],
+        ["Accessibility.getTree", { maxNodes: max, ...covers }],
+        ["Web.tree", { webView: 0, maxItems: max, ...covers }],
       ]);
     }
   });
@@ -751,4 +867,338 @@ describe("queryMacosTree", () => {
       expect(findAll(data.tree, { identifier: "web-button" })).toHaveLength(1);
     }
   );
+
+  it.each<[string, LibraryOpts]>([
+    ["a tree cut at the node limit", { trees: [{ ...probeTree(), truncated: true }] }],
+    ["web content cut at the item limit", { web: { ...probeWeb(), truncated: true } }],
+  ])("flags %s truncated, for the runner's cut warnings", async (_name, opts) => {
+    const data = await queryMacosTree(macosRegistry(fakeMacosLibrary(opts).api), device);
+    expect(data.truncated).toBe(true);
+  });
+
+  it("sets no truncated on a whole read", async () => {
+    const data = await queryMacosTree(macosRegistry(fakeMacosLibrary().api), device);
+    expect("truncated" in data).toBe(false);
+  });
+});
+
+describe("macOS covers", () => {
+  const device = resolveDevice(MACOS_DEVICE_ID);
+  const under = (identifier: string, coveredBy: Json, frame = rect(0.6, 0.1, 0.1, 0.03)) =>
+    axNode("AXButton", frame, { identifier, title: identifier, coveredBy });
+
+  /** The flow tree of the probe app with `nodes` added to its window and `items` to its web view. */
+  async function coveredFlow(nodes: Json[], items: Json[] = [], extraViews: Json[] = []) {
+    const tree = probeTree();
+    (windowRoot(tree).children as Json[]).push(...nodes);
+    (tree.extraViews as Json[]).push(...extraViews);
+    const web = probeWeb();
+    (web.items as Json[]).push(...(webTree(items).items as Json[]));
+    const lib = fakeMacosLibrary({ trees: [tree], web });
+    return (await queryMacosTree(macosRegistry(lib.api), device)).tree;
+  }
+
+  it("names each cover as the tree names it, from the library's wire form", async () => {
+    const at = (x: number, y: number) => rect(x, y, 0.1, 0.03);
+    const flow = await coveredFlow(
+      [
+        under("by.owner", {
+          role: "AXGroup",
+          description: "Overlay",
+          identifier: "appkit.overlay",
+          placeholder: "unused",
+        }),
+        under("by.window", { window: { kind: "window", title: "Cover" } }, at(0.6, 0.15)),
+        under("by.sheet", { window: { kind: "sheet", title: "" } }, at(0.6, 0.2)),
+        under("by.menu", { window: { kind: "menu", title: "" } }, at(0.6, 0.25)),
+        under("by.view", { identifier: "rn.overlay", text: "" }, at(0.6, 0.3)),
+        under(
+          "by.automatic",
+          { role: "AXButton", title: "OK", identifier: "_NS:12" },
+          at(0.6, 0.35)
+        ),
+      ],
+      [
+        {
+          tag: "button",
+          testid: "web-under",
+          text: "Under",
+          ownText: "Under",
+          normalizedFrame: rect(0.1, 0.6, 0.1, 0.03),
+          cover: {
+            tag: "div",
+            id: "ov",
+            testid: "web-overlay",
+            text: "Web overlay",
+            ownText: "Web overlay",
+          },
+        },
+        {
+          tag: "button",
+          testid: "web-sheeted",
+          text: "Sheeted",
+          ownText: "Sheeted",
+          normalizedFrame: rect(0.25, 0.6, 0.1, 0.03),
+          cover: { tag: "div", testid: "web-overlay" },
+          coveredBy: { window: { kind: "alert", title: "Delete the file?" } },
+        },
+      ]
+    );
+    const coverOf = (id: string) => leaf(flow, byId(id))?.coveredBy;
+    expect(coverOf("by.owner")).toBe('AXGroup "Overlay" id=appkit.overlay');
+    expect(coverOf("by.window")).toBe('the window "Cover"');
+    expect(coverOf("by.sheet")).toBe("the sheet");
+    expect(coverOf("by.menu")).toBe("the open menu");
+    expect(coverOf("by.view")).toBe("AXGroup id=rn.overlay");
+    expect(coverOf("by.automatic")).toBe('AXButton "OK"');
+    expect(coverOf("web-under")).toBe('AXStaticText "Web overlay" id=web-overlay');
+    expect(coverOf("web-sheeted")).toBe('the alert "Delete the file?"');
+    // A window, a sheet, the open menu or an alert does not move with the list.
+    const windowCovers = ["by.owner", "by.window", "by.sheet", "by.menu", "by.view"]
+      .concat(["by.automatic", "web-under", "web-sheeted"])
+      .filter((id) => leaf(flow, byId(id))?.coverWindow);
+    expect(windowCovers).toEqual(["by.window", "by.sheet", "by.menu", "web-sheeted"]);
+    // A covered item's text stays its own: no `subtreeText` that repeats its label.
+    expect(leaf(flow, byId("web-under"))?.subtreeText).toBeUndefined();
+    expect(coverOf("appkit.field")).toBeUndefined();
+    expect(coverOf("web-button")).toBeUndefined();
+  });
+
+  it("names a covered identified view, and fails visible on it while hidden passes", async () => {
+    const flow = await coveredFlow(
+      [],
+      [],
+      [
+        {
+          identifier: "rn.under",
+          text: "Under",
+          visibleNormalizedFrame: rect(0.6, 0.4, 0.1, 0.03),
+          coveredBy: { role: "AXButton", title: "Dismiss" },
+        },
+      ]
+    );
+    const matches = findAll(flow, { identifier: "rn.under" });
+    expect(matches.map((n) => n.coveredBy)).toEqual(['AXButton "Dismiss"']);
+    expect(evaluateCondition("visible", undefined, matches)).toBe(false);
+    expect(evaluateCondition("hidden", undefined, matches)).toBe(true);
+    expect(evaluateCondition("exists", undefined, matches)).toBe(true);
+  });
+
+  it("hoists no text of a covered element onto the container around it", async () => {
+    const box = (identifier: string, coveredBy?: Json) =>
+      axNode("AXGroup", rect(0.6, 0.5, 0.3, 0.1), { identifier }, [
+        axNode("AXStaticText", rect(0.61, 0.51, 0.1, 0.03), { value: "Inner text", coveredBy }),
+        axNode("AXStaticText", rect(0.75, 0.51, 0.1, 0.03), { value: "Free text" }),
+      ]);
+    const flow = await coveredFlow([
+      box("box.free"),
+      box("box.covered", { window: { kind: "sheet" } }),
+    ]);
+    expect(leaf(flow, byId("box.free"))?.subtreeText).toBe("Inner text Free text");
+    expect(leaf(flow, byId("box.covered"))?.subtreeText).toBe("Free text");
+    // The covered text keeps its own leaf, so a selector reaches it and names the cover.
+    const inner = findAll(flow, { text: "Inner text" });
+    expect(inner.map((n) => n.coveredBy)).toEqual([undefined, "the sheet"]);
+  });
+
+  it("names a covered text view, and fails visible on it while hidden passes", async () => {
+    const tree = probeTree();
+    tree.textViews = [
+      {
+        text: "Under overlay",
+        visibleNormalizedFrame: rect(0.6, 0.4, 0.1, 0.03),
+        coveredBy: { role: "AXButton", title: "Dismiss" },
+      },
+    ];
+    const flow = (
+      await queryMacosTree(macosRegistry(fakeMacosLibrary({ trees: [tree] }).api), device)
+    ).tree;
+    const matches = findAll(flow, { text: "Under overlay" });
+    expect(matches.map((n) => n.coveredBy)).toEqual(['AXButton "Dismiss"']);
+    expect(evaluateCondition("visible", undefined, matches)).toBe(false);
+    expect(evaluateCondition("hidden", undefined, matches)).toBe(true);
+  });
+
+  it("picks the free match in a sheet over a covered match behind it", async () => {
+    const flow = await coveredFlow([
+      axNode("AXButton", rect(0.6, 0.1, 0.05, 0.02), {
+        identifier: "win.done",
+        title: "Done",
+        coveredBy: { window: { kind: "sheet" } },
+      }),
+      axNode("AXSheet", rect(0.55, 0.3, 0.4, 0.2), {}, [
+        axNode("AXButton", rect(0.7, 0.4, 0.1, 0.04), { identifier: "sheet.done", title: "Done" }),
+      ]),
+    ]);
+    const done = findAll(flow, { text: "Done" });
+    expect(selectorToFrame(flow, { text: "Done" })).toEqual(leaf(flow, byId("sheet.done"))!.frame);
+    expect(evaluateCondition("visible", undefined, done)).toBe(true);
+  });
+});
+
+describe("the scroll bars of a Mac app read", () => {
+  const bar = (x: number, y: number, w: number, h: number, value: string) =>
+    axNode("AXScrollBar", rect(x, y, w, h), { value });
+
+  it("put their value on their scroll area's leaf, not the root, and describe has none", async () => {
+    const { flow, describe: described } = await bothTrees();
+    expect(leaf(flow, byId("appkit.scroll"))!.scrollPosition).toBe("0");
+    expect(flow.scrollPosition).toBeUndefined();
+    expect(walk(described).some((n) => n.scrollPosition !== undefined)).toBe(false);
+  });
+
+  it("leave a grid with no bar of its own without a position, next to a sidebar with one", async () => {
+    // A sidebar that shows its bar, a plain one that shows its bar too, and a
+    // grid of tiles that hides its bars: the end check of `scroll-to` takes
+    // a position in its scope as the grid's, so the grid must carry none.
+    const tree = probeTree();
+    (windowRoot(tree).children as Json[]).push(
+      axNode("AXScrollArea", rect(0.7, 0.05, 0.25, 0.15), { identifier: "sidebar" }, [
+        axNode("AXStaticText", rect(0.71, 0.06, 0.2, 0.03), { value: "Inbox" }),
+        bar(0.94, 0.05, 0.01, 0.15, "0.25"),
+      ]),
+      axNode("AXScrollArea", rect(0.7, 0.2, 0.25, 0.05), {}, [
+        axNode("AXStaticText", rect(0.71, 0.21, 0.2, 0.03), { value: "Drafts" }),
+        bar(0.94, 0.2, 0.01, 0.05, "0.75"),
+      ]),
+      axNode("AXScrollArea", rect(0.5, 0.45, 0.45, 0.08), { identifier: "grid" }, [
+        axNode("AXImage", rect(0.5, 0.45, 0.1, 0.08)),
+      ])
+    );
+    const flow = await flowTree({ trees: [tree] });
+    expect(flow.scrollPosition).toBeUndefined();
+    expect(leaf(flow, byId("grid"))!.scrollPosition).toBeUndefined();
+    expect(leaf(flow, byId("sidebar"))!.scrollPosition).toBe("0.25");
+    // The plain scroll area has no leaf, so its bar counts nowhere.
+    const positions = walk(flow).flatMap((n) => n.scrollPosition ?? []);
+    expect(positions.sort()).toEqual(["0", "0.25"]);
+  });
+
+  it("join a scroll area's two bars in read order, and leave a nested area's bar to it", async () => {
+    const tree = probeTree();
+    (windowRoot(tree).children as Json[]).push(
+      axNode("AXScrollArea", rect(0.5, 0.45, 0.45, 0.08), { identifier: "canvas" }, [
+        axNode("AXGroup", rect(0.5, 0.45, 0.44, 0.07), {}, [
+          axNode("AXScrollArea", rect(0.5, 0.45, 0.2, 0.07), { identifier: "inner" }, [
+            bar(0.69, 0.45, 0.01, 0.07, "0.5"),
+          ]),
+        ]),
+        bar(0.94, 0.45, 0.01, 0.07, "0.1"),
+        bar(0.5, 0.52, 0.44, 0.01, "0.9"),
+      ])
+    );
+    const flow = await flowTree({ trees: [tree] });
+    expect(leaf(flow, byId("canvas"))!.scrollPosition).toBe("0.1;0.9");
+    expect(leaf(flow, byId("inner"))!.scrollPosition).toBe("0.5");
+  });
+
+  it("give no position for bars with no value", async () => {
+    const tree = probeTree();
+    (windowRoot(tree).children as Json[]).push(
+      axNode("AXScrollArea", rect(0.5, 0.45, 0.45, 0.08), { identifier: "canvas" }, [
+        axNode("AXImage", rect(0.5, 0.45, 0.1, 0.07)),
+        bar(0.94, 0.45, 0.01, 0.07, ""),
+        axNode("AXScrollBar", rect(0.5, 0.52, 0.44, 0.01)),
+      ])
+    );
+    const flow = await flowTree({ trees: [tree] });
+    expect(leaf(flow, byId("canvas"))!.scrollPosition).toBeUndefined();
+  });
+
+  it("count the bar of a nested area with no leaf for the area around it", async () => {
+    // The inner area has nothing to address, so its moving bar is the outer
+    // leaf's: the outer area's own bar alone would read as content that stays.
+    const tree = probeTree();
+    (windowRoot(tree).children as Json[]).push(
+      axNode("AXScrollArea", rect(0.5, 0.45, 0.45, 0.4), { identifier: "outer" }, [
+        axNode("AXScrollArea", rect(0.5, 0.5, 0.4, 0.3), {}, [
+          axNode("AXImage", rect(0.5, 0.5, 0.3, 0.2)),
+          bar(0.89, 0.5, 0.01, 0.3, "0.3"),
+        ]),
+        bar(0.94, 0.45, 0.01, 0.4, "1"),
+      ])
+    );
+    const flow = await flowTree({ trees: [tree] });
+    expect(leaf(flow, byId("outer"))!.scrollPosition).toBe("0.3;1");
+  });
+});
+
+describe("macOS states in the flow tree", () => {
+  // The probe app with a mixed checkbox and a selected sidebar row added.
+  function stateTree(): Json {
+    const tree = probeTree();
+    const root = (tree.windows as Json[])[0]!.root as Json;
+    (root.children as Json[]).push(
+      axNode("AXCheckBox", rect(0.3, 0.165, 0.1, 0.028), {
+        identifier: "appkit.mixed",
+        title: "Mixed",
+        value: "2",
+      }),
+      // VoiceOver's word for the state replaces the value; the raw value still tells.
+      axNode("AXCheckBox", rect(0.3, 0.2, 0.1, 0.028), {
+        identifier: "appkit.mixed-described",
+        title: "Described",
+        value: "2",
+        valueDescription: "mixed",
+      }),
+      axNode("AXRow", rect(0.6, 0.9, 0.3, 0.03), { identifier: "swift.row", selected: true }, [
+        axNode("AXStaticText", rect(0.61, 0.9, 0.2, 0.03), { value: "Inbox" }),
+      ])
+    );
+    return tree;
+  }
+
+  it("matches a checkbox by checked: true and checked: false", async () => {
+    const tree = await flowTree();
+    const ids = (s: Selector) => findAll(tree, s).map((n) => n.identifier);
+    expect(ids({ identifier: "appkit.checkbox", checked: false })).toEqual(["appkit.checkbox"]);
+    expect(ids({ identifier: "appkit.checkbox", checked: true })).toEqual([]);
+    expect(ids({ text: "SwiftUI toggle", checked: true })).toEqual(["swift.toggle"]);
+    // A button has no on/off state.
+    expect(ids({ text: "Tap me", checked: false })).toEqual([]);
+    expect(ids({ text: "Disabled", disabled: true })).toHaveLength(1);
+  });
+
+  it("gives a mixed checkbox no state, in the flow tree only", async () => {
+    const { flow, describe } = await bothTrees({ trees: [stateTree()] });
+    const mixed = leaf(flow, byId("appkit.mixed"))!;
+    expect(mixed).not.toHaveProperty("checkable");
+    expect(findAll(flow, { identifier: "appkit.mixed", checked: false })).toEqual([]);
+    expect(walk(describe).find(byId("appkit.mixed"))!.checkable).toBe(true);
+    expect(leaf(flow, byId("appkit.mixed-described"))).not.toHaveProperty("checkable");
+  });
+
+  it("hoists a toggle's label, not its 0/1 state, onto its container", async () => {
+    const tree = probeTree();
+    (windowRoot(tree).children as Json[]).push(
+      axNode("AXGroup", rect(0.6, 0.3, 0.3, 0.05), { identifier: "wrap" }, [
+        axNode("AXCheckBox", rect(0.61, 0.31, 0.2, 0.03), { title: "Wrapped", value: "1" }),
+      ])
+    );
+    const flow = await flowTree({ trees: [tree] });
+    expect(leaf(flow, byId("wrap"))!.subtreeText).toBe("Wrapped");
+  });
+
+  it("keeps the state of a web radio whose form value is 2", async () => {
+    const web = probeWeb();
+    (web.items as Json[]).push(
+      ...(webTree([
+        {
+          tag: "input",
+          type: "radio",
+          testid: "web-rating",
+          value: "2",
+          normalizedFrame: rect(0.7, 0.6, 0.02, 0.03),
+        },
+      ]).items as Json[])
+    );
+    const flow = await flowTree({ web });
+    expect(findAll(flow, { identifier: "web-rating", checked: false })).toHaveLength(1);
+  });
+
+  it("matches a selected row by selected: true", async () => {
+    const flow = await flowTree({ trees: [stateTree()] });
+    expect(findAll(flow, { identifier: "swift.row", selected: true })).toHaveLength(1);
+    expect(findAll(flow, { identifier: "swift.row", selected: false })).toEqual([]);
+  });
 });

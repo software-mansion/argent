@@ -4,6 +4,7 @@ import type { IosDeviceRunnerApi } from "../../src/blueprints/ios-device-runner"
 import type { DescribeNode } from "../../src/tools/describe/contract";
 import type { RunnerSnapshotNode } from "../../src/utils/ios-device/runner-commands";
 import { setCurrentIosDeviceApp } from "../../src/utils/ios-device/app-session";
+import { describeIosDevice } from "../../src/tools/describe/platforms/ios-device";
 import { queryIosDeviceFlowTree } from "../../src/tools/flows/flow-ios-tree";
 import {
   assertText,
@@ -270,5 +271,96 @@ describe("queryIosDeviceFlowTree: flow-contract adaptation", () => {
     expect(JSON.stringify(tree)).not.toContain("Load more");
     // Siblings outside the scroller are never clipped by it.
     expect(findAll(tree, { text: "Continue" })).toHaveLength(1);
+  });
+
+  /**
+   * A scrolled web view the way the runner reports it: it drops the nodes off
+   * the screen and the unlabelled ones, and hangs their children on the
+   * nearest node it keeps. A labelled block on the screen above the web view
+   * still arrives, holding a child inside the web view: a fixed element, or one
+   * the block's `overflow: hidden` clips, which the frames cannot tell apart.
+   */
+  it("removes a block above a web view with its subtree, as it does for a native scroller", async () => {
+    for (const type of ["WebView", "ScrollView"]) {
+      const tree = await flowTree([
+        node({ index: 0, depth: 0, type: "Application" }),
+        node({
+          index: 1,
+          depth: 1,
+          parentIndex: 0,
+          type,
+          rect: { x: 0, y: 96, width: 390, height: 748 },
+        }),
+        node({
+          index: 2,
+          depth: 2,
+          parentIndex: 1,
+          type: "StaticText",
+          label: "Paragraph 155",
+          rect: { x: 16, y: 300, width: 90, height: 24 },
+        }),
+        node({
+          index: 3,
+          depth: 2,
+          parentIndex: 1,
+          label: "Top block",
+          rect: { x: 0, y: 20, width: 390, height: 40 },
+        }),
+        node({
+          index: 4,
+          depth: 3,
+          parentIndex: 3,
+          type: "Button",
+          label: "Clipped in block",
+          rect: { x: 16, y: 400, width: 94, height: 44 },
+        }),
+      ]);
+
+      expect(tree.children.map((c) => c.label ?? c.role)).toEqual(["Paragraph 155", type]);
+      expect(
+        evaluateCondition("hidden", undefined, findAll(tree, { text: "Clipped in block" }))
+      ).toBe(true);
+    }
+  });
+
+  it("carries the runner's keyboard mark into the flow tree, never into describe's", async () => {
+    const nodes = [
+      ...snapshot(),
+      node({ index: 7, depth: 1, parentIndex: 0, type: "Key", label: "done", keyboard: true }),
+    ];
+    const tree = await flowTree(nodes);
+    expect(findAll(tree, { text: "done" }).map((n) => n.keyboard)).toEqual([true]);
+    expect(findAll(tree, { text: "Continue" }).map((n) => n.keyboard)).toEqual([undefined]);
+    const run = vi.fn(async () => ({ nodes, quality: null }));
+    const described = await describeIosDevice(registryFor({ udid: DEVICE_UDID, run }), IOS_DEVICE);
+    expect(JSON.stringify(described.tree)).not.toContain('"keyboard"');
+  });
+
+  it("covers an app element where the keys draw, and only there", async () => {
+    const nodes = [
+      ...snapshot(),
+      node({
+        index: 9,
+        depth: 1,
+        parentIndex: 0,
+        type: "Keyboard",
+        keyboard: true,
+        rect: { x: 0, y: 740, width: 390, height: 104 },
+      }),
+      node({
+        index: 10,
+        depth: 2,
+        parentIndex: 9,
+        type: "Key",
+        label: "q",
+        keyboard: true,
+        rect: { x: 0, y: 750, width: 390, height: 90 },
+      }),
+    ];
+    const tree = await flowTree(nodes);
+    // "Continue" (y 760 to 812) is under the keys; "Total" (y 130) is not.
+    expect(findAll(tree, { text: "Continue" }).map((n) => n.coveredBy)).toEqual(["the keyboard"]);
+    expect(findAll(tree, { text: "Total" }).map((n) => n.coveredBy)).toEqual([undefined]);
+    expect(findAll(tree, { text: "q" }).map((n) => n.coveredBy)).toEqual([undefined]);
   });
 });
