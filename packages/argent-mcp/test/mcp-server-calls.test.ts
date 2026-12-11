@@ -806,6 +806,45 @@ describe("startMcpServer with a failure the tool returned", () => {
   });
 });
 
+describe("startMcpServer with ARGENT_TOOL_SERVER_SHUTDOWN_ON_MCP_EXIT", () => {
+  let stub: Stub;
+  let client: Client;
+
+  beforeEach(async () => {
+    stub = await startStub();
+    vi.stubEnv("ARGENT_TOOLS_URL", stub.url);
+    vi.stubEnv("ARGENT_MCP_LOG", join(TEST_HOME, "mcp-calls.log"));
+    vi.stubEnv("ARGENT_TOOL_SERVER_SHUTDOWN_ON_MCP_EXIT", "1");
+    client = await connect({
+      bundlePath: join(TEST_HOME, "missing", "tool-server.cjs"),
+      simulatorServerDir: "",
+      nativeDevtoolsDir: "",
+    });
+  });
+
+  afterEach(async () => {
+    vi.restoreAllMocks();
+    await client.close();
+    vi.unstubAllEnvs();
+    await stub.close();
+  });
+
+  it("leaves a linked tool-server running but still exits when the editor closes the MCP server", async () => {
+    const exit = vi.spyOn(process, "exit").mockImplementation(() => undefined as never);
+    vi.useFakeTimers({ toFake: ["setTimeout"] });
+    try {
+      process.stdin.emit("close");
+      vi.advanceTimersByTime(5_000);
+    } finally {
+      vi.useRealTimers();
+    }
+    await new Promise((resolve) => setTimeout(resolve, 50));
+
+    expect(exit).toHaveBeenCalledWith(0);
+    expect(stub.requests.some((r) => r.url === "/shutdown")).toBe(false);
+  });
+});
+
 describe("startMcpServer tool listing per client", () => {
   const listing = {
     tools: [

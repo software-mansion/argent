@@ -658,7 +658,9 @@ export async function startMcpServer(options: StartMcpServerOptions): Promise<vo
 
   if (process.env.ARGENT_TOOL_SERVER_SHUTDOWN_ON_MCP_EXIT === "1") {
     process.stdin.on("close", () => {
-      fetch(`${TOOLS_URL}/shutdown`, { method: "POST", headers: authHeader() }).catch(() => {});
+      if (!remote) {
+        fetch(`${TOOLS_URL}/shutdown`, { method: "POST", headers: authHeader() }).catch(() => {});
+      }
       setTimeout(() => process.exit(0), 5_000);
     });
   }

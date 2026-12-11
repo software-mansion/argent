@@ -250,7 +250,10 @@ afterEach(async () => {
 describe("a hand-written script step under the recorder", () => {
   it("survives a flow-add-step append and the finish that re-reads the file", async () => {
     const flowFile = path.join(root, ".argent", "e2e", "seeded.yaml");
-    await flowStartRecordingTool.execute({}, { name: "seeded", project_root: root });
+    await flowStartRecordingTool.execute(
+      {},
+      { udid: "device-1", name: "seeded", project_root: root }
+    );
     await fs.writeFile(
       flowFile,
       "steps:\n  - script: { path: scripts/seed.mjs, timeout: 5000 }\n",
@@ -262,8 +265,8 @@ describe("a hand-written script step under the recorder", () => {
       {
         name: "seeded",
         project_root: root,
-        command: "keyboard",
-        args: JSON.stringify({ text: "after" }),
+        udid: "device-1",
+        step: "{ tool: keyboard, args: { text: after } }",
       }
     );
 

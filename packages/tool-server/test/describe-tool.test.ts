@@ -185,7 +185,7 @@ describe("describe tool", () => {
 
       const result = await tool.execute({}, { udid: "AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA" });
       expect(result.description.split("\n")).toContain(
-        `  AXButton "Small check row" value="0" ${expectedCoords}`
+        `  AXSwitch "Small check row" value="0" ${expectedCoords}`
       );
       expect(axApi.tree).not.toHaveBeenCalled();
     }

@@ -1,3 +1,4 @@
+import { parse as yamlParse } from "yaml";
 import {
   FAILURE_CODES,
   canonicalToolId,
@@ -15,7 +16,10 @@ import { CLOUD_ANDROID_DEVICE_ID } from "./cloud-android/leases";
 const CLAIM_IDLE_SECONDS = 60;
 const CLAIM_IDLE_TIMEOUT_MS = CLAIM_IDLE_SECONDS * 1_000;
 const BOOT_PROBE_DEADLINE_MS = 3_000;
-const CAPTURE_HOLD_MS = 30 * 60_000;
+export const CAPTURE_HOLD_MS = 30 * 60_000;
+
+/** The hold of a live e2e recording on its device, kept beside the capture holds. */
+const RECORDING_HOLD = "e2e-recording";
 
 /** Each stop tool and the start tool whose capture it ends. */
 const CAPTURE_STOPS: Readonly<Record<string, string>> = {
@@ -162,12 +166,34 @@ export class DeviceClaims {
     return released;
   }
 
-  /** Ends the capture holds on `devices`, or on every device, once their captures were stopped. */
+  /**
+   * Ends the capture holds on `devices`, or on every device, once their
+   * captures were stopped. A live recording keeps its hold: stopping the
+   * captures does not end it.
+   */
   endCaptures(devices?: readonly string[]): void {
     const keys = devices && new Set(devices.map((device) => foldCase(claimKey(device))));
     for (const [key, claim] of this.claims) {
-      if (!keys || keys.has(key)) claim.captures.clear();
+      if (keys && !keys.has(key)) continue;
+      for (const name of [...claim.captures.keys()]) {
+        if (name !== RECORDING_HOLD) claim.captures.delete(name);
+      }
     }
+  }
+
+  /**
+   * Holds `device` for `session` until `until`, as a capture does, while a
+   * recording runs on it. Does nothing unless `session` claims the device.
+   */
+  holdForRecording(session: string, device: string, until: number): void {
+    const claim = this.liveClaim(claimKey(device));
+    if (claim?.session === session) claim.captures.set(RECORDING_HOLD, until);
+  }
+
+  /** Ends the hold of a recording on `device`; the idle window starts again. */
+  endRecordingHold(device: string): void {
+    const claim = this.liveClaim(claimKey(device));
+    if (claim?.captures.delete(RECORDING_HOLD)) claim.lastUsedAt = this.now();
   }
 
   async ownerOf(device: string, session: string | undefined): Promise<ClaimOwner | undefined> {
@@ -207,7 +233,10 @@ export class DeviceClaims {
     const tool = recorded ? recordedCommand(args) : toolId;
     if (tool === undefined) return;
     const answer = recorded ? (result as { toolResult?: unknown } | undefined)?.toolResult : result;
-    if (succeeded && CAPTURE_STARTS.has(tool)) {
+    // A step line that did not pass answers too, with nothing recorded: its
+    // capture did not start.
+    const ran = !recorded || (result as { recorded?: unknown } | undefined)?.recorded !== undefined;
+    if (succeeded && ran && CAPTURE_STARTS.has(tool)) {
       const holdMs = captureHoldMs(answer);
       if (holdMs !== undefined) claim.captures.set(tool, this.now() + holdMs);
     }
@@ -249,9 +278,19 @@ export class DeviceClaims {
   }
 }
 
+/** The tool an e2e-add-step call runs: the tool of a step line that is one `tool:` step. */
 function recordedCommand(args: unknown): string | undefined {
-  const command = (args as { command?: unknown } | undefined)?.command;
-  return typeof command === "string" ? canonicalToolId(command) : undefined;
+  const { step } = (args ?? {}) as { step?: unknown };
+  if (typeof step !== "string") return undefined;
+  let value: unknown;
+  try {
+    value = yamlParse(step);
+  } catch {
+    return undefined;
+  }
+  if (Array.isArray(value) && value.length === 1) value = value[0];
+  const tool = (value as { tool?: unknown } | null)?.tool;
+  return typeof tool === "string" ? canonicalToolId(tool) : undefined;
 }
 
 /** How long a started capture holds its device: none when it was already running, at most its time limit. */
@@ -285,18 +324,7 @@ export function claimKey(deviceId: string): string {
   return UUID_SHAPE.test(id) ? id.toUpperCase() : id;
 }
 
-function parseJson(text: string): unknown {
-  try {
-    return JSON.parse(text);
-  } catch {
-    return undefined;
-  }
-}
-
-/**
- * The devices a call acts on: `udid`, `device_id`, `devices`, e2e-execute's
- * `device`, and those in e2e-add-step's JSON `args`.
- */
+/** The devices a call acts on: `udid`, `device_id`, `devices`, and e2e-execute's `device`. */
 export function claimTargets(args: unknown): string[] {
   if (!args || typeof args !== "object") return [];
   const record = args as Record<string, unknown>;
@@ -305,8 +333,7 @@ export function claimTargets(args: unknown): string[] {
   const named = ids.filter(
     (id): id is string => typeof id === "string" && id.length > 0 && id !== CLOUD_ANDROID_DEVICE_ID
   );
-  const stepTargets = typeof record.args === "string" ? claimTargets(parseJson(record.args)) : [];
-  return [...new Set([...named.map(claimKey), ...stepTargets])];
+  return [...new Set(named.map(claimKey))];
 }
 
 /** The session a header names, `undefined` when absent, or `null` for an unusable one. */

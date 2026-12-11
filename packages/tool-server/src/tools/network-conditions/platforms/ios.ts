@@ -75,14 +75,18 @@ async function setAppConditions(
   return { scope: "app", conditions };
 }
 
-export const iosImpl: PlatformImpl<IosServices, NetworkConditionsParams, Result> = {
-  requires: ["xcrun"],
-  async handler(services, params) {
-    const { bundleId } = params;
-    if (!bundleId) throw missingBundleId();
-    if (!isInjectableBundleId(bundleId)) throw appleApp(bundleId);
-    return withKeyedLock(appCalls, `${deviceKeyOf(params.udid)}\n${bundleId}`, () =>
-      setAppConditions(services.nativeDevtools, params, bundleId)
-    );
-  },
+type IosImpl = PlatformImpl<IosServices, NetworkConditionsParams, Result>;
+
+const handler: IosImpl["handler"] = async (services, params) => {
+  const { bundleId } = params;
+  if (!bundleId) throw missingBundleId();
+  if (!isInjectableBundleId(bundleId)) throw appleApp(bundleId);
+  return withKeyedLock(appCalls, `${deviceKeyOf(params.udid)}\n${bundleId}`, () =>
+    setAppConditions(services.nativeDevtools, params, bundleId)
+  );
 };
+
+export const iosImpl: IosImpl = { requires: ["xcrun"], handler };
+
+/** The app on an Argent Cloud simulator runs the same agent, so only the host binary differs. */
+export const iosRemoteImpl: IosImpl = { requires: ["sim-remote"], handler };

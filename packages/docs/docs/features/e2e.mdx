@@ -35,15 +35,19 @@ Earlier versions of Argent called this feature Argent flows. Argent still reads 
 
 ## Recording an e2e test
 
-The agent records an e2e test while it operates the app. You describe the path in one instruction. The agent starts a recording, performs each step on the device, and records the step. Each step runs live during the recording. Thus the agent sees the result of a step before the agent records the step.
+Describe the path you want to test. The agent starts a recording and writes each step as it operates the app. Argent runs the step on the device and saves it when it passes. A failed step can still change the app. Argent leaves the failed step out of the file.
 
-The agent adds a label between the steps. A label explains what the step does and which screen the agent expects. During a replay, Argent prints each label. Thus the report of a replay is readable.
+The agent labels key transitions with the action and expected result. Argent prints the labels in the replay report.
 
-When the agent has recorded the last step, the agent finishes the recording. Argent writes the e2e test to a file in the project.
+When the agent has recorded the last step, the agent finishes the recording. Argent writes the e2e test to a file in the project. When no step checks the app, Argent tells the agent. A replay of such an e2e test can pass even when the app shows a wrong result.
+
+Argent saves each step in the file when the step passes. But a replay of the e2e test fails until the agent finishes the recording, and no step runs. The finish runs the pending cleanup and releases the device.
 
 `argent link` and the `ARGENT_TOOLS_URL` variable send the tool calls of the agent to a tool-server. Both are a link. Over a link, Argent writes the e2e test file into the project on the computer of the agent. This is also true when the tool-server runs on the same computer, or when its computer has a directory at the same path.
 
-Argent makes a recorded tap portable. When the tapped element has a stable text or identifier, Argent records the element instead of the coordinates. During a replay, Argent finds the element on the screen again. When the element has no stable text or identifier, Argent records the coordinates and adds a warning.
+The agent uses a stable text or identifier from the runner tree. Argent finds the element again during replay. If an action matches more than one target during recording, Argent lists the matches so the agent can narrow the selector.
+
+The agent uses coordinates when the control has no usable selector or the action requires a specific point, such as a slider position. See [Runner tree and discovery tree](/docs/reference/e2e-yaml#runner-tree-and-discovery-tree).
 
 <a id="the-flow-file" />
 
@@ -60,7 +64,7 @@ An e2e test has one of two shapes:
 
 A fragment declares its start state in a prerequisite. The prerequisite is a sentence such as “The Settings screen is open.” Before a replay, the agent reads the prerequisite and puts the app into that state.
 
-An e2e test can contain more than taps and text. A step can wait for an element, wait for the screen to settle, check a condition, take a screenshot and compare it to a baseline, run a different e2e test, or run a local script. See [Baselines in e2e tests](/docs/features/visual-regression#baselines-in-e2e-tests) for the screenshot comparison.
+An e2e test can contain more than taps and text. A step can wait for an element, wait for the screen to settle, check a condition, take a screenshot and compare it to a baseline, run a different e2e test, or run a local script. See [Catch regressions in e2e tests](/docs/features/visual-regression#catch-regressions-in-e2e-tests) for the screenshot comparison.
 
 An e2e test can [check that an action sends a request](/docs/features/network#wait-for-a-request). Start capture after launch and before the action. Wait for the request, then stop capture. Check start and stop results in the replay report to confirm the layer was ready or stopped. If a failed check skips the stop, ask the agent to stop capture before the next run. See [Network checks in YAML](/docs/reference/e2e-yaml#network-checks).
 
@@ -74,11 +78,17 @@ Use shutdown steps to clean up data the e2e test creates, such as a test user. A
 
 The file is plain text. You can commit the file, review the file in a pull request, and edit a step by hand.
 
+Argent writes `version: 3` in a new recording. See [Repair or update an existing test](/docs/reference/e2e-yaml#repair-or-update-an-existing-test).
+
+The [E2E YAML reference](/docs/reference/e2e-yaml#example) shows a recorded e2e test step by step, with the screen at each step.
+
 <a id="replaying-a-flow" />
 
 ## Replaying an e2e test
 
 You ask the agent to run an e2e test by its name. The agent replays each step in order on the connected device. When a step fails, Argent stops the e2e test. Argent reports the later steps as skipped. Argent also adds a screenshot of the device to the failed step. At the end, the agent receives a report with the result of each step.
+
+When another element covers the target of a step, Argent waits for the cover to go away. When the cover stays, the step fails, and the reason names the cover. Argent does not tap the cover.
 
 An e2e test also runs without an agent. The `argent e2e run` command replays an e2e test from the terminal. The command prints the result of each step and exits with a status code. Thus an e2e test runs in a CI job or in a script. The command runs one e2e test, an e2e test file in a different location, or the e2e tests in a directory. When the command runs the e2e tests in a directory, the command prints the failed e2e tests at the end. For each failed e2e test, the command also prints the reason and a command that runs only that e2e test.
 
@@ -108,16 +118,18 @@ The e2e tests in a directory without a `suite.config.yaml` file are independent.
 ## Limits
 
 - A replay runs on one booted device. When more than one device is booted, name the device in the instruction. A physical iPhone is never chosen automatically, even when nothing else is booted: Name it in the instruction.
-- A recorded tap with coordinates breaks when the layout changes. Give the element a stable text or identifier, then record the step again.
+- A recording runs on one device, which the agent names when it starts the recording. Until the recording ends, no other recording and no other agent session can use that device, and the status bar of an iOS simulator or an Android device shows fixed values, as in a replay. The hold ends when the agent finishes the recording or starts it again on another device. After 30 minutes without a recording call, the recording lets the device go but stays open: its next step takes the device again, unless another recording took it meanwhile.
+- A tap at a point is the last choice, because it breaks when the layout changes. Give the element a stable text or identifier, then record the step again.
 - An e2e test does not reset the data of the app. When a step creates data, each replay creates it again. For example, a step that adds an item adds another item on each replay. Start the e2e test with a launch of the app or with a step that restores a known state.
-- The agent records a launch step for iOS, Android, Vega, and [Mac](/docs/features/mac-apps) apps. For a Chromium or Electron app, add the launch step to the file by hand.
+- The agent records a launch step for iOS, Android, Vega, Chromium, Electron, and [Mac](/docs/features/mac-apps) apps. For a Chromium or Electron app, the first launch step uses the window that the agent started, and the recording cannot start a second window. A replay can start the app from the path and the arguments of the launch step. Thus they must match the start of the app during the recording.
 - On Android, an e2e test resolves each selector with the Argent Android helper, an instrumentation app that Argent installs over `adb`. Argent installs the helper again when the device reports that the helper is absent (for example, after a wipe). When the helper still does not start, the error message contains the error that the device reports.
-- A replay needs the same connected instrumentation as the recording. When the agent cannot read the UI tree, a step that still uses coordinates sends the tap anyway and adds a warning. A step that uses a stable identifier fails instead, because it has no coordinates to fall back on.
+- On an iOS simulator, a replay needs the app on the simulator and a simulator that Argent booted. On Android, a replay needs the Argent Android helper. When the agent cannot read the UI tree, a step that still uses coordinates sends the tap anyway and adds a warning. A step that uses a stable identifier fails instead, because it has no coordinates to fall back on. On an iOS simulator, the reason of the failed step tells you how to fix the problem.
 - Native capture can miss startup requests. Add a step that sends the request again before checking the log. Android and local iOS launch warnings can show whether capture followed the app. Stop native capture before replay if you need to measure timings without it.
+- The agent records an optional step, such as a tap on a tip that shows only on the first launch, while the app shows that step. Argent does not save an optional step that did not run. The exception is a step for a different platform, which Argent saves with a warning. Replay such an e2e test on a device of that platform.
 - Over a link, the agent cannot record a local script, and a replay rejects an e2e test with a local script. Record and replay such an e2e test without a link.
 - Over a link, the agent cannot record a step that a replay over the same link rejects. The agent also cannot record a step that runs a different e2e test when that e2e test fails. In both cases, Argent records no step.
 - An argent client that is older than the tool-server can write the e2e test file on the computer of the tool-server. It can also record a step that a replay over the same link rejects. Keep the argent client and the tool-server at the same version. The [Tool-server API reference](/docs/reference/tool-server-api#the-x-argent-linked-header) gives the details.
 
 If the test needs inputs, ask the agent to [set vars before recording the steps that use them](/docs/reference/e2e-yaml#set-vars-while-recording).
 
-Argent does this with the `e2e-start-recording`, `e2e-add-step`, `e2e-add-echo`, `e2e-add-script`, `e2e-set-vars`, `e2e-finish-recording`, and `e2e-execute` tools, and with the `argent e2e` command. The [tools reference](/docs/reference/tools) contains all tools. The [E2E YAML reference](/docs/reference/e2e-yaml) contains the file format and the command options.
+Argent does this with the `e2e-start-recording`, `e2e-tree`, `e2e-add-step`, `e2e-add-echo`, `e2e-add-script`, `e2e-set-vars`, `e2e-finish-recording`, and `e2e-execute` tools, and with the `argent e2e` command. The [tools reference](/docs/reference/tools) contains all tools. The [E2E YAML reference](/docs/reference/e2e-yaml) contains the file format and the command options.
