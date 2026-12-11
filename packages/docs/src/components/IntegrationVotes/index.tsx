@@ -1,15 +1,14 @@
 import React from "react";
-import { usePluginData } from "@docusaurus/useGlobalData";
 import { ArrowUpRight, ThumbsUp } from "lucide-react";
+
+import { textOf } from "@site/src/utils/textOf";
 
 import styles from "./styles.module.css";
 
 type Votes = Record<string, number>;
 
-type VoteData = {
-  url: string;
-  votes: Votes;
-};
+const VOTES_URL =
+  "https://api.github.com/repos/software-mansion/argent/issues?labels=cloud-integration-vote&state=all";
 
 type Framework = {
   name: string;
@@ -23,19 +22,6 @@ type GitHubIssue = {
 };
 
 type ElementWithChildren = React.ReactElement<{ children?: React.ReactNode; href?: string }>;
-
-function textOf(node: React.ReactNode): string {
-  if (typeof node === "string" || typeof node === "number") {
-    return String(node);
-  }
-  if (Array.isArray(node)) {
-    return node.map(textOf).join("");
-  }
-  if (React.isValidElement<{ children?: React.ReactNode }>(node)) {
-    return textOf(node.props.children);
-  }
-  return "";
-}
 
 function elementsIn(node: React.ReactNode): ElementWithChildren[] {
   return React.Children.toArray(node).filter(React.isValidElement) as ElementWithChildren[];
@@ -75,8 +61,11 @@ function issueNumber(href: string): string {
   return href.split("/").pop() ?? "";
 }
 
-async function fetchVotes(url: string, signal: AbortSignal): Promise<Votes> {
-  const response = await fetch(url, { signal, headers: { Accept: "application/vnd.github+json" } });
+async function fetchVotes(signal: AbortSignal): Promise<Votes> {
+  const response = await fetch(VOTES_URL, {
+    signal,
+    headers: { Accept: "application/vnd.github+json" },
+  });
   if (!response.ok) {
     throw new Error(`GitHub answered ${response.status}`);
   }
@@ -85,16 +74,15 @@ async function fetchVotes(url: string, signal: AbortSignal): Promise<Votes> {
 }
 
 function useVotes(): Votes {
-  const { url, votes: bakedVotes } = usePluginData("argent/integration-votes") as VoteData;
-  const [votes, setVotes] = React.useState(bakedVotes);
+  const [votes, setVotes] = React.useState<Votes>({});
 
   React.useEffect(() => {
     const controller = new AbortController();
-    fetchVotes(url, controller.signal)
-      .then((liveVotes) => setVotes((current) => ({ ...current, ...liveVotes })))
+    fetchVotes(controller.signal)
+      .then(setVotes)
       .catch(() => undefined);
     return () => controller.abort();
-  }, [url]);
+  }, []);
 
   return votes;
 }
@@ -103,9 +91,9 @@ function voteLabel(count: number): string {
   return count === 1 ? "1 vote" : `${count} votes`;
 }
 
-function VoteCount({ count }: { count: number | undefined }): React.ReactElement | null {
+function VoteCount({ count }: { count: number | undefined }): React.ReactElement {
   if (count === undefined) {
-    return null;
+    return <span className={styles.count} aria-hidden="true" />;
   }
   return (
     <span className={styles.count} title={voteLabel(count)}>
@@ -130,7 +118,7 @@ function FrameworkRow({ framework, count }: { framework: Framework; count: numbe
           href={framework.href}
           target="_blank"
           rel="noopener noreferrer"
-          aria-label={`I want ${framework.name}: vote on GitHub (opens in a new tab)`}>
+          aria-label={`I want this: ${framework.name}, vote on GitHub (opens in a new tab)`}>
           I want this
           <ArrowUpRight size={14} strokeWidth={2.25} aria-hidden="true" />
         </a>

@@ -53,7 +53,7 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  min-width: 3ch;
+  min-width: calc(20px + 3ch);
   font-size: 14px;
   font-weight: 500;
   font-variant-numeric: tabular-nums;
