@@ -11,46 +11,83 @@ export async function readApkPackageName(apkPath: string): Promise<string> {
   return parseManifestPackage(await readZipEntry(apkPath, "AndroidManifest.xml"));
 }
 
+type FileHandle = Awaited<ReturnType<typeof open>>;
+
+async function readAt(file: FileHandle, position: number, length: number): Promise<Buffer> {
+  const buf = Buffer.alloc(length);
+  const { bytesRead } = await file.read(buf, 0, length, position);
+  return buf.subarray(0, bytesRead);
+}
+
+interface ZipDirectoryEntry {
+  name: string;
+  method: number;
+  compressedSize: number;
+  localOffset: number;
+}
+
+async function* zipDirectory(file: FileHandle): AsyncGenerator<ZipDirectoryEntry> {
+  // The end-of-central-directory record sits in the last 22 bytes plus an
+  // optional comment of up to 64 KiB.
+  const { size } = await file.stat();
+  const tailStart = Math.max(0, size - (22 + 0xffff));
+  const tail = await readAt(file, tailStart, size - tailStart);
+  const eocd = tail.lastIndexOf(Buffer.from([0x50, 0x4b, 0x05, 0x06]));
+  if (eocd < 0) throw new Error("not a zip archive");
+  const entryCount = tail.readUInt16LE(eocd + 10);
+  const dir = await readAt(file, tail.readUInt32LE(eocd + 16), tail.readUInt32LE(eocd + 12));
+
+  let p = 0;
+  for (let i = 0; i < entryCount && p + 46 <= dir.length; i++) {
+    if (dir.readUInt32LE(p) !== 0x02014b50) return;
+    const nameLength = dir.readUInt16LE(p + 28);
+    yield {
+      name: dir.toString("utf8", p + 46, p + 46 + nameLength),
+      method: dir.readUInt16LE(p + 10),
+      compressedSize: dir.readUInt32LE(p + 20),
+      localOffset: dir.readUInt32LE(p + 42),
+    };
+    p += 46 + nameLength + dir.readUInt16LE(p + 30) + dir.readUInt16LE(p + 32);
+  }
+}
+
 export async function readZipEntry(zipPath: string, entryName: string): Promise<Buffer> {
   const file = await open(zipPath, "r");
   try {
-    const read = async (position: number, length: number): Promise<Buffer> => {
-      const buf = Buffer.alloc(length);
-      const { bytesRead } = await file.read(buf, 0, length, position);
-      return buf.subarray(0, bytesRead);
-    };
-
-    // The end-of-central-directory record sits in the last 22 bytes plus an
-    // optional comment of up to 64 KiB.
-    const { size } = await file.stat();
-    const tailStart = Math.max(0, size - (22 + 0xffff));
-    const tail = await read(tailStart, size - tailStart);
-    const eocd = tail.lastIndexOf(Buffer.from([0x50, 0x4b, 0x05, 0x06]));
-    if (eocd < 0) throw new Error("not a zip archive");
-    const entryCount = tail.readUInt16LE(eocd + 10);
-    const dir = await read(tail.readUInt32LE(eocd + 16), tail.readUInt32LE(eocd + 12));
-
-    let p = 0;
-    for (let i = 0; i < entryCount && dir.readUInt32LE(p) === 0x02014b50; i++) {
-      const method = dir.readUInt16LE(p + 10);
-      const compressedSize = dir.readUInt32LE(p + 20);
-      const nameLength = dir.readUInt16LE(p + 28);
-      const nextEntry = p + 46 + nameLength + dir.readUInt16LE(p + 30) + dir.readUInt16LE(p + 32);
-      if (dir.toString("utf8", p + 46, p + 46 + nameLength) === entryName) {
-        const localOffset = dir.readUInt32LE(p + 42);
-        const local = await read(localOffset, 30);
-        const dataStart = localOffset + 30 + local.readUInt16LE(26) + local.readUInt16LE(28);
-        const data = await read(dataStart, compressedSize);
-        if (method === 0) return data;
-        if (method === 8) return inflateRawSync(data);
-        throw new Error(`unsupported zip compression method ${method}`);
-      }
-      p = nextEntry;
+    for await (const entry of zipDirectory(file)) {
+      if (entry.name !== entryName) continue;
+      const local = await readAt(file, entry.localOffset, 30);
+      const dataStart = entry.localOffset + 30 + local.readUInt16LE(26) + local.readUInt16LE(28);
+      const data = await readAt(file, dataStart, entry.compressedSize);
+      if (entry.method === 0) return data;
+      if (entry.method === 8) return inflateRawSync(data);
+      throw new Error(`unsupported zip compression method ${entry.method}`);
     }
     throw new Error(`no ${entryName} in the archive`);
   } finally {
     await file.close();
   }
+}
+
+const ANDROID_ABIS = ["arm64-v8a", "armeabi-v7a", "armeabi", "x86_64", "x86", "riscv64"];
+
+/**
+ * The ABIs an APK has native code for, in the order above; empty for an app
+ * with none, which runs on any device. Like the package manager, this counts
+ * `lib/<abi>/lib*.so` and nothing else.
+ */
+export async function readApkNativeAbis(apkPath: string): Promise<string[]> {
+  const found = new Set<string>();
+  const file = await open(apkPath, "r");
+  try {
+    for await (const { name } of zipDirectory(file)) {
+      const match = /^lib\/([^/]+)\/lib[^/]*\.so$/.exec(name);
+      if (match) found.add(match[1]!);
+    }
+  } finally {
+    await file.close();
+  }
+  return ANDROID_ABIS.filter((abi) => found.has(abi));
 }
 
 const RES_STRING_POOL_TYPE = 0x0001;

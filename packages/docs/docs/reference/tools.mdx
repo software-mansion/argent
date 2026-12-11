@@ -73,6 +73,9 @@ The SDK and `argent run` return the full JSON object.
 
 - `appPath` does not exist, or it is not a `.app` directory (iOS), an `.apk` file (Android), a `.vpkg` file (Vega), or a `.hap` file (HarmonyOS).
 - `bundleId` does not match the bundle id in the `.app`, the package name in the `.apk`, or the bundle name in the `.hap`. On a remote simulator, Argent does not compare the bundle id.
+- On Android, the `.apk` has native code, and none of it is for an ABI that the device runs. An example is an `.apk` with only `x86_64` libraries on an `arm64-v8a` phone.
+
+On Android, an x86 emulator can install an `.apk` that has only ARM native code, and runs that code through translation. The app is then slower than on a device of its own architecture, and some native code can crash. In this case, the tool installs the `.apk` and returns a `warning`. Build the `.apk` with the ABI of the emulator (for example, `x86_64`) to get full speed. Argent compares the `lib/<abi>/` directories in the `.apk` with the `ro.product.cpu.abilist` property of the device. If Argent cannot read one of them, it does not make this check.
 
 On Android, Argent also checks the device after the uninstall. If the package is still on the device, the tool fails and does not install the `.apk`. These packages stay after the uninstall:
 

@@ -2,6 +2,9 @@ import { resolve as resolvePath } from "node:path";
 import { FAILURE_CODES, FailureError, getFailureSignal } from "@argent/registry";
 import type { PlatformImpl } from "../../../utils/cross-platform-tool";
 import { adbShell, runAdb, shellQuote } from "../../../utils/adb";
+import { InvalidToolInputError } from "../../../utils/capability";
+import { readApkNativeAbis } from "../../../utils/apk-package";
+import { abiFit, translatedAbiWarning } from "../android-abi";
 import { assertApk } from "../validate-app";
 import type { ReinstallAppParams, ReinstallAppResult, ReinstallAppServices } from "../types";
 
@@ -15,6 +18,23 @@ async function isInstalled(udid: string, bundleId: string): Promise<boolean> {
   return listing.split("\n").some((line) => line.trim() === `package:${bundleId}`);
 }
 
+// The check is advice on top of the install, so a device that will not say
+// what it runs, or an APK whose directory cannot be listed, gets no check.
+async function nativeCodeFit(udid: string, absolute: string) {
+  const apkAbis = await readApkNativeAbis(absolute).catch(() => []);
+  if (apkAbis.length === 0) return { apkAbis, deviceAbis: [], fit: abiFit([], []) };
+  const deviceAbis = await adbShell(udid, "getprop ro.product.cpu.abilist", { timeoutMs: 15_000 })
+    .then((out) =>
+      out
+        .trim()
+        .split(",")
+        .map((abi) => abi.trim())
+        .filter(Boolean)
+    )
+    .catch(() => []);
+  return { apkAbis, deviceAbis, fit: abiFit(apkAbis, deviceAbis) };
+}
+
 export const androidImpl: PlatformImpl<
   ReinstallAppServices,
   ReinstallAppParams,
@@ -25,6 +45,16 @@ export const androidImpl: PlatformImpl<
     const { udid, bundleId, appPath } = params;
     const absolute = resolvePath(appPath);
     await assertApk(absolute, bundleId);
+
+    // Before the uninstall: the package manager would refuse this APK with
+    // INSTALL_FAILED_NO_MATCHING_ABIS only after the installed app is gone.
+    const { apkAbis, deviceAbis, fit } = await nativeCodeFit(udid, absolute);
+    if (fit.kind === "none") {
+      throw new InvalidToolInputError(
+        `The app at ${absolute} has native code for ${apkAbis.join(", ")} only, and this device runs ${deviceAbis.join(", ")}, ` +
+          `so it cannot be installed here. Build the APK for ${deviceAbis[0]}. Nothing was uninstalled.`
+      );
+    }
 
     // Match iOS semantics: uninstall first so the reinstall is a clean wipe.
     // adb's verdict is not trusted: it fails alike for "not installed" and
@@ -83,6 +113,10 @@ export const androidImpl: PlatformImpl<
         error_kind: "subprocess",
       });
     }
-    return { reinstalled: true, bundleId };
+    return {
+      reinstalled: true,
+      bundleId,
+      ...(fit.kind === "translated" ? { warning: translatedAbiWarning(fit) } : {}),
+    };
   },
 };
