@@ -10,6 +10,7 @@ import { resolveDevice } from "../src/utils/device-info";
 import type { ChromiumCdpApi } from "../src/blueprints/chromium-cdp";
 import type { CDPClientEvents } from "../src/utils/debugger/cdp-client";
 import { takeReapedSession, __resetReapedSessionsForTesting } from "../src/utils/reaped-sessions";
+import { readLogFile } from "./helpers/read-log-file";
 import { scopeTempHome } from "./helpers/temp-home";
 
 vi.mock("node:fs", async (importOriginal) => {
@@ -110,20 +111,48 @@ describe("ChromiumJsRuntimeDebugger blueprint", () => {
       expect(typeof instance.api.sourceMaps.waitForPending).toBe("function");
       await expect(instance.api.sourceMaps.waitForPending()).resolves.toBeUndefined();
 
-      // Console events from the CDP feed through to the api's consoleEvents.
-      const received: unknown[] = [];
-      instance.api.consoleEvents.on("log", (entry) => received.push(entry));
       fake.events.emit("consoleAPICalled", {
         type: "log",
         args: [{ type: "string", value: "hello" }],
         timestamp: Date.now(),
+        stackTrace: {
+          callFrames: [
+            { functionName: "f", url: "http://localhost/app.js", lineNumber: 7, columnNumber: 0 },
+          ],
+        },
       });
-      expect(received).toHaveLength(1);
-      expect((received[0] as { message: string }).message).toBe("hello");
+      fake.events.emit("consoleAPICalled", {
+        type: "warning",
+        args: [{ type: "string", value: "careful" }],
+        timestamp: Date.now(),
+      });
+      const logged = readLogFile(instance.api.logWriter);
+      expect(logged.map(({ id, level }) => [id, level])).toEqual([
+        [0, "LOG"],
+        [1, "WARNING"],
+      ]);
+      expect(logged[0].message).toBe("hello");
+      expect(logged[0].source).toBe("app.js:7");
 
       // Binding is registered best-effort so future tools using
       // evaluateWithBinding don't need their own setup.
       expect(fake.addBindingSpy).toHaveBeenCalledWith("__argent_callback");
+    } finally {
+      await instance.dispose();
+    }
+  });
+
+  it("factory opens no listening socket of its own", async () => {
+    const listening = () =>
+      process.getActiveResourcesInfo().filter((r) => r === "TCPServerWrap").length;
+    const before = listening();
+    const instance = await chromiumJsRuntimeDebuggerBlueprint.factory(
+      { chromium: makeFakeChromiumCdpApi().api },
+      "chromium-cdp-19222",
+      { device: chromiumDevice }
+    );
+    try {
+      expect(listening()).toBe(before);
     } finally {
       await instance.dispose();
     }
@@ -136,15 +165,14 @@ describe("ChromiumJsRuntimeDebugger blueprint", () => {
       "chromium-cdp-19222",
       { device: chromiumDevice }
     );
-    const received: unknown[] = [];
-    instance.api.consoleEvents.on("log", (entry) => received.push(entry));
+    const write = vi.spyOn(instance.api.logWriter, "write");
     await instance.dispose();
     fake.events.emit("consoleAPICalled", {
       type: "log",
       args: [{ type: "string", value: "after-dispose" }],
       timestamp: Date.now(),
     });
-    expect(received).toHaveLength(0);
+    expect(write).not.toHaveBeenCalled();
   });
 
   it("dispose leaves a reaped-session breadcrumb when it deletes captured history", async () => {
@@ -373,10 +401,6 @@ describe("ChromiumJsRuntimeDebugger blueprint", () => {
       { device: chromiumDevice }
     );
     try {
-      const received: Array<{ message: string; timestamp: number }> = [];
-      instance.api.consoleEvents.on("log", (entry) =>
-        received.push({ message: entry.message, timestamp: entry.timestamp })
-      );
       const before = Date.now();
       fake.events.emit("consoleAPICalled", {
         type: "log",
@@ -384,12 +408,13 @@ describe("ChromiumJsRuntimeDebugger blueprint", () => {
         timestamp: Number.NaN,
       });
       const after = Date.now();
-      expect(received).toHaveLength(1);
-      expect(received[0].message).toBe("nan-test");
-      // Coerced to Date.now() — must be finite and within the call window.
-      expect(Number.isFinite(received[0].timestamp)).toBe(true);
-      expect(received[0].timestamp).toBeGreaterThanOrEqual(before);
-      expect(received[0].timestamp).toBeLessThanOrEqual(after);
+      const logged = readLogFile(instance.api.logWriter);
+      expect(logged).toHaveLength(1);
+      expect(logged[0].message).toBe("nan-test");
+      // Coerced to Date.now(), so it lands within the call window.
+      const loggedAt = Date.parse(logged[0].timestamp);
+      expect(loggedAt).toBeGreaterThanOrEqual(before);
+      expect(loggedAt).toBeLessThanOrEqual(after);
     } finally {
       await instance.dispose();
     }
@@ -402,11 +427,15 @@ describe("ChromiumJsRuntimeDebugger blueprint", () => {
       "chromium-cdp-19222",
       { device: chromiumDevice }
     );
-    const received: Array<{ level: string; message: string }> = [];
-    instance.api.consoleEvents.on("log", (entry) =>
-      received.push({ level: entry.level, message: entry.message })
-    );
-    return { fake, instance, received };
+    const write = vi.spyOn(instance.api.logWriter, "write");
+    const received = () =>
+      write.mock.results
+        .filter((r) => r.type === "return")
+        .map((r) => {
+          const { level, message } = r.value as { level: string; message: string };
+          return { level, message };
+        });
+    return { fake, instance, write, received };
   }
 
   it("records a failed load from Log.entryAdded with its URL first", async () => {
@@ -421,7 +450,7 @@ describe("ChromiumJsRuntimeDebugger blueprint", () => {
           timestamp: 1710000000000.5,
         },
       });
-      expect(received).toEqual([
+      expect(received()).toEqual([
         {
           level: "error",
           message:
@@ -451,18 +480,16 @@ describe("ChromiumJsRuntimeDebugger blueprint", () => {
             timestamp: 1710000000000.5,
           },
         });
-        expect(received[0].message).toContain("api_key={{secret:APIKEY}}");
-        expect(instance.api.logWriter.readAll()[0].message).not.toContain("zq7SECRETval991");
+        expect(received()[0].message).toContain("api_key={{secret:APIKEY}}");
+        expect(readLogFile(instance.api.logWriter)[0].message).not.toContain("zq7SECRETval991");
       } finally {
         await instance.dispose();
       }
     });
 
-    it("keeps the secret out of a browser message's stack in the log file and the live event", async () => {
+    it("keeps the secret out of a browser message's stack in the written entry and the log file", async () => {
       vi.stubEnv("ARGENT_SECRET_APIKEY", "zq7SECRETval991");
-      const { fake, instance } = await captureLogs();
-      const emitted: unknown[] = [];
-      instance.api.consoleEvents.on("log", (entry) => emitted.push(entry));
+      const { fake, instance, write } = await captureLogs();
       try {
         fake.events.emit("event", "Log.entryAdded", {
           entry: {
@@ -483,8 +510,8 @@ describe("ChromiumJsRuntimeDebugger blueprint", () => {
             },
           },
         });
-        expect(emitted).toHaveLength(1);
-        expect(JSON.stringify(emitted)).not.toContain("zq7SECRETval991");
+        expect(write).toHaveBeenCalledTimes(1);
+        expect(JSON.stringify(write.mock.calls)).not.toContain("zq7SECRETval991");
         const file = fs.readFileSync(instance.api.logWriter.getFilePath(), "utf8");
         expect(file).toContain("Deprecated API");
         expect(file).not.toContain("zq7SECRETval991");
@@ -510,7 +537,113 @@ describe("ChromiumJsRuntimeDebugger blueprint", () => {
         vi.stubEnv("ARGENT_SECRET_APIKEY", "zq7SECRETval991");
         fake.events.emit("connected");
         failedLoad();
-        expect(received).toHaveLength(1);
+        expect(received()).toHaveLength(1);
+      } finally {
+        await instance.dispose();
+      }
+    });
+
+    it("redacts secrets from Runtime.consoleAPICalled messages and source paths without percent-encoding placeholders", async () => {
+      vi.stubEnv("ARGENT_SECRET_APIKEY", "zq7SECRETval991");
+      const { fake, instance, received } = await captureLogs();
+      try {
+        fake.events.emit("consoleAPICalled", {
+          type: "log",
+          timestamp: 1710000001.5,
+          args: [{ type: "string", value: "token=zq7SECRETval991" }],
+          stackTrace: {
+            description: "async fetch zq7SECRETval991",
+            callFrames: [
+              {
+                functionName: "submit_zq7SECRETval991",
+                url: "http://127.0.0.1/zq7SECRETval991/app.js?api_key=zq7SECRETval991",
+                lineNumber: 12,
+                columnNumber: 4,
+                scriptId: "1",
+              },
+            ],
+            parent: {
+              callFrames: [
+                {
+                  functionName: "parentFn",
+                  url: "http://127.0.0.1/parent.js?k=zq7SECRETval991",
+                  lineNumber: 1,
+                  columnNumber: 1,
+                  scriptId: "2",
+                },
+              ],
+            },
+          },
+        });
+        expect(received()[0].message).toBe("token={{secret:APIKEY}}");
+        const clusters = instance.api.logWriter.getClusters();
+        expect(clusters[0]?.sourceFile).toBe("{{secret:APIKEY}}/app.js");
+        const file = fs.readFileSync(instance.api.logWriter.getFilePath(), "utf8");
+        expect(file).toContain("{{secret:APIKEY}}/app.js:12 | token={{secret:APIKEY}}");
+        expect(file).not.toContain("%7B%7Bsecret:");
+        expect(file).not.toContain("zq7SECRETval991");
+      } finally {
+        await instance.dispose();
+      }
+    });
+
+    it("redacts secrets from Runtime.exceptionThrown messages and source paths", async () => {
+      vi.stubEnv("ARGENT_SECRET_APIKEY", "zq7SECRETval991");
+      const { fake, instance, received } = await captureLogs();
+      try {
+        fake.events.emit("event", "Runtime.exceptionThrown", {
+          timestamp: 1710000002.5,
+          exceptionDetails: {
+            text: "Uncaught",
+            exception: {
+              type: "object",
+              description: "Error: rejected zq7SECRETval991\n    at http://127.0.0.1/app.js:1:1",
+            },
+            stackTrace: {
+              callFrames: [
+                {
+                  functionName: "auth",
+                  url: "http://127.0.0.1/zq7SECRETval991/app.js?api_key=zq7SECRETval991",
+                  lineNumber: 7,
+                  columnNumber: 2,
+                  scriptId: "2",
+                },
+              ],
+            },
+          },
+        });
+        expect(received()[0].message).toBe("Uncaught Error: rejected {{secret:APIKEY}}");
+        expect(instance.api.logWriter.getClusters()[0]?.sourceFile).toBe(
+          "{{secret:APIKEY}}/app.js"
+        );
+        const file = fs.readFileSync(instance.api.logWriter.getFilePath(), "utf8");
+        expect(file).toContain(
+          "{{secret:APIKEY}}/app.js:7 | Uncaught Error: rejected {{secret:APIKEY}}"
+        );
+        expect(file).not.toContain("zq7SECRETval991");
+      } finally {
+        await instance.dispose();
+      }
+    });
+
+    it("redacts multiline secrets split by the first-line cut in Runtime.exceptionThrown", async () => {
+      vi.stubEnv("ARGENT_SECRET_MULTI", "secret-line-1\nsecret-line-2");
+      const { fake, instance, received } = await captureLogs();
+      try {
+        fake.events.emit("event", "Runtime.exceptionThrown", {
+          timestamp: 1710000003.5,
+          exceptionDetails: {
+            text: "Uncaught",
+            exception: {
+              type: "object",
+              description:
+                "Error: secret-line-1\nsecret-line-2\n    at http://127.0.0.1/app.js:1:1",
+            },
+          },
+        });
+        expect(received()[0].message).toBe("Uncaught Error: {{secret:MULTI}}");
+        const file = fs.readFileSync(instance.api.logWriter.getFilePath(), "utf8");
+        expect(file).not.toContain("secret-line-1");
       } finally {
         await instance.dispose();
       }
@@ -534,7 +667,7 @@ describe("ChromiumJsRuntimeDebugger blueprint", () => {
           exception: { type: "string", value: "plain reason" },
         },
       });
-      expect(received).toEqual([
+      expect(received()).toEqual([
         { level: "error", message: "Uncaught Error: boom" },
         { level: "error", message: "Uncaught (in promise) plain reason" },
       ]);
@@ -558,9 +691,9 @@ describe("ChromiumJsRuntimeDebugger blueprint", () => {
       log();
       log();
       fake.events.emit("domainEnabled", "Runtime");
-      expect(received.map((r) => r.message)).toEqual(["same", "same"]);
+      expect(received().map((r) => r.message)).toEqual(["same", "same"]);
       log();
-      expect(received).toHaveLength(3);
+      expect(received()).toHaveLength(3);
     } finally {
       await instance.dispose();
     }
@@ -582,7 +715,7 @@ describe("ChromiumJsRuntimeDebugger blueprint", () => {
       log();
       fake.events.emit("domainEnabled", "Runtime");
       log();
-      expect(received).toHaveLength(4);
+      expect(received()).toHaveLength(4);
     } finally {
       await instance.dispose();
     }
@@ -604,7 +737,7 @@ describe("ChromiumJsRuntimeDebugger blueprint", () => {
       fake.tab.targetId = "tab-a";
       fake.events.emit("connected");
       log();
-      expect(received).toHaveLength(2);
+      expect(received()).toHaveLength(2);
     } finally {
       await instance.dispose();
     }
@@ -627,7 +760,7 @@ describe("ChromiumJsRuntimeDebugger blueprint", () => {
       replayBoth();
       fake.events.emit("domainEnabled", "Runtime");
       fake.events.emit("domainEnabled", "Log");
-      expect(received.map((r) => r.message)).toEqual([
+      expect(received().map((r) => r.message)).toEqual([
         "Failed to load resource",
         "Uncaught Error: boom",
       ]);
@@ -642,7 +775,7 @@ describe("ChromiumJsRuntimeDebugger blueprint", () => {
       const entry = { entry: { level: "warning", text: "no time" } };
       fake.events.emit("event", "Log.entryAdded", entry);
       fake.events.emit("event", "Log.entryAdded", entry);
-      expect(received).toEqual([
+      expect(received()).toEqual([
         { level: "warning", message: "no time" },
         { level: "warning", message: "no time" },
       ]);
@@ -658,6 +791,6 @@ describe("ChromiumJsRuntimeDebugger blueprint", () => {
       timestamp: 1710000000000,
       exceptionDetails: { text: "Uncaught" },
     });
-    expect(received).toHaveLength(0);
+    expect(received()).toHaveLength(0);
   });
 });

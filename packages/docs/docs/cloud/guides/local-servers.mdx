@@ -1,19 +1,22 @@
 ---
-sidebar_position: 3
+sidebar_position: 4
 sidebar_label: Connect to local servers
-title: Connect to local servers
+title: Connect Argent Cloud simulators to local servers
+description: Use argent cloud reverse tunnels to let a hosted iOS simulator reach Metro or a mock API on your computer. Use forward tunnels to reach the simulator host.
 sidebar_custom_props:
   icon: arrow-left-right
 ---
 
-The hosted simulator cannot reach the `localhost` of your computer, and your computer cannot reach the `localhost` of the dedicated simulator host. `sim-remote` provides one tunnel command for each direction.
+# Connect to local servers
+
+The hosted simulator cannot reach `localhost` on your computer. Your computer cannot reach `localhost` on the dedicated simulator host. The CLI provides one tunnel command for each direction.
 
 ## Reverse tunnels
 
 A reverse tunnel lets the simulator reach a server on your computer. The app in the simulator connects to `localhost:8081`, and the traffic arrives at port 8081 on your computer. Use a reverse tunnel for a local Metro bundler, a mock API, or a staging proxy.
 
 ```bash
-sim-remote reverse start <UDID> 8081
+argent cloud reverse start <UDID> 8081
 ```
 
 Argent opens a reverse tunnel for Metro and for the debugger automatically. See [Argent](/docs/cloud/integrations/argent).
@@ -23,7 +26,7 @@ Argent opens a reverse tunnel for Metro and for the debugger automatically. See 
 A forward tunnel lets your computer reach a server on the simulator host (for example, a test runner next to the simulator). Most apps do not listen on a port, so they need only a reverse tunnel. The command below binds port 9000 on your computer and sends the traffic to port 8000 on the simulator host.
 
 ```bash
-sim-remote forward start <UDID> 9000:8000
+argent cloud forward start <UDID> 9000:8000
 ```
 
 A forward tunnel reaches only the servers that your own session started.
@@ -34,6 +37,6 @@ The sessions on one simulator host share its network interfaces, so only one sim
 
 ## Lifetime
 
-The daemon keeps each tunnel open between commands. A tunnel closes when you release the session or when the daemon switches to another session. Run `sim-remote reverse status` or `sim-remote forward status` to list the open tunnels.
+The daemon keeps each tunnel open between commands. The daemon closes a tunnel when you release the session or when the daemon switches to another session. Run `argent cloud reverse status` or `argent cloud forward status` to list the open tunnels.
 
 The [CLI reference](/docs/cloud/reference/cli#tunnel-commands) lists the `reverse` and `forward` commands.

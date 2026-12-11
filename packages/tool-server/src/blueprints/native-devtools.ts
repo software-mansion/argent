@@ -183,10 +183,27 @@ const NATIVE_DEVTOOLS_AGE_SLOP_MS = 3000;
  * service on every device. A shorter budget hands that remedy to an app the
  * gate would still be waiting for — and a cold start can outlast even this one,
  * which is why `unregistered` carries a second-landing escape.
+ *
+ * A version 3 e2e step that needs the library to tell what covers its target
+ * waits as long from its own start (`flow-actions`), then measures the state.
  */
 export const NATIVE_DEVTOOLS_CONNECT_BUDGET_MS = 15_000;
 
 const LENT_RELEASE_TIMEOUT_MS = 1_000;
+
+/**
+ * How long attach mode waits, after the provider's socket accepts us, for the
+ * `Control` frame that names the app it is lending. Until that frame lands
+ * nothing is in `connections` and every RPC answers "not connected".
+ *
+ * A provider re-serving a live agent connection has the bundle id in hand and
+ * sends it straight after accept, so this only needs to cover a loaded host's
+ * scheduling, not an app's cold start. Past it the factory resolves anyway, so
+ * a provider that is slow or has no app on offer yet still attaches, the tool's
+ * own not-connected error names the bundle and the app is adopted once the
+ * provider names it.
+ */
+export const NATIVE_DEVTOOLS_ATTACH_HANDSHAKE_TIMEOUT_MS = 2_000;
 
 /**
  * The agent-facing remedy for each measured state. `connected` is excluded at
@@ -546,7 +563,9 @@ type ViewInspectorMethod =
   | "ViewHierarchy.findViews"
   | "ViewHierarchy.viewAtPoint"
   | "ViewHierarchy.userInteractableViewAtPoint"
-  | "ViewHierarchy.describeScreen";
+  | "ViewHierarchy.describeScreen"
+  | "ViewHierarchy.hitTestPoints"
+  | "ViewHierarchy.transitionInFlight";
 
 type InspectorMethod = ViewInspectorMethod | "Application.getState";
 
@@ -800,7 +819,7 @@ export const nativeDevtoolsBlueprint: ServiceBlueprint<NativeDevtoolsApi, Device
     return nativeDevtoolsRef(device).urn;
   },
 
-  async factory(_deps, _payload, options) {
+  async factory(_deps, _payload, options, signal) {
     const opts = options as unknown as NativeDevtoolsFactoryOptions | undefined;
     if (!opts?.device) {
       throw new FailureError(
@@ -1232,8 +1251,17 @@ export const nativeDevtoolsBlueprint: ServiceBlueprint<NativeDevtoolsApi, Device
       // step — mirroring the Android devtools client's 5s default / 15s
       // getHierarchy tiers. Everything else (including the per-read
       // Application.getState probe and the interactive point queries) keeps the
-      // 5s ceiling so one-shot agent tools stay snappy on a wedged app.
-      const timeoutMs = method === "ViewHierarchy.getFullHierarchy" ? 15_000 : 5_000;
+      // 5s ceiling so one-shot agent tools stay snappy on a wedged app. The e2e
+      // runner's hit test rides along each tree read, which goes on without its
+      // answer, so it waits 1s at most, as does its transition check, which a
+      // settle asks once its tree stops changing.
+      const timeoutMs =
+        method === "ViewHierarchy.getFullHierarchy"
+          ? 15_000
+          : method === "ViewHierarchy.hitTestPoints" ||
+              method === "ViewHierarchy.transitionInFlight"
+            ? 1_000
+            : 5_000;
       return sendRpc(targetBundleId, "ViewInspector", method, params, timeoutMs);
     }
 
@@ -1455,7 +1483,7 @@ export const nativeDevtoolsBlueprint: ServiceBlueprint<NativeDevtoolsApi, Device
     // and the RPC responses it answers with. Same wire protocol whether our
     // dylib dialled in or we dialled out to a lent socket, so only who connects
     // differs.
-    const serveAgentConnection = (socket: net.Socket) => {
+    const serveAgentConnection = (socket: net.Socket, onHandshake?: () => void) => {
       let bundleId: string | null = null;
       let conn: AppConnection | null = null;
       attachNdjsonReader(socket, {
@@ -1573,6 +1601,7 @@ export const nativeDevtoolsBlueprint: ServiceBlueprint<NativeDevtoolsApi, Device
             }
             if (conn.pid === undefined) void readConnectionPid(bundleId, conn);
             else wakeConnectionWaiters();
+            onHandshake?.();
             return;
           }
 
@@ -1611,12 +1640,23 @@ export const nativeDevtoolsBlueprint: ServiceBlueprint<NativeDevtoolsApi, Device
 
     if (lentSocketPath) {
       /**
+       * The socket we are dialling or waiting on. Shutdown can land in either
+       * wait and the registry has no instance to dispose until we return, so
+       * hanging up here is what ends the wait. The registry then reports the
+       * teardown rather than the error this causes.
+       */
+      let pending: net.Socket | null = null;
+      const hangUp = () => pending?.destroy(new Error("the service was torn down"));
+      signal?.addEventListener("abort", hangUp, { once: true });
+
+      /**
        * Dial the provider's socket, which plays the agent's side. Failing here
        * beats degrading, the descriptor advertised it, so a refusal is worth
        * saying out loud rather than surfacing later as empty results.
        */
       lentSocket = await new Promise<net.Socket>((resolve, reject) => {
         const socket = net.connect(lentSocketPath);
+        pending = socket;
 
         const onError = (err: NodeJS.ErrnoException) => {
           socket.destroy();
@@ -1642,10 +1682,58 @@ export const nativeDevtoolsBlueprint: ServiceBlueprint<NativeDevtoolsApi, Device
           socket.off("error", onError);
           resolve(socket);
         });
+
+        /** Torn down during the capability check, before we subscribed. */
+        if (signal?.aborted) hangUp();
       });
 
+      const attached = lentSocket;
       lentConnectedAt = performance.now();
-      serveAgentConnection(lentSocket);
+
+      /**
+       * Hold the factory until the provider's opening `Control` frame puts the
+       * app in `connections`. Accept alone proves only that the provider is
+       * listening and the readiness gate passes attach mode straight through
+       * (`provider_attached`), so the app has to be there before the first RPC.
+       *
+       * @see {@linkcode NATIVE_DEVTOOLS_ATTACH_HANDSHAKE_TIMEOUT_MS}
+       */
+      const hungUpBeforeHandshake = await new Promise<boolean>((resolve) => {
+        const finish = (hungUp: boolean) => {
+          clearTimeout(timer);
+          attached.off("close", onClose);
+          resolve(hungUp);
+        };
+
+        const onClose = () => finish(true);
+        const timer = setTimeout(() => finish(false), NATIVE_DEVTOOLS_ATTACH_HANDSHAKE_TIMEOUT_MS);
+
+        attached.once("close", onClose);
+        serveAgentConnection(attached, () => finish(false));
+        /** Closed before we got here, so `close` has already fired. */
+        if (attached.destroyed) onClose();
+      });
+
+      signal?.removeEventListener("abort", hangUp);
+
+      /**
+       * Nothing to keep: the registry sets `node.instance` only once the
+       * factory resolves, so a rejection here leaves the next call to attach
+       * afresh, exactly as a hang-up after resolving does.
+       */
+      if (hungUpBeforeHandshake) {
+        throw new FailureError(
+          `${NATIVE_DEVTOOLS_NAMESPACE} lost the agent connection its provider was lending ` +
+            `before the provider named the app it serves. Retry the call to attach again; if it ` +
+            `keeps failing, run list-devices to see what the provider is offering now.`,
+          {
+            error_code: FAILURE_CODES.NATIVE_DEVTOOLS_ATTACH_LOST,
+            error_kind: "network",
+            failure_area: "tool_server",
+            failure_stage: "native_devtools_attach",
+          }
+        );
+      }
 
       /**
        * A provider hangs up when the app it was lending goes away. We are the

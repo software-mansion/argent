@@ -2,14 +2,16 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import * as fsp from "node:fs/promises";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
-import { ArtifactStore, Registry } from "@argent/registry";
+import { ArtifactStore, FAILURE_CODES, Registry } from "@argent/registry";
 import { z } from "zod";
 import { resolveFileInputs } from "../../src/file-inputs";
 import { createAudioInputTool } from "../../src/tools/audio/audio-input";
 import { createCheckFlowTool } from "../../src/tools/flows/flow-check";
 import { createRunFlowTool } from "../../src/tools/flows/flow-run";
 import { gestureSwipeTool } from "../../src/tools/gesture-swipe";
+import { gestureTapTool } from "../../src/tools/gesture-tap";
 import { createKeyboardTool } from "../../src/tools/keyboard";
+import { createRunSequenceTool } from "../../src/tools/run-sequence";
 import { createTvRemoteTool } from "../../src/tools/tv-remote";
 
 vi.mock("../../src/utils/capability", async (importOriginal) => {
@@ -37,7 +39,9 @@ describe("e2e-check", () => {
   let root: string;
   const registry = new Registry();
   registry.registerTool(gestureSwipeTool);
+  registry.registerTool(gestureTapTool);
   registry.registerTool(createKeyboardTool(registry));
+  registry.registerTool(createRunSequenceTool(registry));
   registry.registerTool(createTvRemoteTool(registry));
   registry.registerTool(createAudioInputTool(registry));
   registry.registerTool(createRunFlowTool(registry));
@@ -103,6 +107,11 @@ describe("e2e-check", () => {
     await write(
       "retired",
       `steps:\n  - echo: first\n  - tool: gesture-swipe\n    args:\n${swipe}      settle: true\n`
+    );
+    await write(
+      "stray",
+      `steps:\n  - echo: first\n  - tool: gesture-swipe\n    args:\n${swipe}      junk: 1\n` +
+        `  - tool: gesture-swipe\n    args:\n${swipe}      other: 1\n`
     );
     await write("chain", "steps:\n  - run: mid.yaml\n");
     await write("mid", "steps:\n  - echo: mid\n  - run: bad-frag.yaml\n");
@@ -198,6 +207,21 @@ describe("e2e-check", () => {
     ]);
   });
 
+  it("reports each key a tool does not take once, with the code e2e-execute gives", async () => {
+    expect((await check("stray")).problems).toEqual([
+      {
+        code: "FLOW_FILE_INVALID",
+        message:
+          'E2E test "stray" step 2 as written (echo included) passes `junk`, a key gesture-swipe does not take: remove it',
+      },
+      {
+        code: "FLOW_FILE_INVALID",
+        message:
+          'E2E test "stray" step 3 as written (echo included) passes `other`, a key gesture-swipe does not take: remove it',
+      },
+    ]);
+  });
+
   it("reports every problem it finds, the leading launch under executionPrerequisite included", async () => {
     const { problems } = await check("prereq");
 
@@ -279,6 +303,25 @@ describe("e2e-check", () => {
     const at = problems[0]!.at!;
     expect(at[0]).toEqual({ step: 2, run: "c1.yaml" });
     expect(at.slice(-2)).toEqual([{ step: 1, run: "s.yaml" }, { step: 1 }]);
+  });
+
+  it("reports an e2e.baselinesDirectory outside the project as e2e-execute refuses it, here and over a link", async () => {
+    const config = path.join(root, ".argent", "config.json");
+    await fsp.writeFile(config, JSON.stringify({ e2e: { baselinesDirectory: "../outside" } }));
+    try {
+      expect((await check("good")).problems).toEqual([
+        {
+          code: FAILURE_CODES.FLOW_PROJECT_ROOT_INVALID,
+          message: expect.stringContaining("outside"),
+        },
+      ]);
+      await expect(checkLinked("good")).rejects.toMatchObject({
+        errorKind: "validation",
+        errorCode: FAILURE_CODES.FLOW_PROJECT_ROOT_INVALID,
+      });
+    } finally {
+      await fsp.rm(config);
+    }
   });
 
   it("finds a nested test by name as e2e-execute does, refusing a mis-cased name", async () => {
@@ -368,6 +411,22 @@ describe("e2e-check", () => {
 
     expect((await check("audio")).problems).toEqual([
       { at: [{ step: 1 }], message: expect.stringContaining("source=file requires `path`") },
+    ]);
+  });
+
+  it("reports an unknown key inside a nested object of a tool step once, before running", async () => {
+    await write(
+      "nested-unknown",
+      "steps:\n  - tool: run-sequence\n    args:\n      steps:\n        - tool: gesture-tap\n          args: { x: 0.5, y: 0.5 }\n          delayMS: 100\n"
+    );
+
+    expect((await check("nested-unknown")).problems).toEqual([
+      {
+        code: FAILURE_CODES.FLOW_FILE_INVALID,
+        message: expect.stringContaining(
+          "passes `steps.0.delayMS`, a key run-sequence does not take"
+        ),
+      },
     ]);
   });
 

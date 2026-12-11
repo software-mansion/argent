@@ -39,15 +39,16 @@ function newerThanEs2019(script: string): string | null {
   return found;
 }
 
-// The walker expressions a describe call sends to the page.
+// The walker expressions a describe call sends to the page. The mock gives no function
+// object for the compile step, so each read sends the walker as one expression too.
 async function sentWalkers(call: (api: ChromiumCdpApi) => Promise<unknown>): Promise<string[]> {
   const sent: string[] = [];
   const tree = { role: "html", frame: { x: 0, y: 0, width: 1, height: 1 }, children: [] };
   const api = {
     refreshViewport: async () => ({ width: 1000, height: 1000 }),
     cdp: {
-      send: async (_method: string, params: { expression: string }) => {
-        sent.push(params.expression);
+      send: async (_method: string, params: { expression: string; returnByValue?: boolean }) => {
+        if (params.returnByValue) sent.push(params.expression);
         return { result: { value: JSON.stringify({ tree }) } };
       },
     },
@@ -94,6 +95,26 @@ describe("Chromium page scripts", () => {
     expect(walkers).toHaveLength(2);
     expect(walkers[0]).not.toBe(walkers[1]);
     for (const walker of walkers) expect(newerThanEs2019(walker)).toBeNull();
+  });
+
+  it("parse as ES2019: the compiled walker function and the call that runs it", async () => {
+    const sent: string[] = [];
+    const tree = { role: "html", frame: { x: 0, y: 0, width: 1, height: 1 }, children: [] };
+    await describeChromium({
+      refreshViewport: async () => ({ width: 1000, height: 1000 }),
+      cdp: {
+        send: async (method: string, params: Record<string, unknown>) => {
+          if (method === "Runtime.evaluate") {
+            sent.push(params.expression as string);
+            return { result: { type: "function", objectId: "fn" } };
+          }
+          sent.push(params.functionDeclaration as string);
+          return { result: { value: JSON.stringify({ tree }) } };
+        },
+      },
+    } as unknown as ChromiumCdpApi);
+    expect(sent).toHaveLength(2);
+    for (const code of sent) expect(newerThanEs2019(`(${code});`)).toBeNull();
   });
 
   it("parse as ES2019: the fill script", () => {

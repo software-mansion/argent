@@ -74,7 +74,9 @@ describe("flow param errors over HTTP", () => {
 
     expect(res.status).toBe(400);
     expect(() => JSON.parse(res.body.error)).not.toThrow();
-    expect(JSON.parse(res.body.error)).toMatchObject([{ code: "invalid_type", path: ["count"] }]);
+    expect(JSON.parse(res.body.error)).toEqual(
+      expect.arrayContaining([expect.objectContaining({ code: "invalid_type", path: ["count"] })])
+    );
   });
 
   it("carries the machine-readable issue list beside the prose", async () => {

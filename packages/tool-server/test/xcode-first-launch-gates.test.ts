@@ -113,6 +113,7 @@ import { createDescribeTool } from "../src/tools/describe";
 import { createForegroundAppTool } from "../src/tools/foreground-app";
 import { createUiTreeTool } from "../src/tools/ui-tree";
 import { axServiceBlueprint } from "../src/blueprints/ax-service";
+import { readIosSimulatorUiTree } from "../src/tools/flows/flow-ios-tree";
 import {
   nativeDevtoolsBlueprint,
   nativeDevtoolsRef,
@@ -145,6 +146,7 @@ import { openUrlTool } from "../src/tools/open-url";
 import { createRestartAppTool } from "../src/tools/restart-app";
 import { reinstallAppTool } from "../src/tools/reinstall-app";
 import { settingsPermissionsTool } from "../src/tools/settings-permissions";
+import { systemSettingsTool } from "../src/tools/system-settings";
 import { ensureAutomationEnabled, prepareLocalAxPrefs } from "../src/utils/ax-prefs";
 import { pinStatusBar, restoreStatusBar } from "../src/utils/status-bar";
 import { processScopedUdid } from "./helpers/process-scoped-udid";
@@ -306,6 +308,7 @@ describe("a tool that runs simctl while Xcode's install is pending", () => {
     registry.registerTool(createRestartAppTool(registry) as never);
     registry.registerTool(reinstallAppTool as never);
     registry.registerTool(settingsPermissionsTool as never);
+    registry.registerTool(systemSettingsTool as never);
     return registry;
   }
 
@@ -363,6 +366,7 @@ describe("a tool that runs simctl while Xcode's install is pending", () => {
       "settings-permissions",
       () => ({ action: "grant", permission: "contacts", bundleId: BUNDLE_ID }),
     ],
+    ["system-settings", () => ({ settings: { appearance: "dark" } })],
   ] as const)("%s answers the refusal and spawns no xcrun", async (id, params) => {
     const res = await request(app())
       .post(`/tools/${id}`)
@@ -1444,6 +1448,29 @@ describe("the ax-service factory while Xcode's install is pending", () => {
       expect(fs.existsSync(socketPath)).toBe(false);
     } finally {
       listen.mockRestore();
+    }
+  });
+});
+
+describe("an e2e tree read while Xcode's install is pending", () => {
+  // The refusal comes from the boot-state probe, before the start is measured,
+  // and boot-device is refused the same way, so the reason must not send the
+  // test there.
+  it("keeps the setup instructions and gives no reboot remedy", async () => {
+    pending.simctl = true;
+    const registry = new Registry();
+    registry.registerBlueprint(axServiceBlueprint);
+    try {
+      const err = await readIosSimulatorUiTree(registry, SIMULATOR).catch((e: unknown) => e);
+
+      const { message } = err as Error;
+      expect(message).toContain(
+        new XcodeFirstLaunchPendingError("simctl").message.replace(/\.$/, "")
+      );
+      expect(message).not.toMatch(/boot-device/);
+      expect(xcrunCalls()).toEqual([]);
+    } finally {
+      await registry.dispose();
     }
   });
 });

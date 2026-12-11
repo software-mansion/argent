@@ -4,6 +4,8 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { LogFileWriter, type RichLogEntry } from "../../src/utils/debugger/log-file-writer";
+import { secretRedactor } from "../../src/utils/secrets";
+import { readLogFile } from "../helpers/read-log-file";
 import { scopeTempHome } from "../helpers/temp-home";
 
 scopeTempHome("argent-log-writer-home-");
@@ -201,52 +203,6 @@ describe("LogFileWriter", () => {
     expect(clusters[0].sourceLine).toBe(42);
   });
 
-  it("readAll() returns all written entries", () => {
-    writer.write(makeEntry(0));
-    writer.write(makeEntry(1));
-    writer.write(makeEntry(2));
-
-    const entries = writer.readAll();
-    expect(entries).toHaveLength(3);
-    expect(entries[0].id).toBe(0);
-    expect(entries[2].id).toBe(2);
-  });
-
-  it("readFiltered() filters by level", () => {
-    writer.write(makeEntry(0, { level: "log" }));
-    writer.write(makeEntry(1, { level: "error" }));
-    writer.write(makeEntry(2, { level: "log" }));
-    writer.write(makeEntry(3, { level: "error" }));
-
-    const { entries, total } = writer.readFiltered({ level: "error" });
-    expect(total).toBe(2);
-    expect(entries).toHaveLength(2);
-    expect(entries.every((e) => e.level === "error")).toBe(true);
-  });
-
-  it("readFiltered() limits results to last N", () => {
-    for (let i = 0; i < 10; i++) {
-      writer.write(makeEntry(i));
-    }
-
-    const { entries, total } = writer.readFiltered({ limit: 3 });
-    expect(total).toBe(10);
-    expect(entries).toHaveLength(3);
-    expect(entries[0].id).toBe(7);
-    expect(entries[2].id).toBe(9);
-  });
-
-  it("readFiltered() combines level and limit", () => {
-    for (let i = 0; i < 10; i++) {
-      writer.write(makeEntry(i, { level: i % 2 === 0 ? "error" : "log" }));
-    }
-
-    const { entries, total } = writer.readFiltered({ level: "error", limit: 2 });
-    expect(total).toBe(5);
-    expect(entries).toHaveLength(2);
-    expect(entries.every((e) => e.level === "error")).toBe(true);
-  });
-
   it("close() deletes the file", () => {
     const filePath = writer.getFilePath();
     expect(fs.existsSync(filePath)).toBe(true);
@@ -330,13 +286,7 @@ describe("LogFileWriter", () => {
     expect(() => writer.write(makeEntry(0))).toThrow("LogFileWriter is closed");
   });
 
-  it("readAll() returns empty after close", () => {
-    writer.write(makeEntry(0));
-    writer.close();
-    expect(writer.readAll()).toEqual([]);
-  });
-
-  it("stackTrace is NOT persisted to flat file but sourceFile IS in cluster", () => {
+  it("writes only the top frame's file:line to the flat file, and keeps the source in clusters", () => {
     const stackTrace = {
       callFrames: [
         {
@@ -350,11 +300,10 @@ describe("LogFileWriter", () => {
     };
     writer.write(makeEntry(0, { stackTrace }));
 
-    // readAll() reconstructs from flat file — no stackTrace
-    const entries = writer.readAll();
-    expect(entries[0].stackTrace).toBeUndefined();
+    const lines = readLogFile(writer);
+    expect(lines.map((l) => l.source)).toEqual(["src/App.tsx:10"]);
+    expect(fs.readFileSync(writer.getFilePath(), "utf-8")).not.toContain("render");
 
-    // But source attribution is still available via in-memory clusters
     const clusters = writer.getClusters();
     expect(clusters[0].sourceFile).toBe("src/App.tsx");
     expect(clusters[0].sourceLine).toBe(10);
@@ -412,6 +361,95 @@ describe("LogFileWriter", () => {
     const clusters = writer.getClusters();
     expect(clusters[0].sourceFile).toBe("src/api/user.ts");
   });
+
+  describe("with secret redactor", () => {
+    it("cuts raw messages before rendering placeholders so markers never split and non-secret prefixes never false-match", () => {
+      const redact = secretRedactor(
+        [
+          { name: "CLIENT_TOK", value: "tok-from-client-99" },
+          { name: "DEMO_PASSWORD", value: "password" },
+          { name: "CODE", value: "1234" },
+        ],
+        { wholeValues: true }
+      );
+      const redactedWriter = new LogFileWriter(9998, { getRedactor: () => redact });
+      try {
+        // Secret spanning the 299-char recent-entry cut: replaced cleanly, not sliced mid-marker.
+        redactedWriter.write(makeEntry(0, { message: `${"x".repeat(293)} tok-from-client-99` }));
+        // Non-secret ending in " pa" at char 299: must not false-match DEMO_PASSWORD=password.
+        redactedWriter.write(makeEntry(1, { message: `${"Q".repeat(296)} page 12 of 40 done` }));
+        // Secret spanning the 200-char cluster cut: replaced cleanly, not sliced mid-marker.
+        redactedWriter.write(makeEntry(2, { message: `${"y".repeat(193)} tok-from-client-99` }));
+        // Non-secret ending in " 12" at char 200: must not false-match CODE=1234.
+        redactedWriter.write(makeEntry(3, { message: `${"z".repeat(197)} 12 of 40` }));
+
+        const recent = redactedWriter.getRecent(10);
+        expect(recent[0]?.message).toBe(`${"x".repeat(293)} {{secret:CLIENT_TOK}}…`);
+        expect(recent[1]?.message).toBe(`${"Q".repeat(296)} pa…`);
+
+        const clusters = redactedWriter.getClusters(10);
+        expect(clusters.find((c) => c.firstId === 2)?.message).toBe(
+          `${"y".repeat(193)} {{secret:CLIENT_TOK}}`
+        );
+        expect(clusters.find((c) => c.firstId === 3)?.message).toBe(`${"z".repeat(197)} 12`);
+      } finally {
+        redactedWriter.close();
+      }
+    });
+
+    it("keeps distinct values of one secret in separate clusters", () => {
+      const redact = secretRedactor(
+        [
+          { name: "PIN", value: "4821" },
+          { name: "PIN", value: "8099" },
+        ],
+        { wholeValues: true }
+      );
+      const redactedWriter = new LogFileWriter(9997, { getRedactor: () => redact });
+      try {
+        redactedWriter.write(makeEntry(0, { message: "line 4821 failed" }));
+        redactedWriter.write(makeEntry(1, { message: "line 8099 failed" }));
+
+        const clusters = redactedWriter.getClusters(10);
+        expect(clusters).toHaveLength(2);
+        expect(clusters.map((c) => c.count)).toEqual([1, 1]);
+        expect(clusters.every((c) => c.message === "line {{secret:PIN}} failed")).toBe(true);
+      } finally {
+        redactedWriter.close();
+      }
+    });
+
+    it("redacts sourceFile after cleanSourceUrl without percent-encoding placeholders", () => {
+      const redact = secretRedactor([{ name: "APIKEY", value: "zq7SECRETval991" }], {
+        wholeValues: true,
+      });
+      const redactedWriter = new LogFileWriter(9996, { getRedactor: () => redact });
+      try {
+        redactedWriter.write(
+          makeEntry(0, {
+            message: "hi",
+            stackTrace: {
+              callFrames: [
+                {
+                  functionName: "f",
+                  scriptId: "1",
+                  url: "http://127.0.0.1/zq7SECRETval991/app.js?k=zq7SECRETval991",
+                  lineNumber: 9,
+                  columnNumber: 1,
+                },
+              ],
+            },
+          })
+        );
+        expect(redactedWriter.getClusters()[0]?.sourceFile).toBe("{{secret:APIKEY}}/app.js");
+        const content = fs.readFileSync(redactedWriter.getFilePath(), "utf8");
+        expect(content).toContain("{{secret:APIKEY}}/app.js:9 | hi");
+        expect(content).not.toContain("%7B%7Bsecret:");
+      } finally {
+        redactedWriter.close();
+      }
+    });
+  });
 });
 
 // Mode bits do not bite on Windows, nor for uid 0.
@@ -437,7 +475,6 @@ describe.skipIf(!CAN_MAKE_UNWRITABLE)("LogFileWriter whose log file cannot be cr
     unwritableWriter.write(makeEntry(0, { message: "unreadable line" }));
 
     expect(fs.existsSync(unwritableWriter.getFilePath())).toBe(false);
-    expect(unwritableWriter.readAll()).toEqual([]);
 
     const retainedLines = Object.values(unwritableWriter as unknown as Record<string, unknown>)
       .filter((value): value is unknown[] => Array.isArray(value))
@@ -475,7 +512,6 @@ describe.skipIf(!CAN_MAKE_UNWRITABLE)("LogFileWriter under an unwritable ~/.arge
     expect(w.write(makeEntry(0)).marker).toBe("[L:0]");
     expect(w.getStats().totalEntries).toBe(1);
     expect(w.getStats().fileSizeBytes).toBe(0);
-    expect(w.readAll()).toEqual([]);
     w.close();
   });
 });

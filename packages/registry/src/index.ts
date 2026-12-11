@@ -1,9 +1,14 @@
 export { TypedEventEmitter } from "./event-emitter";
 export {
+  CALLER_DEADLINE_HEADER,
+  CLIENT_FLAGS_HEADER,
   CLIENT_SECRETS_HEADER,
+  CLIENT_TELEMETRY_HEADER,
   CLIENT_SECRET_SOURCES_HEADER,
   E2E_DIR_CLIENT_HEADER,
   LINKED_CALL_HEADER,
+  OPAQUE_VISUAL_ROLES,
+  REUSE_SETTLED_TREE_HEADER,
   SESSION_HEADER,
   isValidSession,
   ServiceState,
@@ -14,6 +19,7 @@ export type {
   ServiceInstance,
   ServiceBlueprint,
   ServiceNode,
+  ServiceSnapshot,
   ToolDefinition,
   ToolRecord,
   RegistryEvents,
@@ -66,6 +72,7 @@ export type {
   ToolStepFile,
 } from "./file-inputs";
 export {
+  baselineDirFor,
   baselineKeyFor,
   canonicalFlowPath,
   classifyOnDiskSpelling,
@@ -83,6 +90,7 @@ export {
   E2E_DIRS,
   LEGACY_E2E_DIRS,
   e2eDirFor,
+  e2eDirOf,
   e2eDirProject,
   e2eDirsFor,
   e2eFileCandidates,
@@ -114,6 +122,7 @@ export {
   FAILURE_SIGNAL_NAMES,
   FAILURE_SPAWN_CODES,
   NETWORK_FAILURES,
+  callerDeadlineReason,
   failureSignal,
   subprocessFailureMetadata,
   withFailureSignal,

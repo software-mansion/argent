@@ -150,8 +150,9 @@ export function trustedCloudAndroidMarkersDir(): string | null {
 
 /**
  * How long a marker counts without its owner refreshing it. Owners refresh on
- * every heartbeat, so a marker this old belongs to a tool-server that died,
- * even if its pid was handed to another process since (after a reboot, say).
+ * every status check (30 s), so a marker this old belongs to a tool-server
+ * that died, even if its pid was handed to another process since (after a
+ * reboot, say).
  */
 export const CLOUD_ANDROID_MARKER_TTL_MS = 2 * 60_000;
 

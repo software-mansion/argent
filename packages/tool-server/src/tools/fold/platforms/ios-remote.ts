@@ -12,7 +12,7 @@ import { fold, simctlListDevices } from "../../../utils/sim-remote";
 import { sleepOrAbort } from "../../../utils/timing";
 
 /**
- * A remote foldable is folded by its runner, through `sim-remote fold`. The
+ * A remote foldable is folded by its runner, through the client's `fold`. The
  * runner sweeps the hinge, waits for the device to hand over to the other
  * panel and moves the input, the stream and a recording under way over to it,
  * so every other tool keeps acting on the panel that shows the UI.
@@ -53,9 +53,9 @@ async function listedAsNotFoldable(udid: string, signal?: AbortSignal): Promise<
 }
 
 /**
- * A fold `sim-remote` refused, in the codes of a local one: asked of a device
+ * A fold the Argent Cloud client refused, in the codes of a local one: asked of a device
  * that is not foldable it is the caller's mistake, anything else the fold's.
- * The message stays the CLI's own.
+ * The message stays the client's own.
  */
 async function foldFailure(
   err: unknown,

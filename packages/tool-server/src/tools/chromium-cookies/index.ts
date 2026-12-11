@@ -3,6 +3,7 @@ import { FAILURE_CODES, FailureError } from "@argent/registry";
 import type { ServiceRef, ToolCapability, ToolDefinition } from "@argent/registry";
 import { chromiumCdpRef, type ChromiumCdpApi } from "../../blueprints/chromium-cdp";
 import { resolveDevice } from "../../utils/device-info";
+import { appRedactorOf, appSecrets, redactAppResult } from "../../utils/app-secrets";
 import {
   clearCookies,
   deleteCookies,
@@ -50,11 +51,12 @@ type Params = z.infer<typeof zodSchema>;
 
 export const chromiumCookiesTool: ToolDefinition<Params, Result> = {
   id: "chromium-cookies",
-  description: `Read and write cookies (including HttpOnly) in a Chromium (CDP) app.
+  description: `Read and write cookies (including HttpOnly) in a Chromium (CDP) app. Secret values exposed to Argent show as {{secret:NAME}} placeholders in \`get\` results.
 Use when seeding an auth session or asserting cookie state (\`set\`/\`delete\` need \`url\` or \`domain\`). \`clear\` wipes ALL browser cookies across every domain (ignores \`url\`/\`domain\`); use \`get\` + \`delete\` to clear a single domain.
 Returns \`{ cookies, count }\` (\`get\`) or \`{ set }\` / \`{ deleted }\` / \`{ cleared }\`. Fails on non-Chromium targets or missing required params.`,
   zodSchema,
   searchHint: "cookies cookie get set delete clear httponly samesite session auth chromium",
+  destructive: true,
   interaction: {
     startedMsg: ({ params }) => `${cookieAction[params.action].started} browser cookies`,
     completedMsg: ({ params }) => `${cookieAction[params.action].completed} browser cookies`,
@@ -69,13 +71,18 @@ Returns \`{ cookies, count }\` (\`get\`) or \`{ set }\` / \`{ deleted }\` / \`{ 
     }
     return {};
   },
-  async execute(services, params): Promise<Result> {
+  async execute(services, params, ctx): Promise<Result> {
     const api = services.chromium as ChromiumCdpApi;
     const cdp = api.cdp;
     switch (params.action) {
       case "get": {
+        const atStart = appSecrets(ctx);
         const cookies = await getCookies(cdp, params.url ? [params.url] : undefined);
-        return { cookies, count: cookies.length };
+        const redact = appRedactorOf([...appSecrets(ctx), ...atStart]);
+        return {
+          cookies: redactAppResult(cookies, redact, ["*.sameSite"]),
+          count: cookies.length,
+        };
       }
       case "set": {
         if (!params.name || params.value == null) {

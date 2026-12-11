@@ -33,6 +33,7 @@ export {
 } from "./launcher.js";
 
 export {
+  callerPreferenceHeaders,
   createToolsClient,
   errorBodyMessage,
   secretsTransportRefusal,
@@ -45,7 +46,12 @@ export {
 
 export { ToolInvocationError } from "./errors.js";
 
-export { SESSION_HEADER, canonicalToolId } from "@argent/registry";
+export {
+  CALLER_DEADLINE_HEADER,
+  REUSE_SETTLED_TREE_HEADER,
+  SESSION_HEADER,
+  canonicalToolId,
+} from "@argent/registry";
 
 export {
   readLinkConfig,
@@ -96,10 +102,15 @@ export {
   CAPTURE_TIMEOUT_MS,
   PROFILING_CAPTURE_SKIPPED_NOTE,
   SECRET_CAPTURE_SKIPPED_NOTE,
+  VISUAL_ACTION_TOOLS,
   autoScreenshotEnabled,
+  alwaysAutoScreenshotEnabled,
   autoDescribeEnabled,
   shouldAutoScreenshot,
   shouldAutoDescribe,
+  isVisualActionTool,
+  isEffectivelyUnchangedTree,
+  evaluateAdaptiveScreenshot,
   containsSecretPlaceholder,
   getUdidFromArgs,
   normalizeToolName,
@@ -107,6 +118,11 @@ export {
   describedTree,
   awaitScreenSettled,
   captureSettledScreen,
+  withDeadline,
+  signalDeadline,
+  type AdaptiveScreenshotDecision,
+  type AdaptiveScreenshotInput,
+  type AdaptiveScreenshotReason,
   type CaptureToolCall,
   type ScreenSettledResult,
 } from "./auto-capture.js";

@@ -170,23 +170,26 @@ describe("describe tool", () => {
   });
 
   it.each([
-    ["com.apple.Preferences", " tap=(0.823,0.572)"],
-    ["com.example.app", ""],
-    ["com.apple.mobilesafari", ""],
-  ])("prints a switch row's tap point only in Apple's own apps: %s", async (bundleId, tap) => {
-    const axApi = {
-      ...makeAXServiceApi(switchRows.customToggleStyle as AXDescribeResponse),
-      foregroundApp: async () => ({ alertVisible: false, bundleId }),
-      tree: vi.fn(),
-    };
-    const tool = createDescribeTool(makeMockRegistry({ axService: axApi }));
+    ["com.apple.Preferences", "@(0.823,0.572)"],
+    ["com.example.app", "(0.04,0.558,0.861,0.027)"],
+    ["com.apple.mobilesafari", "(0.04,0.558,0.861,0.027)"],
+  ])(
+    "prints a switch row's tap point only in Apple's own apps: %s",
+    async (bundleId, expectedCoords) => {
+      const axApi = {
+        ...makeAXServiceApi(switchRows.customToggleStyle as AXDescribeResponse),
+        foregroundApp: async () => ({ alertVisible: false, bundleId }),
+        tree: vi.fn(),
+      };
+      const tool = createDescribeTool(makeMockRegistry({ axService: axApi }));
 
-    const result = await tool.execute({}, { udid: "AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA" });
-    expect(result.description.split("\n")).toContain(
-      `  AXButton "Small check row" value="0" (0.04,0.558,0.861,0.027)${tap}`
-    );
-    expect(axApi.tree).not.toHaveBeenCalled();
-  });
+      const result = await tool.execute({}, { udid: "AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA" });
+      expect(result.description.split("\n")).toContain(
+        `  AXSwitch "Small check row" value="0" ${expectedCoords}`
+      );
+      expect(axApi.tree).not.toHaveBeenCalled();
+    }
+  );
 
   it("returns dialog elements when alertVisible is true", async () => {
     const axApi = makeAXServiceApi({
@@ -736,7 +739,7 @@ describe("describe tool", () => {
     expect(result.source).toBe("ax-service");
     expect(elementLineCount(result.description)).toBe(3);
     // value is dropped when it duplicates label — see format-tree.ts hasContent comment
-    expect(result.description).toMatch(/AXTextField\s+"Search"\s+\(/);
+    expect(result.description).toMatch(/AXTextField\s+"Search"\s+@\(/);
     expect(result.description).not.toMatch(/value="Search"/);
     expect(result.description).toMatch(/AXButton\s+"General"/);
     expect(result.description).toMatch(/AXButton\s+"Accessibility"/);

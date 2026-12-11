@@ -14,7 +14,7 @@
         "@docusaurus/theme-search-algolia": "3.9.2",
         "@mdx-js/react": "3.1.1",
         "@resvg/resvg-js": "^2.6.2",
-        "@swmansion/t-rex-ui": "1.3.10",
+        "@swmansion/t-rex-ui": "1.3.14",
         "clsx": "2.1.1",
         "lucide-react": "^1.33.0",
         "prism-react-renderer": "2.4.1",
@@ -668,7 +668,7 @@
 
     "@svgr/webpack": ["@svgr/webpack@8.1.0", "", { "dependencies": { "@babel/core": "^7.21.3", "@babel/plugin-transform-react-constant-elements": "^7.21.3", "@babel/preset-env": "^7.20.2", "@babel/preset-react": "^7.18.6", "@babel/preset-typescript": "^7.21.0", "@svgr/core": "8.1.0", "@svgr/plugin-jsx": "8.1.0", "@svgr/plugin-svgo": "8.1.0" } }, "sha512-LnhVjMWyMQV9ZmeEy26maJk+8HTIbd59cH4F2MJ439k9DqejRisfFNGAPvRYlKETuh9LrImlS8aKsBgKjMA8WA=="],
 
-    "@swmansion/t-rex-ui": ["@swmansion/t-rex-ui@1.3.10", "", { "dependencies": { "@docusaurus/core": "3.9.2", "@docusaurus/module-type-aliases": "3.9.2", "@docusaurus/plugin-debug": "3.9.2", "@docusaurus/preset-classic": "3.9.2", "@docusaurus/theme-search-algolia": "3.9.2", "fs-extra": "^11.3.3", "gray-matter": "^4.0.3", "remark-mdx": "^3.0.0", "remark-parse": "^11.0.0", "remark-stringify": "^11.0.0", "unified": "^11.0.5", "unist-util-visit": "^5.1.0" }, "peerDependencies": { "@docsearch/core": "^4.4.0", "@docsearch/css": "^4.4.0", "@docsearch/sidepanel": "^4.4.0", "@emotion/react": "*", "@emotion/styled": "*", "@mui/material": ">=5.0.0", "copy-text-to-clipboard": "^3.2.2", "prism-react-renderer": "^2.0.0", "react": "*", "react-dom": "*", "react-icons": "*" } }, "sha512-M/7ShyBTFW2ChAPypizOhKuTutrMGCdJBcxkcJh137hz8AVePOqffjo/WJXLP9OUVcYrtTeUroD0L3MzfLsHLg=="],
+    "@swmansion/t-rex-ui": ["@swmansion/t-rex-ui@1.3.14", "", { "dependencies": { "@docusaurus/core": "3.9.2", "@docusaurus/module-type-aliases": "3.9.2", "@docusaurus/plugin-debug": "3.9.2", "@docusaurus/preset-classic": "3.9.2", "@docusaurus/theme-search-algolia": "3.9.2", "fs-extra": "^11.3.3", "gray-matter": "^4.0.3", "remark-mdx": "^3.0.0", "remark-parse": "^11.0.0", "remark-stringify": "^11.0.0", "unified": "^11.0.5", "unist-util-visit": "^5.1.0" }, "peerDependencies": { "@docsearch/core": "^4.4.0", "@docsearch/css": "^4.4.0", "@docsearch/sidepanel": "^4.4.0", "@emotion/react": "*", "@emotion/styled": "*", "@mui/material": ">=5.0.0", "copy-text-to-clipboard": "^3.2.2", "prism-react-renderer": "^2.0.0", "react": "*", "react-dom": "*", "react-icons": "*" } }, "sha512-tJYqhrdTlHB3vhda5yV0XdpaCsDM8P+AsnBGbI9+JUqzqMkpPgL+ogopt0ze7H1xi08qF6Quw+nAH+uKzKe8zw=="],
 
     "@szmarczak/http-timer": ["@szmarczak/http-timer@5.0.1", "", { "dependencies": { "defer-to-connect": "^2.0.1" } }, "sha512-+PmQX0PiAYPMeVYe237LJAYvOMYW1j2rH5YROyS3b4CTVJum34HfRvKvAzozHAQG0TnHNdUfY9nCeUyRAs//cw=="],
 

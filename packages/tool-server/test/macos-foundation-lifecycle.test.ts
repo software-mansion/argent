@@ -110,7 +110,7 @@ import { setFlag } from "@argent/configuration-core";
 import { FAILURE_CODES, getFailureSignal, Registry, type ToolDefinition } from "@argent/registry";
 import { macosAppBlueprint, macosAppRef } from "../src/blueprints/macos-app";
 import type { MacosAppApi } from "../src/blueprints/macos-app";
-import { listDevicesTool } from "../src/tools/devices/list-devices";
+import { createListDevicesTool } from "../src/tools/devices/list-devices";
 import { createBootDeviceTool } from "../src/tools/devices/boot-device";
 import { createLaunchAppTool } from "../src/tools/launch-app";
 import { createRestartAppTool } from "../src/tools/restart-app";
@@ -334,7 +334,7 @@ describe.skipIf(process.platform !== "darwin")("Mac app lifecycle (fake library)
     registry = new Registry();
     registry.registerBlueprint(macosAppBlueprint);
     tools = {
-      "list-devices": listDevicesTool,
+      "list-devices": createListDevicesTool(registry),
       "boot-device": createBootDeviceTool(registry),
       "launch-app": createLaunchAppTool(registry),
       "restart-app": createRestartAppTool(registry),
@@ -441,7 +441,7 @@ describe.skipIf(process.platform !== "darwin")("Mac app lifecycle (fake library)
       bundleId: BUNDLE_ID,
       pid: booted.pid,
       platform: "macos",
-      protocol: 1,
+      protocol: 2,
       libraryVersion: "fake",
     });
     await expect(app.call("Echo", { a: 1 })).resolves.toMatchObject({
@@ -459,6 +459,8 @@ describe.skipIf(process.platform !== "darwin")("Mac app lifecycle (fake library)
         appPath,
         pid: booted.pid,
         state: "Running",
+        inUse: true,
+        idleSeconds: expect.any(Number),
       },
     ]);
     expect(getTrackedMacosApp(BUNDLE_ID)).toMatchObject({
@@ -945,6 +947,56 @@ describe.skipIf(process.platform !== "darwin")("Mac app lifecycle (fake library)
     expect(fakeAppPids()).toEqual([next]);
     expect((await macosEntries()).map((d) => [d.id, d.pid])).toEqual([[DEVICE_ID, next]]);
     await expect((await macosApp()).call("Echo")).resolves.toMatchObject({ pid: next });
+  });
+
+  it("tells a relaunch observer before it quits its own copy and once the next process connects", async () => {
+    const { pid } = await run("boot-device", { macosAppPath: appPath });
+    const app = await macosApp();
+    const first = await app.connect();
+    const events: string[] = [];
+    let answered: unknown;
+    app.observeRelaunch({
+      beforeQuit: async () => {
+        // The old process still runs and answers over its connection, so a
+        // recording can end in it.
+        answered = await app.call("Echo", {}, { connection: first });
+        events.push("beforeQuit");
+      },
+      afterLaunch: async (connection) => {
+        events.push(`afterLaunch ${connection.pid === pid ? "old" : "new"} ${connection.isOpen}`);
+      },
+    });
+
+    await run("restart-app", { udid: DEVICE_ID, bundleId: BUNDLE_ID });
+    expect(events).toEqual(["beforeQuit", "afterLaunch new true"]);
+    expect(answered).toMatchObject({ pid });
+    expect(first.isOpen).toBe(false);
+
+    // An app that quit by itself has nothing for argent to quit: the launch only connects.
+    events.length = 0;
+    await quit(getTrackedMacosApp(BUNDLE_ID)!.pid);
+    await run("launch-app", { udid: DEVICE_ID, bundleId: BUNDLE_ID });
+    expect(events).toEqual(["afterLaunch new true"]);
+  });
+
+  it("goes on with a launch when a relaunch observer throws", async () => {
+    await run("boot-device", { macosAppPath: appPath });
+    const app = await macosApp();
+    const events: string[] = [];
+    app.observeRelaunch({
+      beforeQuit: () => {
+        events.push("beforeQuit");
+        throw new Error("observer failed");
+      },
+      afterLaunch: () => {
+        events.push("afterLaunch");
+        throw new Error("observer failed");
+      },
+    });
+
+    await run("restart-app", { udid: DEVICE_ID, bundleId: BUNDLE_ID });
+    expect(events).toEqual(["beforeQuit", "afterLaunch"]);
+    expect(getTrackedMacosApp(BUNDLE_ID)).toBeDefined();
   });
 
   describe("native network capture", () => {
@@ -2653,7 +2705,7 @@ describe.skipIf(process.platform !== "darwin")("Mac app lifecycle (fake library)
       /crashing on purpose/,
     ],
     ["never answers", "--mode=silent", "HANDSHAKE_TIMEOUT", /main thread/],
-    ["speaks another protocol", "--mode=bad-protocol", "HANDSHAKE_INVALID", /protocol 2/],
+    ["speaks another protocol", "--mode=bad-protocol", "HANDSHAKE_INVALID", /protocol 3/],
     ["is refused by the helper", "--helper-fails", "SPAWN_FAILED", /refused on purpose/],
   ] as const)(
     "a launch whose app %s fails with its reason and leaves no copy",

@@ -1,25 +1,26 @@
 import { createHash } from "node:crypto";
 import { cloudAndroidConfig, type CloudAndroidConfig } from "./config";
+import { sessionAllowsAndroid } from "./cli";
 import { CloudRouterError, androidAccess, login } from "./router";
 
 /**
  * Whether this tool-server may show Argent Cloud Android emulators at all.
  *
- * Android on Argent Cloud is unreleased and invitation-only. Two answers from
+ * A shared CLI login uses the platforms reported by status. For legacy
+ * pilot credentials, two answers from
  * the router confirm a grant:
  *
- * - `GET /android/access` answering `{"enabled": true}`, read with the token a
+ * - `GET /leases` listing `android` in its `platforms`, read with the token a
  *   login with the key gives. The router checks the same tenant policy as for
  *   an acquire, so this is what confirms the grant for a key that is also
  *   valid for iOS runners. A runner subscription alone proves nothing.
  * - A login answering `android_only: true`, for a key the dashboard accepts
  *   for Android alone. The dashboard gives that answer only while the
  *   organization holds an Android invitation, and the router re-checks it on
- *   every later request of the token. This is the only signal a router
- *   without `/android/access` (`0.0.24-android-pilot.5`) gives.
+ *   every later request of the token.
  *
  * Everything else fails closed: no configuration, a refused key, an outage, a
- * `/android/access` that is missing or answers anything but `enabled: true`.
+ * `GET /leases` that fails or has no `platforms`.
  * None of those shows anything or leases anything new.
  *
  * A refusal counts only with the router's own codes; an answer without them
@@ -27,8 +28,8 @@ import { CloudRouterError, androidAccess, login } from "./router";
  *
  * - `keyRefused`: the login answered `401 authentication_failed` or
  *   `403 forbidden`. The key is gone, so a held lease is released.
- * - `denied` alone: `/android/access` answered `403 android_access_not_enabled`.
- *   The router gives that answer when the organization's plan reads as absent,
+ * - `denied` alone: `GET /leases` listed platforms without `android`. The
+ *   router gives that answer when the organization's plan reads as absent,
  *   which a dashboard outage past the router's grace window also produces. So
  *   a held lease is kept until it idles out; only new leases stop.
  *
@@ -37,14 +38,14 @@ import { CloudRouterError, androidAccess, login } from "./router";
  */
 
 export type CloudAndroidAccess =
-  | { granted: true; config: CloudAndroidConfig; token: string }
+  | { granted: true; config: CloudAndroidConfig }
   | { granted: false; denied: boolean; keyRefused: boolean };
 
 const UNKNOWN: CloudAndroidAccess = { granted: false, denied: false, keyRefused: false };
 
 /** How long one answer is reused, granted or not. */
 const ACCESS_TTL_MS = 60_000;
-/** The default bound on one check, login and `/android/access` together. */
+/** The default bound on one check, login and `GET /leases` together. */
 const ACCESS_BUDGET_MS = 8_000;
 /** Answers kept, one per caller configuration. */
 const MAX_CACHED = 32;
@@ -59,10 +60,20 @@ const inFlight = new Map<string, Promise<CloudAndroidAccess>>();
 
 /** Identifies one caller configuration: the router and a digest of the key. */
 export function cloudAndroidConfigKey(config: CloudAndroidConfig): string {
+  if ("session" in config) return `session:${config.session}`;
   return `${config.baseUrl}\u0000${createHash("sha256").update(config.apiKey).digest("hex")}`;
 }
 
 async function check(config: CloudAndroidConfig, budgetMs: number): Promise<CloudAndroidAccess> {
+  if ("session" in config) {
+    try {
+      return (await sessionAllowsAndroid(config, budgetMs))
+        ? { granted: true, config }
+        : { granted: false, denied: true, keyRefused: false };
+    } catch {
+      return UNKNOWN;
+    }
+  }
   const deadline = Date.now() + budgetMs;
   let token: string;
   let androidOnly: boolean;
@@ -75,11 +86,11 @@ async function check(config: CloudAndroidConfig, budgetMs: number): Promise<Clou
         (err.status === 403 && err.code === "forbidden"));
     return refused ? { granted: false, denied: true, keyRefused: true } : UNKNOWN;
   }
-  if (androidOnly) return { granted: true, config, token };
+  if (androidOnly) return { granted: true, config };
   const left = deadline - Date.now();
   if (left <= 0) return UNKNOWN;
   const answer = await androidAccess(config, token, { timeoutMs: left });
-  if (answer === "enabled") return { granted: true, config, token };
+  if (answer === "enabled") return { granted: true, config };
   return answer === "denied" ? { granted: false, denied: true, keyRefused: false } : UNKNOWN;
 }
 
@@ -112,6 +123,8 @@ export async function cloudAndroidAccess(
   const wait = options.waitMs ?? options.budgetMs;
   if (running) return wait === undefined ? running : within(running, wait);
   const promise = check(config, options.budgetMs ?? ACCESS_BUDGET_MS).then((access) => {
+    // A user can log out or switch accounts without restarting Argent.
+    if ("session" in config) return access;
     cache.delete(key);
     cache.set(key, { at: Date.now(), access });
     while (cache.size > MAX_CACHED) cache.delete(cache.keys().next().value!);

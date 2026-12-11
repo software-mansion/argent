@@ -1,7 +1,7 @@
 import { describe, it, expect } from "vitest";
 import {
+  summarizeStep,
   summarizeSteps,
-  stepAnchor,
   stepTarget,
   describeWhenCondition,
 } from "../../src/tools/flows/flow-step-definitions";
@@ -160,6 +160,15 @@ const CASES = {
       target: '"Submit"',
     },
     {
+      // A state prints bare, after the fields and before the scopes.
+      step: {
+        kind: "tap",
+        selector: { role: "Switch", checked: false, next: { text: "Wi-Fi" } },
+      },
+      summary: '1. tap: {"checked":false,"next":{"text":"Wi-Fi"},"role":"Switch"}',
+      target: 'role=Switch checked=false next ("Wi-Fi")',
+    },
+    {
       step: { kind: "tap", x: 0.5, y: 0.25 },
       summary: "1. tap: (0.5, 0.25)",
       target: "(0.5, 0.25)",
@@ -172,9 +181,8 @@ const CASES = {
     },
     {
       // A selector carrying several fields at once. The summary's key order is
-      // normalised (sorted), because the same render is the step anchor
-      // ({@link stepAnchor}), which compares a raw in-memory step against a
-      // parsed one whose keys arrive in the zod schema's order; the report
+      // normalised (sorted), so a raw in-memory step and a parsed one, whose
+      // keys arrive in the zod schema's order, render the same; the report
       // target keeps its own fixed concatenation order instead.
       step: {
         kind: "tap",
@@ -391,6 +399,16 @@ const CASES = {
     { step: { kind: "fold", posture: "open" }, summary: "1. fold: open", target: "open" },
     { step: { kind: "fold", angle: 120 }, summary: "1. fold: 120°", target: "120°" },
   ],
+  "system-settings": [
+    {
+      step: {
+        kind: "system-settings",
+        settings: { appearance: "dark", language: ["de-DE", "en-US"], boldText: true },
+      },
+      summary: "1. system-settings: appearance=dark, language=[de-DE, en-US], boldText=true",
+      target: "appearance=dark, language=[de-DE, en-US], boldText=true",
+    },
+  ],
   "snapshot": [
     { step: { kind: "snapshot", name: "home" }, summary: "1. snapshot: home", target: '"home"' },
     {
@@ -505,17 +523,16 @@ describe("flow step definitions", () => {
     ).toEqual(["1. tool: keyboard [cyclic args]", "2. echo: still summarized"]);
   });
 
-  it("keeps a step's anchor across a serialize-then-parse round trip", () => {
-    // The anchor is this summary on a fixed number, and flow-finish-recording
-    // compares a raw in-memory step against one that came back through
-    // parseFlow. A field the round trip does not carry back byte-for-byte drops
-    // every verdict in the recording, and nothing in the payload shows it — so
-    // the whole table goes through the trip, not just the fields whose
-    // stability was reasoned about.
+  it("keeps a step's summary across a serialize-then-parse round trip", () => {
+    // A step's `recorded` line renders the in-memory step, and the finish
+    // summary renders the step parsed back from the file. The whole table goes
+    // through the trip, so the two lines agree for every kind.
     for (const [label, testCase] of CASE_LIST) {
       const parsed = parseFlow(serializeFlow({ executionPrerequisite: "", steps: [testCase.step] }))
         .steps[0];
-      expect(`${label} ${stepAnchor(parsed)}`).toBe(`${label} ${stepAnchor(testCase.step)}`);
+      expect(`${label} ${summarizeStep(parsed, 1)}`).toBe(
+        `${label} ${summarizeStep(testCase.step, 1)}`
+      );
     }
   });
 
@@ -537,6 +554,40 @@ describe("flow step definitions", () => {
     expect(stepTarget({ kind: "tap", selector: { role: "but\u001bton" } })).toBe(
       "role=but\\u001bton"
     );
+  });
+
+  it("escapes DEL and C1 controls inside JSON-quoted values", () => {
+    // JSON.stringify escapes C0 only; U+009B is a one-byte CSI to a terminal.
+    const raw = "a\u009b2J\u007f";
+    const esc = "a\\u009b2J\\u007f";
+    const summary = (step: FlowStep) =>
+      summarizeSteps({ executionPrerequisite: "", steps: [step] })[0];
+    const status = { kind: "assert", condition: "text", selector: { identifier: "s" } } as const;
+
+    expect(summary({ kind: "launch", app: { ios: raw } })).toBe(`1. launch: {"ios":"${esc}"}`);
+    expect(summary({ kind: "tap", selector: { text: raw } })).toBe(`1. tap: {"text":"${esc}"}`);
+    expect(summary({ kind: "tap", selector: { text: raw, loose: true } })).toBe(`1. tap: "${esc}"`);
+    expect(summary({ kind: "tool", name: "keyboard", args: { text: raw } })).toBe(
+      `1. tool: keyboard {"text":"${esc}"}`
+    );
+    const type: FlowStep = { kind: "type", into: { identifier: "bio" }, text: raw };
+    expect(summary(type)).toBe(`1. type: {"id":"bio"} ← "${esc}"`);
+    expect(stepTarget(type)).toBe(`into id=bio ← "${esc}"`);
+    expect(stepTarget({ ...type, text: raw.repeat(60) })).toBe(
+      `into id=bio ← "${esc.repeat(40)}"…(+100 chars)`
+    );
+    for (const [textMatch, mode, op] of [
+      ["equals", "equals", "=="],
+      ["contains", "contains", "contains"],
+    ] as const) {
+      const step: FlowStep = { ...status, expectedText: raw, textMatch };
+      expect(summary(step)).toBe(`1. assert: text {"id":"s"} ${op} "${esc}"`);
+      expect(stepTarget(step)).toBe(`id=s ${mode} "${esc}"`);
+    }
+    expect(stepTarget({ kind: "tap", selector: { text: raw } })).toBe(`"${esc}"`);
+    expect(
+      describeWhenCondition({ kind: "ui", condition: "visible", selector: { identifier: raw } })
+    ).toBe(`visible id="${esc}"`);
   });
 
   it("bounds the typed text a report target quotes, and only there", () => {

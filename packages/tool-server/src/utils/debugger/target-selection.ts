@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { FAILURE_CODES, FailureError } from "@argent/registry";
-import { MACOS_APP_ID_PREFIX } from "../device-info";
+import { MACOS_APP_ID_PREFIX, isIosPhysicalUdid } from "../device-info";
+import { externalNativeId } from "../external-devices";
 import { trackedMacosAppKind, trackedMacosAppVendorId } from "../macos-app-kind";
 import type { CDPTarget } from "./discovery";
 
@@ -166,6 +167,12 @@ const seenLogicalDeviceIds = new Set<string>();
  */
 const LOGICAL_DEVICE_ID_SHAPE = /^[0-9a-f]{40}$/;
 
+/**
+ * The names a physical iPhone or iPad reports since iOS 16. A simulator reports
+ * its own name, so a lone runtime of another name runs elsewhere.
+ */
+const PHYSICAL_APPLE_DEVICE_NAMES = new Set(["iPhone", "iPad"]);
+
 export function selectTarget(
   targets: CDPTarget[],
   port: number,
@@ -272,6 +279,28 @@ export function selectTarget(
             `listed above is your target, retry with the id shown for it.`,
           {
             error_code: FAILURE_CODES.DEBUGGER_METRO_NO_TARGETS,
+            failure_stage: "debugger_select_target",
+            failure_area: "tool_server",
+            error_kind: "not_found",
+          }
+        );
+      }
+      if (
+        !named &&
+        // A provider's iPhone is `ext:<provider>:<udid>`.
+        isIosPhysicalUdid(externalNativeId(deviceId)) &&
+        !pool.some(
+          (t) => t.deviceName !== undefined && PHYSICAL_APPLE_DEVICE_NAMES.has(t.deviceName)
+        )
+      ) {
+        throw new FailureError(
+          `No JS runtime of the physical iPhone "${deviceId}" is connected to Metro on port ` +
+            `${port}. Metro lists only ${[...distinctDevices.values()].join(", ")}, which is not ` +
+            `a physical iPhone. If the app runs on the iPhone, it cannot reach Metro: allow it ` +
+            `Local Network access (Settings > Privacy & Security > Local Network), then restart ` +
+            `it (restart-app). If the listed device is the iPhone, retry with its logicalDeviceId.`,
+          {
+            error_code: FAILURE_CODES.DEBUGGER_TARGET_DEVICE_MISMATCH,
             failure_stage: "debugger_select_target",
             failure_area: "tool_server",
             error_kind: "not_found",

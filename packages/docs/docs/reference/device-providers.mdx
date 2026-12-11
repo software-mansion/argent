@@ -2,10 +2,12 @@
 sidebar_position: 7
 sidebar_label: Device providers
 title: Device providers
-description: Argent attaches to a simulator or an emulator that a different application already runs, for example an IDE extension. This page describes the provider contract.
+description: Argent attaches to a simulator or an emulator that another application, such as an IDE extension, already runs. This page describes the provider contract.
 sidebar_custom_props:
   icon: plug
 ---
+
+# Device providers
 
 Argent can drive a simulator or an emulator that a different application already runs. Argent attaches to the device of that application. Argent does not start a second device.
 
@@ -89,6 +91,16 @@ JavaScript capture needs the `js-debugger` grant. On Android, [native network ca
 
 If Argent uses the provider’s native devtools connection on iOS, the provider controls [native network capture](/docs/reference/tools#native-network-capture-on-ios-and-mac-apps).
 
+### Lend the native agent of the provider
+
+A provider that already injects its own native agent can lend that agent to Argent. The provider grants `native-devtools` and sets `nativeDevtools.socketPath` on the device. Argent then connects to that socket. Argent does not inject its own agent.
+
+The socket uses the same newline-delimited JSON messages as the agent of Argent. Send a `Control` message that names the `bundleId` of the app immediately after you accept the connection. Argent waits a maximum of 2 seconds for this message before it sends a call. If the message does not arrive in this time, calls fail as "not connected" until the message arrives.
+
+Argent can open more than one connection to the socket for the same device, one for each name of the device. Treat each connection as a separate client. Send `Control` on each connection and send each response on the connection that sent the request. Request ids are unique only within one connection.
+
+If the provider closes the connection, the next call connects again.
+
 ### One grant, both names of the device
 
 A device has two names. The first name is the `ext:` id. The second name is the real udid or serial. The agent sees both names, because the `ext:` id contains the real name.
@@ -107,9 +119,9 @@ Argent tries to remove every handle. If one handle does not close, Argent stops 
 
 Argent never starts, restarts, or shuts down the device of a provider. `boot-device` refuses the device, also under its real udid or serial. `stop-simulator-server` and `stop-all-simulator-servers` do not stop the simulator-server of the provider. They remove the handles that Argent holds for that server and they do not report that server as stopped. This applies under the `ext:` id and under the real udid or serial.
 
-`stop-all-simulator-servers` stops the services that Argent runs for the device, for example the accessibility service. It reports these services as stopped. For native devtools, Argent closes only its own connection to the agent of the provider. The agent stays in the app and keeps running, with any network capture in it. So the `stopped` list does not include this connection, under the `ext:` id or under the real udid.
+`stop-all-simulator-servers` stops the services that Argent runs for the device (for example, the accessibility service). It reports these services as stopped. For native devtools, Argent closes only its own connection to the agent of the provider. The agent stays in the app and keeps running, with any network capture in it. So the `stopped` list does not include this connection, under the `ext:` id or under the real udid.
 
-If the provider withdraws the device or changes a grant, Argent removes the handles for the device when a call names it as its first device. If that call is `stop-all-simulator-servers`, the handles are already gone when it runs, so its `stopped` list does not include them. A call that names no device (or names the device later in `devices`) removes the handles itself and lists the services that Argent runs, for example the accessibility service. An empty `stopped` list also does not mean that the simulator-server of the provider stopped.
+If the provider withdraws the device or changes a grant, Argent removes the handles for the device when a call names it as its first device. If that call is `stop-all-simulator-servers`, the handles are already gone when it runs, so its `stopped` list does not include them. A call that names no device (or names the device later in `devices`) removes the handles itself and lists the services that Argent runs (for example, the accessibility service). An empty `stopped` list also does not mean that the simulator-server of the provider stopped.
 
 `stop-simulator-server` returns one `stopped` flag for all services that it stops. On a TV device, the flag can be `true` because of the TV-control services of Argent, while the simulator-server of the provider keeps running.
 

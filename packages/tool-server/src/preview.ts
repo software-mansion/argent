@@ -12,7 +12,7 @@ import { isIosSimulator, resolveDevice } from "./utils/device-info";
 import { resolveLivePanel, streamUrlForScreen, unresolvedPanelNote } from "./utils/foldable";
 import { classifyDeviceForTelemetry } from "./utils/telemetry-platform";
 import { shutdownDevice } from "./utils/device-shutdown";
-import { listDevicesTool } from "./tools/devices/list-devices";
+import { LIST_DEVICES_TOOL_ID } from "./tools/devices/list-devices";
 import {
   variantProposalStore,
   type StoreSnapshot,
@@ -137,7 +137,7 @@ export function createPreviewRouter(registry: Registry): Router {
     knownDevicesInFlight = registry
       .invokeTool<{
         devices: Array<{ platform: string; udid?: string; serial?: string }>;
-      }>(listDevicesTool.id)
+      }>(LIST_DEVICES_TOOL_ID)
       .then((data) => {
         rememberDevices(data.devices);
         return knownDevices!.ids;
@@ -163,7 +163,7 @@ export function createPreviewRouter(registry: Registry): Router {
             }
           | { platform: "chromium"; id: string; title: string; port: number }
         >;
-      }>(listDevicesTool.id);
+      }>(LIST_DEVICES_TOOL_ID);
       // The preview UI keys off `udid` and `state === "Booted"` — iOS
       // terminology — so Android serials are mapped onto the same shape for one
       // dropdown. Chromium is excluded: the UI can only render simulator-server's
@@ -353,7 +353,7 @@ export function createPreviewRouter(registry: Registry): Router {
       // user-initiated — never hot-polled — so one fresh list is affordable.
       const data = await registry.invokeTool<{
         devices: Array<{ platform: string; udid?: string; serial?: string; state?: string }>;
-      }>(listDevicesTool.id);
+      }>(LIST_DEVICES_TOOL_ID);
       rememberDevices(data.devices);
       const entry = data.devices.find((d) => (d.platform === "ios" ? d.udid : d.serial) === udid);
       if (!entry) {
@@ -600,11 +600,12 @@ export function createPreviewRouter(registry: Registry): Router {
     }
     res.set("Cache-Control", "no-store");
     res.type(mime);
-    fs.createReadStream(real)
-      .on("error", () => {
-        if (!res.headersSent) res.status(404).end();
-      })
-      .pipe(res);
+    const stream = fs.createReadStream(real).on("error", () => {
+      if (!res.headersSent) res.status(404).end();
+    });
+    // pipe() leaves the file open when the client aborts mid-download.
+    res.on("close", () => stream.destroy());
+    stream.pipe(res);
   });
 
   // Accessibility tree for the streamed device, so the UI can anchor each

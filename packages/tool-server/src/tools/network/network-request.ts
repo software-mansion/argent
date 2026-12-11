@@ -33,7 +33,7 @@ import {
 } from "../../utils/debugger/scripts/network-interceptor";
 import { metroPortField } from "../../utils/debugger/metro-port";
 import type { SecretRedactor } from "../../utils/secrets";
-import { networkSecretRedactor, redactNetworkResult } from "./network-secrets";
+import { appSecretRedactor, redactAppResult } from "../../utils/app-secrets";
 import {
   isRedirect,
   jsCaptureDebuggerRef,
@@ -260,7 +260,7 @@ interface NetworkRequestDetails {
     body?: string;
   };
   errorText?: string;
-  initiator?: { type: string; url?: string; lineNumber?: number };
+  initiator?: NetworkRequestRecord["initiator"];
 }
 
 const zodSchema = z.object({
@@ -294,7 +294,12 @@ Returns request/response details, or a not-found message (refresh the log after 
     failedMsg: ({ params, failureSignal }) =>
       `Failed to read network request ${params.requestId}: ${failureSignal.error_code}`,
   },
-  capability: { ...DEBUGGER_TOOL_CAPABILITY, macos: { app: true, catalyst: true } },
+  // Only network-capture-start records what this reads, and it runs on no physical iPhone.
+  capability: {
+    ...DEBUGGER_TOOL_CAPABILITY,
+    apple: { simulator: true },
+    macos: { app: true, catalyst: true },
+  },
   services: (params): Record<string, ServiceRef> => {
     /**
      * A native ID names its record without the device, so it
@@ -323,13 +328,14 @@ Returns request/response details, or a not-found message (refresh the log after 
     return capture ? { debugger: jsCaptureDebuggerRef(params, capture) } : {};
   },
   async execute(services, params, ctx) {
-    const redact = networkSecretRedactor(ctx);
+    const redact = appSecretRedactor(ctx);
     const details = await readDetails(services, params, redact);
     // A string is argent's own message, which quotes no app data.
     if (typeof details === "string") return details;
     // Argent's own id and state, which a short secret value must not break.
-    return redactNetworkResult(details, redact, [
+    return redactAppResult(details, redact, [
       "requestId",
+      "initiator.requestId",
       "state",
       "request.postData",
       "response.body",

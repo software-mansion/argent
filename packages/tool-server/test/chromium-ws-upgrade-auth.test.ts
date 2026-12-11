@@ -3,7 +3,11 @@ import { EventEmitter } from "node:events";
 import { createServer, type IncomingMessage, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { WebSocket } from "ws";
-import { checkTokenExemptAccess, isWebsocketUpgradeAllowed } from "../src/http";
+import {
+  checkChromiumWebsocketAccess,
+  checkTokenExemptAccess,
+  isWebsocketUpgradeAllowed,
+} from "../src/http";
 import { attachChromiumServerWebsocket } from "../src/chromium-server/http-api";
 import type { ChromiumServer } from "../src/chromium-server/types";
 
@@ -170,6 +174,47 @@ describe("checkTokenExemptAccess", () => {
   });
 });
 
+describe("checkChromiumWebsocketAccess", () => {
+  const policy = { allowedHostnames: LOOPBACK, expectedToken: "tok" };
+  const local = { remoteAddress: "127.0.0.1", localAddress: "127.0.0.1" };
+
+  it("refuses a local client without the token (issue #2317)", () => {
+    const denial = checkChromiumWebsocketAccess(
+      { headers: { host: "127.0.0.1:3001" }, socket: local },
+      policy
+    );
+    expect(denial?.status).toBe(401);
+  });
+
+  it("refuses a wrong token", () => {
+    const denial = checkChromiumWebsocketAccess(
+      { headers: { host: "127.0.0.1:3001", authorization: "Bearer nope" }, socket: local },
+      policy
+    );
+    expect(denial?.status).toBe(401);
+  });
+
+  it("lets a client with the token in", () => {
+    expect(
+      checkChromiumWebsocketAccess(
+        { headers: { host: "127.0.0.1:3001", authorization: "Bearer tok" }, socket: local },
+        policy
+      )
+    ).toBeNull();
+  });
+
+  it("keeps the Host check and needs no token when auth is off (--no-auth)", () => {
+    const noAuth = { allowedHostnames: LOOPBACK, expectedToken: "" };
+    expect(
+      checkChromiumWebsocketAccess({ headers: { host: "127.0.0.1:3001" }, socket: local }, noAuth)
+    ).toBeNull();
+    expect(
+      checkChromiumWebsocketAccess({ headers: { host: "evil.com:3001" }, socket: local }, noAuth)
+        ?.status
+    ).toBe(403);
+  });
+});
+
 describe("attachChromiumServerWebsocket — upgrade authorization wiring", () => {
   function setup(authorize: (req: IncomingMessage) => { status: number; error: string } | null) {
     const httpServer = new EventEmitter() as unknown as Server;
@@ -193,7 +238,7 @@ describe("attachChromiumServerWebsocket — upgrade authorization wiring", () =>
 
   const local = { remoteAddress: "127.0.0.1", localAddress: "127.0.0.1" };
   const realAuthorize = (req: IncomingMessage) =>
-    checkTokenExemptAccess(
+    checkChromiumWebsocketAccess(
       { headers: req.headers, socket: local },
       { allowedHostnames: LOOPBACK, expectedToken: "tok" }
     );
@@ -209,7 +254,11 @@ describe("attachChromiumServerWebsocket — upgrade authorization wiring", () =>
     const { resolveServer, emitUpgrade } = setup(realAuthorize);
     // resolveServer returns null in this stub, so the socket is still destroyed
     // afterwards — but reaching resolveServer proves the auth gate passed.
-    emitUpgrade({ host: "127.0.0.1:3001", origin: "http://127.0.0.1:3001" });
+    emitUpgrade({
+      host: "127.0.0.1:3001",
+      origin: "http://127.0.0.1:3001",
+      authorization: "Bearer tok",
+    });
     expect(resolveServer).toHaveBeenCalledTimes(1);
   });
 
@@ -242,7 +291,8 @@ describe("attachChromiumServerWebsocket — real handshake (http.Server + ws cli
       server,
       "/chromium-server/",
       () => (resolvable ? device : null),
-      (req) => checkTokenExemptAccess(req, { allowedHostnames: LOOPBACK, expectedToken: "tok" })
+      (req) =>
+        checkChromiumWebsocketAccess(req, { allowedHostnames: LOOPBACK, expectedToken: "tok" })
     );
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
     port = (server.address() as AddressInfo).port;
@@ -274,19 +324,32 @@ describe("attachChromiumServerWebsocket — real handshake (http.Server + ws cli
     });
   }
 
-  it("completes the 101 handshake for a same-origin loopback client", async () => {
+  const auth = { Authorization: "Bearer tok" };
+
+  it("completes the 101 handshake for a same-origin loopback client with the token", async () => {
     resolvable = true;
-    expect(await handshake({ Origin: `http://127.0.0.1:${port}` })).toBe("open");
+    expect(await handshake({ ...auth, Origin: `http://127.0.0.1:${port}` })).toBe("open");
   });
 
-  it("completes for a non-browser client that sends no Origin", async () => {
+  it("completes for a non-browser client that sends the token and no Origin", async () => {
     resolvable = true;
-    expect(await handshake({})).toBe("open");
+    expect(await handshake(auth)).toBe("open");
+  });
+
+  it("rejects a local client without the token at the wire (issue #2317)", async () => {
+    resolvable = true;
+    expect(await handshake({})).toBe("rejected");
+    expect(await handshake({ Origin: `http://127.0.0.1:${port}` })).toBe("rejected");
+  });
+
+  it("rejects a wrong token at the wire", async () => {
+    resolvable = true;
+    expect(await handshake({ Authorization: "Bearer nope" })).toBe("rejected");
   });
 
   it("rejects a cross-origin browser handshake at the wire (CSWSH, no 101)", async () => {
     resolvable = true;
-    expect(await handshake({ Origin: "https://evil.com" })).toBe("rejected");
+    expect(await handshake({ ...auth, Origin: "https://evil.com" })).toBe("rejected");
   });
 
   it("rejects a DNS-rebinding Host at the wire", async () => {
@@ -296,6 +359,6 @@ describe("attachChromiumServerWebsocket — real handshake (http.Server + ws cli
 
   it("tears down an authorized upgrade when no device is resolved (no 101)", async () => {
     resolvable = false; // auth passes; resolveServer returns null
-    expect(await handshake({ Origin: `http://127.0.0.1:${port}` })).toBe("rejected");
+    expect(await handshake(auth)).toBe("rejected");
   });
 });

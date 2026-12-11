@@ -1,5 +1,5 @@
 import { ServiceState } from "@argent/registry";
-import type { Registry } from "@argent/registry";
+import type { Registry, ServiceSnapshot } from "@argent/registry";
 import {
   SIMULATOR_SERVER_NAMESPACE,
   type SimulatorServerApi,
@@ -75,20 +75,9 @@ export const PORT_KEYED_NAMESPACES: readonly string[] = [
  * `<Namespace>:<deviceId>:<package>`. The LAST colon separates them: an
  * Android package name cannot contain one, while a wireless adb serial
  * (`AndroidNetworkInspector:192.168.1.5:5555:com.example`) can. Their device
- * id is the adb serial even when the service was asked for with an `ext:` id,
- * so either spelling of the device matches.
+ * id is the adb serial even when the service was asked for with an `ext:` id.
  */
 const APP_KEYED_NAMESPACES: readonly string[] = [ANDROID_NETWORK_INSPECTOR_NAMESPACE];
-
-/**
- * Namespaces whose URN holds the device's native id (udid or adb serial) also
- * when the service was asked for with its `ext:` id, so either spelling of the
- * device matches.
- */
-const NATIVE_ID_KEYED_NAMESPACES: readonly string[] = [
-  ...APP_KEYED_NAMESPACES,
-  NATIVE_DEVTOOLS_NAMESPACE,
-];
 
 /**
  * Every namespace whose service belongs to exactly one device. Membership is
@@ -175,7 +164,8 @@ function deviceIdPortion(urn: string, namespace: string): string | undefined {
  * Which entry of `deviceIds` owns `urn` within `namespaces`, if any, in the
  * caller's own spelling — so a tool can report which of the ids it was given
  * matched nothing. The device id is compared whole (never split on ":", see
- * {@link URN_SUFFIXES}).
+ * {@link URN_SUFFIXES}). An `ext:` id also owns the URNs keyed by its raw udid /
+ * serial: a caller handed that spelling opens services under it.
  *
  * Matching is case-insensitive: iOS UDIDs are conventionally upper-case but
  * agents pass through whatever they were given, and a case mismatch must not
@@ -194,10 +184,7 @@ export function deviceIdOwningUrn(
     if (portion === undefined) continue;
     const tail = portion.toLowerCase();
     const owner = deviceIds.find((id) => {
-      const spellings = NATIVE_ID_KEYED_NAMESPACES.includes(namespace)
-        ? [id, externalNativeId(id)]
-        : [id];
-      return spellings.some((spelling) => {
+      return [id, externalNativeId(id)].some((spelling) => {
         const lower = spelling.toLowerCase();
         return URN_SUFFIXES.some((suffix) => tail === `${lower}${suffix}`);
       });
@@ -264,10 +251,9 @@ async function isLentNativeDevtools(registry: Registry, urn: string): Promise<bo
  * serial it cannot match to one Metro device by name, and makes the caller
  * re-target with the `logicalDeviceId` Metro echoed — an opaque per-connection handle
  * `list-devices` never mints, which the debugger URN then embeds. A teardown
- * scoped to real device ids leaves that session holding its CDP socket, a bound
- * loopback server and a log file handle, while the caller's serial still
- * matches the device's OTHER services and so is not reported `unmatched`
- * either.
+ * scoped to real device ids leaves that session holding its CDP socket and a log
+ * file handle, while the caller's serial still matches the device's OTHER
+ * services and so is not reported `unmatched` either.
  *
  * Which ids those are is recorded by the connect that minted the URN, not
  * inferred from it (see {@link isLogicalKeyedDevice}). A session another agent
@@ -339,4 +325,38 @@ export async function providerOwnedUrns(
   }
 
   return owned;
+}
+
+/**
+ * Device-owned services whose use marks the device. The excluded ones stay
+ * RUNNING after their device goes away, so their stamp would carry over to the
+ * next device that gets the same serial.
+ */
+const DEVICE_USE_NAMESPACES = DEVICE_OWNED_NAMESPACES.filter(
+  (namespace) =>
+    namespace !== SCREEN_RECORDING_SESSION_NAMESPACE &&
+    namespace !== NATIVE_PROFILER_SESSION_NAMESPACE &&
+    namespace !== ANDROID_TV_CONTROL_NAMESPACE &&
+    namespace !== ANDROID_NETWORK_INSPECTOR_NAMESPACE &&
+    namespace !== ANDROID_NETWORK_SHAPER_NAMESPACE &&
+    namespace !== ANDROID_CHROME_CDP_NAMESPACE
+);
+
+/**
+ * When a tool last used each of `deviceIds` through a service that is still live
+ * or that a call is using now, keyed in the caller's spelling. The simulator
+ * watcher's own attach is not use.
+ */
+export function lastDeviceUse(
+  services: ReadonlyMap<string, ServiceSnapshot>,
+  deviceIds: readonly string[]
+): Map<string, number> {
+  const lastUse = new Map<string, number>();
+  for (const [urn, { lastUsedAt }] of services) {
+    if (lastUsedAt === undefined) continue;
+    const owner = deviceIdOwningUrn(urn, DEVICE_USE_NAMESPACES, deviceIds);
+    if (owner === undefined) continue;
+    lastUse.set(owner, Math.max(lastUse.get(owner) ?? 0, lastUsedAt));
+  }
+  return lastUse;
 }

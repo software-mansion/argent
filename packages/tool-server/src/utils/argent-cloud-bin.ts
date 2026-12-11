@@ -1,115 +1,152 @@
-import { execFile } from "node:child_process";
-import { promisify } from "node:util";
 import { constants as fsConstants } from "node:fs";
-import { access } from "node:fs/promises";
-import { homedir } from "node:os";
-import { join } from "node:path";
-import semver from "semver";
-import { commandOnPath } from "./command-on-path";
+import { access, stat } from "node:fs/promises";
+import {
+  ARGENT_CLOUD_COMMAND,
+  argentCloudClientEnv,
+  argentCloudInstallStamp,
+  forArgentCloudUser,
+  isArgentCloudUnsupportedHere,
+  resolveArgentCloudClient,
+} from "@argent/configuration-core";
 
-const execFileAsync = promisify(execFile);
-
-export const MIN_ARGENT_CLOUD_VERSION = "1.1.0";
-export const ARGENT_CLOUD_INSTALL_DOCS_URL =
-  "https://docs.swmansion.com/argent/docs/cloud/fundamentals/installation";
-
-const LEGACY_NAME = "sim-remote";
-const VERSION_TIMEOUT_MS = 5_000;
-const VERSION_TTL_MS = 60_000;
+/**
+ * Thrown when there is no Argent Cloud client to run: `argent-cloud` has no
+ * build for this platform, its platform package is missing, or
+ * `ARGENT_DEV_CLOUD_BIN` is not executable. The message is for the user.
+ */
+export class ArgentCloudUnavailableError extends Error {
+  constructor(
+    message: string,
+    /** No client for this machine however Argent is installed (an Intel Mac, Windows). */
+    readonly unsupportedHere = false
+  ) {
+    super(message);
+    this.name = "ArgentCloudUnavailableError";
+  }
+}
 
 let cachedBin: string | undefined;
-const versionCache = new Map<string, { version: string | null; readAt: number }>();
+/** The last bundled path that resolved in this process, kept when the cache is cleared. */
+let lastBundled: string | undefined;
+/**
+ * The install stamp when `argent-cloud` was last loaded: a resolve loads it
+ * again only when the install on disk changed since (see `argentCloudInstallStamp`).
+ */
+let loadedStamp: string | null | undefined;
+/** The install stamp at this process's first resolve. */
+let firstStamp: string | null | undefined;
+/** A failure no reinstall fixes (no build for this platform), kept for the process. */
+let permanentFailure: ArgentCloudUnavailableError | undefined;
+let installStamp: () => string | null = argentCloudInstallStamp;
 
-async function isExecutable(path: string): Promise<boolean> {
+async function isExecutableFile(file: string): Promise<boolean> {
   try {
-    await access(path, fsConstants.X_OK);
-    return true;
+    await access(file, fsConstants.X_OK);
+    return (await stat(file)).isFile();
   } catch {
     return false;
   }
 }
 
-async function onPathOrLocalBin(name: string): Promise<string | null> {
-  if (await commandOnPath(name)) return name;
-  const local = join(homedir(), ".local", "bin", name);
-  return (await isExecutable(local)) ? local : null;
-}
-
 /**
- * The Argent Cloud CLI to run: `ARGENT_CLOUD_BIN`, then `argent-cloud`, then the
- * legacy `sim-remote`, each on PATH or in `~/.local/bin` (MCP clients often start
- * with a minimal PATH). A bare name is returned when PATH has it, so it prints
- * the way the user types it. Null when none is installed, or when
- * `ARGENT_CLOUD_BIN` is set but not executable; that is not cached.
- */
-export async function findArgentCloudBin(): Promise<string | null> {
-  if (cachedBin) return cachedBin;
-  const found = await locateArgentCloudBin();
-  if (found) cachedBin = found;
-  return found;
-}
-
-async function locateArgentCloudBin(): Promise<string | null> {
-  const fromEnv = envArgentCloudBin();
-  if (fromEnv) return (await isExecutable(fromEnv)) ? fromEnv : null;
-  return (await onPathOrLocalBin("argent-cloud")) || (await onPathOrLocalBin(LEGACY_NAME));
-}
-
-function envArgentCloudBin(): string | undefined {
-  return process.env.ARGENT_CLOUD_BIN?.trim() || undefined;
-}
-
-/**
- * The binary to spawn. With none found, `ARGENT_CLOUD_BIN` or else the legacy
- * name, so the spawn fails instead of running a different CLI.
+ * The Argent Cloud client to run: `ARGENT_DEV_CLOUD_BIN` when set, else the
+ * binary bundled with Argent through the `argent-cloud` package. Never one on
+ * PATH. A resolved path is kept for the process; a failure is not, so a fixed
+ * install recovers without a restart.
+ *
+ * Node keeps the `argent-cloud` module it loaded first, so after an in-place
+ * upgrade its `binaryPath()` expects the old platform package and throws. A
+ * later resolve therefore loads the module again, but only when the install
+ * on disk changed. Where that cannot be done, the last bundled path is used
+ * again while it runs (the upgrade puts the new binary there); otherwise the
+ * message asks for a restart. No build for this platform or Node is final.
+ *
+ * @throws ArgentCloudUnavailableError when there is none.
  */
 export async function argentCloudBin(): Promise<string> {
-  return (await findArgentCloudBin()) ?? envArgentCloudBin() ?? LEGACY_NAME;
+  if (cachedBin) return cachedBin;
+  if (permanentFailure) throw permanentFailure;
+  const stamp = installStamp();
+  const client = await resolveArgentCloudClient(process.env, {
+    fresh: loadedStamp !== undefined && stamp !== loadedStamp,
+  });
+  loadedStamp = stamp;
+  if (firstStamp === undefined) firstStamp = stamp;
+  // Reinstalled while this process ran.
+  const changed = stamp !== firstStamp;
+  if (!client.ok) {
+    // Only the stale module's complaint about the platform package: any other
+    // failure (an unusable override, a removed package) is reported.
+    const stale = client.code === "BINARY_NOT_INSTALLED";
+    if (stale && lastBundled !== undefined && (await isExecutableFile(lastBundled))) {
+      cachedBin = lastBundled;
+      return lastBundled;
+    }
+    const failure = new ArgentCloudUnavailableError(
+      // The install changed, and it still fails: perhaps a module this process
+      // could not load again.
+      stale && changed
+        ? `${client.message} If you reinstalled Argent while the tool-server ran and this message stays, restart the tool-server: run \`argent server stop\`, and the next tool call starts it again.`
+        : client.message,
+      // Not under Rosetta, where an arm64 Node fixes it.
+      client.code === "UNSUPPORTED_PLATFORM"
+    );
+    // No build for this system or this Node: no reinstall changes that while
+    // this process runs.
+    if (isArgentCloudUnsupportedHere(client.code)) permanentFailure = failure;
+    throw failure;
+  }
+  cachedBin = client.path;
+  if (client.source === "bundled") lastBundled = client.path;
+  return client.path;
 }
 
-/** The command to quote to the agent: the last binary resolved, else the legacy name. */
-export function argentCloudCommand(): string {
-  return cachedBin ?? LEGACY_NAME;
-}
-
-export function forgetArgentCloudBin(): void {
-  cachedBin = undefined;
-  versionCache.clear();
-}
-
-export function parseArgentCloudVersion(output: string): string | null {
-  const match = /^\S+ v?(\d+\.\d+\.\d+\S*)$/.exec(output.trim().split("\n")[0]?.trim() ?? "");
-  return match && semver.valid(match[1]) ? match[1] : null;
-}
-
-/** Whether a reported version is below the minimum. Prereleases of the minimum count as recent. */
-export function isArgentCloudOutdated(version: string): boolean {
-  const coerced = semver.coerce(version);
-  return coerced !== null && semver.lt(coerced, MIN_ARGENT_CLOUD_VERSION);
-}
-
-async function readVersion(bin: string): Promise<string | null> {
+/** Why there is no Argent Cloud client to run, or null when there is one. */
+export async function argentCloudUnavailableReason(): Promise<string | null> {
   try {
-    const { stdout } = await execFileAsync(bin, ["--version"], {
-      timeout: VERSION_TIMEOUT_MS,
-      encoding: "utf8",
-    });
-    return parseArgentCloudVersion(stdout);
-  } catch {
+    await argentCloudBin();
     return null;
+  } catch (err) {
+    if (err instanceof ArgentCloudUnavailableError) return err.message;
+    throw err;
   }
 }
 
+/** The environment to run the client with, so it names `argent cloud` in its hints. */
+export function argentCloudEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  return argentCloudClientEnv(env);
+}
+
+/** The command to quote to the agent and the user: the bundled client is not on PATH. */
+export function argentCloudCommand(): string {
+  return ARGENT_CLOUD_COMMAND;
+}
+
 /**
- * The installed CLI's version, or null when none is installed or it has no
- * `--version` (1.0.x). Read again after a minute, so an upgrade shows up.
+ * `text` from the client in words for an Argent user: `argent cloud <command>`
+ * where a daemon that a standalone client started says `argent-cloud <command>`,
+ * and an Argent update where the client says to update `argent-cloud`.
  */
-export async function argentCloudVersion(): Promise<string | null> {
-  const bin = await findArgentCloudBin();
-  if (!bin) return null;
-  const cached = versionCache.get(bin);
-  if (cached && Date.now() - cached.readAt < VERSION_TTL_MS) return cached.version;
-  const version = await readVersion(bin);
-  versionCache.set(bin, { version, readAt: Date.now() });
-  return version;
+export function asArgentCloudCommand(text: string): string {
+  return forArgentCloudUser(text);
+}
+
+/** Forget the resolved path, so the next call resolves it again (after a spawn hit ENOENT). */
+export function forgetArgentCloudBin(): void {
+  cachedBin = undefined;
+}
+
+/** Test-only: forget every path this process resolved. */
+export function __resetArgentCloudBinForTests(): void {
+  cachedBin = undefined;
+  lastBundled = undefined;
+  loadedStamp = undefined;
+  firstStamp = undefined;
+  permanentFailure = undefined;
+  installStamp = argentCloudInstallStamp;
+}
+
+/** Stands in for the install stamp, which tests change to model a reinstall. */
+export function __setArgentCloudInstallStampForTests(stamp: () => string | null): void {
+  installStamp = stamp;
 }

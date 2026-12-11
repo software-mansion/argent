@@ -151,7 +151,14 @@ function logsCmd(follow: boolean): void {
     return;
   }
   if (!follow) {
-    process.stdout.write(fs.readFileSync(LOG_FILE, "utf8"));
+    let log: string;
+    try {
+      log = fs.readFileSync(LOG_FILE, "utf8");
+    } catch (err) {
+      console.error(`argent server logs: cannot read ${LOG_FILE} (${(err as Error).message}).`);
+      process.exit(1);
+    }
+    process.stdout.write(log);
     return;
   }
   const cannotFollow = (err: Error) => {
@@ -404,8 +411,7 @@ async function startCmd(argv: string[], paths: ToolsServerPaths | undefined): Pr
     printStartHelp();
     return;
   }
-  if (clientCloudProfile()) {
-    // Only a client with both variables, so nobody else ever reads this.
+  if (process.env.ARGENT_CLOUD_URL && process.env.ARGENT_CLOUD_API_KEY) {
     console.error(
       "argent server start: ARGENT_CLOUD_URL and ARGENT_CLOUD_API_KEY are not passed to this server. " +
         "A client with them starts and joins a tool-server of its own."

@@ -71,7 +71,14 @@ beforeEach(async () => {
             ],
           },
           { name: "e2e-add-script", description: "", inputSchema: {} },
-          { name: "e2e-add-step", description: "", inputSchema: {} },
+          {
+            name: "e2e-add-step",
+            description: "",
+            inputSchema: {},
+            fileInputs: [
+              { target: "project_root", path: "${project_root}", kind: "probe", collect: "step" },
+            ],
+          },
           { name: "e2e-start-recording", description: "", inputSchema: {} },
           { name: "e2e-finish-recording", description: "", inputSchema: {} },
         ],
@@ -263,7 +270,7 @@ describe("forward-secrets", () => {
     // This server keeps Node's default limit, so a refused head would come back as a 431.
     expect(new Set(outcomes.values())).toEqual(new Set(["sent", "held"]));
     expect(Math.max(...[...outcomes].filter(([, o]) => o === "sent").map(([size]) => size))).toBe(
-      11_963
+      11_909
     );
   });
 
@@ -376,7 +383,7 @@ describe("forward-secrets", () => {
     expect(sent.map((call) => call.pad)).toEqual([pad["X-Pad"]]);
 
     // The largest secret that fits without the caller's headers.
-    writeFileSync(join(project, ".argent", "secrets.env"), `BIG=${"s".repeat(11_963)}\n`);
+    writeFileSync(join(project, ".argent", "secrets.env"), `BIG=${"s".repeat(11_909)}\n`);
     await client().callTool("keyboard", { text: "{{secret:BIG}}" });
     expect(sent).toHaveLength(2);
 
@@ -658,6 +665,31 @@ describe("a call to a tool-server on this machine", () => {
     });
 
     expect(lastSecrets()).toEqual({ PASSWORD: "pa55" });
+  });
+
+  it("reads the names in the fragments an e2e-add-step step line runs", async () => {
+    writeFileSync(
+      join(project, ".argent", "secrets.env"),
+      "PIN=4321\nTOKEN=t0k\nUNUSED=never-sent\n"
+    );
+    const e2e = join(project, ".argent", "e2e");
+    mkdirSync(e2e, { recursive: true });
+    writeFileSync(join(e2e, "t.yaml"), "steps: []\n");
+    writeFileSync(
+      join(e2e, "pin.yaml"),
+      'steps:\n  - type: { into: { id: pin }, text: "{{secret:PIN}}" }\n'
+    );
+    writeFileSync(
+      join(e2e, "token.yaml"),
+      'steps:\n  - echo: in\nshutdown:\n  - script: { path: out.mjs, env: { TOKEN: "{{secret:TOKEN}}" } }\n'
+    );
+    const line = (step: string) =>
+      client(false).callTool("e2e-add-step", { name: "t", project_root: project, udid: "D", step });
+
+    await line("run: pin.yaml");
+    expect(lastSecrets()).toEqual({ PIN: "4321" });
+    await line("- when: { platform: android }\n  steps:\n    - run: token.yaml");
+    expect(lastSecrets()).toEqual({ TOKEN: "t0k" });
   });
 
   it("reads the shutdown of each fragment a recording ran, which a recorder call runs deferred", async () => {
