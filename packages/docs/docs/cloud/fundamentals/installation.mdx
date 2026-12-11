@@ -7,6 +7,9 @@ sidebar_custom_props:
   icon: download
 ---
 
+import Tabs from "@theme/Tabs";
+import TabItem from "@theme/TabItem";
+
 # Installation
 
 To let your AI agent do the installation, use the prompt in [Getting started](/docs/cloud/fundamentals/getting-started).
@@ -40,7 +43,24 @@ If you do not use Argent (for example, in CI or for Maestro or Appium only), ins
 
 Install the standalone CLI with npm. The npm installation needs Node.js 18 or later. On macOS, use the Apple silicon build of Node.js, not an Intel build under Rosetta.
 
-<InstallCommand />
+<InstallCommand>
+<Tabs groupId="argent-cloud-install" defaultValue="npm">
+<TabItem value="npm" label="npm">
+
+```bash
+npm install -g argent-cloud
+```
+
+</TabItem>
+<TabItem value="script" label="Install script">
+
+```bash
+curl -fsSL https://github.com/software-mansion/argent-cloud/releases/latest/download/install.sh | sh
+```
+
+</TabItem>
+</Tabs>
+</InstallCommand>
 
 Use the **Install script** tab on a computer without Node.js and in CI. The script downloads the latest CLI binary to `~/.local/bin/argent-cloud`. The script also checks the binary against `SHA256SUMS`.
 
