@@ -248,4 +248,53 @@ describe("loose (bare-string) selector resolution", () => {
     const result = await run("idassert");
     expect(result.steps.map((s) => `${s.kind}:${s.status}`)).toEqual(["assert:pass"]);
   });
+
+  it("waits for an app element a banner covers instead of tapping the banner's text", async () => {
+    // The id names a nav-bar button under the banner; the banner's text holds the id.
+    currentTree = () =>
+      screen([
+        n({
+          identifier: "inbox",
+          label: "Mail",
+          coveredBy: 'AXGroup "Mail, now, New message in inbox" id=NotificationShortLookView',
+          frame: { x: 0.8, y: 0.07, width: 0.15, height: 0.05 },
+        }),
+        n({
+          label: "New message in inbox",
+          banner: true,
+          frame: { x: 0.18, y: 0.083, width: 0.67, height: 0.021 },
+        }),
+      ]);
+
+    await writeFlow("underbanner", {
+      executionPrerequisite: "",
+      steps: [{ kind: "tap", selector: { text: "inbox", loose: true } }],
+    });
+
+    const result = (await run("underbanner")) as FlowRunResult & { taps: TapCall[] };
+    expect(result.steps[0]!.status).toBe("fail");
+    expect(result.steps[0]!.reason).toContain("NotificationShortLookView");
+    expect(result.taps).toEqual([]);
+  });
+
+  it("taps a banner by its text when no app element matches", async () => {
+    currentTree = () =>
+      screen([
+        n({ label: "Top", frame: { x: 0, y: 0.5, width: 1, height: 0.1 } }),
+        n({
+          label: "Banner body",
+          banner: true,
+          frame: { x: 0.2, y: 0.1, width: 0.6, height: 0.02 },
+        }),
+      ]);
+
+    await writeFlow("bannertap", {
+      executionPrerequisite: "",
+      steps: [{ kind: "tap", selector: { text: "Banner body", loose: true } }],
+    });
+
+    const result = (await run("bannertap")) as FlowRunResult & { taps: TapCall[] };
+    expect(result.steps.map((s) => `${s.kind}:${s.status}`)).toEqual(["tap:pass"]);
+    expect(result.taps).toEqual([{ x: 0.5, y: 0.11 }]);
+  });
 });

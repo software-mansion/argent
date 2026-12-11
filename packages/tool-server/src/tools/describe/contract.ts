@@ -106,6 +106,10 @@ export interface DescribeNode {
   // the e2e conditions do not see it. Set by the e2e runner's tree adapters only; the
   // describe tool leaves it unset.
   keyboard?: boolean;
+  // An element of a notification banner over the app (iOS simulator). An e2e
+  // action takes an app element before it, also when it matches more exactly;
+  // the e2e conditions see it. Set by the e2e runner's tree adapters only.
+  banner?: boolean;
   // A cut of the walk (a size limit) left out text that this element's flow
   // text holds: its `subtreeText` holds only what came before the cut. A cut
   // only inside a descendant with an id or a password does not count, since
@@ -178,6 +182,7 @@ export const describeNodeSchema: z.ZodType<DescribeNode> = z.lazy(() =>
       selected: z.boolean().optional(),
       layer: z.number().int().nonnegative().optional(),
       keyboard: z.boolean().optional(),
+      banner: z.boolean().optional(),
       cutInside: z.boolean().optional(),
       coveredBy: z.string().min(1).optional(),
       coverWindow: z.boolean().optional(),
