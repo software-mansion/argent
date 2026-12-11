@@ -823,15 +823,24 @@ describe("startMcpServer with ARGENT_TOOL_SERVER_SHUTDOWN_ON_MCP_EXIT", () => {
   });
 
   afterEach(async () => {
+    vi.restoreAllMocks();
     await client.close();
     vi.unstubAllEnvs();
     await stub.close();
   });
 
-  it("leaves a linked tool-server running when the editor closes the MCP server", async () => {
-    process.stdin.emit("close");
+  it("leaves a linked tool-server running but still exits when the editor closes the MCP server", async () => {
+    const exit = vi.spyOn(process, "exit").mockImplementation(() => undefined as never);
+    vi.useFakeTimers({ toFake: ["setTimeout"] });
+    try {
+      process.stdin.emit("close");
+      vi.advanceTimersByTime(5_000);
+    } finally {
+      vi.useRealTimers();
+    }
     await new Promise((resolve) => setTimeout(resolve, 50));
 
+    expect(exit).toHaveBeenCalledWith(0);
     expect(stub.requests.some((r) => r.url === "/shutdown")).toBe(false);
   });
 });
