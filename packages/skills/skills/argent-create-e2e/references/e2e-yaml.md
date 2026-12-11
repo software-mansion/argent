@@ -44,7 +44,7 @@ Recorder action ambiguity and replay ranking differ. Check the returned match an
 
 The runner tree can include controls that `describe` omits. A cover can leave a node present but hidden. If the runner warns that it cut the tree, verify navigation with a visible element on the destination screen. For an absence check, reduce what the screen shows and repeat the check on a complete tree. Prefer IDs or full labels for the target and its scopes.
 
-An app control wins over a keyboard key when both match. If the app button and the key both say Done, `tap: { text: Done }` targets the app button. Use the key's ID to target the keyboard. Conditions exclude keyboard elements. To check a key itself, use `tool: await-ui-element`. On an iOS simulator, an app element also wins over a notification banner; select a banner by text the app does not show. For typed content, check the field's value using a `text` condition or an app validation marker.
+An app control wins over a keyboard key when both match. If the app button and the key both say Done, `tap: { text: Done }` targets the app button. Use the key's ID to target the keyboard. Conditions exclude keyboard elements. To check a key itself, use `tool: await-ui-element`. On an iOS simulator, an app element also wins over a notification banner; select a banner by text the app does not show. Unlike keys, conditions see banner text. For typed content, check the field's value using a `text` condition or an app validation marker.
 
 ## Directives
 

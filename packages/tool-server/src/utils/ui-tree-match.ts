@@ -1254,8 +1254,9 @@ function compareTargets(a: TargetCandidate, b: TargetCandidate, byFields: boolea
  * whatever hairline spacer the scope contains. A field-less selector names a
  * REGION, so its matches are read the way conditions read a match set — first
  * in reading order — keeping an action's target the element an `assert` would
- * quote. It still takes an app element before a key of the on-screen keyboard:
- * a region that reaches under the keyboard names the app's elements there.
+ * quote. It still takes an app element before a key of the on-screen keyboard
+ * or an element of a notification banner: a region that reaches under the
+ * keyboard or a banner names the app's elements there.
  * And it takes a match inside an Android view kept only for its tap over that
  * view (see `preferInner`): a wrapper or a row starts above what it holds.
  *

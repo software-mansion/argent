@@ -485,6 +485,16 @@ function withoutKeyboard(tree: DescribeNode): DescribeNode {
 }
 
 /**
+ * The tree without the elements of notification banners, for `scroll-to`'s
+ * target check: no scroll brings a banner into view, and a banner that shows
+ * the target's text would end the scroll before the target shows.
+ */
+function withoutBanners(tree: DescribeNode): DescribeNode {
+  if (!tree.children.some((n) => n.banner === true)) return tree;
+  return { ...tree, children: tree.children.filter((n) => n.banner !== true) };
+}
+
+/**
  * Resolve a selector's matches honoring the bare-string `loose` fallback, for
  * the conditions: on the tree {@link withoutKeyboard}, so a lookup that finds
  * only a key finds nothing and the next one runs. A pass wins outright only
@@ -520,8 +530,10 @@ function flowFindAll(
  * not the iOS delete key with the id "delete"). Nor does a pick that Android
  * reports as hidden: a later lookup's shown element wins, as in
  * {@link flowFindAll}. Nor does a pick that something covers: a later lookup's
- * free element wins, and the covered one beats a hidden one. The first key
- * picked is the target only when no lookup picks an app element.
+ * free element wins, and the covered one beats a hidden one. Nor does an
+ * element of a notification banner: an app element that a banner covers waits
+ * for it to go. The first banner element picked, then the first key, is the
+ * target only when no lookup picks an app element.
  * `matchFieldValues`: a `type` step's `into`, which may name a text field by
  * the text it holds (see `findAll`).
  */
@@ -540,6 +552,7 @@ function flowSelectorPick(
   matchFieldValues = false
 ): SelectorPick | undefined {
   let key: SelectorPick | undefined;
+  let banner: SelectorPick | undefined;
   let hidden: SelectorPick | undefined;
   let covered: SelectorPick | undefined;
   // The covered and hidden picks, in lookup order.
@@ -556,12 +569,16 @@ function flowSelectorPick(
       key ??= pick;
       continue;
     }
+    if (pick.node.banner === true) {
+      banner ??= pick;
+      continue;
+    }
     if (pick.node.hidden !== true && pick.node.coveredBy === undefined) return withPassed(pick);
     blocked.push(pick);
     if (pick.node.hidden === true) hidden ??= pick;
     else covered ??= pick;
   }
-  const pick = covered ?? hidden ?? key;
+  const pick = covered ?? hidden ?? banner ?? key;
   return pick && withPassed(pick);
 }
 
@@ -817,9 +834,10 @@ type TouchGesture = "tap" | "long-press" | "text" | "swipe" | "pinch" | "rotate"
  * `no-library`: on an iOS simulator, the read could not ask the app's library
  * what covers the element (`DescribeTreeData.hitCheckMissing`), so a press
  * there may not reach it; `state` is the remedy measured when the wait ended.
- * Not for a key of the keyboard, which the library does not judge, nor for a
- * connected library whose call failed: as before it answered at all, a
- * missed cover only means the next read asks again.
+ * Not for a key of the keyboard or an element of a notification banner, which
+ * the library does not judge, nor for a connected library whose call failed:
+ * as before it answered at all, a missed cover only means the next read asks
+ * again.
  */
 type TouchBlock =
   | { kind: "covered"; by: string; name: string }
@@ -838,7 +856,7 @@ function touchBlock(
     return { kind: "disabled" };
   }
   const missing = data.hitCheckMissing;
-  if (missing && missing.cause !== "no-answer" && node.keyboard !== true) {
+  if (missing && missing.cause !== "no-answer" && node.keyboard !== true && node.banner !== true) {
     return { kind: "no-library", missing };
   }
   return undefined;
@@ -1799,9 +1817,10 @@ async function scrollToVisible(
         }
       }
     }
-    // Not a key: one that matches would end the scroll before the target shows.
-    // Nor in view while the keyboard covers it: a tap there would press a key.
-    const targetPick = flowSelectorPick(withoutKeyboard(tree), target);
+    // Not a key or a banner: one that matches would end the scroll before the
+    // target shows. Nor in view while the keyboard covers it: a tap there
+    // would press a key.
+    const targetPick = flowSelectorPick(withoutBanners(withoutKeyboard(tree)), target);
     const targetNode = targetPick?.node;
     env.onResolve?.({ selector: target, data: settled, node: targetNode });
     partWarning = partMatchWarning(env, settled, target, targetPick);
