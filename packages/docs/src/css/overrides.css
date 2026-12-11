@@ -131,6 +131,24 @@ details .tabs__item--active {
   border-bottom-color: var(--swm-details-color) !important;
 }
 
+/* Touch screens keep :hover on the last tapped element, so the hover pill would outlast the tap. */
+@media (hover: none) {
+  .tabs__item:hover {
+    background-color: transparent;
+  }
+
+  details .tabs__item:not(.tabs__item--active):hover {
+    opacity: 0.7;
+  }
+}
+
+/* The logo image holds the wordmark too, so on phones it shrinks instead of filling the navbar. */
+@media (max-width: 996px) {
+  :root {
+    --swm-logo-height: 24px;
+  }
+}
+
 /*
  * Shape - every surface that reads as a card, pill or panel shares the 24px
  * radius; small inline chips keep the smaller one so they stay readable.
@@ -274,6 +292,38 @@ table tr:nth-child(2n) td code {
 
 table tr:nth-child(2n + 1) td code {
   background-color: var(--swm-off-background);
+}
+
+/* Tables in admonitions take their stripes, borders, and code chips from the admonition color. */
+.theme-admonition {
+  --ifm-table-head-background: color-mix(in srgb, currentColor 8%, transparent);
+  --ifm-table-stripe-background: color-mix(in srgb, currentColor 5%, transparent);
+  --ifm-table-border-color: color-mix(in srgb, currentColor 20%, transparent);
+}
+
+.theme-admonition.alert--secondary {
+  --admonition-code-background: var(--swm-background-quote-secondary);
+}
+
+.theme-admonition.alert--success {
+  --admonition-code-background: var(--swm-background-quote-green);
+}
+
+.theme-admonition.alert--danger,
+.theme-admonition.alert--warning {
+  --admonition-code-background: var(--swm-background-quote-red);
+}
+
+.theme-admonition.alert--info {
+  --admonition-code-background: var(--swm-background-quote-blue);
+}
+
+.theme-admonition.alert--caution {
+  --admonition-code-background: var(--swm-background-quote-yellow);
+}
+
+.theme-admonition table tr :is(th, td) code {
+  background-color: var(--admonition-code-background, var(--swm-off-background));
 }
 
 /*

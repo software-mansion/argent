@@ -12,7 +12,7 @@ import type { FlowStep, GestureTarget } from "./flow-utils";
  * screen's portrait-native space, so on a landscape or upside-down UI its raw
  * points (`tap: { x, y }`, a swipe's `from` and `to` points, its `by`) are
  * native. Its selectors and directions were the UI's then too, so only the
- * points are turned; the directive then runs as one from a version 2 file.
+ * points are turned; the directive then runs with the points of a newer file.
  * A raw `tool:` step is left as it is and runs in native coordinates instead
  * (`inCoordinateSpace` in utils/ios-ui-orientation.ts): its arguments have no
  * one shape to turn.

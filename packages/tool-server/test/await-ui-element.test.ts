@@ -905,8 +905,10 @@ describe("await-ui-element tool", () => {
     return {
       refreshViewport: async () => ({ width: 1024, height: 768 }),
       cdp: {
-        send: async (method: string) => {
-          if (method !== "Runtime.evaluate") return {};
+        // A walk is an evaluate by value; the compile step before it gets no function
+        // here, so each read sends one.
+        send: async (method: string, params: { returnByValue?: boolean }) => {
+          if (method !== "Runtime.evaluate" || !params.returnByValue) return {};
           if (reads++ > 0) throw new Error("renderer detached");
           return { result: { value: JSON.stringify({ tree, truncated: false }) } };
         },

@@ -146,7 +146,7 @@ describe("e2e-check", () => {
       "steps",
       "steps:\n  - tool: gesture-swpie\n  - tool: gesture-swipe\n    args:\n      fromX: left\n" +
         "  - tool: keyboard\n  - tool: flag-on-tool\n  - tool: flag-off-tool\n" +
-        "  - script: { path: scripts/missing.mjs }\n"
+        "  - tool: flag-of-tool\n  - script: { path: scripts/missing.mjs }\n"
     );
     await write("uses-frag", "steps:\n  - run: steps-frag.yaml\n");
     await write(
@@ -172,7 +172,8 @@ describe("e2e-check", () => {
       {
         at: [{ step: 1 }],
         code: "FLOW_ENTRY_UNRECOGNIZED",
-        message: 'Unrecognized e2e test entry (unrecognized step kind): {"bogus":1}',
+        message:
+          'Unrecognized e2e test entry (unrecognized step kind; write a directive such as `tap`, `type`, or `await`, or call a tool with { tool: <tool name>, args: { ... } } (args is optional)): {"bogus":1}',
       },
     ]);
   });
@@ -236,7 +237,8 @@ describe("e2e-check", () => {
     expect((await check("chain")).problems).toEqual([
       {
         at: [{ step: 1, run: "mid.yaml" }, { step: 2, run: "bad-frag.yaml" }, { step: 1 }],
-        message: 'Unrecognized e2e test entry (unrecognized step kind): {"bogus":1}',
+        message:
+          'Unrecognized e2e test entry (unrecognized step kind; write a directive such as `tap`, `type`, or `await`, or call a tool with { tool: <tool name>, args: { ... } } (args is optional)): {"bogus":1}',
       },
     ]);
   });
@@ -290,7 +292,8 @@ describe("e2e-check", () => {
           { step: 1, shutdown: true, run: "bad-frag.yaml" },
           { step: 1 },
         ],
-        message: 'Unrecognized e2e test entry (unrecognized step kind): {"bogus":1}',
+        message:
+          'Unrecognized e2e test entry (unrecognized step kind; write a directive such as `tap`, `type`, or `await`, or call a tool with { tool: <tool name>, args: { ... } } (args is optional)): {"bogus":1}',
       },
     ]);
   });
@@ -335,14 +338,24 @@ describe("e2e-check", () => {
 
   it("reports unknown tools, tools behind a flag that is off, refused arguments and missing scripts", async () => {
     expect((await check("steps")).problems).toEqual([
-      { at: [{ step: 1 }], message: 'Tool "gesture-swpie" not found' },
+      {
+        at: [{ step: 1 }],
+        message: 'Tool "gesture-swpie" not found (did you mean "gesture-swipe"?)',
+      },
       {
         at: [{ step: 2 }],
         message: expect.stringContaining('Invalid params for tool "gesture-swipe": `fromX`'),
       },
-      { at: [{ step: 5 }], message: 'Tool "flag-off-tool" not found' },
+      // A step that asks the keyboard for nothing, refused without a device.
       {
-        at: [{ step: 6 }],
+        at: [{ step: 3 }],
+        message: expect.stringContaining('Invalid params for tool "keyboard": Pass `text`'),
+      },
+      { at: [{ step: 5 }], message: 'Tool "flag-off-tool" not found' },
+      // No suggestion names a tool behind a flag that is off.
+      { at: [{ step: 6 }], message: 'Tool "flag-of-tool" not found' },
+      {
+        at: [{ step: 7 }],
         message: `Script "scripts/missing.mjs" does not exist. Resolved path: ${path.join(e2eDir(), "scripts", "missing.mjs")}.`,
       },
     ]);
@@ -387,7 +400,7 @@ describe("e2e-check", () => {
     expect((await check("levels")).problems).toEqual([
       {
         at: [{ step: 1, e2e: "levels-nested" }, { step: 1, when: true }, { step: 2 }],
-        message: 'Tool "gesture-swpie" not found',
+        message: 'Tool "gesture-swpie" not found (did you mean "gesture-swipe"?)',
       },
     ]);
   });

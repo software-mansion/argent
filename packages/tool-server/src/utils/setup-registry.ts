@@ -98,9 +98,10 @@ import { createStopAllSimulatorServersTool } from "../tools/simulator/stop-all-s
 import { stopMetroTool } from "../tools/simulator/stop-metro";
 import { flowStartRecordingTool } from "../tools/flows/flow-start-recording";
 import { createFlowAddStepTool } from "../tools/flows/flow-add-step";
-import { flowInsertEchoTool } from "../tools/flows/flow-insert-echo";
+import { createFlowTreeTool } from "../tools/flows/flow-tree-tool";
+import { createFlowInsertEchoTool } from "../tools/flows/flow-insert-echo";
 import { flowSetVarsTool } from "../tools/flows/flow-set-vars";
-import { flowAddScriptTool } from "../tools/flows/flow-add-script";
+import { createFlowAddScriptTool } from "../tools/flows/flow-add-script";
 import { flowFinishRecordingTool } from "../tools/flows/flow-finish-recording";
 import { createRunFlowTool } from "../tools/flows/flow-run";
 import { createCheckFlowTool } from "../tools/flows/flow-check";
@@ -249,9 +250,10 @@ export function createRegistry(): Registry {
 
   registry.registerTool(flowStartRecordingTool);
   registry.registerTool(createFlowAddStepTool(registry));
-  registry.registerTool(flowInsertEchoTool);
+  registry.registerTool(createFlowTreeTool(registry));
+  registry.registerTool(createFlowInsertEchoTool(registry));
   registry.registerTool(flowSetVarsTool);
-  registry.registerTool(flowAddScriptTool);
+  registry.registerTool(createFlowAddScriptTool(registry));
   registry.registerTool(flowFinishRecordingTool);
   registry.registerTool(flowReadPrerequisiteTool);
   registry.registerTool(createRunFlowTool(registry));
