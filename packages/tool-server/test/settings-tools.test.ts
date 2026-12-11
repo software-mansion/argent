@@ -187,6 +187,37 @@ describe("set-flag", () => {
     expect(fs.existsSync(globalFile("flags.json"))).toBe(false);
   });
 
+  it("leaves a flag the caller's client sends to the user over a link", async () => {
+    // The client read the flag in its own files, and its value wins in each call.
+    const clientFlags = { "video-watermark": true };
+    for (const ctx of [{ linked: true }, { linkedCaller: true }]) {
+      await expect(
+        setFlag({ name: "video-watermark", enabled: false }, { ...ctx, clientFlags })
+      ).rejects.toThrow(
+        /^"video-watermark" is read on the user's machine, by the Argent client, .* Ask the user to run `argent disable video-watermark` on their machine\.$/
+      );
+    }
+    expect(fs.existsSync(globalFile("flags.json"))).toBe(false);
+
+    // An older client sends no value, so the files of the tool-server decide.
+    const old = await setFlag({ name: "video-watermark", enabled: false }, { linked: true });
+    expect(readJson(globalFile("flags.json"))).toEqual({ flags: { "video-watermark": false } });
+    expect(old.message).toContain("The file is on the machine of the linked tool-server.");
+  });
+
+  it("reports a flag the caller's client sends as that client reads it", async () => {
+    const result = await setFlag(
+      { name: "video-watermark", enabled: false, scope: "project", project_root: project },
+      { clientFlags: { "video-watermark": true } }
+    );
+    expect(readJson(projectFile("flags.json"))).toEqual({ flags: { "video-watermark": false } });
+    // The tool-server started elsewhere, and the client's value wins over its files.
+    expect(result.effective).toBe(false);
+    expect(result.message).not.toContain("This tool-server");
+    // The client reads the flag at each call.
+    expect(result.message).not.toContain("when it starts");
+  });
+
   it("leaves a user-only flag to the user, and answers a wrong name with the names", async () => {
     await expect(setFlag({ name: "forward-secrets", enabled: true })).rejects.toThrow(
       /^Only the user changes "forward-secrets", with `argent enable forward-secrets`/
@@ -292,6 +323,21 @@ describe("set-config", () => {
     ).rejects.toThrow(/^project_root goes with scope "project"/);
     expect(fs.existsSync(globalFile("config.json"))).toBe(false);
     expect(fs.existsSync(projectFile("config.json"))).toBe(false);
+  });
+
+  it("reports a key that only a project stores as that project has it", async () => {
+    const result = await setConfig({
+      key: "e2e.baselinesDirectory",
+      value: "e2e-baselines",
+      scope: "project",
+      project_root: project,
+    });
+    expect(readJson(projectFile("config.json"))).toEqual({
+      e2e: { baselinesDirectory: "e2e-baselines" },
+    });
+    // An e2e run reads the key in the project of the test, wherever the tool-server started.
+    expect(result).toMatchObject({ value: "e2e-baselines", effective: "e2e-baselines" });
+    expect(result.message).not.toContain("tool-server");
   });
 
   it("refuses a scope the key does not have", async () => {

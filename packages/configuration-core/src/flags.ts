@@ -52,6 +52,7 @@ export const FLAG_REGISTRY: readonly FlagDefinition[] = [
     name: "always-auto-screenshot",
     description:
       "Always attach an automatic screenshot in MCP responses after every interaction tool. By default, MCP captures a post-action screenshot adaptively when the screen needs visual inspection (unsettled, sparse/unlabeled/degraded tree, unchanged tree after an action, or visual-spatial gestures).",
+    readByClient: true,
   },
   {
     name: "disable-auto-describe",

@@ -55,8 +55,8 @@ interface SetFlagResult {
   file: string;
   /**
    * What this tool-server reads after the write: its own project file, then the
-   * global one, then the default. For a flag the MCP server reads, what a
-   * client reads in the project of the write.
+   * global one, then the default. For a flag the client reads, what a client
+   * reads in the project of the write.
    */
   effective: boolean;
   message: string;
@@ -99,12 +99,19 @@ Returns { name, enabled, scope, file, effective, message }. effective is what th
     const { name, enabled } = params;
     assertSettable(name);
     const command = `argent ${enabled ? "enable" : "disable"} ${name}`;
-    // The MCP server reads these flags from the files of its own machine, and
-    // a linked tool-server writes on another: nothing would read the value.
-    const readByClient = getFlagDefinition(name)?.readByClient === true;
+    const def = getFlagDefinition(name);
+    // The MCP server reads these flags once, when it starts.
+    const readAtMcpStart = def?.readByClient === true;
+    // The caller's client read the flag and sent its value, which wins over the
+    // files of this machine in each of its calls.
+    const sentByCaller = def?.perCaller === true && Object.hasOwn(ctx?.clientFlags ?? {}, name);
+    // Either way the files of the client's machine decide, and a linked
+    // tool-server writes on another: nothing would read the value.
+    const readByClient = readAtMcpStart || sentByCaller;
     if (readByClient && callerIsLinked(ctx)) {
+      const reader = readAtMcpStart ? "Argent's MCP server" : "the Argent client";
       throw new InvalidToolInputError(
-        `"${name}" is read on the user's machine, by Argent's MCP server, and over \`argent link\` or ARGENT_TOOLS_URL this tool writes on the machine of the tool-server. ` +
+        `"${name}" is read on the user's machine, by ${reader}, and over \`argent link\` or ARGENT_TOOLS_URL this tool writes on the machine of the tool-server. ` +
           `Ask the user to run \`${command}${params.scope === "project" ? " --scope project" : ""}\` on their machine.`
       );
     }
@@ -115,7 +122,7 @@ Returns { name, enabled, scope, file, effective, message }. effective is what th
     // As the CLI does: an opt-out flag keeps an explicit `false`, since removing
     // the entry would return it to its on default; an opt-in flag loses its entry.
     let stored = true;
-    if (enabled || getFlagDefinition(name)?.defaultEnabled) {
+    if (enabled || def?.defaultEnabled) {
       setFlag(name, enabled, scope, options);
     } else {
       stored = unsetFlag(name, scope, options);
@@ -127,8 +134,8 @@ Returns { name, enabled, scope, file, effective, message }. effective is what th
         ? `Turned ${onOff(enabled)} "${name}" (${where}) in ${file}.`
         : `"${name}" was not set (${where}), so nothing changed in ${file}.`,
     ];
-    // The MCP server reads its flag in the project it works in, the one the
-    // agent named: where this tool-server started says nothing about that.
+    // The client reads its flag in the project it works in, the one the agent
+    // named: where this tool-server started says nothing about that.
     const effective = isFeatureEnabled(name, readByClient ? options : {});
     if (effective !== enabled && readByClient) {
       const root = target.projectRoot ?? resolveProjectRoot(process.cwd());
@@ -143,7 +150,7 @@ Returns { name, enabled, scope, file, effective, message }. effective is what th
           : `This tool-server still reads "${name}" as ${onOff(effective)}: ${effectiveSource(name)}.`
       );
     }
-    if (readByClient) {
+    if (readAtMcpStart) {
       sentences.push(
         `Argent's MCP server reads "${name}" when it starts: the change applies after the user reconnects that server or starts a new session.`
       );

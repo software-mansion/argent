@@ -83,7 +83,8 @@ interface SetConfigResult {
   /**
    * What this tool-server reads after the call: its project and global values
    * merged, then the default; null when unset. For a key the client reads, what
-   * a client reads in the project of the write.
+   * a client reads in the project of the write. For a key that only a project
+   * stores, the value of that project.
    */
   effective: unknown;
   message: string;
@@ -117,7 +118,8 @@ Returns { key, scope, value, file, effective, message }. value is what the scope
     const command = unset ? `argent config unset ${key}` : `argent config set ${key} <value>`;
     // The client's machine holds the config it reads, and a linked tool-server
     // writes on its own: the value would land where nothing reads it.
-    const readByClient = getConfigDefinition(key)?.readByClient === true;
+    const def = getConfigDefinition(key);
+    const readByClient = def?.readByClient === true;
     if (readByClient && callerIsLinked(ctx)) {
       throw new InvalidToolInputError(
         `${key} is read on the user's machine, and over \`argent link\` or ARGENT_TOOLS_URL this tool writes on the machine of the tool-server. ` +
@@ -156,9 +158,12 @@ Returns { key, scope, value, file, effective, message }. value is what the scope
 
     const value = getConfigValueAtScope(key, scope, options) ?? null;
     // A client reads its key in the project it works in, the one the agent
-    // named: where this tool-server started says nothing about that.
-    const effective = getConfigValueByKey(key, readByClient ? options : {}) ?? null;
-    const unread = readByClient ? undefined : unreadProjectNote(target);
+    // named: where this tool-server started says nothing about that. Nor does
+    // it for a key that only a project stores, such as e2e.baselinesDirectory,
+    // which is read in the project of each test.
+    const readInProject = readByClient || def?.scopes.every((s) => s === "project") === true;
+    const effective = getConfigValueByKey(key, readInProject ? options : {}) ?? null;
+    const unread = readInProject ? undefined : unreadProjectNote(target);
     if (unread) {
       sentences.push(`${unread} It reads ${key} as ${show(effective)}.`);
     } else if (JSON.stringify(effective) !== JSON.stringify(value)) {
