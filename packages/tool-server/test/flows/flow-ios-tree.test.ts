@@ -65,10 +65,12 @@ import {
   readIosSimulatorUiTree,
 } from "../../src/tools/flows/flow-ios-tree";
 import {
+  countedMatches,
   evaluateCondition,
   findAll,
   nodeText,
   selectorToFrame,
+  selectorToNode,
 } from "../../src/utils/ui-tree-match";
 import {
   __resetTypedSecretsForTesting,
@@ -1639,6 +1641,25 @@ describe("covers in the runner tree", () => {
     }
   });
 
+  it("takes an app element before a banner element that matches more exactly", async () => {
+    const response = bannerScreen();
+    response.nodes.push({
+      index: 6,
+      parentIndex: 1,
+      identifier: "row",
+      label: "Banner title, 2 new",
+      traits: ["button"],
+      frame: frame(0, 0.5, 1, 0.1),
+    });
+    const { tree } = await queryIosSimulatorFlowTree(registryWith(response), device);
+    const pick = selectorToNode(tree, { text: "Banner title" });
+    expect(pick?.identifier).toBe("row");
+    expect(countedMatches(tree, { text: "Banner title" }, pick!)).toEqual([pick]);
+    // With no app element to take, the banner's own text selects it.
+    const { tree: alone } = await queryIosSimulatorFlowTree(registryWith(bannerScreen()), device);
+    expect(selectorToNode(alone, { text: "Banner title" })?.identifier).toBe("NotificationTitle");
+  });
+
   it("is a blind read when the app serves nothing under a banner", async () => {
     const response = bannerScreen();
     response.nodes = response.nodes.filter((n) => n.index === 0 || n.index >= 3);
@@ -1723,6 +1744,15 @@ describe("covers in the runner tree", () => {
       const { registry } = registryWithHit(screen, () => ({ self: true }), [under]);
       const data = await queryIosSimulatorFlowTree(registry, device);
       expect(findAll(data.tree, { identifier: "send" })[0]!.coveredBy).toBe("the keyboard");
+    });
+
+    it("are covered by a notification banner where it draws", async () => {
+      const under = { kind: "absent", id: "navAdd", label: "Add", f: [0.8, 0.09, 0.1, 0.04] };
+      const { registry } = registryWithHit(bannerScreen(), topAnswer, [under]);
+      const data = await queryIosSimulatorFlowTree(registry, device);
+      expect(findAll(data.tree, { identifier: "navAdd" })[0]!.coveredBy).toBe(
+        'AXGroup "APP, now, Banner title" id=NotificationShortLookView'
+      );
     });
 
     it("are none, with the record, when the library is not connected", async () => {

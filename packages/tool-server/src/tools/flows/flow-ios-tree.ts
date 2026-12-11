@@ -11,7 +11,13 @@ import {
   externalSupportHint,
   isExternalId,
 } from "../../utils/external-devices";
-import { coverName, isToggleValue, nodeText, stampKeyboardCovers } from "../../utils/ui-tree-match";
+import {
+  coverName,
+  frameContains,
+  isToggleValue,
+  nodeText,
+  stampKeyboardCovers,
+} from "../../utils/ui-tree-match";
 import { redactTypedSecrets, secretTypedOn, WITHHELD_INPUT_TEXT } from "../../utils/typed-secrets";
 import { noteUiOrientation } from "../../utils/ios-ui-orientation";
 import { clampToScreen, describeIosDevice } from "../describe/platforms/ios-device";
@@ -202,7 +208,7 @@ function projectAxNode(
   node: UiTreeNode,
   clip: ScrollClip | null,
   quoted?: (text: string) => string,
-  covers?: ReadonlyMap<UiTreeNode, HitCover>,
+  covers?: ReadonlyMap<UiTreeNode | AddedControl, HitCover>,
   coveredBy?: string
 ): FlatNode<UiTreeNode> {
   const frame = node.frame && onScreenFrame(node.frame);
@@ -214,10 +220,7 @@ function projectAxNode(
     quoted && read !== undefined ? (node.editable ? WITHHELD_INPUT_TEXT : quoted(read)) : read;
   const label = quoted && node.label !== undefined ? quoted(node.label) : node.label;
   const hit = covers?.get(node);
-  const cover =
-    coveredBy ??
-    (hit &&
-      coverName(quoted && hit.label !== undefined ? { ...hit, label: quoted(hit.label) } : hit));
+  const cover = coveredBy ?? (hit && hitCoverName(hit, quoted));
   // Scroll-clip inputs, unclamped and in the tree's normalized space.
   const rect = node.frame && {
     x: node.frame.x,
@@ -271,6 +274,11 @@ function projectAxNode(
   };
 }
 
+/** The `coveredBy` of a hit cover, its label quoted like every other. */
+function hitCoverName(hit: HitCover, quoted?: (text: string) => string): string {
+  return coverName(quoted && hit.label !== undefined ? { ...hit, label: quoted(hit.label) } : hit);
+}
+
 /**
  * Whether a window of an app (a child of its root) is the on-screen keyboard:
  * it holds an element of type Keyboard. The whole window is keyboard, not only
@@ -299,15 +307,16 @@ function bannerRoots(tree: UiTree): ReadonlySet<UiTreeNode> {
 
 /**
  * `covers`, plus a cover for each element of the app whose center is under a
- * notification banner: a tap there opens the notification. The banner is above
- * every window of the app, so its cover replaces the one that the app's hit
- * test found.
+ * notification banner, and for each control of `added` there: a tap there
+ * opens the notification. The banner is above every window of the app, so its
+ * cover replaces the one that the app's hit test found.
  */
 function withBannerCovers(
   tree: UiTree,
   banners: ReadonlySet<UiTreeNode>,
-  covers: ReadonlyMap<UiTreeNode, HitCover> | undefined
-): ReadonlyMap<UiTreeNode, HitCover> | undefined {
+  covers: ReadonlyMap<UiTreeNode, HitCover> | undefined,
+  added: readonly AddedControl[]
+): ReadonlyMap<UiTreeNode | AddedControl, HitCover> | undefined {
   const drawn = [...banners]
     .flatMap((root) => root.children)
     .flatMap((banner) => {
@@ -315,27 +324,29 @@ function withBannerCovers(
       return frame ? [{ banner, frame }] : [];
     });
   if (drawn.length === 0) return covers;
-  const out = new Map(covers);
+  const out = new Map<UiTreeNode | AddedControl, HitCover>(covers);
+  const cover = (element: UiTreeNode | AddedControl, frame: DescribeFrame): void => {
+    const { x, y } = getDescribeTapPoint(frame);
+    const banner = drawn.find((d) => frameContains(d.frame, x, y))?.banner;
+    if (banner) {
+      out.set(element, {
+        role: banner.role,
+        label: readableLabel(banner),
+        identifier: banner.identifier,
+      });
+    }
+  };
   const walk = (node: UiTreeNode): void => {
     const frame = node.frame && onScreenFrame(node.frame);
-    if (frame) {
-      const { x, y } = getDescribeTapPoint(frame);
-      const over = drawn.find(
-        ({ frame: f }) => x >= f.x && x <= f.x + f.width && y >= f.y && y <= f.y + f.height
-      );
-      if (over) {
-        const { banner } = over;
-        out.set(node, {
-          role: banner.role,
-          label: readableLabel(banner),
-          identifier: banner.identifier,
-        });
-      }
-    }
+    if (frame) cover(node, frame);
     for (const child of node.children) walk(child);
   };
   for (const root of tree.roots) {
     if (!banners.has(root)) for (const window of root.children) walk(window);
+  }
+  for (const control of added) {
+    const frame = onScreenFrame(control.frame);
+    if (frame) cover(control, frame);
   }
   return out;
 }
@@ -441,8 +452,9 @@ function daemonCoverName(tree: UiTree, quoted?: (text: string) => string): strin
  * (the daemon lists the system app first while an alert shows, and last for the
  * notification banners over the app) contributes its children; the Application
  * nodes themselves are not leaves. Every leaf of a keyboard window
- * ({@link holdsKeyboard}) is marked `keyboard`. `quoted` builds the projection a
- * result may quote (see {@link projectAxNode}).
+ * ({@link holdsKeyboard}) is marked `keyboard`, and every leaf of a banner
+ * `banner`. `quoted` builds the projection a result may quote (see
+ * {@link projectAxNode}).
  *
  * What an alert, sheet or popover covers (`covered`, and the app below a
  * system alert, whose root is `covered`) stays in the tree where it is, each
@@ -453,13 +465,13 @@ function daemonCoverName(tree: UiTree, quoted?: (text: string) => string): strin
  * `covers` gives leaves their `coveredBy` (see {@link projectAxNode}).
  * `added` are the controls the accessibility tree leaves out, which the app's
  * library found (see `flow-ios-hit`): each becomes a leaf after the tree's
- * own, its label quoted like every other. Reading order uses frames, so their
+ * own, its label quoted like every other, with its cover from `covers`. Reading order uses frames, so their
  * place in the list changes no `next` or `after`.
  */
 export function adaptIosUiTreeForFlows(
   tree: UiTree,
   quoted?: (text: string) => string,
-  covers?: ReadonlyMap<UiTreeNode, HitCover>,
+  covers?: ReadonlyMap<UiTreeNode | AddedControl, HitCover>,
   added: readonly AddedControl[] = []
 ): DescribeNode {
   const children: DescribeNode[] = [];
@@ -471,15 +483,20 @@ export function adaptIosUiTreeForFlows(
     flattenHoisting(node, covered, children, clip, unbounded);
     return SKIPPED;
   };
+  const banners = bannerRoots(tree);
   for (const root of tree.roots) {
+    const first = children.length;
     for (const window of root.children) {
       flattenWindow(window, root.covered ? covered : project, children);
     }
+    if (banners.has(root)) for (let i = first; i < children.length; i++) children[i]!.banner = true;
   }
   for (const control of added) {
+    const hit = covers?.get(control);
     children.push({
       ...control,
       ...(quoted && control.label !== undefined ? { label: quoted(control.label) } : {}),
+      ...(hit ? { coveredBy: hitCoverName(hit, quoted) } : {}),
       children: [],
     });
   }
@@ -719,8 +736,8 @@ export async function queryIosSimulatorFlowTree(
       .filter((window) => !holdsKeyboard(window))
   );
   const answered = hit && "covers" in hit ? hit : undefined;
-  const covers = withBannerCovers(tree, banners, answered?.covers);
   const added = answered?.controls ?? [];
+  const covers = withBannerCovers(tree, banners, answered?.covers, added);
   // A field can hold a typed secret in a form no value matches, so once a
   // secret was typed on the device a quote reads a second projection, in which
   // that text is never present (see `utils/typed-secrets`). It carries the

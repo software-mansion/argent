@@ -1181,6 +1181,11 @@ const TARGET_TIE_BREAKS: readonly TieBreak[] = [
   // matches more exactly: the app's "Done" button, not the return key "done",
   // and a row "Google", not the return key "go". A test selects a key by its id.
   (a, b) => Number(a.node.keyboard === true) - Number(b.node.keyboard === true),
+  // An app element before an element of a notification banner, also when the
+  // banner matches more exactly: a banner that shows a row's name for a few
+  // seconds does not take a tap meant for the row. A test selects the banner
+  // by text or id that the app does not show.
+  (a, b) => Number(a.node.banner === true) - Number(b.node.banner === true),
   // An element the user sees before one Android reports as hidden from the
   // user (transparent, or behind another window), also when the hidden one is
   // smaller or matches more exactly: `tap: { text: Join }` taps the "Join now"
@@ -1294,8 +1299,8 @@ export function selectorToNode(
  *
  * A match counts when it has a frame and ties `pick` on the rules a test does
  * state: as many of the selector's fields matched exactly (`{ text: Task }`
- * names "Task", not "Tasks" beside it), and a key of the keyboard only beside
- * a key. Covered and hidden matches count: they take the action when the one
+ * names "Task", not "Tasks" beside it), a key of the keyboard only beside a
+ * key, and an element of a notification banner only beside one. Covered and hidden matches count: they take the action when the one
  * shown goes. Matches that hold one another are one place (a row and its
  * button, or an element the tree lists two times): of each nest only the
  * smallest counts, and nothing that holds `pick`. A smaller match inside
@@ -1326,6 +1331,7 @@ export function countedMatches(
       if (
         isVisible(n) &&
         (n.keyboard === true) === (p.node.keyboard === true) &&
+        (n.banner === true) === (p.node.banner === true) &&
         exact(n) === pickExact
       ) {
         tied.add(n);
