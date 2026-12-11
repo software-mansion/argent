@@ -55,7 +55,7 @@ const zodSchema = z.object({
     .boolean()
     .optional()
     .describe(
-      "Clear focused field before typing `text`, or alone (cannot combine with `key`). Fails without editable focus. Physical iOS: deletes up to 100 chars, unverified. Unsupported on <flag:macos-apps>Mac, </flag:macos-apps><flag:harmonyos>HarmonyOS, </flag:harmonyos>TV, or Vega."
+      "Clear focused field before typing `text`, or alone (cannot combine with `key`). Fails without editable focus. Physical iOS: deletes up to 100 chars, unverified. Unsupported on TV<flag:harmonyos>, HarmonyOS,</flag:harmonyos> or Vega."
     ),
   repeat: z
     .number()
