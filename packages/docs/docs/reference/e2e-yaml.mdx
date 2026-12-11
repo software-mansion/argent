@@ -472,7 +472,7 @@ An element that another element covers at its center, where a tap there would go
 
 Argent finds such covers on:
 
-- An iOS simulator: an alert, a sheet, or a popover over the element, a system alert over the app, and the keyboard. Argent also finds covers with the hit test of the app, from the Argent library in the app. The hit test does not see a cover inside web, SwiftUI, or Flutter content. In an app built with SwiftUI, that includes its tab and navigation bars.
+- An iOS simulator: an alert, a sheet, or a popover over the element, a system alert over the app, a notification banner, and the keyboard. Argent also finds covers with the hit test of the app, from the Argent library in the app. The hit test does not see a cover inside web, SwiftUI, or Flutter content. In an app built with SwiftUI, that includes its tab and navigation bars.
 - A physical iPhone: only the keyboard.
 - Android: a view drawn over the element, a window above it, a system bar, and the keyboard. Argent calculates the cover from the touch area of each window and the draw order of the views. A view that draws above the element but does not take touches can give a false cover. A view that takes taps without being clickable does not count as a cover. Argent does not see a cover inside web content. In Flutter, which does not report the order it draws in, Argent does not mark one element over another; it still marks a window or a system bar over them.
 - Chromium, from the browser's own hit test. Argent does not see a cover inside a cross-origin frame or a closed shadow root. An element that shows nothing at that point, such as a transparent click target, is not a cover. Each read checks a bounded number of points, so on a crowded page some covers go unseen.
