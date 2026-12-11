@@ -104,7 +104,7 @@ describe("recording into shutdown:", () => {
     });
 
     const finished = await flowFinishRecordingTool.execute({}, { name: "t", project_root: root });
-    expect(finished.message).toContain("(2 steps with 0 checks, 3 shutdown steps)");
+    expect(finished.message).toContain("(2 steps, 3 shutdown steps)");
     expect(finished.steps).toBe(2);
     expect(finished.shutdownSteps).toBe(3);
     expect(finished.summary.slice(2)).toEqual([

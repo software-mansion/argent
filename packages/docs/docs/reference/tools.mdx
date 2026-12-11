@@ -1378,28 +1378,16 @@ Each tool except `e2e-set-vars` and `e2e-tree` also answers to its old `flow-*` 
 | `e2e-add-echo`         | Record an echo step that prints a message during replay. A `when` tag puts the step in a `when:` block                                                                                                                                                     |
 | `e2e-add-script`       | Run a local JavaScript or TypeScript file and add it to the open recording. A `when` tag puts the step in a `when:` block                                                                                                                                  |
 | `e2e-set-vars`         | Update the default vars of the e2e test in an active recording                                                                                                                                                                                             |
-| `e2e-finish-recording` | Finish the recording, write the e2e test to disk, and report its checks                                                                                                                                                                                    |
+| `e2e-finish-recording` | Finish the recording and write the e2e test to disk                                                                                                                                                                                                        |
 | `e2e-execute`          | Run a saved e2e test. Fails while a recording of the e2e test is open                                                                                                                                                                                      |
 | `e2e-tree`             | Read the tree that the e2e runner uses. Use it to write selectors for a recording or to diagnose a replay                                                                                                                                                  |
 
 When recording with `shutdown: true`, `stepCount` counts entries in the shutdown list. In `e2e-add-step` and `e2e-add-script`, `recorded` starts with `shutdown`. `e2e-finish-recording` reports the count as `shutdownSteps` when the list has entries. See [Record shutdown steps](/docs/reference/e2e-yaml#record-shutdown-steps).
 
-`e2e-finish-recording` reports in `checks` what the main `steps:` list checks:
+When no step of the e2e test can fail a replay on app state, the `e2e-finish-recording` message says that a replay passes whenever the actions find their targets. Steps that can fail a replay on app state:
 
-| Field            | Value                                                                                                                                          |
-| ---------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
-| `unconditional`  | The number of checks that run on each replay: `await` with a UI condition, `assert`, and `snapshot`                                            |
-| `conditional`    | The number of checks in `when:` blocks. These checks run only when the guard holds                                                             |
-| `mayCheck`       | The numbers of the `run:`, `script:`, and `tool:` steps, and of the `when:` blocks that hold one. Argent does not count what these steps check |
-| `afterLastCheck` | The numbers of the actions after the last check of `steps:`. A later action still fails when its target is missing                             |
-| `none`           | `true` when no step checks anything, in `steps:` or in `shutdown:`, and no step is a `run:`, `script:`, or `tool:` step                        |
-
-`await: { idle: true }`, `wait`, and `echo` are not checks. Argent does not count the checks of the `shutdown:` list, but a failed `shutdown:` step fails the replay. The step numbers are the numbers in `summary`. Argent leaves out a field in these cases:
-
-- `mayCheck` and `afterLastCheck`, when they are empty.
-- `afterLastCheck`, when a `when:` block or a step in `mayCheck` comes after the last check.
-
-`shutdown:` and the deferred `shutdown:` of a `run:` fragment run after the actions in `afterLastCheck`, and their checks can check these actions. When `none` is `true`, the message says that a replay passes when the actions find their targets.
+- `await` with a UI condition, `assert`, and `snapshot`. Argent counts these steps also in `when:` blocks and in the `shutdown:` list.
+- `run:`, `script:`, and `tool:` steps, because they can check things.
 
 While a recording of an e2e test is open, `e2e-execute` of that e2e test fails with `FLOW_RECORDING_OPEN` before it uses a device. Call `e2e-finish-recording` first.
 
