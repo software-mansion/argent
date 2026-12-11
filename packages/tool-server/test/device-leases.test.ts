@@ -66,6 +66,14 @@ async function deadEntry(dir: string, pid: number | "self"): Promise<string> {
   return file;
 }
 
+/** Sends a take as another tool-server does, and waits for the answer. */
+async function sendTake(entry: string, take: { device: string; sentAt: number }): Promise<void> {
+  const socket = net.connect(entry);
+  socket.write(`${JSON.stringify({ v: 1, op: "take", nonce: "0", live: false, ...take })}\n`);
+  await new Promise((resolve) => socket.once("data", resolve));
+  socket.destroy();
+}
+
 describe("device claims across tool-servers", () => {
   it("refuses another tool-server while a claim is live and says when it ends", async () => {
     const dir = leaseDir();
@@ -320,6 +328,21 @@ describe("device claims across tool-servers", () => {
       silent.close();
     }
   }, 10_000);
+
+  it("asks again after it answered a take too late, as a stalled tool-server does", async () => {
+    const dir = leaseDir();
+    const a = server(dir);
+    expect(await claimAndEnd(a, "a")).toBe(true);
+    const entry = path.join(dir, fs.readdirSync(dir)[0]!);
+    const b = server(dir);
+    fs.renameSync(entry, `${entry}.away`);
+    expect(await claimAndEnd(b, "b")).toBe(true);
+    fs.renameSync(`${entry}.away`, entry);
+
+    await sendTake(entry, { device: EMU, sentAt: Date.now() - 5_000 });
+
+    expect(await a.claims.claim("a", [EMU])).toMatchObject({ ok: false, device: EMU });
+  });
 
   it("removes an entry whose pid now names a process that started after it", async () => {
     const dir = leaseDir();

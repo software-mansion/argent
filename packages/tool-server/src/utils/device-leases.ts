@@ -15,6 +15,8 @@ const FIRST_ANSWER_MS = 3_000;
 const RELEASE_ANSWER_MS = 20_000;
 /** Well inside {@link FIRST_ANSWER_MS}: a slower boot probe answers with the claim as it stands. */
 const STALE_BOOT_ANSWER_MS = 1_000;
+/** An answer sent this long after the take may reach the asker after it gave up and took the device. */
+const LATE_ANSWER_MS = FIRST_ANSWER_MS - STALE_BOOT_ANSWER_MS;
 const TEARDOWN_DEADLINE_MS = 15_000;
 const TOUCH_INTERVAL_MS = 60 * 60_000;
 const ENTRY_NAME = /^(\d+)-[0-9a-f]+\.sock$/;
@@ -38,6 +40,7 @@ interface Take {
   nonce: string;
   /** The asker has a live claim on the device, as after {@link DeviceLeases.listenAgainIfRemoved}. */
   live: boolean;
+  sentAt: number;
 }
 interface Peek {
   op: "peek";
@@ -157,7 +160,7 @@ export class DeviceLeases {
       return undefined;
     }
     const live = this.holder.holdOf(device) !== undefined;
-    const request: Take = { op: "take", device, nonce: this.nonce, live };
+    const request: Take = { op: "take", device, nonce: this.nonce, live, sentAt: Date.now() };
     const holds = await Promise.all(this.peers().map((peer) => this.askToTake(peer, request)));
     const refusal =
       holds.find((hold) => hold !== undefined) ??
@@ -241,10 +244,14 @@ export class DeviceLeases {
     if (!this.server || fs.existsSync(path.join(this.dir, this.entryName))) return;
     this.stopListening();
     for (const [device, state] of this.states) {
-      if (state.kind !== "held") continue;
-      this.states.delete(device);
-      this.dropped.add(device);
+      if (state.kind === "held") this.forgetHeld(device);
     }
+  }
+
+  /** The next take of `device` asks the others again, and a hand-over still stops its services. */
+  private forgetHeld(device: string): void {
+    this.states.delete(device);
+    this.dropped.add(device);
   }
 
   private stopListening(): void {
@@ -347,7 +354,10 @@ export class DeviceLeases {
       const hold =
         this.holder.holdOf(device) ??
         (this.holder.isTaking(device) ? ({ until: "call" } as const) : undefined);
-      if (hold) return send({ held: true, hold });
+      if (hold) {
+        if (Date.now() - request.sentAt >= LATE_ANSWER_MS) this.forgetHeld(device);
+        return send({ held: true, hold });
+      }
       this.release(device);
       return this.answerTake(request, send);
     }
@@ -443,7 +453,13 @@ function parseRequest(line: string): Take | Peek | undefined {
   const value = parseJson(line);
   if (value?.v !== 1) return undefined;
   if (value.op === "take" && typeof value.device === "string" && typeof value.nonce === "string") {
-    return { op: "take", device: value.device, nonce: value.nonce, live: value.live === true };
+    return {
+      op: "take",
+      device: value.device,
+      nonce: value.nonce,
+      live: value.live === true,
+      sentAt: typeof value.sentAt === "number" ? value.sentAt : Date.now(),
+    };
   }
   const devices = value.devices;
   if (
