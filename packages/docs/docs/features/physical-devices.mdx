@@ -39,6 +39,8 @@ The first interaction with an iPhone takes longer than the next ones:
 
 With a free Personal Team, the signature of Argent Runner expires after about 7 days. Argent then builds and signs it again at the next interaction.
 
+An iPhone holds only a few apps signed by free Personal Teams, and Argent Runner takes two of them. When Argent Runner does not fit, Argent removes the runners that other teams left on the iPhone and tries again. Argent does not remove any other app.
+
 ### What works on an iPhone {#what-works}
 
 - Launch, restart, and reinstall apps, give launch arguments, and open URLs.
@@ -68,13 +70,14 @@ When the app is in the background, a screen read fails and leaves the app in the
 
 ### Troubleshooting {#troubleshooting}
 
-| Symptom                                       | Action                                                                                                                                                                       |
-| --------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| The iPhone is missing from the device list    | Unlock the iPhone and check that Xcode shows it, then list again. After an Xcode update, see [After an Xcode update](/docs/fundamentals/installation#after-an-xcode-update). |
-| The iPhone does not connect over Wi-Fi        | Keep the iPhone unlocked and on the same network as the Mac. If it still fails, connect the cable.                                                                           |
-| Argent Runner does not start on the first run | Trust the developer on the iPhone: Settings > General > VPN & Device Management.                                                                                             |
-| An app launch fails on an unlocked iPhone     | Look at the screen of the iPhone. A system prompt (for example, a prompt to choose a default app) can block the launch.                                                      |
-| Argent Runner stops twice in the same app     | The current screen of the app probably makes the runner crash. Restart the app and try again.                                                                                |
+| Symptom                                              | Action                                                                                                                                                                       |
+| ---------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| The iPhone is missing from the device list           | Unlock the iPhone and check that Xcode shows it, then list again. After an Xcode update, see [After an Xcode update](/docs/fundamentals/installation#after-an-xcode-update). |
+| The iPhone does not connect over Wi-Fi               | Keep the iPhone unlocked and on the same network as the Mac. If it still fails, connect the cable.                                                                           |
+| Argent Runner does not start on the first run        | Trust the developer on the iPhone: Settings > General > VPN & Device Management.                                                                                             |
+| An app launch fails on an unlocked iPhone            | Look at the screen of the iPhone. A system prompt (for example, a prompt to choose a default app) can block the launch.                                                      |
+| Argent Runner stops twice in the same app            | The current screen of the app probably makes the runner crash. Restart the app and try again.                                                                                |
+| The free Personal Team has no room for Argent Runner | Delete an app from the iPhone, or sign under a paid team.                                                                                                                    |
 
 ## Physical Android devices {#physical-android-devices}
 
