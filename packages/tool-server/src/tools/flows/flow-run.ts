@@ -116,11 +116,14 @@ import {
   assertDeviceMeetsRequires,
   assertPlatformMeetsRequires,
   bindDeviceArgs,
+  bindRunArgs,
   flowRequiresDevice,
   flowScopesDevice,
   stepRequiresDevice,
+  toolTakesMetroPort,
   type FlowPlatform,
 } from "./flow-device";
+import { runMetroPortField } from "../../utils/debugger/metro-port";
 import { isNestedOrchestratorTool } from "./flow-nested-outcome";
 import { uprightLegacyPoints } from "./flow-legacy-points";
 import { inCoordinateSpace } from "../../utils/ios-ui-orientation";
@@ -354,19 +357,23 @@ const FLOW_STARTING_TOOLS: ReadonlySet<string> = new Set(["e2e-execute", "e2e-ad
 
 /**
  * The args a nested `flow-execute` is dispatched with: a run that updates its
- * baselines updates those of the flows it runs too, unless the step sets
- * `updateBaselines` itself. Every other tool gets its args as they are.
+ * baselines updates those of the flows it runs too, and a scope with a
+ * `metroPort` passes it on, each unless the step sets that key itself. A
+ * nested `metroPort` is the author's, never the recording host's, so it is how
+ * a test drives a second app on a second Metro. Every other tool gets its args
+ * as they are.
  */
 function nestedRunArgs(
   state: Pick<ExecState, "updateBaselines">,
+  scope: Pick<StepScope, "metroPort">,
   tool: string,
   args: Record<string, unknown>
 ): Record<string, unknown> {
-  return canonicalToolId(tool) === "e2e-execute" &&
-    state.updateBaselines &&
-    args.updateBaselines === undefined
-    ? { ...args, updateBaselines: true }
-    : args;
+  if (canonicalToolId(tool) !== "e2e-execute") return args;
+  const out = { ...args };
+  if (state.updateBaselines && out.updateBaselines === undefined) out.updateBaselines = true;
+  if (scope.metroPort !== undefined && out.metroPort === undefined) out.metroPort = scope.metroPort;
+  return out;
 }
 
 /** A root e2e test refused at load time, before anything ran. */
@@ -1683,6 +1690,9 @@ const zodSchema = z
       .boolean()
       .optional()
       .describe("Refresh screenshot baselines for `snapshot` steps instead of diffing."),
+    metroPort: runMetroPortField.describe(
+      "Metro port for every step whose tool takes one, replacing a port the file wrote; also for `run:` fragments and nested `e2e-execute` runs that set none. Omit to keep each step's port."
+    ),
     prerequisiteAcknowledged: z
       .boolean()
       .optional()
@@ -1797,7 +1807,12 @@ Fails before the first step if the YAML is invalid, a required device cannot be 
       resolveScriptEnv(runVars, params.project_root, ctx?.clientSecrets);
       // Every var is known now, so a reference to one nobody sets is an
       // authoring mistake, refused before step 1 rather than halfway through.
-      const unsetVar = unsetVarRefusal(flow, flowName, mergeScriptEnv(flow.vars, runVars));
+      const unsetVar = unsetVarRefusal(
+        flow,
+        flowName,
+        mergeScriptEnv(flow.vars, runVars),
+        withRunPort(registry, params.metroPort)
+      );
       if (unsetVar) throw preflightFailure(unsetVar);
       // A nested run continues the run stack of the flows that run it
       // (`ctx.flowStack`, from the `tool:` step that started it), so the cycle
@@ -1900,6 +1915,15 @@ Fails before the first step if the YAML is invalid, a required device cannot be 
       // Nothing has touched the device yet, and it repeats the checks above.
       if (device !== null && isIosSimulator(device) && isBeforeVersion3(flow)) {
         try {
+          // That runner has no Metro port of the run, and would drop it.
+          if (params.metroPort !== undefined) {
+            throw preflightFailure({
+              code: FAILURE_CODES.TOOL_INPUT_INVALID,
+              message:
+                `E2E test "${flowName}" was not run. On an iOS simulator, metroPort needs ` +
+                "`version: 3` at the top of the e2e test.",
+            });
+          }
           return await version2Runner.execute(services, params, ctx);
         } finally {
           try {
@@ -1992,6 +2016,7 @@ Fails before the first step if the YAML is invalid, a required device cannot be 
           rootDisplay: rootEntry.display,
           depth: 0,
           legacyPoints: flowFormatVersion(flow) < 2,
+          ...(params.metroPort !== undefined ? { metroPort: params.metroPort } : {}),
           recording: false,
         };
         if (flow.shutdown) state.shutdownQueue.push({ steps: flow.shutdown, scope: rootScope });
@@ -2543,6 +2568,15 @@ interface StepScope {
    */
   legacyPoints: boolean;
   /**
+   * The Metro port of the steps here: the caller's `metroPort`, or the
+   * `metroPort` of the `run:` step that loaded this fragment, which wins. It
+   * replaces the `port` of every tool step whose tool takes a Metro port, also
+   * one the file wrote (`bindRunArgs`), and reaches a nested `e2e-execute`
+   * unless that step names its own ({@link nestedRunArgs}). Absent, a step's
+   * own `port` stands, and a step without one resolves the device's port.
+   */
+  metroPort?: number;
+  /**
    * The steps run to be recorded: a step line, and a `when:` block in it
    * (`ActionEnv.recording`). Not a `run:` fragment's steps: they were saved
    * for a replay, and run by its rules.
@@ -2553,6 +2587,18 @@ interface StepScope {
 /** The vars in effect in `scope`: the test files' defaults, under the run's own. */
 function scopeVars(state: ExecState, scope: StepScope): FlowVars {
   return mergeScriptEnv(scope.fileVars, state.runVars);
+}
+
+/**
+ * A step with the Metro port `metroPort` bound (`bindRunArgs`), as it runs.
+ * Bound before its references resolve, and before the check for unset vars,
+ * so a port the run replaces never has to resolve.
+ */
+function withRunPort(registry: Registry, metroPort: number | undefined) {
+  return <S extends FlowStep>(step: S): S =>
+    step.kind === "tool"
+      ? { ...step, args: bindRunArgs(registry, step.name, step.args, metroPort) }
+      : step;
 }
 
 /** The e2e test steps in this scope are attributed to (StepReport.e2eTest). */
@@ -2726,9 +2772,13 @@ async function execSteps(state: ExecState, steps: FlowStep[], scope: StepScope):
     const typesSecret = (s: FlowStep) =>
       s.kind !== "script" && JSON.stringify(s).includes(SECRET_PLACEHOLDER_MARKER);
     if (typesSecret(step)) state.secret.typed = true;
+    // The run's Metro port replaces the step's first, so a port written as a
+    // reference this machine cannot fill does not stop a step whose port the
+    // run names anyway.
+    const bound = withRunPort(state.registry, scope.metroPort)(step);
     let leaf: typeof step;
     try {
-      leaf = resolveStepReferences(step, state.output.doc, scopeVars(state, scope));
+      leaf = resolveStepReferences(bound, state.output.doc, scopeVars(state, scope));
       if (typesSecret(leaf)) state.secret.typed = true;
     } catch (err) {
       if (!(err instanceof StepReferenceError)) throw err;
@@ -3110,7 +3160,8 @@ async function execRunStep(
   const unsetVar = fragmentUnsetVarProblem(
     fragment,
     target,
-    mergeScriptEnv(fileVars, state.runVars)
+    mergeScriptEnv(fileVars, state.runVars),
+    withRunPort(state.registry, step.metroPort ?? scope.metroPort)
   );
   if (unsetVar) return fail(unsetVar);
 
@@ -3132,6 +3183,7 @@ async function execRunStep(
     runStack: [...scope.runStack, { canonical, display }],
     fileVars,
     legacyPoints: flowFormatVersion(fragment) < 2,
+    ...(step.metroPort !== undefined ? { metroPort: step.metroPort } : {}),
     recording: false,
   });
   // Queued once the fragment loads, so it runs even when one of its steps
@@ -3490,6 +3542,7 @@ async function execLeafStep(
       // the cleanup-flow case `bindDeviceArgs` guards by keeping whatever the
       // recording scoped — as it does with a device resolved, unless the caller
       // named it.
+      // execSteps already bound the run's Metro port (`bindRunArgs`).
       const args = bindDeviceArgs(
         registry,
         step.name,
@@ -3548,7 +3601,7 @@ async function execLeafStep(
           registry,
           state.project,
           step.name,
-          nestedRunArgs(state, step.name, args)
+          nestedRunArgs(state, scope, step.name, args)
         );
         invoked = true;
         const result = await invokeSubTool(registry, ctx, step.name, prepared.args, {
@@ -3563,6 +3616,10 @@ async function execLeafStep(
         // throwing would otherwise count as a passing step (#606).
         const verdict = toolResultVerdict(step.name, result);
         if (verdict) {
+          const notRunning =
+            typeof result === "object" &&
+            result !== null &&
+            (result as { reason?: unknown }).reason === "metro_not_running";
           // A precheck that stopped the tool before its work: it did nothing
           // on the device.
           const blocked = isNativeDevtoolsBlockResult(step.name, result);
@@ -3571,7 +3628,7 @@ async function execLeafStep(
             ...base,
             status: verdict.status,
             tool: step.name,
-            reason: verdict.reason,
+            reason: verdict.reason + metroPortHint(state, scope, step.name, notRunning),
             result,
             outputHint,
             args,
@@ -3617,11 +3674,13 @@ async function execLeafStep(
           prepared?.args ?? args,
           step.args ?? {}
         );
+        const notRunning =
+          getFailureSignal(err)?.error_code === FAILURE_CODES.DEBUGGER_METRO_NOT_RUNNING;
         const reason =
-          reframed ??
-          (err instanceof ToolNotFoundError && err.toolId === step.name
-            ? unknownToolMessage(step.name, callableToolIds(registry))
-            : errMsg(err));
+          (reframed ??
+            (err instanceof ToolNotFoundError && err.toolId === step.name
+              ? unknownToolMessage(step.name, callableToolIds(registry))
+              : errMsg(err))) + metroPortHint(state, scope, step.name, notRunning);
         // An argument the tool refused, by its schema or before its work, ran
         // nothing. A finer input code (a character the keyboard cannot type)
         // may come after a part of the work.
@@ -3658,6 +3717,21 @@ async function execLeafStep(
       return { ...base, status: "error", reason: `unsupported step kind` };
     }
   }
+}
+
+/**
+ * The hint a step that found no Metro gets in a run without `metroPort`: it
+ * used its own port or the device's, and only the caller knows where Metro is.
+ */
+function metroPortHint(
+  state: ExecState,
+  scope: StepScope,
+  toolName: string,
+  notRunning: boolean
+): string {
+  return notRunning && scope.metroPort === undefined && toolTakesMetroPort(state.registry, toolName)
+    ? " If Metro runs on another port, run the e2e test with metroPort (argent e2e run --metro-port <port>)."
+    : "";
 }
 
 function errMsg(err: unknown): string {

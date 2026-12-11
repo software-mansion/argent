@@ -113,7 +113,7 @@ If the guarded state is hard to bring back, reset it before the call, for exampl
 
 Cleanup steps execute during recording. `system-settings` supports local iOS simulators and Android emulators or devices, excluding TVs. Preserve `toolResult.restore` and review `toolResult.notes`. Use the restore map in a shutdown step. If you abandon the recording, restore the settings directly. Read settings with a direct `system-settings` call.
 
-`run:` runs another YAML file inline and shares vars and output. Resolve relative paths from the containing YAML. A bare name can also resolve in the project's other e2e directory. A separate `tool: e2e-execute` run has its own execution and cleanup. Use a [suite](suites.md) for separate tests with ordered dependencies.
+`run:` runs another YAML file inline and shares vars and output. Resolve relative paths from the containing YAML. `run: { path: login.yaml, metroPort: 8096 }` sets the Metro port of the fragment's steps. A bare name can also resolve in the project's other e2e directory. A separate `tool: e2e-execute` run has its own execution and cleanup. Use a [suite](suites.md) for separate tests with ordered dependencies.
 
 Locally, fragment cleanup recorded in the main list is typically deferred until the first shutdown action or finish. Over a link, it runs before the recorder call returns, so later recording steps cannot depend on state that cleanup undoes. Check the call's cleanup report. During replay, independent shutdown entries run even if an earlier cleanup entry fails. Cancellation can skip remaining cleanup. Inspect `shutdownFailed`.
 
@@ -122,3 +122,7 @@ Over a link, use a current CLI or MCP adapter for file-backed `run:` and `snapsh
 ## Vars
 
 Set ordinary test inputs with `e2e-start-recording.vars` or `e2e-set-vars` before recording steps that use them. Reference them as `"{{var:NAME}}"`. Supply a value or a fallback such as `"{{var:NAME ?? guest}}"`. Override defaults with `e2e-execute.vars` or `--var NAME=value`. For credentials, use secret placeholders and keep them out of selectors, logs, and expected text.
+
+## Metro port
+
+A step whose tool takes a Metro `port` keeps the port it was written with, else uses the device's Metro port (8081 by default). When Metro is on another port, pass `e2e-execute.metroPort` or `argent e2e run <name> --metro-port <port>` on every replay, both verification passes included. It replaces those ports, also in `run:` fragments and nested `tool: e2e-execute` runs, unless that step sets its own `metroPort`.

@@ -681,9 +681,11 @@ export async function unrunnableScriptRefusal(
 export function unsetVarRefusal(
   flow: FlowFile,
   flowName: string,
-  vars: FlowVars
+  vars: FlowVars,
+  /** Each step as it will run, e.g. with the run's Metro port bound. */
+  bind?: (step: FlowStep) => FlowStep
 ): PreflightRefusal | undefined {
-  const problem = unsetVarProblem([...flow.steps, ...(flow.shutdown ?? [])], vars);
+  const problem = unsetVarProblem([...flow.steps, ...(flow.shutdown ?? [])], vars, "Step", bind);
   if (!problem) return undefined;
   return {
     code: FAILURE_CODES.FLOW_FILE_INVALID,
@@ -699,12 +701,15 @@ export function unsetVarRefusal(
 export function fragmentUnsetVarProblem(
   fragment: FlowFile,
   target: string,
-  vars: FlowVars
+  vars: FlowVars,
+  /** Each step as it will run, e.g. with the run's Metro port bound. */
+  bind?: (step: FlowStep) => FlowStep
 ): string | undefined {
   return unsetVarProblem(
     [...fragment.steps, ...(fragment.shutdown ?? [])],
     vars,
-    `Fragment "${escapeInline(target)}" step`
+    `Fragment "${escapeInline(target)}" step`,
+    bind
   );
 }
 
