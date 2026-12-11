@@ -100,18 +100,24 @@ const FRONT_APP_TIMEOUT_MS = 1_000;
 const WEB_CONTENT_APPS = new Set(["com.apple.mobilesafari", "com.apple.SafariViewService"]);
 
 /**
- * Whether Apple's own app is in front: its switch rows hold a stock switch, which
- * the switch-row tap point is placed for. Asked only for a read with a switch row.
- * A failed answer gives no tap points; a daemon crash goes to the read's crash path.
+ * Read the frontmost app's bundle id from the AX daemon. Runs alongside
+ * `ax.describe()` so callers know both whether to place Apple stock-switch tap
+ * points and whether a web-backed Apple app (Safari / SafariViewService) is in
+ * front. A failed answer yields `undefined`; a daemon crash propagates.
  */
-async function appleAppInFront(ax: AXServiceApi): Promise<boolean> {
+async function readForegroundBundleId(ax: AXServiceApi): Promise<string | undefined> {
+  if (typeof ax.foregroundApp !== "function") return undefined;
   try {
     const { bundleId } = await ax.foregroundApp(FRONT_APP_TIMEOUT_MS);
-    return bundleId?.startsWith("com.apple.") === true && !WEB_CONTENT_APPS.has(bundleId);
+    return bundleId || undefined;
   } catch (err) {
     if (axDaemonCrashSignal(err) !== undefined) throw err;
-    return false;
+    return undefined;
   }
+}
+
+function isAppleStockSwitchApp(bundleId: string | undefined): boolean {
+  return bundleId?.startsWith("com.apple.") === true && !WEB_CONTENT_APPS.has(bundleId);
 }
 
 function startFailure(err: unknown): string {
@@ -227,7 +233,7 @@ export function withBootCaveatOncePerDevice(
 // and can be absent in a local build. That failure says nothing about the
 // simulator's boot state, so surface the resolver's own actionable message
 // instead of the boot caveat, which points at boot-device — a dead end here.
-function tcpArtifactHint(err: unknown): string | undefined {
+export function tcpArtifactHint(err: unknown): string | undefined {
   const message = err instanceof Error ? err.message : typeof err === "string" ? err : "";
   return /TCP-transport (?:binary|dylib) not found/.test(message) ? message : undefined;
 }
@@ -241,7 +247,7 @@ const TVOS_HINT =
   "This is an Apple TV (tvOS) simulator, which the iOS accessibility service does not support. " +
   "Use the `describe` tool to read the focused and focusable elements, `tv-remote` " +
   "(up/down/left/right/select/back/menu/home) to move focus, and `keyboard` to type. " +
-  "See the argent-tv-interact skill.";
+  "See the argent-targets skill.";
 
 // Apple system apps (`com.apple.*`) are not targets argent's native devtools
 // support, so the fallback can't read their view hierarchy and restarting them
@@ -407,16 +413,20 @@ async function readIos(
     }
   }
 
+  let frontBundleId: string | undefined;
   if (axApi) {
     try {
-      const response = await axApi.describe();
+      const [response, bundleId] = await Promise.all([
+        axApi.describe(),
+        readForegroundBundleId(axApi),
+      ]);
+      frontBundleId = bundleId;
       facts.axAnswered = true;
       facts.uiOrientation = response.interfaceOrientation;
       noteUiOrientation(device.id, response.interfaceOrientation, response.screenFrame);
-      tree = adaptAXDescribeToDescribeResult(response);
-      if (hasSwitchRow(response) && (await appleAppInFront(axApi))) {
-        tree = adaptAXDescribeToDescribeResult(response, { stockSwitches: true });
-      }
+      tree = adaptAXDescribeToDescribeResult(response, {
+        stockSwitches: hasSwitchRow(response) && isAppleStockSwitchApp(frontBundleId),
+      });
     } catch (err) {
       crashSignal = axDaemonCrashSignal(err);
       if (crashSignal === undefined) {
@@ -465,7 +475,12 @@ async function readIos(
       : deviceDegradedHint);
 
   if (tree.children.length > 0) {
-    return { tree, source: "ax-service", hint };
+    return {
+      tree,
+      source: "ax-service",
+      hint,
+      ...(frontBundleId ? { bundleId: frontBundleId } : {}),
+    };
   }
 
   // The launchd env carrying the bootstrap dylib is simulator-wide, so a system

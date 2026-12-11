@@ -107,6 +107,15 @@ button[class*="DocSearch-Button"] {
   word-break: normal;
 }
 
+/* On narrow screens, tab labels wrap to a second row instead of hiding off screen. */
+.markdown .tabs {
+  flex-wrap: wrap;
+}
+
+.markdown .tabs__item {
+  white-space: nowrap;
+}
+
 /* Tabs nested inside details: bump label contrast against the details background. */
 details .tabs__item {
   color: var(--swm-details-color) !important;
@@ -130,14 +139,12 @@ details .tabs__item--active {
 [class*="admonition"],
 [class*="codeBlockContainer"],
 [class*="codeBlockContent"],
-[class*="llmDropdown"],
 [class*="tocCollapsible"],
 [class*="pagination"],
 [class*="searchQueryInput"],
 [class*="searchVersionInput"],
 [class*="navbarSearch"] button,
 [class*="buttonGroup"] button,
-[class*="llmButton"],
 [class*="toggleButton"],
 .button,
 .card,
@@ -199,6 +206,18 @@ td code {
   color: var(--swm-navy-light-100);
 }
 
+:root[data-theme="dark"] .button--secondary {
+  --ifm-button-background-color: var(--swm-navy-dark-80);
+  --ifm-button-border-color: var(--swm-navy-dark-80);
+  color: var(--swm-off-white);
+}
+
+:root[data-theme="dark"] .button--secondary:hover {
+  --ifm-button-background-color: var(--swm-navy-dark-70);
+  --ifm-button-border-color: var(--swm-navy-dark-70);
+  color: var(--swm-off-white);
+}
+
 /* Code blocks read as flat surfaces - no drop shadow, no border. */
 [class*="codeBlockContainer"],
 [class*="codeBlockContent"],
@@ -236,17 +255,6 @@ td code {
   .theme-doc-sidebar-container nav.menu > ul.menu__list {
     background-color: transparent;
   }
-
-  /*
-   * The shared theme paints every class containing "sidebar" with the off
-   * background, which catches the logo the desktop sidebar shows once the
-   * hideOnScroll navbar slides away. It sits above the inset panel, on the
-   * page itself, so it takes the page background.
-   */
-  .theme-doc-sidebar-container [class*="sidebarLogo"],
-  .theme-doc-sidebar-container [class*="logoWrapper"] {
-    background-color: var(--swm-background);
-  }
 }
 
 /* The sidebar menu keeps the ink color so it matches body copy. */
@@ -265,70 +273,6 @@ table tr:nth-child(2n) td code {
 }
 
 table tr:nth-child(2n + 1) td code {
-  background-color: var(--swm-off-background);
-}
-
-/*
- * "Copy page" button - the LLMButton from the shared theme ships with square
- * corners, a hard ink outline, a browser-default font and a shadowed dropdown.
- * It sits next to the page title, so it takes the same shape language as the
- * rest of the site: a pill on the page background, the secondary surface on
- * hover, and a flat rounded panel for the menu. The `article` prefix wins over
- * the theme's own class rules, which load after this file.
- */
-article [class*="llmButtonBar"] {
-  margin-top: 4px;
-}
-
-article button[class*="llmButton_"] {
-  gap: 8px;
-  padding: 8px 14px;
-  font-family: var(--swm-body-font);
-  font-size: 14px;
-  font-weight: 500;
-  line-height: 1;
-  color: var(--ifm-font-color-base);
-  background-color: var(--swm-background);
-  border: 1px solid var(--swm-border);
-  border-radius: var(--swm-radius);
-  transition:
-    background-color 0.15s,
-    border-color 0.15s;
-}
-
-article button[class*="llmButton_"]:hover,
-article button[class*="llmButton_"][class*="active"] {
-  background-color: var(--swm-off-background);
-  border-color: var(--swm-border);
-}
-
-article button[class*="llmButton_"] svg {
-  flex-shrink: 0;
-}
-
-article [class*="llmDropdown_"] {
-  top: calc(100% + 8px);
-  min-width: 200px;
-  padding: 8px;
-  background-color: var(--swm-background);
-  border: 1px solid var(--swm-border);
-  border-radius: var(--swm-radius);
-  box-shadow: none;
-}
-
-article [class*="llmDropdownItem"] {
-  gap: 10px;
-  padding: 10px 12px;
-  font-family: var(--swm-body-font);
-  font-size: 14px;
-  font-weight: 500;
-  color: var(--ifm-font-color-base);
-  background-color: transparent;
-  border-radius: var(--swm-radius-small);
-}
-
-article [class*="llmDropdownItem"]:hover {
-  color: var(--ifm-font-color-base);
   background-color: var(--swm-off-background);
 }
 

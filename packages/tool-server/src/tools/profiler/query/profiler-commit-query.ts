@@ -50,7 +50,7 @@ async function getCommitData(port: number, deviceId: string): Promise<StoredComm
   }
   const onDisk = await readCommitTree(sessionPaths.commitsPath);
   return {
-    commits: Array.isArray(onDisk.commits) ? onDisk.commits : [],
+    commits: onDisk.commits,
     hookNames: new Map(),
     renderSummary: parseRenderSummary(onDisk.meta?.renderSummary),
     totalReactCommits: onDisk.meta?.totalReactCommits ?? sessionPaths.totalReactCommits ?? null,
@@ -500,10 +500,12 @@ export function getTopComponents(
     }));
 }
 
-const timeRangeSchema = z.object({
-  start: z.coerce.number().describe("Start ms."),
-  end: z.coerce.number().describe("End ms."),
-});
+const timeRangeSchema = z
+  .object({
+    start: z.coerce.number().describe("Start ms."),
+    end: z.coerce.number().describe("End ms."),
+  })
+  .strict();
 
 const zodSchema = z.object({
   port: metroPortField,

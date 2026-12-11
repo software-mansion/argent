@@ -12,15 +12,16 @@ let server: Server | undefined;
  * supplied per test. ARGENT_TOOLS_URL routes the client at it.
  */
 async function startServer(
-  onInvoke: (req: IncomingMessage, res: ServerResponse) => void
+  onInvoke: (req: IncomingMessage, res: ServerResponse) => void,
+  tool = "streamy"
 ): Promise<void> {
   server = createServer((req, res) => {
     if (req.method === "GET" && req.url === "/tools") {
       res.setHeader("Content-Type", "application/json");
-      res.end(JSON.stringify({ tools: [{ name: "streamy", description: "", inputSchema: {} }] }));
+      res.end(JSON.stringify({ tools: [{ name: tool, description: "", inputSchema: {} }] }));
       return;
     }
-    if (req.method === "POST" && req.url === "/tools/streamy") {
+    if (req.method === "POST" && req.url === `/tools/${tool}`) {
       onInvoke(req, res);
       return;
     }
@@ -59,7 +60,7 @@ describe("callTool progress streaming", () => {
     expect(result.note).toBe("hi");
   });
 
-  it("sends the Accept header only when a progress consumer is attached", async () => {
+  it("sends the Accept header for a plain tool only when a progress consumer is attached", async () => {
     const accepts: Array<string | undefined> = [];
     await startServer((req, res) => {
       accepts.push(req.headers.accept);
@@ -73,6 +74,24 @@ describe("callTool progress streaming", () => {
 
     expect(accepts[0] ?? "").not.toContain("application/x-ndjson");
     expect(accepts[1]).toContain("application/x-ndjson");
+  });
+
+  it("streams an e2e run without a progress consumer", async () => {
+    // A buffered reply sends nothing until the test ends, and fetch gives up
+    // after 300 s of silence: every caller of e2e-execute needs the stream.
+    let accept: string | undefined;
+    await startServer((req, res) => {
+      accept = req.headers.accept;
+      res.writeHead(200, { "Content-Type": "application/x-ndjson" });
+      res.write(`${JSON.stringify({ event: "progress", data: { index: 0 } })}\n`);
+      res.end(`${JSON.stringify({ event: "result", data: { ok: true } })}\n`);
+    }, "e2e-execute");
+
+    const { callTool } = createToolsClient();
+    const result = await callTool("e2e-execute", {});
+
+    expect(accept).toContain("application/x-ndjson");
+    expect(result.data).toEqual({ ok: true });
   });
 
   it("falls back to the buffered path against a pre-streaming server", async () => {

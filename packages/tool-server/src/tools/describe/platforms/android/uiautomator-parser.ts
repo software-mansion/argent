@@ -153,8 +153,10 @@ export function isNoisyUiAutomatorClass(className: string): boolean {
 }
 
 const SYSTEM_PACKAGES = new Set([
-  // Status bar / nav bar / quick settings. Only systemui is listed on purpose:
-  // a foreground system app (settings, permission dialog) must still surface.
+  // Status bar, navigation bar, volume panel, heads-up notifications. Only
+  // systemui is listed on purpose: a foreground system app (settings,
+  // permission dialog) must still surface. A systemui window the user opened
+  // stays (see `isOpenedSystemWindow`).
   "com.android.systemui",
 ]);
 
@@ -203,7 +205,19 @@ export function isUiAutomatorScrollable(attrs: Record<string, string>, inWebView
   return SCROLL_CLASSES.has(attrs.class ?? "") || attrIsTrue(attrs, "scrollable");
 }
 
-const WEBVIEW_CLASSES = new Set(["android.webkit.WebView", "android.webkit.WebViewChromium"]);
+export const WEBVIEW_CLASSES = new Set([
+  "android.webkit.WebView",
+  "android.webkit.WebViewChromium",
+]);
+
+/**
+ * Whether a raw class is a text input: every EditText subclass, Compose fields
+ * too, reports an EditText class. `TextInputLayout`, the Material wrapper, does
+ * not match.
+ */
+export function isUiAutomatorTextInputClass(className: string): boolean {
+  return className.endsWith("EditText") || className.endsWith("AutoCompleteTextView");
+}
 
 function hasGestureFlag(attrs: Record<string, string>): boolean {
   return (
@@ -259,6 +273,7 @@ interface UiNode {
   focused: boolean;
   selected: boolean;
   scrollHidden: number;
+  clipped?: boolean;
   children: UiNode[];
   // Set on the node emitted for a `WEBVIEW_CLASSES` host, so the doubled
   // in-app pair can recognise its inner half. The role cannot: any class whose
@@ -294,17 +309,56 @@ export function labelOf(attrs: Record<string, string>): string {
   return (attrs.text ?? "").trim();
 }
 
-function isVisibleRect(b: PixelRect | null, sw: number, sh: number): boolean {
+// A helper with `treeVersion` 2 writes the attribute only when it is false.
+function visibleToUser(attrs: Record<string, string>): boolean {
+  return attrs["visible-to-user"] !== "false";
+}
+
+export function isVisibleRect(b: PixelRect | null, sw: number, sh: number): boolean {
   if (!b) return false;
   if (b.w <= 0 || b.h <= 0) return false;
   if (b.x >= sw || b.y >= sh || b.x + b.w <= 0 || b.y + b.h <= 0) return false;
   return true;
 }
 
-function isSystemChrome(attrs: Record<string, string>): boolean {
+/** Whether a node is system UI chrome, dropped with its subtree unless `includeSystem`. */
+export function isSystemChrome(attrs: Record<string, string>): boolean {
   if (SYSTEM_PACKAGES.has(attrs.package ?? "")) return true;
   const rid = attrs["resource-id"] ?? "";
   return SYSTEM_RID_PREFIXES.some((p) => rid.startsWith(p));
+}
+
+/**
+ * Whether a window root of the helper's dump is a system UI window the user
+ * opened: the notification shade, quick settings and their dialogs, the power
+ * menu, the lock screen. It is the systemui window with input focus; the
+ * status bar, the navigation bar, the volume panel and a heads-up notification
+ * never take focus. Such a window keeps all its nodes. A root with no
+ * `window-focused` (an older helper, the `uiautomator dump` fallback, the
+ * `active-window` capture) is never one, so its system UI is dropped as before.
+ */
+export function isOpenedSystemWindow(attrs: Record<string, string>): boolean {
+  return SYSTEM_PACKAGES.has(attrs.package ?? "") && attrs["window-focused"] === "true";
+}
+
+/**
+ * Whether an ancestor, the window or the screen cuts the element. Android clips
+ * `bounds` to every ancestor, so a cut row looks like a short one; argent's
+ * helper adds `unclipped-size="[w,h]"`, the node's own size, where it differs
+ * from `bounds`. Cut means that size exceeds the part on screen by more than a
+ * pixel: under magnification Android rounds each edge of the two rects, so an
+ * uncut node can differ by one. Without the attribute (uiautomator, an older
+ * helper) nothing is known.
+ */
+function isCutOff(
+  attrs: Record<string, string>,
+  bounds: PixelRect | null,
+  opts: PruneOptions
+): boolean {
+  const size = attrs["unclipped-size"]?.match(/^\[(\d+),(\d+)\]$/);
+  if (!size || !bounds) return false;
+  const shown = clipBoundsToScreen(bounds, opts.screenW, opts.screenH);
+  return parseInt(size[1]!, 10) - shown.w > 1 || parseInt(size[2]!, 10) - shown.h > 1;
 }
 
 function rectsEqual(a: PixelRect, b: PixelRect): boolean {
@@ -333,32 +387,42 @@ export function rectFullyOutside(
  * capped, so a clickable container with no label of its own can borrow its
  * descendants' (the "row-as-tap-target" pattern).
  */
-function descendantText(parsed: ParsedXmlNode, maxChars = 120): string {
+export function descendantText(parsed: ParsedXmlNode, maxChars = 120): string {
   const parts: string[] = [];
-  const seen = new Set<string>();
   const stack: ParsedXmlNode[] = [parsed];
   while (stack.length > 0) {
     const x = stack.pop()!;
+    const shown = visibleToUser(x.attrs);
     // A password field's `text` is the secret, and this walk reads the raw XML,
     // bypassing the "[password]" redaction applied to the node's own label.
     if (attrIsTrue(x.attrs, "password")) {
-      if (!seen.has("[password]")) {
-        seen.add("[password]");
-        parts.push("[password]");
-      }
+      if (shown) parts.push("[password]");
       continue;
     }
-    for (const k of ["text", "content-desc"] as const) {
-      const v = (x.attrs[k] ?? "").trim();
-      if (v && !seen.has(v)) {
-        seen.add(v);
-        parts.push(v);
-      }
-    }
+    if (shown) parts.push(x.attrs.text ?? "", x.attrs["content-desc"] ?? "");
     // Push in reverse so we pop in original document order.
     for (let i = x.children.length - 1; i >= 0; i--) {
       const c = x.children[i]!;
       if (c.tag === "node") stack.push(c);
+    }
+  }
+  return joinDescendantText(parts, maxChars);
+}
+
+/**
+ * The label a clickable with no label of its own borrows from the texts under
+ * it, in document order: trimmed, empty and repeated ones left out, joined with
+ * " / ", and cut at `maxChars` with "…". Shared with the e2e runner's Android
+ * tree, so a borrowed label reads there as `describe` prints it.
+ */
+export function joinDescendantText(texts: Iterable<string>, maxChars = 120): string {
+  const parts: string[] = [];
+  const seen = new Set<string>();
+  for (const t of texts) {
+    const v = t.trim();
+    if (v && !seen.has(v)) {
+      seen.add(v);
+      parts.push(v);
     }
   }
   const s = parts.join(" / ");
@@ -413,12 +477,16 @@ function pruneSubtree(root: ParsedXmlNode, opts: PruneOptions): UiNode[] {
   type Frame = {
     parsed: ParsedXmlNode;
     scrollClip: PixelRect | null;
+    // The clip my parent enforces on me.
+    parentClip: PixelRect | null;
     // Everything below a WebView is web DOM Chromium mapped onto widget class
     // names, which the scroll and role rules read differently.
     inWebView: boolean;
     visited: boolean;
   };
-  const stack: Frame[] = [{ parsed: root, scrollClip: null, inWebView: false, visited: false }];
+  const stack: Frame[] = [
+    { parsed: root, scrollClip: null, parentClip: null, inWebView: false, visited: false },
+  ];
   const outputs = new Map<ParsedXmlNode, UiNode[]>();
 
   while (stack.length > 0) {
@@ -437,6 +505,7 @@ function pruneSubtree(root: ParsedXmlNode, opts: PruneOptions): UiNode[] {
           stack.push({
             parsed: c,
             scrollClip: childClip,
+            parentClip: top.scrollClip,
             inWebView: childInWebView,
             visited: false,
           });
@@ -445,7 +514,7 @@ function pruneSubtree(root: ParsedXmlNode, opts: PruneOptions): UiNode[] {
     } else {
       outputs.set(
         top.parsed,
-        computeNodeOutput(top.parsed, top.scrollClip, top.inWebView, outputs, opts)
+        computeNodeOutput(top.parsed, top.scrollClip, top.parentClip, top.inWebView, outputs, opts)
       );
       stack.pop();
     }
@@ -456,6 +525,7 @@ function pruneSubtree(root: ParsedXmlNode, opts: PruneOptions): UiNode[] {
 function computeNodeOutput(
   parsed: ParsedXmlNode,
   scrollClip: PixelRect | null,
+  parentClip: PixelRect | null,
   inWebView: boolean,
   outputs: Map<ParsedXmlNode, UiNode[]>,
   opts: PruneOptions
@@ -482,6 +552,15 @@ function computeNodeOutput(
       }
       keptChildren.push(kid);
     }
+  }
+
+  // A 0x0 wrapper is not visible to the user even when its overflowing children
+  // are, so only the node goes. A node scrolled out of `parentClip` stays for
+  // the parent to count in `scrollHidden`.
+  const scrolledOut =
+    parentClip && bounds && bounds.w > 0 && bounds.h > 0 && rectFullyOutside(bounds, parentClip);
+  if (!visibleToUser(attrs) && !scrolledOut) {
+    return keptChildren;
   }
 
   // Chromium publishes the web DOM as the WebView's children, so the trim
@@ -530,9 +609,26 @@ function computeNodeOutput(
   // A list that holds focus marks its D-pad cursor row selected.
   const selected = attrIsTrue(attrs, "selected");
 
-  // Decorative ImageView — drop it, passing surviving descendants through.
+  // Decorative ImageView — drop small unlabeled ones, passing surviving
+  // descendants through. Keep large visible ImageViews (>= 15% screen area) so
+  // `format-tree` and adaptive auto-screenshots can recognize hero photos and
+  // artwork on Android, matching iOS, Chromium, and Vega.
   if (cls.endsWith(".ImageView") && !interactive && !label && !selected) {
-    return keptChildren;
+    let clipped =
+      visible && bounds && opts.screenW > 0 && opts.screenH > 0
+        ? clipBoundsToScreen(bounds, opts.screenW, opts.screenH)
+        : null;
+    if (clipped && scrollClip) {
+      const x1 = Math.max(clipped.x, scrollClip.x);
+      const y1 = Math.max(clipped.y, scrollClip.y);
+      const x2 = Math.min(clipped.x + clipped.w, scrollClip.x + scrollClip.w);
+      const y2 = Math.min(clipped.y + clipped.h, scrollClip.y + scrollClip.h);
+      clipped = { x: x1, y: y1, w: Math.max(0, x2 - x1), h: Math.max(0, y2 - y1) };
+    }
+    const areaRatio = clipped ? (clipped.w * clipped.h) / (opts.screenW * opts.screenH) : 0;
+    if (areaRatio < 0.15) {
+      return keptChildren;
+    }
   }
 
   // Layout container with no own info — pass children through, flattening the
@@ -565,6 +661,7 @@ function computeNodeOutput(
       if (!c.label && label) c.label = label;
       c.focused ||= attrIsTrue(attrs, "focused");
       c.selected ||= attrIsTrue(attrs, "selected");
+      if (!inWebView && isCutOff(attrs, bounds, opts)) c.clipped = true;
       const rid = attrs["resource-id"];
       if (!c.identifier && rid) c.identifier = rid;
       return [c];
@@ -596,6 +693,8 @@ function computeNodeOutput(
     : deriveUiAutomatorRole(cls);
   const node = makeUiNode(attrs, role, bounds, label, keptChildren);
   if (hiddenInScroll > 0) node.scrollHidden = hiddenInScroll;
+  // Chromium sets a web node's bounds in parent in CSS pixels, not screen ones.
+  if (!inWebView && isCutOff(attrs, bounds, opts)) node.clipped = true;
   return [node];
 }
 
@@ -676,6 +775,7 @@ function finalizeUiNode(
   if (n.disabled) out.disabled = true;
   if (n.password) out.password = true;
   if (n.scrollHidden > 0) out.scrollHidden = n.scrollHidden;
+  if (n.clipped) out.clipped = true;
   return out;
 }
 
@@ -709,10 +809,11 @@ export function parseUiAutomatorDump(
   }
   const includeSystem = options.includeSystem === true;
   const opts: PruneOptions = { screenW, screenH, includeSystem };
+  const openedOpts: PruneOptions = { ...opts, includeSystem: true };
   const topChildren: DescribeNode[] = [];
   for (const c of root.children) {
     if (c.tag !== "node") continue;
-    const ui = pruneSubtree(c, opts);
+    const ui = pruneSubtree(c, isOpenedSystemWindow(c.attrs) ? openedOpts : opts);
     for (const n of ui) {
       const dn = describeFromUiTree(n, screenW, screenH);
       if (dn) topChildren.push(dn);

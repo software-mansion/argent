@@ -1,8 +1,8 @@
 ---
 sidebar_position: 2
 sidebar_label: Installation
-title: Install the Argent Cloud CLI (argent-cloud)
-description: Install the argent-cloud CLI for Argent Cloud on macOS with Apple silicon or on Linux, and log in with your Argent Cloud API key.
+title: Install the Argent Cloud CLI
+description: Install the Argent Cloud CLI with Argent or as the standalone CLI on macOS with Apple silicon or on Linux. Then log in with your dashboard account or an API key.
 sidebar_custom_props:
   icon: download
 ---
@@ -13,14 +13,36 @@ To let your AI agent do the installation, use the prompt in [Getting started](/d
 
 ## Prerequisites
 
-- **macOS** on Apple silicon or **Linux** on x86_64 or arm64. The Linux binary needs glibc 2.35 or newer (for example, Ubuntu 22.04 or later, or Debian 12 or later).
-- An **API key**. Generate it in the [Argent Cloud dashboard](https://dashboard.argent.swmansion.com/).
+- **macOS** on Apple silicon or **Linux** on x86_64 or arm64. On Linux, the CLI needs glibc 2.35 or later. Use a distribution that has it (for example, Ubuntu 22.04 or later, or Debian 12 or later).
+- An account in the [Argent Cloud dashboard](https://dashboard.argent.swmansion.com/).
 
-## Install `argent-cloud`
+## Install Argent {#use-with-argent}
 
-Run the command for your platform. It downloads the latest CLI binary to `~/.local/bin/argent-cloud`.
+Argent includes the Argent Cloud CLI. Run the CLI as `argent cloud <command>`. Argent needs Node.js 22.18 or later, except versions 23.0 to 23.7. On macOS, use the Apple silicon build of Node.js, not an Intel build under Rosetta. Run the Argent setup wizard:
+
+```bash
+npx argent@latest init
+```
+
+See [Argent installation](/docs/fundamentals/installation) for the setup wizard and the Argent prerequisites. To update an existing Argent installation, run `argent update`. The command also updates the CLI.
+
+Check the version of the CLI that Argent includes:
+
+```bash
+argent cloud --version
+```
+
+The Argent Cloud docs write command examples as `argent cloud <command>`. See [Argent](/docs/cloud/integrations/argent) for how Argent uses the CLI.
+
+## Install without Argent {#install-argent-cloud}
+
+If you do not use Argent (for example, in CI or for Maestro or Appium only), install the standalone CLI, `argent-cloud`. The standalone CLI accepts the same commands and options. Replace `argent cloud` with `argent-cloud` in each command in these docs.
+
+Install the standalone CLI with npm. The npm installation needs Node.js 18 or later. On macOS, use the Apple silicon build of Node.js, not an Intel build under Rosetta.
 
 <InstallCommand />
+
+Use the **Install script** tab on a computer without Node.js and in CI. The script downloads the latest CLI binary to `~/.local/bin/argent-cloud`. The script also checks the binary against `SHA256SUMS`.
 
 Check the installation. The command prints the usage of `argent-cloud`.
 
@@ -28,46 +50,93 @@ Check the installation. The command prints the usage of `argent-cloud`.
 argent-cloud --help
 ```
 
-If your shell does not find `argent-cloud`, add this line to your shell profile and open a new terminal:
+If your shell does not find `argent-cloud` after the install script, add this line to your shell profile and open a new terminal:
 
 ```bash
 export PATH="$HOME/.local/bin:$PATH"
 ```
 
-To download the binary yourself, get the asset for your platform from the [releases page](https://github.com/software-mansion/sim-remote-releases/releases/latest), save it as `~/.local/bin/argent-cloud`, and make it executable:
+If your shell does not find `argent-cloud` after the npm installation, run `npm prefix -g`. Add the `bin` directory in the directory that the command prints to `PATH` in your shell profile.
 
-| Asset                                  | Platform             |
-| -------------------------------------- | -------------------- |
-| `sim-remote-aarch64-apple-darwin`      | macOS, Apple silicon |
-| `sim-remote-x86_64-unknown-linux-gnu`  | Linux, x86_64        |
-| `sim-remote-aarch64-unknown-linux-gnu` | Linux, arm64         |
+To update the CLI to the latest release, run the install command again.
+
+To install a specific version, add the version to the command:
+
+```bash
+npm install -g argent-cloud@1.6.0
+curl -fsSL https://github.com/software-mansion/argent-cloud/releases/latest/download/install.sh | ARGENT_CLOUD_VERSION=v1.6.0 sh
+```
+
+npm has `argent-cloud` 1.5.1 and newer. The install script installs 1.4.0 and newer. Older releases have only `sim-remote-*` assets.
+
+To download the binary yourself:
+
+1. Get the asset for your platform from the [releases page](https://github.com/software-mansion/argent-cloud/releases/latest).
+2. Check the asset against `SHA256SUMS`.
+3. Save the asset as `argent-cloud` in a directory on your `PATH`.
+4. Make the file executable with `chmod +x`.
+
+The release has one asset for each platform:
+
+| Asset                                    | Platform             |
+| ---------------------------------------- | -------------------- |
+| `argent-cloud-aarch64-apple-darwin`      | macOS, Apple silicon |
+| `argent-cloud-x86_64-unknown-linux-gnu`  | Linux, x86_64        |
+| `argent-cloud-aarch64-unknown-linux-gnu` | Linux, arm64         |
 
 ## Authentication
 
-`argent-cloud login` reads the API key from the `ARGENT_CLOUD_API_KEY` environment variable. Open `~/.zshrc` (`~/.bashrc` on Linux), add this line with your key, and save the file:
+Log in and reserve an iOS session:
+
+```bash
+argent cloud login
+argent cloud acquire --platform ios
+```
+
+`login` logs the CLI in with your dashboard account and does not reserve a session. `acquire --platform ios` reserves a session and prints its ID. Run `argent cloud status --json` to see your active sessions and the platforms that your account can use.
+
+### Sign in with your account
+
+In a terminal, `argent cloud login` opens the [Argent Cloud dashboard](https://dashboard.argent.swmansion.com/) in your browser. Sign in with your dashboard account. If you belong to several organizations, select one. Click **Allow**. `login` waits up to 5 minutes. Press Ctrl-C to cancel it.
+
+Over SSH, `login` prints the address instead of opening a browser. Open it in a browser on any computer and click **Allow**. The browser then goes to an address that starts with `http://127.0.0.1:` and does not load. Copy that whole address and paste it into `login`.
+
+The CLI saves the sign-in. A later `login` uses the saved sign-in and does not open a browser, even after a reboot. A running daemon renews the saved sign-in every hour. All daemons on your computer that connect to the same server share the saved sign-in.
+
+The saved sign-in ends in these cases:
+
+- You run `argent cloud logout`.
+- No daemon renews the saved sign-in for 30 days.
+- You leave the organization.
+
+To end all saved sign-ins of your account, click **Sign out of all Argent Cloud sessions** in the dashboard settings.
+
+Browser sign-in needs Argent Cloud CLI 1.5.0 or newer.
+
+### Log in with an API key
+
+Use an API key when you cannot sign in through a browser (for example, in CI, in a script, or for an agent that runs unattended). Generate an API key in the [dashboard](https://dashboard.argent.swmansion.com/). `login` reads the key from the `ARGENT_CLOUD_API_KEY` environment variable. Add this line with your key to `~/.zshrc` (`~/.bashrc` on Linux) and save the file:
 
 ```bash
 export ARGENT_CLOUD_API_KEY="paste-your-key-here"
 ```
 
-Open a new terminal so the key loads, log in, and reserve an iOS session:
+Open a new terminal to load the key. Then run `argent cloud login`. The CLI always uses the API key instead of a saved sign-in.
 
-```bash
-argent-cloud login
-argent-cloud acquire --platform ios
-```
+To keep the key out of your shell profile, skip the `export` line. Run `argent cloud login --api-key`. The CLI asks for the key and hides the input.
 
-`argent-cloud login` authenticates your computer without reserving a session. `argent-cloud acquire --platform ios` reserves a session and prints its ID. Run `argent-cloud status --json` to see your active sessions and the platforms that your account can use.
+In CI (`CI` set) or without a terminal (for example, in a script or an agent), `login` never opens the browser. Pass a credential such as an API key there. Do not commit the key to a repository. In CI, supply it as a secret. See [GitHub Actions](/docs/cloud/integrations/github-actions#the-api-key).
 
-To keep the key out of your shell profile, skip the `export` line. `argent-cloud login` in a terminal then asks for the key and hides the input.
+## Argent before 0.38.0
 
-Do not commit the key to a repository. In CI, supply it as a secret. See [GitHub Actions](/docs/cloud/integrations/github-actions#the-api-key).
+Argent releases before 0.38.0 do not include the Argent Cloud CLI. Argent 0.36.0 and 0.37 use the standalone CLI, version 1.3.2 or later. Earlier Argent releases use only `sim-remote`. Run `argent update` to install an Argent release that includes the CLI.
 
-## Use with Argent
+The CLI that Argent includes and the standalone CLI use the same daemon. They share the login and the session of that daemon. If a command prints `the running daemon is incompatible with this client`, stop the daemon with the CLI that you use:
 
-Argent uses your `argent-cloud` login automatically. Use Argent Cloud CLI 1.3.2 or newer. Argent 0.36.0 and newer find `argent-cloud`. Older Argent releases look only for `sim-remote`.
+- With Argent 0.38.0 or later, run `argent cloud daemon stop`.
+- With the standalone CLI or with Argent before 0.38.0, run `argent-cloud daemon stop`.
 
-Run `argent run list-devices` to see the available devices. If you use a named login, set `ARGENT_CLOUD_SESSION` in your terminal and in the environment that starts Argent. See [Argent](/docs/cloud/integrations/argent).
+Stopping the daemon releases its session. Then log in and reserve a session again.
 
 ## Legacy `sim-remote` name
 
@@ -78,13 +147,11 @@ The same binary serves the older `sim-remote` command name for backward compatib
 | `argent-cloud` | No                         | `acquire --platform ios`, `list`, `status`, and `stream-info` |
 | `sim-remote`   | Yes                        | `acquire` (no `--platform`), `list-machines`, and `moq-info`  |
 
-If scripts call `sim-remote`, or you installed `sim-remote` with earlier docs, point that name at `argent-cloud`:
+If scripts call `sim-remote`, or you installed `sim-remote` with earlier docs, point that name at `argent-cloud`. The install script does this when it finds `~/.local/bin/sim-remote`. The npm package installs only the `argent-cloud` name, so use the install script if you need `sim-remote`. To make the link by hand:
 
 ```bash
 ln -sf "$HOME/.local/bin/argent-cloud" "$HOME/.local/bin/sim-remote"
 ```
-
-If a command prints `the running daemon is incompatible with this client`, run `argent-cloud daemon stop`, then `argent-cloud login` and `argent-cloud acquire --platform ios`.
 
 ## Next step
 

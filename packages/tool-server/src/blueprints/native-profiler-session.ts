@@ -163,7 +163,8 @@ export interface NativeProfilerSessionApi {
   recordingTimeout: NodeJS.Timeout | null;
   recordingTimedOut: boolean;
   recordingExitedUnexpectedly: boolean;
-  lastExitInfo: { code: number | null; signal: string | null } | null;
+  /** `process`: the xctrace that exited, whose output names its run issues. */
+  lastExitInfo: { code: number | null; signal: string | null; process?: ChildProcess } | null;
   /** Android-only: path of the .pftrace on the device. */
   androidOnDeviceTracePath: string | null;
 }

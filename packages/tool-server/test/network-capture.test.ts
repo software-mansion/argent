@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { argentCloudUnavailableReason } from "../src/utils/argent-cloud-bin";
 import { spawn, spawnSync } from "node:child_process";
 import { EventEmitter, once } from "node:events";
 import { hostname } from "node:os";
@@ -787,7 +788,7 @@ describe("network-capture-start", () => {
   it("fails without sim-remote on a remote iOS simulator before it reaches either layer", async () => {
     const rt = new FakeRuntime(APP);
     serve(PORT, REMOTE_UDID, rt);
-    notOnPath.add("sim-remote");
+    vi.mocked(argentCloudUnavailableReason).mockResolvedValueOnce("No argent-cloud build here.");
     __resetDepCacheForTests();
     __primeDepCacheForTests(["adb", "xcrun"]);
 
@@ -4040,7 +4041,12 @@ describe("the layer option", () => {
   describe("on a host without adb, xcrun and sim-remote", () => {
     beforeEach(() => {
       hostTools.missing = true;
+      vi.mocked(argentCloudUnavailableReason).mockResolvedValue("No argent-cloud build here.");
       __resetDepCacheForTests();
+    });
+
+    afterEach(() => {
+      vi.mocked(argentCloudUnavailableReason).mockReset().mockResolvedValue(null);
     });
 
     it.each([

@@ -9,6 +9,10 @@ export {
   unsetFlag,
   isFlagEnabled,
   isFeatureEnabled,
+  isCallerFeatureEnabled,
+  callerFlagValues,
+  encodeClientFlags,
+  decodeClientFlags,
   type FlagScope,
   type FlagDefinition,
   type FlagsPathOptions,
@@ -29,6 +33,18 @@ export { writeFileAtomicSync } from "./write-file.js";
 export { readConfigObject, updateConfig, getAtPath, setAtPath, deleteAtPath } from "./config.js";
 
 export { getWhatsNewSeenVersion, setWhatsNewSeenVersion } from "./whats-new.js";
+
+// Telemetry consent: read by @argent/telemetry before it records anything, and
+// by the Argent client, which sends a caller's opt-out with each tool call.
+export {
+  getConsentState,
+  isEnabled as isTelemetryEnabled,
+  writeConsentFlag,
+  setSessionConsentOverride,
+  _resetConsentCacheForTest,
+  type ConsentState,
+  type ConsentSource,
+} from "./telemetry-consent.js";
 
 // Ordered environment + dotenv-file chain that `{{secret:…}}` placeholders and
 // `argent secrets` resolve names through.
@@ -93,6 +109,7 @@ export {
   getAdditionalIosDeviceSets,
   getAndroidSdkRoot,
   getAndroidAdbServerPort,
+  getE2eBaselinesDirectory,
   isAutoUpdateEnabled,
   UnknownConfigKeyError,
   ConfigScopeError,
@@ -119,3 +136,18 @@ export {
   type CloudAndroidCredential,
   type CloudAndroidMarker,
 } from "./cloud-android.js";
+
+// The Argent Cloud client Argent runs, shared by the tool-server and the CLI.
+export {
+  argentCloudInstallStamp,
+  resolveArgentCloudClient,
+  argentCloudClientEnv,
+  forArgentCloudUser,
+  isArgentCloudUnsupportedHere,
+  __resetArgentCloudPlatformForTests,
+  ARGENT_CLOUD_COMMAND,
+  ARGENT_CLOUD_COMMAND_NAME_ENV,
+  ARGENT_DEV_CLOUD_BIN_ENV,
+  type ArgentCloudClient,
+  type ArgentCloudClientErrorCode,
+} from "./argent-cloud.js";

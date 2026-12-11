@@ -238,7 +238,7 @@ describe("recording", () => {
   it("saves a new test in .argent/e2e and leaves a same-named legacy test alone", async () => {
     await write(legacy("rec.yaml"), echoes("legacy"));
 
-    await flowStartRecordingTool.execute({}, { name: "rec", project_root: root });
+    await flowStartRecordingTool.execute({}, { udid: DEVICE, name: "rec", project_root: root });
     const finished = await flowFinishRecordingTool.execute({}, { name: "rec", project_root: root });
 
     expect(finished.path).toBe(e2e("rec.yaml"));
@@ -246,50 +246,35 @@ describe("recording", () => {
     await expect(fs.readFile(legacy("rec.yaml"), "utf8")).resolves.toBe(echoes("legacy"));
   });
 
-  /** Records "rec" with one nested e2e-execute of `frag`, the live call answering `result`. */
-  async function recordNested(result: unknown): Promise<{ message: string; yaml: string }> {
+  /** Records "rec" with the step line `step`. */
+  async function recordStep(step: string): Promise<{ message: string; yaml: string }> {
     const registry = {
-      invokeTool: vi.fn(async () => result),
-      getTool: vi.fn(() => ({})),
+      invokeTool: vi.fn(async (id: string) => {
+        throw new Error(`Tool "${id}" not found`);
+      }),
+      getTool: vi.fn(() => ({ inputSchema: { properties: { udid: {} } } })),
     } as unknown as Registry;
-    await flowStartRecordingTool.execute({}, { name: "rec", project_root: root });
-    const out = (await createFlowAddStepTool(registry).execute(
+    await flowStartRecordingTool.execute({}, { udid: DEVICE, name: "rec", project_root: root });
+    const out = await createFlowAddStepTool(registry).execute(
       {},
-      {
-        name: "rec",
-        project_root: root,
-        command: "e2e-execute",
-        args: JSON.stringify({ name: "frag", project_root: root }),
-      }
-    )) as { message: string };
+      { name: "rec", project_root: root, udid: DEVICE, step, tree: false }
+    );
     return { message: out.message, yaml: await fs.readFile(e2e("rec.yaml"), "utf8") };
   }
 
-  const NOTICE = {
-    flow: "frag",
-    notice: "This e2e test has an execution prerequisite",
-    executionPrerequisite: "App open",
-  };
+  it("records a run: of a fragment saved only in .argent/flows, and replays it", async () => {
+    await write(legacy("frag.yaml"), "executionPrerequisite: App open\nsteps:\n  - echo: hi\n");
 
-  it.each([
-    ["ran", { ok: true, steps: [] }],
-    ["returned the prerequisite notice", NOTICE],
-  ])(
-    "records a nested fragment saved only in .argent/flows as run: (live call %s)",
-    async (_label, result) => {
-      await write(legacy("frag.yaml"), "executionPrerequisite: App open\nsteps:\n  - echo: hi\n");
+    const { message, yaml } = await recordStep("run: frag.yaml");
 
-      const { message, yaml } = await recordNested(result);
+    expect(message).toBe("Recorded step 1.");
+    expect(parseFlow(yaml).steps).toEqual([{ kind: "run", flow: "frag.yaml" }]);
+    expect(lines(await runColocated({ name: "rec" }))).toEqual(["run pass", "echo pass hi"]);
+  });
 
-      expect(parseFlow(yaml).steps).toEqual([{ kind: "run", flow: "../flows/frag.yaml" }]);
-      expect(message).not.toContain("ENOENT");
-      expect(lines(await runColocated({ name: "rec" }))).toEqual(["run pass", "echo pass hi"]);
-    }
-  );
-
-  it("keeps replaying the .argent/flows fragment it recorded after a same-named test is saved in .argent/e2e", async () => {
+  it("keeps replaying the .argent/flows fragment it recorded by path after a same-named test is saved in .argent/e2e", async () => {
     await write(legacy("frag.yaml"), echoes("from flows"));
-    await recordNested({ ok: true, steps: [] });
+    await recordStep("run: ../flows/frag.yaml");
     await write(e2e("frag.yaml"), echoes("from e2e"));
 
     expect(lines(await runColocated({ name: "rec" }))).toEqual([
@@ -298,124 +283,14 @@ describe("recording", () => {
     ]);
   });
 
-  it("records a nested e2e_test_path in .argent/flows as run: of its path from the recording", async () => {
-    await write(legacy("frag.yaml"), echoes("hi"));
-    const invokeTool = vi.fn(async () => ({ ok: true, steps: [] }));
-    const registry = { invokeTool, getTool: vi.fn(() => ({})) } as unknown as Registry;
-    await flowStartRecordingTool.execute({}, { name: "rec", project_root: root });
-
-    await createFlowAddStepTool(registry).execute(
-      {},
-      {
-        name: "rec",
-        project_root: root,
-        command: "e2e-execute",
-        args: JSON.stringify({ e2e_test_path: legacy("frag.yaml"), project_root: root }),
-      }
-    );
-
-    // Recorded as `run:`, so the nested run shares the recording's output document.
-    expect(invokeTool).toHaveBeenCalledWith(
-      "e2e-execute",
-      { name: "frag", project_root: root },
-      expect.objectContaining({ flowOutput: { doc: {}, deferShutdown: true } })
-    );
-    const yaml = await fs.readFile(e2e("rec.yaml"), "utf8");
-    expect(parseFlow(yaml).steps).toEqual([{ kind: "run", flow: "../flows/frag.yaml" }]);
-  });
-
-  it("refuses a nested e2e_test_path in .argent/flows that a same-named .argent/e2e test hides", async () => {
-    await write(legacy("frag.yaml"), echoes("old"));
-    await write(e2e("frag.yaml"), echoes("new"));
-    const registry = { invokeTool: vi.fn(), getTool: vi.fn(() => ({})) } as unknown as Registry;
-    await flowStartRecordingTool.execute({}, { name: "rec", project_root: root });
-
-    await expect(
-      createFlowAddStepTool(registry).execute(
-        {},
-        {
-          name: "rec",
-          project_root: root,
-          command: "e2e-execute",
-          args: JSON.stringify({ e2e_test_path: legacy("frag.yaml"), project_root: root }),
-        }
-      )
-    ).rejects.toThrow(`resolves "frag" to "${e2e("frag.yaml")}" instead`);
-  });
-
-  it.each([
-    ["name", () => ({ name: "frag", project_root: root })],
-    ["e2e_test_path", () => ({ e2e_test_path: legacy("frag.yaml"), project_root: root })],
-  ])(
-    "over a link, records a nested fragment in .argent/flows by %s as run: of its path",
-    async (_by, nestedArgs) => {
-      await write(legacy("frag.yaml"), echoes("hi"));
-      const invokeTool = vi.fn(async () => ({ ok: true, steps: [] }));
-      const registry = { invokeTool, getTool: vi.fn(() => ({})) } as unknown as Registry;
-      const addStep = createFlowAddStepTool(registry);
-      await flowStartRecordingTool.execute({}, { name: "rec", project_root: root });
-      const client = path.resolve(__dirname, "../../../argent-tools-client/src");
-      const { prepareFileInputs } = (await import(path.join(client, "file-inputs.ts"))) as {
-        prepareFileInputs(specs: unknown, args: unknown, opts: object): Promise<unknown>;
-      };
-      const { collectStepMembers } = (await import(path.join(client, "flow-files.ts"))) as {
-        collectStepMembers: unknown;
-      };
-      const call = {
-        name: "rec",
-        project_root: root,
-        command: "e2e-execute",
-        args: JSON.stringify(nestedArgs()),
-      };
-      const sent = (await prepareFileInputs(addStep.fileInputs, call, {
-        includeContent: true,
-        collectStepMembers,
-      })) as Record<string, unknown>;
-      const boundary = await resolveFileInputs(
-        addStep as unknown as ToolDefinition<Record<string, unknown>, unknown>,
-        sent
-      );
-      try {
-        await addStep.execute({}, boundary.args as typeof call, {
-          artifacts: new ArtifactStore(),
-          linked: true,
-          fileInputs: boundary.fileInputs,
-        });
-      } finally {
-        await boundary.cleanup();
-      }
-
-      expect(invokeTool).toHaveBeenCalledWith(
-        "e2e-execute",
-        expect.objectContaining({ name: "frag", project_root: root }),
-        expect.objectContaining({ flowOutput: { doc: {}, deferShutdown: true } })
-      );
-      const yaml = await fs.readFile(e2e("rec.yaml"), "utf8");
-      expect(parseFlow(yaml).steps).toEqual([{ kind: "run", flow: "../flows/frag.yaml" }]);
-    }
-  );
-
   it("records run: for a fragment saved in both directories and replays the .argent/e2e copy", async () => {
     await write(e2e("frag.yaml"), echoes("from e2e"));
     await write(legacy("frag.yaml"), echoes("from flows"));
 
-    const { yaml } = await recordNested({ ok: true, steps: [] });
+    const { yaml } = await recordStep("run: frag.yaml");
 
     expect(parseFlow(yaml).steps).toEqual([{ kind: "run", flow: "frag.yaml" }]);
     expect(lines(await runColocated({ name: "rec" }))).toEqual(["run pass", "echo pass from e2e"]);
-  });
-
-  it("keeps the raw step for a fragment saved in neither directory, without a made-up ENOENT", async () => {
-    const { message, yaml } = await recordNested({ ok: true, steps: [] });
-
-    expect(parseFlow(yaml).steps).toEqual([
-      expect.objectContaining({ kind: "tool", name: "e2e-execute" }),
-    ]);
-    expect(message).toContain(
-      'could not resolve "frag" as a sibling fragment (no frag.yaml beside the recording or in ' +
-        "the project's other e2e test directory); kept the raw e2e-execute step"
-    );
-    expect(message).not.toContain("ENOENT");
   });
 });
 

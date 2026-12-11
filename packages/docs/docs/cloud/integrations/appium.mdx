@@ -2,18 +2,18 @@
 sidebar_position: 3
 sidebar_label: Appium
 title: Run Appium tests on Argent Cloud iOS simulators
-description: Run the stock Appium server with the XCUITest driver on a hosted iOS simulator. The argent-cloud stand-ins replace the Apple tools, also on Linux without Xcode.
+description: Run the unmodified Appium server with the XCUITest driver on a hosted iOS simulator. The Argent Cloud CLI stand-ins replace the Apple tools, including on Linux.
 sidebar_custom_props:
   icon: brand-appium
 ---
 
 # Appium
 
-The [Appium](https://appium.io) XCUITest driver runs its sessions through the Apple tools `xcrun`, `xcodebuild`, and `xcode-select`. `argent-cloud` provides stand-ins for these tools. With the stand-ins on your `PATH`, the stock Appium server drives a hosted simulator. This also works on Linux without Xcode.
+The [Appium](https://appium.io) XCUITest driver calls the Apple tools `xcrun`, `xcodebuild`, and `xcode-select`. The CLI provides stand-ins for these tools. With the stand-ins on your `PATH`, the unmodified Appium server controls a hosted simulator. The stand-ins also work on Linux without Xcode.
 
 ## Prerequisites
 
-- `argent-cloud` on `PATH` and a session that you hold. See [Installation](/docs/cloud/fundamentals/installation).
+- The Argent Cloud CLI and a session that you hold. See [Installation](/docs/cloud/fundamentals/installation).
 - The stock `appium` server with the `xcuitest` driver. Install the driver with `appium driver install xcuitest`.
 - A version of Node.js that Appium supports.
 
@@ -22,16 +22,16 @@ The [Appium](https://appium.io) XCUITest driver runs its sessions through the Ap
 Log in, reserve a session, install the stand-ins, and start the Appium server:
 
 ```bash
-argent-cloud login
-argent-cloud acquire --platform ios
-eval "$(argent-cloud install-shims)"
+argent cloud login
+argent cloud acquire --platform ios
+eval "$(argent cloud install-shims)"
 appium
 ```
 
 In fish, pipe the output of `install-shims` to `source`:
 
 ```fish
-argent-cloud install-shims --shell fish | source
+argent cloud install-shims --shell fish | source
 ```
 
 An Appium session needs these capabilities:

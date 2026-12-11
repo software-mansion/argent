@@ -90,18 +90,20 @@ const zodSchema = z.object({
   udid: z.string().describe("Target device id from `list-devices`, shared across all steps."),
   steps: z
     .array(
-      z.object({
-        tool: z.string().describe("Allowed tool name (see description)."),
-        args: z
-          .record(z.string(), z.unknown())
-          .describe("Tool arguments (omit `udid`, injected automatically)."),
-        delayMs: z
-          .number()
-          .optional()
-          .describe(
-            `Extra pause in ms after step settle (default ${DEFAULT_INTER_STEP_DELAY_MS}).`
-          ),
-      })
+      z
+        .object({
+          tool: z.string().describe("Allowed tool name (see description)."),
+          args: z
+            .record(z.string(), z.unknown())
+            .describe("Tool arguments (omit `udid`, injected automatically)."),
+          delayMs: z
+            .number()
+            .optional()
+            .describe(
+              `Extra pause in ms after step settle (default ${DEFAULT_INTER_STEP_DELAY_MS}).`
+            ),
+        })
+        .strict()
     )
     .min(1)
     .describe("Ordered steps to execute."),
@@ -167,7 +169,7 @@ export function createRunSequenceTool(
 ): ToolDefinition<Params, RunSequenceResult> {
   return {
     id: "run-sequence",
-    description: `Run multiple interaction steps in one call, with one screenshot + tree captured after the last step.
+    description: `Run multiple interaction steps in one call, with one post-action capture after the last step.
 Use when every consecutive step is known in advance (scroll sweeps, type + enter, form fill). Stops at the first error or unmet wait (\`success=false\`) and returns \`{ completed, total, steps }\` normally; compare \`completed\` with \`total\` to check for partial failure. Any \`{{secret:...}}\` skips the final capture, so type + submit secrets in one sequence.
 
 Allowed tools (coords are [0,1] screen fractions; ? = optional):

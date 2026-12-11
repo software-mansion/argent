@@ -75,7 +75,7 @@ const capability: ToolCapability = {
   // The server itself rejects a device that is not foldable, with its own
   // reason.
   apple: { simulator: true },
-  // Folded by the runner, through `sim-remote fold`.
+  // Folded by the runner, through the Argent Cloud client's `fold`.
   appleRemote: { simulator: true },
   // Emulators only: the hinge is moved through the emulator console. `unknown`
   // is let through and the handler rejects a serial with no console; it also

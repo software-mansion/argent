@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import {
   clearCookies,
   clearStorage,
@@ -225,5 +225,86 @@ describe("chromium-storage tool", () => {
         key: "a",
       })
     ).rejects.toThrow(/requires `key` and `value`/);
+  });
+
+  describe("secret redaction", () => {
+    afterEach(() => {
+      vi.unstubAllEnvs();
+    });
+
+    it("redacts exposed secrets in chromium-storage get (single key and all entries)", async () => {
+      vi.stubEnv("ARGENT_SECRET_API_TOKEN", "s3cr3t-storage-tok-77");
+      const send = vi.fn(async (_m: string, p?: Record<string, unknown>) => {
+        const expr = String(p?.expression ?? "");
+        if (expr.includes("for (let i")) {
+          return {
+            result: {
+              value: {
+                "auth": "Bearer s3cr3t-storage-tok-77",
+                "s3cr3t-storage-tok-77": "mapped",
+              },
+            },
+          };
+        }
+        if (expr.includes("getItem")) return { result: { value: "Bearer s3cr3t-storage-tok-77" } };
+        return { result: { value: undefined } };
+      });
+      const services = { chromium: { cdp: { send } } } as never;
+
+      const one = (await chromiumStorageTool.execute(services, {
+        udid: "chromium-cdp-9222",
+        store: "local",
+        action: "get",
+        key: "auth",
+      })) as { value: string | null };
+      expect(one.value).toBe("Bearer {{secret:API_TOKEN}}");
+
+      const all = (await chromiumStorageTool.execute(services, {
+        udid: "chromium-cdp-9222",
+        store: "local",
+        action: "get",
+      })) as { entries: Record<string, string>; count: number };
+      expect(all.entries).toEqual({
+        "auth": "Bearer {{secret:API_TOKEN}}",
+        "{{secret:API_TOKEN}}": "mapped",
+      });
+      expect(all.count).toBe(2);
+    });
+
+    it("redacts exposed secrets in chromium-cookies get while keeping sameSite intact", async () => {
+      vi.stubEnv("ARGENT_SECRET_SESSION_COOKIE", "s3cr3t-cookie-val-55");
+      vi.stubEnv("ARGENT_SECRET_SHORT", "Lax");
+      const send = vi.fn(async () => ({
+        cookies: [
+          {
+            name: "session",
+            value: "s3cr3t-cookie-val-55",
+            domain: "example.test",
+            path: "/s3cr3t-cookie-val-55",
+            sameSite: "Lax",
+            httpOnly: true,
+          },
+        ],
+      }));
+      const services = { chromium: { cdp: { send } } } as never;
+
+      const res = await chromiumCookiesTool.execute(services, {
+        udid: "chromium-cdp-9222",
+        action: "get",
+      });
+      expect(res).toEqual({
+        count: 1,
+        cookies: [
+          {
+            name: "session",
+            value: "{{secret:SESSION_COOKIE}}",
+            domain: "example.test",
+            path: "/{{secret:SESSION_COOKIE}}",
+            sameSite: "Lax",
+            httpOnly: true,
+          },
+        ],
+      });
+    });
   });
 });

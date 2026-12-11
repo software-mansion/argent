@@ -72,7 +72,7 @@ export const NO_RENDERERS_ATTACHED_ERROR =
  */
 const UNKNOWN_DEVICE_NOTE =
   "Two or more devices share this Metro, and Argent could not tell which of them runs this app. " +
-  "So taps and swipes on that device still return a screenshot and an element tree, and the " +
+  "So taps and swipes on that device still run post-action screen captures, and the " +
   "capture loads the app while the profiler records. To avoid this, run the app on its own Metro port.";
 
 type ReadStateResult =
@@ -226,7 +226,7 @@ export function createReactProfilerStartTool(
 ): ToolDefinition<z.infer<typeof zodSchema>, Record<string, unknown>> {
   return {
     id: "react-profiler-start",
-    description: `Start recording Hermes CPU samples and React commits. Use when profiling React Native performance (pair with \`native-profiler-start\` in parallel on iOS/Android<flag:macos-apps>/Mac apps</flag:macos-apps>, then stop with \`react-profiler-stop\`).<flag:macos-apps> Mac apps need a Debug build loading JS from Metro (react-native-macos 0.76+ or Mac Catalyst); connects without debugger-connect.</flag:macos-apps>
+    description: `Start recording Hermes CPU samples and React commits. Use when profiling React Native performance (load skill \`argent-profiler\` or call \`get-skill\` first; pair with \`native-profiler-start\` in parallel on iOS/Android<flag:macos-apps>/Mac apps</flag:macos-apps>, then stop with \`react-profiler-stop\`).<flag:macos-apps> Mac apps need a Debug build loading JS from Metro (react-native-macos 0.76+ or Mac Catalyst); connects without debugger-connect.</flag:macos-apps>
 Returns \`{ started_at, startedAtEpochMs, hermes_version, detected_architecture }\` or \`{ already_running: true, mine, owner, … }\` (ask approval before \`force: true\`). On iOS and Android, a warning names the apps with native network capture on.
 Fails if Hermes or Metro CDP is unreachable.`,
     zodSchema,

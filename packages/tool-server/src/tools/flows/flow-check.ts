@@ -7,7 +7,13 @@ import {
 } from "@argent/registry";
 import { isFlagOffered } from "../../utils/capability";
 import { flowVarsProblem } from "./flow-utils";
-import { displayFlowName, E2E_TEST_FILE_INPUTS, readRootTest, rootTestCanonical } from "./flow-run";
+import {
+  displayFlowName,
+  E2E_TEST_FILE_INPUTS,
+  readRootTest,
+  rootTestCanonical,
+  runBaselineDir,
+} from "./flow-run";
 import {
   checkFlow,
   parseForCheck,
@@ -94,6 +100,7 @@ Pass exactly one e2e test source: name (under project_root) or e2e_test_path.`,
       let canonical: string;
       try {
         canonical = rootTestCanonical(registry, root, flow, params.name);
+        runBaselineDir(root, canonical, root.flowName);
       } catch (err) {
         const code = getFailureSignal(err)?.error_code;
         return {

@@ -110,7 +110,9 @@ docs yet:
 - `title` names the product and the task, for example "Run Maestro flows on Argent Cloud iOS
   simulators". The site adds ` | Argent docs`.
 - `description` summarizes the page in one or two sentences of about 110 to 160 characters.
-- A `# H1` under the front matter keeps the short heading on the page when `title` is longer.
+- Start every page with a `# H1` under the front matter. The "Copy page" button floats beside
+  it, and the Markdown copy of the page starts with it. When `title` is longer, the H1 keeps
+  the short heading on the page.
 
 **Register the icon name in `src/theme/SidebarIcon/index.tsx`.** Import the component from
 `lucide-react` and add it to the `ICONS` map under its kebab-case name. Icons

@@ -5,15 +5,20 @@ import {
   captureSnapshot,
   type RunnerSnapshotNode,
 } from "../../../utils/ios-device/runner-commands";
-import type { DescribeNode, DescribeTreeData } from "../contract";
+import type { DescribeFrame, DescribeNode, DescribeTreeData } from "../contract";
 
 /**
  * Describe the current screen on a physical iOS device.
  * Adapts the XCUITest runner snapshot into the describe contract tree.
+ * `markKeyboard`: copy the runner's `keyboard` mark onto the nodes, for the e2e
+ * runner's tree; the describe tool leaves it off. `unclamped`: leave frames
+ * running past the screen, for the e2e runner's tree, which clamps them itself
+ * ({@link clampToScreen}).
  */
 export async function describeIosDevice(
   registry: Registry,
-  device: DeviceInfo
+  device: DeviceInfo,
+  { markKeyboard = false, unclamped = false }: { markKeyboard?: boolean; unclamped?: boolean } = {}
 ): Promise<DescribeTreeData> {
   const bundleId = requireCurrentIosDeviceApp(device.id);
   const ref = iosDeviceRunnerRef(device);
@@ -27,7 +32,7 @@ export async function describeIosDevice(
     ({ nodes, quality } = await captureSnapshot(api, bundleId));
   }
 
-  const data = adaptRunnerSnapshot(nodes);
+  const data = adaptRunnerSnapshot(nodes, markKeyboard, unclamped);
 
   if (quality?.state && quality.state !== "healthy") {
     const summary =
@@ -46,6 +51,9 @@ export async function describeIosDevice(
           "The screenshot shows what the tree dropped."
         : summary +
           "The tree may be incomplete; retry after the UI settles, or fall back to the screenshot.";
+    // For the e2e runner's tree (`describe` sends no `truncated`). The runner
+    // reports only this cut: its depth limits leave no mark.
+    if (quality.reasonCode === "node_cap") data.truncated = true;
   } else if (data.tree.children.length === 0) {
     // Blind-read guards key off this hint. Every childless tree must carry one.
     data.hint =
@@ -53,7 +61,7 @@ export async function describeIosDevice(
       "be launching, or this screen exposes no accessibility elements.";
   }
 
-  return data;
+  return { ...data, bundleId };
 }
 
 /**
@@ -88,7 +96,25 @@ export const RUNNER_TYPE_TO_ROLE: Record<string, string> = {
  */
 export const SCROLL_CONTAINER_TYPES = new Set(["ScrollView", "Table", "CollectionView", "WebView"]);
 
-function adaptRunnerSnapshot(nodes: RunnerSnapshotNode[]): DescribeTreeData {
+const clamp01 = (v: number): number => Math.max(0, Math.min(1, v));
+
+/** The part of a normalized `frame` on the screen, with no size where none is. */
+export function clampToScreen(frame: DescribeFrame): DescribeFrame {
+  const x = clamp01(frame.x);
+  const y = clamp01(frame.y);
+  return {
+    x,
+    y,
+    width: clamp01(frame.x + frame.width) - x,
+    height: clamp01(frame.y + frame.height) - y,
+  };
+}
+
+function adaptRunnerSnapshot(
+  nodes: RunnerSnapshotNode[],
+  markKeyboard: boolean,
+  unclamped = false
+): DescribeTreeData {
   // Empty snapshot has no root rect. Return the same childless Application shape as a root-only tree.
   if (nodes.length === 0) {
     return {
@@ -102,20 +128,17 @@ function adaptRunnerSnapshot(nodes: RunnerSnapshotNode[]): DescribeTreeData {
   const refW = root.rect.width > 0 ? root.rect.width : 1;
   const refH = root.rect.height > 0 ? root.rect.height : 1;
 
-  const clamp01 = (v: number): number => Math.max(0, Math.min(1, v));
-
   const toDescribe = (node: RunnerSnapshotNode): DescribeNode => {
-    const x = clamp01((node.rect.x - root.rect.x) / refW);
-    const y = clamp01((node.rect.y - root.rect.y) / refH);
+    const frame = {
+      x: (node.rect.x - root.rect.x) / refW,
+      y: (node.rect.y - root.rect.y) / refH,
+      width: node.rect.width / refW,
+      height: node.rect.height / refH,
+    };
 
     return {
       role: RUNNER_TYPE_TO_ROLE[node.type] ?? node.type,
-      frame: {
-        x,
-        y,
-        width: clamp01((node.rect.x - root.rect.x + node.rect.width) / refW) - x,
-        height: clamp01((node.rect.y - root.rect.y + node.rect.height) / refH) - y,
-      },
+      frame: unclamped ? frame : clampToScreen(frame),
       children: [],
       ...(node.label ? { label: node.label } : {}),
       ...(node.identifier ? { identifier: node.identifier } : {}),
@@ -124,6 +147,7 @@ function adaptRunnerSnapshot(nodes: RunnerSnapshotNode[]): DescribeTreeData {
       ...(node.selected ? { selected: true } : {}),
       ...(node.enabled === false ? { disabled: true } : {}),
       ...(SCROLL_CONTAINER_TYPES.has(node.type) ? { scrollable: true } : {}),
+      ...(markKeyboard && node.keyboard === true ? { keyboard: true } : {}),
     };
   };
 

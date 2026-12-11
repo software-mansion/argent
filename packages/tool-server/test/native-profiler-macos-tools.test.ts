@@ -18,12 +18,15 @@ class FakeXctrace extends EventEmitter {
   pid = 6262;
   exitCode: number | null = null;
   signalCode: NodeJS.Signals | null = null;
-  stdout = new EventEmitter();
-  stderr = new EventEmitter();
+  stdout = Object.assign(new EventEmitter(), { closed: false });
+  stderr = Object.assign(new EventEmitter(), { closed: false });
   kill = vi.fn((signal: NodeJS.Signals = "SIGTERM") => {
     queueMicrotask(() => {
       if (this.exitCode !== null || this.signalCode !== null) return;
       this.signalCode = signal;
+      // Its output has ended by the time the stop reads it.
+      this.stdout.closed = true;
+      this.stderr.closed = true;
       this.emit("exit", null, signal);
     });
     return true;
@@ -195,13 +198,13 @@ describe("the native profiler tools on a Mac app id", () => {
 
   it("with the flag off, are refused by the gate with the flag message", async () => {
     flag.off();
-    for (const tool of [
-      "native-profiler-start",
-      "native-profiler-stop",
-      "native-profiler-analyze",
-      "profiler-stack-query",
-    ]) {
-      const res = await call(tool, { device_id: MAC, mode: "thread_breakdown" });
+    for (const [tool, extra] of [
+      ["native-profiler-start", {}],
+      ["native-profiler-stop", {}],
+      ["native-profiler-analyze", {}],
+      ["profiler-stack-query", { mode: "thread_breakdown" }],
+    ] as const) {
+      const res = await call(tool, { device_id: MAC, ...extra });
       expect({ tool, status: res.status }).toEqual({ tool, status: 400 });
       expect(res.body.error).toContain(FLAG_MESSAGE);
     }

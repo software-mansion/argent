@@ -107,6 +107,18 @@ export function e2eDirProject(dir: string): string | null {
 }
 
 /**
+ * The innermost e2e test directory that holds `file`, with its project root,
+ * or null outside every e2e test directory. Lexical: no link is followed.
+ */
+export function e2eDirOf(file: string): { e2eDir: string; project: string } | null {
+  for (let dir = path.dirname(file); dir !== path.dirname(dir); dir = path.dirname(dir)) {
+    const project = e2eDirProject(dir);
+    if (project !== null) return { e2eDir: dir, project };
+  }
+  return null;
+}
+
+/**
  * Where a `run:` target that is missing beside the file naming it is looked up
  * next: when that file is in an e2e test directory of a project and the
  * target is a bare file name, the project's other e2e test directories, in

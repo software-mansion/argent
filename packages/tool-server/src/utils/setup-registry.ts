@@ -23,7 +23,7 @@ import { nativeUserInteractableViewAtPointTool } from "../tools/native-devtools/
 import { jsRuntimeDebuggerBlueprint } from "../blueprints/js-runtime-debugger";
 import { networkInspectorBlueprint } from "../blueprints/network-inspector";
 import { reactProfilerSessionBlueprint } from "../blueprints/react-profiler-session";
-import { listDevicesTool } from "../tools/devices/list-devices";
+import { createListDevicesTool } from "../tools/devices/list-devices";
 import { releaseDeviceTool } from "../tools/devices/release-device";
 import { createBootDeviceTool } from "../tools/devices/boot-device";
 import { createLaunchAppTool } from "../tools/launch-app";
@@ -98,9 +98,10 @@ import { createStopAllSimulatorServersTool } from "../tools/simulator/stop-all-s
 import { stopMetroTool } from "../tools/simulator/stop-metro";
 import { flowStartRecordingTool } from "../tools/flows/flow-start-recording";
 import { createFlowAddStepTool } from "../tools/flows/flow-add-step";
-import { flowInsertEchoTool } from "../tools/flows/flow-insert-echo";
+import { createFlowTreeTool } from "../tools/flows/flow-tree-tool";
+import { createFlowInsertEchoTool } from "../tools/flows/flow-insert-echo";
 import { flowSetVarsTool } from "../tools/flows/flow-set-vars";
-import { flowAddScriptTool } from "../tools/flows/flow-add-script";
+import { createFlowAddScriptTool } from "../tools/flows/flow-add-script";
 import { flowFinishRecordingTool } from "../tools/flows/flow-finish-recording";
 import { createRunFlowTool } from "../tools/flows/flow-run";
 import { createCheckFlowTool } from "../tools/flows/flow-check";
@@ -108,6 +109,7 @@ import { flowReadPrerequisiteTool } from "../tools/flows/flow-read-prerequisite"
 import { gatherWorkspaceDataTool } from "../tools/workspace/gather-workspace-data";
 import { updateArgentTool } from "../tools/system/update-argent";
 import { dismissUpdateTool } from "../tools/system/dismiss-update";
+import { getSkillTool } from "../tools/system/get-skill";
 import { setFlagTool } from "../tools/system/set-flag";
 import { setConfigTool } from "../tools/system/set-config";
 import { createScreenshotDiffTool } from "../tools/screenshot-diff";
@@ -163,7 +165,7 @@ export function createRegistry(): Registry {
   registry.registerBlueprint(androidNetworkInspectorBlueprint);
   registry.registerBlueprint(androidNetworkShaperBlueprint);
 
-  registry.registerTool(listDevicesTool);
+  registry.registerTool(createListDevicesTool(registry));
   registry.registerTool(releaseDeviceTool);
   registry.registerTool(createBootDeviceTool(registry));
   registry.registerTool(createLaunchAppTool(registry));
@@ -250,9 +252,10 @@ export function createRegistry(): Registry {
 
   registry.registerTool(flowStartRecordingTool);
   registry.registerTool(createFlowAddStepTool(registry));
-  registry.registerTool(flowInsertEchoTool);
+  registry.registerTool(createFlowTreeTool(registry));
+  registry.registerTool(createFlowInsertEchoTool(registry));
   registry.registerTool(flowSetVarsTool);
-  registry.registerTool(flowAddScriptTool);
+  registry.registerTool(createFlowAddScriptTool(registry));
   registry.registerTool(flowFinishRecordingTool);
   registry.registerTool(flowReadPrerequisiteTool);
   registry.registerTool(createRunFlowTool(registry));
@@ -260,6 +263,7 @@ export function createRegistry(): Registry {
 
   registry.registerTool(updateArgentTool);
   registry.registerTool(dismissUpdateTool);
+  registry.registerTool(getSkillTool);
   registry.registerTool(setFlagTool);
   registry.registerTool(setConfigTool);
 

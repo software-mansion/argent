@@ -261,6 +261,18 @@ async function candidateRuntimeKind(d: RawDevice): Promise<FlowRuntimeKind | und
 }
 
 /**
+ * The device an explicit id names. It classifies by the id's shape and makes
+ * no device call, so an absent device is not found here. A Mac app id is
+ * refused while the macos-apps flag is off, or off macOS.
+ */
+export function resolveNamedFlowDevice(id: string): DeviceInfo {
+  const device = resolveDevice(id);
+  const macosRefusal = device.platform === "macos" ? macosAppsUnavailableReason() : null;
+  if (macosRefusal) throw deviceResolutionError(`Cannot run on ${device.id}: ${macosRefusal}`);
+  return device;
+}
+
+/**
  * Resolve the device a flow runs against. Order: explicit `device` id → the
  * single booted device of `platform` → the single booted device overall →
  * throw, enumerating what is available. A physical iPhone is reachable only
@@ -277,12 +289,7 @@ export async function resolveFlowDevice(
   ctx: ToolContext | undefined,
   opts: { device?: string; platform?: FlowPlatform; requires?: FlowRequires }
 ): Promise<DeviceInfo> {
-  if (opts.device) {
-    const device = resolveDevice(opts.device);
-    const macosRefusal = device.platform === "macos" ? macosAppsUnavailableReason() : null;
-    if (macosRefusal) throw deviceResolutionError(`Cannot run on ${device.id}: ${macosRefusal}`);
-    return device;
-  }
+  if (opts.device) return resolveNamedFlowDevice(opts.device);
 
   const { devices } = (await invokeSubTool(registry, ctx, "list-devices", {})) as {
     devices: RawDevice[];

@@ -2,7 +2,7 @@
 // two scopes merge. `argent config`, the merged reader (config-access.ts) and
 // validation all read this registry.
 
-import { isAbsolute } from "node:path";
+import { isAbsolute, win32 } from "node:path";
 import type { FlagScope } from "./flags.js";
 import type { MergePolicy } from "./merge.js";
 
@@ -224,6 +224,22 @@ export const CONFIG_SCHEMA: readonly ConfigDefinition[] = [
     readByClient: true,
     merge: "prioritize-local",
     example: "~/Movies/argent",
+  },
+  {
+    key: "e2e.baselinesDirectory",
+    description:
+      "Directory, relative to the project root, that holds the snapshot baselines of the e2e " +
+      "tests in `.argent/e2e`: `<dir>/<test path in .argent/e2e without .yaml>/`. Must stay " +
+      "inside the Git repository of the project. Unset ⇒ `__baselines__/<test>/` beside each test.",
+    scopes: ["project"],
+    parse: (raw) => {
+      const value = asString(raw);
+      if (value === undefined || value.startsWith("~")) return undefined;
+      return isAbsolute(value) || win32.isAbsolute(value) ? undefined : value;
+    },
+    expected: "a path relative to the project root",
+    merge: "prioritize-local",
+    example: "e2e-baselines",
   },
   // Global-scope only: a checked-in `.argent/config.json` must not raise the
   // ceiling on how much of the machine a script step may occupy. `merge` is

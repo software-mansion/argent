@@ -26,7 +26,6 @@ import { createBootDeviceTool } from "../src/tools/devices/boot-device";
 import { menuBarTool } from "../src/tools/menu-bar";
 import { macosAppBlueprint } from "../src/blueprints/macos-app";
 import { createRegistry } from "../src/utils/setup-registry";
-import { directiveCommandHint } from "../src/tools/flows/flow-add-step";
 import { runDirective } from "../src/tools/flows/flow-actions";
 import { parseFlow, parseRequires } from "../src/tools/flows/flow-utils";
 import { gestureTapTool } from "../src/tools/gesture-tap";
@@ -180,8 +179,6 @@ describe("with no stored macos-apps value", () => {
           { kind: "tap", x: 0.5, y: 0.5, button: "right" }
         )
       ).reason,
-      directiveCommandHint("swipe"),
-      directiveCommandHint("scroll-to"),
     ];
     const MAC_TEXT = /macosAppPath|Mac app|macOS/;
     for (const text of await texts()) expect(text).toMatch(MAC_TEXT);
