@@ -122,13 +122,35 @@ describe("device claims across tool-servers", () => {
     const b = server(dir);
     expect(await claimAndEnd(a, "a")).toBe(true);
     a.advance(1_001);
-    const endCall = a.claims.callWithoutSession([EMU]);
+    const endCall = await a.claims.callWithoutSession([EMU]);
 
     expect(await b.claims.claim("b", [EMU])).toMatchObject({ ok: false, hold: { until: "call" } });
     expect(a.freed).toEqual([]);
     endCall();
     expect(await claimAndEnd(b, "b")).toBe(true);
     expect(a.freed).toEqual([EMU]);
+  });
+
+  it("keeps a device while a call without a session runs on a tool-server that took none", async () => {
+    const dir = leaseDir();
+    const a = server(dir);
+    const b = server(dir);
+    const endCall = await a.claims.callWithoutSession([EMU]);
+
+    expect(await b.claims.claim("b", [EMU])).toMatchObject({ ok: false, hold: { until: "call" } });
+    endCall();
+    expect(await claimAndEnd(b, "b")).toBe(true);
+  });
+
+  it("keeps a device while a call without a session runs on it next to a claim of another", async () => {
+    const dir = leaseDir();
+    const a = server(dir);
+    const b = server(dir);
+    expect(await claimAndEnd(a, "a", [OTHER_EMU])).toBe(true);
+    const endCall = await a.claims.callWithoutSession([EMU]);
+
+    expect(await b.claims.claim("b", [EMU])).toMatchObject({ ok: false, hold: { until: "call" } });
+    endCall();
   });
 
   it("says a capture holds the device while a call runs", async () => {
@@ -186,6 +208,19 @@ describe("device claims across tool-servers", () => {
     expect(refused).toMatchObject({ ok: false, device: OTHER_EMU });
     expect(idle.freed).toEqual([]);
     if (live.ok) live.done(true);
+  });
+
+  it("hands no device over for a call that another session of its own tool-server refuses", async () => {
+    const dir = leaseDir();
+    const idle = server(dir);
+    const c = server(dir);
+    expect(await claimAndEnd(idle, "idle")).toBe(true);
+    idle.advance(1_001);
+    expect(await claimAndEnd(c, "live", [OTHER_EMU])).toBe(true);
+
+    const refused = await c.claims.claim("c", [EMU, OTHER_EMU]);
+    expect(refused).toMatchObject({ ok: false, device: OTHER_EMU });
+    expect(idle.freed).toEqual([]);
   });
 
   it("stops its services on a device it held before the folder was removed", async () => {

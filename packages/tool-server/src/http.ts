@@ -1297,7 +1297,7 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
           return;
         }
       } else if (!session) {
-        endClaim = deviceClaims.callWithoutSession(claimTargets(parsedData));
+        endClaim = await deviceClaims.callWithoutSession(claimTargets(parsedData));
       }
 
       const controller = new AbortController();

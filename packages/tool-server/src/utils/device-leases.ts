@@ -28,9 +28,9 @@ export type Hold = { until: "call" } | { until: "idle" | "capture"; inMs: number
 export interface LeaseHolder {
   /** Drops a claim on `device` whose id now names another boot. */
   dropStaleBoot(device: string): Promise<void>;
-  /** How long the live claim on `device` lasts; undefined without one. */
+  /** How long the live claim on `device`, or a call on it without a session, lasts; undefined without either. */
   holdOf(device: string): Hold | undefined;
-  /** Whether a claim of `device`, or a call on it without a session, is under way. */
+  /** Whether a claim of `device` is under way. */
   isTaking(device: string): boolean;
 }
 
@@ -132,6 +132,12 @@ export class DeviceLeases {
     this.peekBatch ??= this.nextPeekBatch();
     this.peekBatch.devices.add(device);
     return this.peekBatch.holds.then((holds) => holds.get(device));
+  }
+
+  /** Lists this tool-server's entry, so the others ask it before they take a device. */
+  async beVisible(): Promise<void> {
+    this.listenAgainIfRemoved();
+    await this.listen();
   }
 
   /** Removes this tool-server's entry; it holds no device afterwards. */

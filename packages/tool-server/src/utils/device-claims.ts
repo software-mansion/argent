@@ -122,8 +122,10 @@ export type ClaimResult =
  */
 export class DeviceClaims implements LeaseHolder {
   private readonly claims = new Map<string, Claim>();
-  /** Devices with a claim or a call without a session under way, which another tool-server may not take meanwhile. */
+  /** Devices with a claim under way, which another tool-server may not take meanwhile. */
   private readonly taking = new Map<string, number>();
+  /** Devices with a call without a session under way, which another tool-server may not take meanwhile. */
+  private readonly withoutSession = new Map<string, number>();
   /** When each device was handed over to another tool-server, until a call that reads captured data learns it. */
   private readonly handedOver = new Map<string, number>();
   private leases?: DeviceLeases;
@@ -164,8 +166,10 @@ export class DeviceClaims implements LeaseHolder {
     args?: unknown
   ): Promise<ClaimResult> {
     const keys = devices.map(foldCase);
-    this.count(keys, 1);
+    this.count(this.taking, keys, 1);
     try {
+      const here = await this.firstHeldHere(session, devices);
+      if (here !== undefined) return { ok: false, device: here };
       const elsewhere = await this.leases?.take(keys);
       if (elsewhere) {
         const device = devices[keys.indexOf(elsewhere.device)] ?? elsewhere.device;
@@ -173,8 +177,23 @@ export class DeviceClaims implements LeaseHolder {
       }
       return await this.claimHere(session, devices, toolId, args);
     } finally {
-      this.count(keys, -1);
+      this.count(this.taking, keys, -1);
     }
+  }
+
+  /** The first of `devices` another session of this tool-server holds. */
+  private async firstHeldHere(
+    session: string,
+    devices: readonly string[]
+  ): Promise<string | undefined> {
+    for (const device of devices) {
+      const claim = this.liveClaim(device);
+      if (claim === undefined || claim.session === session) continue;
+      if (!(await this.isAnotherBoot(claim))) return device;
+      this.drop(claim);
+      return this.firstHeldHere(session, devices);
+    }
+    return undefined;
   }
 
   private async claimHere(
@@ -183,13 +202,8 @@ export class DeviceClaims implements LeaseHolder {
     toolId?: string,
     args?: unknown
   ): Promise<ClaimResult> {
-    for (const device of devices) {
-      const claim = this.liveClaim(device);
-      if (claim === undefined || claim.session === session) continue;
-      if (!(await this.isAnotherBoot(claim))) return { ok: false, device };
-      this.drop(claim);
-      return this.claimHere(session, devices, toolId, args);
-    }
+    const here = await this.firstHeldHere(session, devices);
+    if (here !== undefined) return { ok: false, device: here };
 
     const held = devices.map((device) => this.hold(device, session));
     return {
@@ -224,11 +238,15 @@ export class DeviceClaims implements LeaseHolder {
     return released;
   }
 
-  /** Counts a call without a session on `devices` until the returned function is called. */
-  callWithoutSession(devices: readonly string[]): () => void {
+  /**
+   * Holds `devices` against other tool-servers for a call without a session,
+   * until the returned function is called. Such a call is never refused.
+   */
+  async callWithoutSession(devices: readonly string[]): Promise<() => void> {
     const keys = devices.map(foldCase);
-    this.count(keys, 1);
-    return () => this.count(keys, -1);
+    this.count(this.withoutSession, keys, 1);
+    if (keys.length > 0) await this.leases?.beVisible();
+    return () => this.count(this.withoutSession, keys, -1);
   }
 
   /** Says once, to a call of `toolId` that reads captured data, which of `devices` another tool-server took. */
@@ -298,18 +316,18 @@ export class DeviceClaims implements LeaseHolder {
 
   holdOf(device: string): Hold | undefined {
     const claim = this.liveClaim(device);
-    if (!claim) return undefined;
+    if (!claim) return this.withoutSession.has(device) ? { until: "call" } : undefined;
     const captureEnd = Math.max(0, ...claim.captures.values());
     if (claim.activeCalls > 0 && captureEnd <= this.now()) return { until: "call" };
     const inMs = Math.max(claim.lastUsedAt, captureEnd) + this.idleTimeoutMs - this.now();
     return { until: captureEnd > claim.lastUsedAt ? "capture" : "idle", inMs };
   }
 
-  private count(keys: readonly string[], change: 1 | -1): void {
+  private count(counts: Map<string, number>, keys: readonly string[], change: 1 | -1): void {
     for (const key of keys) {
-      const count = (this.taking.get(key) ?? 0) + change;
-      if (count > 0) this.taking.set(key, count);
-      else this.taking.delete(key);
+      const count = (counts.get(key) ?? 0) + change;
+      if (count > 0) counts.set(key, count);
+      else counts.delete(key);
     }
   }
 
@@ -487,7 +505,7 @@ export async function claimPickedDevice(
   session: string | undefined,
   deviceId: string
 ): Promise<() => void> {
-  if (!session) return () => {};
+  if (!session) return deviceClaims.callWithoutSession([claimKey(deviceId)]);
   const claim = await deviceClaims.claim(session, [claimKey(deviceId)]);
   if (!claim.ok) {
     throw new DeviceInUseError(claim.device, claim.hold);
