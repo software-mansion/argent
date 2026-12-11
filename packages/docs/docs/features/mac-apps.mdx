@@ -9,159 +9,108 @@ sidebar_custom_props:
 
 # Mac apps
 
-Argent lets your agent test native Mac apps, including Mac Catalyst builds of iPad apps. The agent reads the interface, clicks, types, and takes screenshots while you continue to use your Mac.
+Argent lets your agent test the Mac apps that you build. The agent reads the interface, clicks, types, and takes screenshots. It can also debug and profile the app.
 
-**The app runs in the background, and your pointer stays under your control.** Argent requires no Accessibility or Screen Recording permission.
+The app runs in the background, so you can continue to use your Mac. Argent does not move your pointer. Argent needs no Accessibility or Screen Recording permission.
+
+Argent supports these apps:
+
+- AppKit and SwiftUI apps
+- react-native-macos apps
+- Mac Catalyst apps made with UIKit, SwiftUI, or React Native
 
 ## Start your app
 
-You need macOS 14.4 or later and a built `.app` bundle. Use a Debug build of your own app. Argent supports apps with or without the App Sandbox.
+You need macOS 14.4 or later and a Debug build of your app. Sandboxed apps also work.
 
 1. Build your app without launching it (for example, with `xcodebuild build`).
 2. Give your agent the path to the `.app` bundle and ask it to start the app.
-3. Ask the agent to perform a task:
+3. Ask the agent to do a task:
 
    > Open the Preferences window, turn on dark mode, and take a screenshot.
 
-Argent must launch the app itself. It cannot control a copy started with Xcode Run or `react-native run-macos`. Save your work and quit that copy first.
+Argent starts the app itself. If you started a copy from Xcode or with `react-native run-macos`, save your work and quit that copy first. To test a new build, rebuild the app and ask the agent to restart it.
 
-For React Native Debug builds, start Metro before the agent launches the app. This applies to both react-native-macos and Mac Catalyst. After code changes, rebuild the app and ask the agent to restart it.
+For a React Native app, start Metro before the agent starts the app.
 
-Mac app support is on by default. If you previously disabled it, enable it in the [feature flag settings](/docs/reference/configuration#feature-flags).
+<a id="the-hardened-runtime" />
 
-## Work with the app in the background
+If code signing blocks the launch, follow the [code signing steps](/docs/reference/tools#configure-code-signing).
 
-Argent loads a library into your app when it starts. The library lets the agent control the app without taking over your desktop.
-
-The agent can work when other windows cover the app or when the app is on another Space. Screenshots capture the app window. When the agent disconnects, the app continues to run.
-
-Context menus and pop-up menus can temporarily bring the app window to the front. Clicking elsewhere can close a menu before the agent selects an item.
-
-### Hover and your pointer
-
-The agent can reveal controls that appear on hover, such as a delete button on a row. Argent moves its own pointer inside the app and leaves your Mac pointer in place.
-
-While Argent controls the pointer, the app ignores your mouse movement. To take back control and end a hover, click, scroll, or press a key in the app.
+Mac app support is on by default. If you turned it off, turn it on again in the [feature flag settings](/docs/reference/configuration#feature-flags).
 
 ## What the agent can do
 
-- **Inspect the interface:** Read controls, labels, and values, and take screenshots.
-- **Interact:** Click (including double-clicks, right-clicks, and Command-clicks), hover, drag, scroll, type text, and use keyboard shortcuts.
-- **Use menus:** Choose commands such as File > Export while the app stays in the background.
-- **Open and save files:** Answer file dialogs with a path.
-- **Inspect network traffic:** Read `URLSession` and React Native JavaScript requests, or [wait for a specific request](/docs/features/network#wait-for-a-request).
-- **Debug React Native apps:** Inspect console logs and React components. See [Debug a React Native app](#debug-a-react-native-app).
-- **Profile performance:** Find CPU hotspots, UI hangs, and memory leaks. In React Native apps, you can also find slow React renders. See [Profile your app](#profile-your-app).
-- **Test workflows:** Record and replay [e2e tests](/docs/features/e2e), including screenshot comparisons.
-- **Record the app window:** Capture an interaction as a video with optional click markers. See [Mac app recording](/docs/features/screen-recording#mac-apps).
+- **Inspect the interface.** The agent reads controls, labels, and values, and takes screenshots of the app window.
+- **Use the app.** The agent clicks, right-clicks, drags, scrolls, hovers, types text, and presses keyboard shortcuts.
+- **Choose menu commands.** The agent uses commands such as File > Export while the app stays in the background.
+- **Open and save files.** The agent answers open and save dialogs with a path that you give.
+- **Inspect network traffic.** The agent reads `URLSession` requests and React Native JavaScript requests. See [Network inspection](/docs/features/network).
+- **Record tests and videos.** The agent records [e2e tests](/docs/features/e2e) and [videos of the app window](/docs/features/screen-recording#mac-apps).
 
-Text input supports accented characters and emoji. Argent disables automatic text correction so the app receives the text the agent types.
+### Hover and your pointer
 
-### Open and save files by path
+The agent can show controls that appear on hover, such as a delete button on a row. Argent uses its own pointer inside the app, and your pointer stays where it is.
 
-The agent cannot browse the system file list in an open or save dialog. Give the agent a path instead:
+While Argent controls the pointer, the app ignores your mouse movement. To take back control, click, scroll, or press a key in the app.
+
+### Open and save files
+
+The agent cannot browse the file list in an open or save dialog. Give the agent a path instead:
 
 > Export this document to `~/Desktop/report.pdf` using File > Export.
 
-The agent can also change app-specific options in a file dialog, such as the export format, when those controls are visible.
-
 :::caution Saving can replace an existing file
 
-When the agent answers a save dialog, the app can overwrite the destination without a confirmation prompt. Use a new path for files you need to keep.
+When the agent saves to a path, the app replaces any file at that path without a prompt. Use a new path for files that you need to keep.
 
 :::
 
-### Record repeatable tests
+## Mac Catalyst apps
 
-Ask the agent to record a workflow and check its result:
+Build the Mac Catalyst target and [start it](#start-your-app) like any other Mac app. The agent works in the front window. To test another window, ask the agent to switch to it from the Window menu.
 
-> Record an e2e test that creates a note and checks its title in the list.
+Argent cannot control iPhone and iPad apps that run on the Mac without changes (“Designed for iPad”). Build the Mac Catalyst target, or test the app on an iOS simulator.
 
-Start your intended build through Argent before the first test. Tests restart the app by bundle identifier and reuse the build Argent last started for that identifier.
+## Debug a React Native app
 
-Stable identifiers help tests find controls after layout changes. See the [identifier examples](/docs/reference/tools#describe-on-a-mac-app) and [macOS test reference](/docs/reference/e2e-yaml#launch-a-mac-app).
+The agent can read console logs, run JavaScript, reload the JavaScript bundle, and find the React component that draws a part of the window.
 
-## Test Mac Catalyst apps
+Use a Debug build with Hermes that loads JavaScript from Metro:
 
-Build the Mac Catalyst target in Xcode without launching it. Give the agent the path to the built `.app` bundle. Argent supports UIKit, SwiftUI, and React Native apps built for Mac Catalyst. Both **Scale Interface to Match iPad** and **Optimize Interface for Mac** work.
+- react-native-macos 0.76 or later
+- A React Native app built for Mac Catalyst and started through Argent
 
-The agent reads the front window through the accessibility tree. To test another window, ask the agent to switch to it from the Window menu. See the [Mac Catalyst tool reference](/docs/reference/tools#mac-catalyst-apps) for input and inspection limits.
-
-Argent cannot control iPhone and iPad apps that run unchanged on the Mac (“Designed for iPad”). Build the Mac Catalyst target or test the app on an iOS simulator.
+Argent finds the Mac app even when an iOS simulator uses the same Metro server. See [JavaScript debugging on a Mac app](/docs/reference/tools#javascript-debugging-on-a-mac-app) for setup and troubleshooting.
 
 ## Profile your app
 
-Start the app through Argent and ask your agent to profile the interaction you want to investigate. Mac apps, including react-native-macos and Mac Catalyst apps, use Instruments for native profiling and require a full Xcode installation. Use a build signed for development, such as a Debug build from Xcode. Development-signed Release builds also work. The hardened runtime and App Sandbox are supported.
+The agent can find CPU hotspots, UI hangs, and memory leaks with Xcode Instruments. You need:
 
-Instruments attaches to the running app by default. Keep the app open until the agent stops the recording. If the app quits, crashes, or restarts during capture, record the interaction again because the trace may be incomplete. Allow about 15 to 25 seconds for a short recording to save and export.
+- A full Xcode installation
+- A build that Xcode signed for development, such as a Debug build
 
-The default template checks for leaks about every 11 seconds. Each check can pause the app for several seconds. The report shows how much of a recorded hang overlapped a pause when that timing is available. To investigate the hang, ask the agent to repeat the recording without leak checks.
+Start the app through Argent, then ask the agent to profile the interaction. Keep the app open until the agent stops the recording. See [Profiling a Mac app](/docs/reference/tools#profiling-a-mac-app) for signing and recording options.
 
-Starting a leak recording can freeze a Mac app that uses WebKit, such as an app with an embedded web view. With malloc stack logging off, Argent blocks the default recording if it detects this risk or cannot complete the check. Ask the agent to record CPU and hangs without restarting or checking for leaks. For a leak recording, ask the agent to restart the app with malloc stack logging. Save anything you need from the current session before the restart.
-
-See the [profiling guide](/docs/features/profiling#limits) for leak recording guidance and the [Mac profiling tool reference](/docs/reference/tools#profiling-a-mac-app) for signing and recording options.
+Leak checks pause the app for a few seconds at a time, and a pause can make a hang look longer. To measure a hang, ask the agent to record again without leak checks.
 
 <a id="profile-a-react-native-macos-app" />
 
 ### Profile a React Native app
 
-Use a Debug build with Hermes that loads JavaScript from Metro. The React profiler supports react-native-macos 0.76 or later and React Native apps built for Mac Catalyst.
-
-Argent can profile the Mac app even when it shares Metro with an iOS simulator running the same app.
-
-Ask the agent to record a [React profile](/docs/features/profiling) to find slow renders. The agent can
-record a native profile at the same time to see whether slow React commits coincide with UI hangs.
-
-See the [React profiler tool reference](/docs/reference/tools#react-profiler-on-a-mac-app) for setup and recovery.
-
-## Debug a React Native app
-
-The agent can read console logs, run JavaScript, and find which React component renders part of the window.
-The agent can also reload the JavaScript bundle and inspect JavaScript requests.
-
-Use a [supported Debug build](#profile-a-react-native-app). Start Metro before you launch the app. Start Mac Catalyst apps through Argent.
-Argent targets the Mac app even when it shares Metro with an iOS simulator.
-
-If the hardened runtime prevents Argent from launching a react-native-macos build, start it from Xcode.
-The agent can still debug JavaScript and capture its HTTP requests through Metro. For screen inspection, input, and native network capture, ask Argent to launch a supported build.
-
-See the [Mac app debugger reference](/docs/reference/tools#javascript-debugging-on-a-mac-app) for setup and troubleshooting.
+Use the same build as for [debugging](#debug-a-react-native-app). Ask the agent to record a [React profile](/docs/features/profiling) to find slow renders. The agent can record a native profile at the same time to see whether slow renders match UI hangs.
 
 <a id="several-builds-at-the-same-time" />
 
 ## Test several builds at once
 
-Argent treats each bundle identifier as one device and runs one build per identifier. Different apps can run at the same time.
-
-To test separate git worktrees in parallel, give each build a unique bundle identifier. See [Run builds from separate worktrees](/docs/reference/tools#run-builds-from-separate-worktrees).
-
-<a id="the-hardened-runtime" />
-
-## Resolve signing restrictions
-
-Some builds use the hardened runtime, which can prevent Argent from loading its library. If launch fails, follow the [Debug build signing instructions](/docs/reference/tools#configure-code-signing).
-
-Most distributed or notarized apps do not allow Argent to control them. Use your development build. Keep signing changes limited to builds used for testing.
-
-## Troubleshooting
-
-| Problem                                            | What to do                                                                                                                   |
-| -------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
-| The app is missing from the device list            | Ask the agent to start the `.app` bundle. The list shows running apps started by Argent.                                     |
-| A copy is already running                          | Save your work and quit that copy. To run another build in parallel, give it a different bundle identifier.                  |
-| The app has no window, or input has no effect      | Open a standard window. Restore a minimized window through the app’s Window menu.                                            |
-| A restart stops at a save prompt                   | Ask the agent to answer the prompt, then retry the restart.                                                                  |
-| The profiler refuses the app                       | Try an Xcode build signed for development. See the [signing requirements](/docs/reference/tools#profiling-a-mac-app).        |
-| The debugger or React profiler cannot find the app | Check that the Debug build has loaded JavaScript from Metro. If Metro uses a port other than 8081, give the agent that port. |
-| A control is missing                               | Scroll it into view. If the control still has no useful label, add a stable accessibility identifier.                        |
-| The tree reports that the Mac is locked            | Unlock the Mac and retry.                                                                                                    |
-| A tool times out while the debugger pauses the app | Resume the app in the debugger and retry.                                                                                    |
+Argent runs one build for each bundle identifier. Different apps can run at the same time. To test separate git worktrees in parallel, give each build its own bundle identifier. See [Run builds from separate worktrees](/docs/reference/tools#run-builds-from-separate-worktrees).
 
 ## Limits
 
-- **App types:** Apple apps and [“Designed for iPad” apps](#test-mac-catalyst-apps) are unsupported. Use [Chromium support](/docs/fundamentals/supported-platforms#desktop-and-web-targets) for Electron apps and browsers.
-- **Windows:** The app needs a standard window. Apps with only a menu bar icon, panels, or borderless windows are unsupported.
-- **System dialogs:** The agent cannot control macOS permission prompts or content shown by another process, such as share sheets.
-- **Input:** Standard macOS tooltips do not appear on hover. Pinch and rotate gestures are unavailable. Drag and drop works only within the app.
+- **App types:** Argent cannot control Apple apps, “Designed for iPad” apps, or most notarized apps. Use [Chromium support](/docs/fundamentals/supported-platforms#electron-and-web) for Electron apps and browsers.
+- **Windows:** The app needs a standard window. Menu bar apps and apps with only panels or borderless windows are not supported.
+- **System dialogs:** The agent cannot control macOS permission prompts or windows of other processes, such as share sheets.
+- **Input:** Standard macOS tooltips do not appear. Pinch and rotate gestures are not available. Drag and drop works only inside the app.
 
-See the [Mac app tools reference](/docs/reference/tools#mac-apps) for tool parameters and additional limitations.
+See the [Mac app tools reference](/docs/reference/tools#mac-apps) for tool parameters and more limits.

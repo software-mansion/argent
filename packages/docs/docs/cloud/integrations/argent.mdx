@@ -1,19 +1,19 @@
 ---
 sidebar_position: 1
 sidebar_label: Argent
-title: Use Argent with Argent Cloud iOS simulators
-description: Argent controls Argent Cloud iOS simulators through the Argent Cloud CLI that it includes. The AI agent sees the hosted simulators and your local devices in one list.
+title: Use Argent with Argent Cloud iOS simulators and Android emulators
+description: Argent controls Argent Cloud iOS simulators and Android emulators through the Argent Cloud CLI that it includes. The AI agent sees hosted and local devices in one list.
 sidebar_custom_props:
   icon: brand-argent
 ---
 
 # Argent
 
-Argent, the toolkit for AI agents, controls the hosted simulators through the Argent Cloud CLI that it includes. The agent sees the hosted simulators and your local devices in the same device list.
+Argent, the toolkit for AI agents, controls hosted iOS simulators and Android emulators through the Argent Cloud CLI that it includes. The agent sees them in the same device list as your local devices.
 
 ## Setup
 
-1. Install [Argent](/docs/fundamentals/installation) 0.38.0 or later with `npx @swmansion/argent@latest init`. If you already use an earlier Argent release, run `argent update`.
+1. Install [Argent](/docs/fundamentals/installation) 0.38.0 or later with `npx argent@latest init`. If you already use an earlier Argent release, run `argent update`.
 2. Run `argent cloud login`. Sign in to the dashboard in the browser that opens, and click **Allow**. See [Authentication](/docs/cloud/fundamentals/installation#authentication).
 3. Run `argent cloud acquire --platform ios`.
 4. Ask the agent to list the devices. Each hosted simulator has a UDID that starts with `remote:`.
@@ -21,6 +21,17 @@ Argent, the toolkit for AI agents, controls the hosted simulators through the Ar
 On macOS with Apple silicon and on Linux, Argent includes the Argent Cloud CLI. You install nothing else. Argent releases before 0.38.0 do not include the CLI and do not have the `argent cloud` command. Argent 0.36.0 and 0.37 run the standalone CLI from your `PATH`. Earlier releases use only `sim-remote`.
 
 Argent uses the login and the session of the CLI that it includes. If you are not logged in or hold no session, Argent shows no hosted simulators.
+
+## Android emulators
+
+The agent reserves a hosted Android emulator when your task needs Android, so you don't reserve one yourself. Before the first task:
+
+1. Run `argent cloud login`.
+2. Install the [Android SDK Platform Tools](https://developer.android.com/tools/releases/platform-tools). Argent connects the emulator to adb on your computer.
+
+Each emulator starts with a clean state. The agent keeps using the same emulator until it is released, and controls it with the same tools as a local Android device.
+
+The emulator is released after 15 minutes without adb traffic or screen streaming, or when the tool server stops.
 
 ## The QUIC module
 
@@ -90,7 +101,7 @@ When the agent connects the debugger or starts Metro, Argent automatically opens
 
 ## Limits
 
-- Argent Cloud hosts iOS simulators only. There are no hosted Android devices.
+- Argent Lens does not show a hosted Android emulator.
 - The idle release of the session also applies to the agent. See [Manage sessions](/docs/cloud/guides/sessions).
 - Argent mocks the microphone of hosted simulators with `audio-input`. A helper process in the simulator feeds the input. After the tool server stops, an app hears silence for a few seconds, until that helper gives the input back. The helper decodes audio files in the simulator, so a tool server on Linux can also play files. The dedicated simulator host has no microphone, so `source: "microphone"` gives silence.
 

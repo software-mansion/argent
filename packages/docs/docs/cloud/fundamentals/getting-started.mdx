@@ -2,12 +2,14 @@
 sidebar_position: 1
 sidebar_label: Getting started
 title: Getting started with Argent Cloud
-description: Set up the Argent Cloud CLI and log in with your dashboard account. Then let your AI coding agent boot a hosted iOS simulator on dedicated Apple hardware.
+description: Set up the Argent Cloud CLI and log in with your dashboard account. Then let your AI coding agent boot a hosted iOS simulator or Android emulator.
 sidebar_custom_props:
   icon: rocket
 ---
 
-Argent Cloud is a platform from Software Mansion that hosts iOS simulators on dedicated Apple hardware. AI coding agents, such as Claude Code or Cursor Cloud Agents, use these simulators to run, debug, and test iOS and React Native apps. CI pipelines on Linux use them in the same way.
+# Getting started with Argent Cloud
+
+Argent Cloud is a platform from Software Mansion that hosts iOS simulators and Android emulators. AI coding agents, such as Claude Code or Cursor Cloud Agents, use them to run, debug, and test iOS, Android, and React Native apps. CI pipelines on Linux use them in the same way.
 
 You need macOS on Apple silicon or Linux, and an account in the [Argent Cloud dashboard](https://dashboard.argent.swmansion.com/).
 
@@ -61,7 +63,7 @@ Use an API key when nobody can sign in through a browser (for example, in CI or 
 Argent includes the Argent Cloud CLI. Argent needs Node.js 22.18 or later, except versions 23.0 to 23.7. Run the Argent setup wizard:
 
 ```bash
-npx @swmansion/argent@latest init
+npx argent@latest init
 ```
 
 Check the CLI version:

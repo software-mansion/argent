@@ -1,90 +1,71 @@
 ---
 sidebar_position: 3
 sidebar_label: MCP server
-title: "MCP server for AI coding agents: setup and tools"
-description: Argent is an MCP server that connects AI coding agents to iOS simulators, Android emulators, physical devices, TVs, and desktop apps. Register it with argent init or add it to your MCP config by hand.
+title: "Argent MCP server: device tools for AI coding agents"
+description: What the Argent MCP server gives a coding agent, when to use it instead of the Argent CLI, and how to check that your editor connects to it.
 sidebar_custom_props:
   icon: server
 ---
 
 # MCP server
 
-Argent is an MCP server for mobile, TV, and desktop apps. The Model Context Protocol (MCP) is the standard that coding agents use to call external tools. The Argent MCP server gives the agent tools to:
+The Model Context Protocol (MCP) is an open standard that lets a coding agent call tools from other programs. The Argent MCP server gives your agent the Argent tools. With these tools, the agent can:
 
 - boot simulators, emulators, and devices,
 - tap the screen and type text,
-- read the UI tree,
-- capture screenshots,
+- read the UI tree and capture screenshots,
 - inspect network traffic,
 - profile the app.
 
-The Argent MCP server works with Claude Code, Cursor, VS Code, Devin Desktop, Zed, Gemini CLI, Codex CLI, OpenCode, and other MCP clients. See [Supported editors](/docs/reference/editors) for the full list.
+Your editor starts the MCP server and shows the Argent tools to the agent next to its own tools. The [installation wizard](/docs/fundamentals/installation#install-argent) registers the MCP server in Claude Code, Codex, Cursor, and the other [supported editors](/docs/reference/editors). The [Tools reference](/docs/reference/tools) lists every tool.
 
-## Register the MCP server
+## What the agent gets
 
-Run the installation wizard from the root of your project:
+- **The full tool list.** The editor gets the name, the description, and the parameters of each tool from the MCP server. The agent does not run commands to find them.
+- **Usage guidance.** The MCP server sends short instructions with the tools. They tell the agent which device to use, how to open an app, and which skill to load for a task.
+- **The screen after each action.** After a tap, a swipe, or typed text, the result contains the element tree of the screen. When the screen needs a visual check, the result also contains a screenshot. When the screen did not change, the agent gets a short note instead. See [Interacting](/docs/reference/tools#interacting) in the Tools reference.
+- **Screenshots as images.** The agent sees each screenshot in the tool result.
+- **Its own devices.** Each MCP connection claims the devices that it uses. Another MCP connection (for example, a second editor) cannot use these devices at the same time. When the editor closes the connection, Argent releases the devices. See [Device claims](/docs/reference/tools#device-claims).
 
-```bash
-npx @swmansion/argent@latest init
-```
+## MCP server or CLI
 
-The wizard detects your editor and writes the MCP server entry to the editor config. See [Installation](/docs/fundamentals/installation) for the prerequisites and the team setup.
+The `argent` command-line tool (CLI) gives the agent the same tools as shell commands. The agent runs `argent tools` to list the tools, `argent tools describe <name>` to read the parameters of one tool, and `argent run <tool>` to call it.
 
-In a global config file, the wizard writes the absolute paths of `node` and of the Argent CLI. An editor that starts from the Dock or from another app launcher does not get the `PATH` of your shell. The absolute paths let that editor start the MCP server. The wizard uses the `node` file in the same folder as the `argent` command. The wizard writes the bare `argent` command in these cases:
+|                        | MCP server                                 | CLI                                                                                |
+| ---------------------- | ------------------------------------------ | ---------------------------------------------------------------------------------- |
+| Tool list              | The editor gets it from the MCP server     | The agent runs `argent tools` and `argent tools describe <name>`                   |
+| Usage guidance         | Sent with the tools                        | None. The agent reads `argent --help`                                              |
+| Screen after an action | Element tree, and a screenshot when needed | Nothing by default. `--capture` adds the element tree and the path of a screenshot |
+| Screenshots            | Images in the tool result                  | PNG files. The agent opens the file to see it                                      |
+| Device claims          | Each connection claims its own devices     | Only when [`ARGENT_SESSION`](/docs/reference/configuration#mcp-server) is set      |
+| Works with             | Editors and agents that support MCP        | Any agent that runs shell commands, and your own scripts                           |
 
-- on Windows,
-- when the `argent` command is a shim (Volta, pnpm),
-- when the folder of the `argent` command has no `node` file (a custom npm prefix, or `/usr/local` with the Debian and Ubuntu `nodejs` package),
-- in a project config file of a global install.
+Use the MCP server when your editor supports MCP. Use the CLI for an agent without MCP support, or to call Argent from a script. To set up the CLI only, see [Install without the wizard](/docs/fundamentals/installation#install-without-the-wizard). The [CLI reference](/docs/reference/cli) lists all commands and options.
 
-`argent update` writes the absolute paths again. If the folder of the `argent` command that comes first on your `PATH` has no `node` file, `argent update` writes the bare `argent` command. `nvm uninstall` and `fnm uninstall` also remove the Argent installation of that Node version. After you remove the Node version that runs Argent, install Argent under the new Node version, then run `argent update`.
+## How the MCP server runs
 
-## Add the MCP server by hand
+The editor starts the MCP server (`argent mcp`) as a child process. The MCP server sends each tool call to the Argent tool-server, which controls the devices.
 
-Install the package and add the server to the MCP config of your editor:
+When the MCP server starts, it starts the local tool-server, or it uses the tool-server that already runs. All editors and `argent` commands that use the same Argent installation and the same [Argent home](/docs/reference/configuration#argent-home) share this tool-server. If the local tool-server stops, the MCP server starts it again.
 
-```bash
-npm install -g @swmansion/argent
-```
+[Environment variables](/docs/reference/configuration#mcp-server) in the MCP server entry of your editor change the behavior of the MCP server. [Feature flags](/docs/reference/configuration#available-flags) control optional features, such as the automatic screenshot and element tree after an action.
 
-```json
-{
-  "mcpServers": {
-    "argent": {
-      "command": "argent",
-      "args": ["mcp"]
-    }
-  }
-}
-```
+### Tool-server on another computer
 
-If the editor does not start from a terminal, set `command` to the absolute path of `node`. Then put the absolute path of `@swmansion/argent/dist/cli.js` before `mcp` in `args`. `which node` shows the path of `node`. `npm root -g` (`pnpm root -g` for pnpm) shows the folder that contains `@swmansion/argent`.
+`argent link` and the `ARGENT_TOOLS_URL` variable send the tool calls to a tool-server on another computer. The MCP server reads the link when it starts. After you run `argent link` or `argent unlink`, restart the editor.
 
-The key of the top-level object depends on the editor. Claude Code, Cursor, and Devin Desktop use `mcpServers`. VS Code uses `servers`. See [Supported editors](/docs/reference/editors) for the config file of each editor.
+Over a link, the MCP server sends the files that a tool reads with the call, as the CLI does. Examples are the app of `reinstall-app`, the images of `screenshot-diff`, and the e2e test files of `e2e-execute` (see [Remote runs](/docs/reference/e2e-yaml#remote-runs)). Other path parameters reach the tool-server as a path only. The tool-server on the other computer must be able to read that path.
 
-Adding the MCP server by hand does not copy the Argent skills onto disk. The agent can still read the bundled skills through the `get-skill` MCP tool. Over a link (`argent link` or `ARGENT_TOOLS_URL`), the linked tool-server provides `get-skill`.
+A single file, such as an image of `screenshot-diff`, travels with the call only when it is 32 MiB or less. For a larger file, the tool-server uses the file at the same path on its own computer, and only when that file has the same size and modification time. Otherwise, the call fails. The files of one call can be about 36 MiB in total. The tool-server refuses a larger call.
 
-## How the MCP server works
+## Check the connection
 
-The editor starts `argent mcp` as a child process and talks to it over standard input and output. The MCP server does not control the devices itself. The MCP server forwards each tool call to the Argent tool-server. The tool-server owns the simulators, emulators, and device sessions.
+Ask your agent to list your devices with Argent. The agent calls the `list-devices` tool and shows the simulators, emulators, and devices that Argent finds.
 
-When the editor cancels a tool call, the MCP server cancels the call on the tool-server. Some tools stop (for example, `e2e-execute`, `run-sequence`, and `await-ui-element`). Other tools continue to the end. After the cancel, the MCP server does not save the files of the result, except for `screen-recording-stop` and `native-profiler-stop`.
+If the agent does not have the Argent tools:
 
-By default, the MCP server starts a local tool-server when the editor starts the MCP server. If that tool-server runs already, the MCP server uses it. All agents that use the same Argent installation and the same [Argent home](/docs/reference/configuration#argent-home) share this local tool-server. `argent link` and the `ARGENT_TOOLS_URL` variable send the tool calls to a different tool-server. In this section, both are a link. The MCP server reads the link when it starts. After you run `argent link` or `argent unlink`, restart the editor.
+1. Run `argent doctor`. It checks the Argent MCP entry of each editor and prints advice for each failed check. See [Check the installation](/docs/fundamentals/installation#check-the-installation).
+2. Restart the editor, so that it starts the MCP server again.
+3. If the editor shows the Argent server but no tools, the MCP server cannot reach the tool-server. Run `argent server status` to see the state of the local tool-server, and `argent server logs` to read its output.
 
-Over a link, the MCP server uploads files with the same rules as the `argent` CLI:
-
-- `reinstall-app` uploads the app at `appPath`.
-- `e2e-execute` uploads the e2e test file with the call. `screenshot-diff` uploads its images with the call. The MCP server uploads a file of 32 MiB or less. For a larger file, it sends only the path, the size, and the modification time. The tool-server then uses its own file at that path only if the size and the modification time are the same. The files of one call can be approximately 36 MiB in total. The tool-server refuses a call that is larger.
-- `e2e-execute` also uploads the `run:` fragments and the nested e2e tests that the e2e test reaches, its snapshot baselines, and the file arguments of its `tool:` steps. A fragment larger than 32 MiB stops the e2e test before the first step. See [Remote runs](/docs/reference/e2e-yaml#remote-runs).
-- Other path parameters reach the tool-server as a path only (for example, the `project_root` of `react-profiler-analyze`). When the tool-server cannot read that path, `react-profiler-analyze` uses the project root that Metro reports and returns a `warning`.
-
-Run `argent server status` to see the state of the local tool-server. Run `argent server logs` to read its output.
-
-## Configure the MCP server
-
-Environment variables in the MCP server entry configure the MCP server. `ARGENT_TOOLS_URL` selects the tool-server that receives the tool calls. `ARGENT_MCP_LOG` selects the file where the MCP server writes its log of tool calls. Only the user can read this log. At 10 MiB, the MCP server moves the log to `<log>.1` and starts a new log. See [Configuration](/docs/reference/configuration#mcp-server) for the list of variables.
-
-## Tools
-
-The MCP server exposes every Argent capability as a tool. Run `argent tools` to list them from the terminal. See the [Tools reference](/docs/reference/tools) for the name and the description of each tool.
+The MCP server writes each tool call and its result to `mcp-calls.log` in the Argent home. Read this log to see what the agent called. Only your user account can read it.
