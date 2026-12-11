@@ -28,7 +28,6 @@ import {
   SquareTerminal,
   SwatchBook,
   Terminal,
-  ThumbsUp,
   Timer,
   Video,
   Workflow,
@@ -36,7 +35,25 @@ import {
   type LucideIcon,
 } from "lucide-react";
 
-import { Appium, Argent, GitHub, Maestro, type BrandIcon } from "./brands";
+import {
+  Android,
+  Appium,
+  Argent,
+  Bitrise,
+  Buildkite,
+  CircleCI,
+  Detox,
+  Expo,
+  Flutter,
+  GitHub,
+  GitLab,
+  Jenkins,
+  Maestro,
+  Patrol,
+  WebdriverIO,
+  Xcode,
+  type BrandIcon,
+} from "./brands";
 import styles from "./styles.module.css";
 
 /*
@@ -75,15 +92,26 @@ export const ICONS: Record<string, LucideIcon | BrandIcon> = {
   "square-terminal": SquareTerminal,
   "swatch-book": SwatchBook,
   "terminal": Terminal,
-  "thumbs-up": ThumbsUp,
   "timer": Timer,
   "video": Video,
   "workflow": Workflow,
   "wrench": Wrench,
+  "brand-android": Android,
   "brand-appium": Appium,
   "brand-argent": Argent,
+  "brand-bitrise": Bitrise,
+  "brand-buildkite": Buildkite,
+  "brand-circleci": CircleCI,
+  "brand-detox": Detox,
+  "brand-expo": Expo,
+  "brand-flutter": Flutter,
   "brand-github": GitHub,
+  "brand-gitlab": GitLab,
+  "brand-jenkins": Jenkins,
   "brand-maestro": Maestro,
+  "brand-patrol": Patrol,
+  "brand-webdriverio": WebdriverIO,
+  "brand-xcode": Xcode,
 };
 
 type Props = {

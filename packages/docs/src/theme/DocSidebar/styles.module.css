@@ -1,0 +1,15 @@
+.badge {
+  flex-shrink: 0;
+  margin-left: 8px;
+  padding: 0 6px;
+  border: 1px solid var(--swm-border);
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 16px;
+  color: var(--swm-navy-light-60);
+}
+
+:root[data-theme="dark"] .badge {
+  color: var(--swm-navy-dark-40);
+}
