@@ -7,32 +7,34 @@ sidebar_custom_props:
   icon: wrench
 ---
 
+# Tools reference
+
 Argent exposes its capabilities to the coding agent as MCP tools. You rarely call these by hand, but knowing what exists tells you what you can ask for.
 
 Run `argent tools` to list them from the terminal, `argent tools describe <name>` for the full schema of one, and `argent run <name>` to invoke one directly.
 
 ## Devices and apps
 
-| Tool                         | Description                                                                                                                                                            |
-| ---------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `list-devices`               | List iOS simulators, Android emulators and devices, Chromium apps, Mac apps, Vega (Fire TV) devices, and HarmonyOS phones and emulators                                |
-| `boot-device`                | Boot a simulator, emulator, Vega Virtual Device, or HarmonyOS emulator, spawn an Electron app, or start a Mac app                                                      |
-| `release-device`             | End the [device claim](#device-claims) of the session                                                                                                                  |
-| `launch-app`                 | Open an app by bundle id (iOS) or package name (Android)                                                                                                               |
-| `restart-app`                | Terminate then relaunch an app                                                                                                                                         |
-| `reinstall-app`              | Install or reinstall an app, clearing app data and runtime permissions                                                                                                 |
-| `open-url`                   | Open a URL or URL scheme on the device                                                                                                                                 |
-| `settings-permissions`       | Grant, deny, or reset a runtime permission without navigating the Settings UI                                                                                          |
-| `system-settings`            | Read or change [device-wide settings](#system-settings)                                                                                                                |
-| `rotate`                     | Set the device orientation to portrait or either landscape                                                                                                             |
-| `fold`                       | Fold or unfold a foldable iOS simulator or Android emulator to a posture or a hinge angle                                                                              |
-| `shake`                      | Shake the device                                                                                                                                                       |
-| `network-conditions`         | Add latency, limit the download and upload speed, or set the network offline                                                                                           |
-| `button`                     | Press a hardware button: home, back, power, volume, app switch, action button                                                                                          |
-| `tv-remote`                  | Press a TV remote or D-pad button on Apple TV, Android TV, or Vega                                                                                                     |
-| `stop-simulator-server`      | Stop the transport session for one device and free its resources                                                                                                       |
-| `stop-all-simulator-servers` | Stop the services Argent runs for a device: simulator servers, native devtools, TV daemons, network capture and its requests (not on Vega), the Android throttle proxy |
-| `stop-metro`                 | Stop the Metro bundler listening on a given port                                                                                                                       |
+| Tool                         | Description                                                                                                                                                                                                             |
+| ---------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `list-devices`               | List iOS simulators, Android emulators and devices, Chromium apps, Mac apps, Vega (Fire TV) devices, and, with the `harmonyos` flag, HarmonyOS phones and emulators                                                     |
+| `boot-device`                | Boot a simulator, emulator, Vega Virtual Device, or, with the `harmonyos` flag, a HarmonyOS emulator, spawn an Electron app, or start a Mac app                                                                         |
+| `release-device`             | End the [device claim](#device-claims) of the session                                                                                                                                                                   |
+| `launch-app`                 | Open an app by bundle id (iOS) or package name (Android)                                                                                                                                                                |
+| `restart-app`                | Terminate then relaunch an app                                                                                                                                                                                          |
+| `reinstall-app`              | Install or reinstall an app, clearing app data and runtime permissions                                                                                                                                                  |
+| `open-url`                   | Open a URL or URL scheme on the device                                                                                                                                                                                  |
+| `settings-permissions`       | Grant, deny, or reset a runtime permission without navigating the Settings UI                                                                                                                                           |
+| `system-settings`            | Read or change [device-wide settings](#system-settings)                                                                                                                                                                 |
+| `rotate`                     | Set the device orientation to portrait or either landscape                                                                                                                                                              |
+| `fold`                       | Fold or unfold a foldable iOS simulator or Android emulator to a posture or a hinge angle                                                                                                                               |
+| `shake`                      | Shake the device                                                                                                                                                                                                        |
+| `network-conditions`         | Add latency, limit the download and upload speed, or set the network offline                                                                                                                                            |
+| `button`                     | Press a hardware button: home, back, power, volume, app switch, action button                                                                                                                                           |
+| `tv-remote`                  | Press a TV remote or D-pad button on Apple TV, Android TV, or Vega                                                                                                                                                      |
+| `stop-simulator-server`      | Stop the transport session for one device and free its resources                                                                                                                                                        |
+| `stop-all-simulator-servers` | Stop the services Argent runs for a device: simulator servers, native devtools, TV daemons, screen recordings, profilers, debugger sessions, network capture and its requests (not on Vega), the Android throttle proxy |
+| `stop-metro`                 | Stop the Metro bundler listening on a given port                                                                                                                                                                        |
 
 `list-devices` returns `devices` and, when one applies, `notes`. Each device has a `platform`, a `kind`, and a `state`:
 
@@ -179,7 +181,7 @@ Argent supports physical iPhones. Physical iPads are not supported. `list-device
 
 For network access, CoreDevice must report `transportType: localNetwork`. Argent brings the tunnel up on the first call and needs its IPv6 address in `fc00::/7`. Argent binds its runner to this address. Processes that can reach the tunnel endpoint can send runner commands. If the runner stops answering on its tunnel address (for example, after the address changes), Argent restarts it on the current address and retries the call once.
 
-See [Physical iOS devices](/docs/features/physical-ios-devices) for signing requirements and the app-scoped interaction contract.
+See [Physical devices](/docs/features/physical-devices#physical-iphones) for signing requirements and the app-scoped interaction contract.
 
 `list-devices` adds two fields to a device when a tool call used a service of the device and that service is still open:
 
@@ -369,7 +371,32 @@ On an iOS simulator, `describe` can show the placeholder of an empty text field 
 
 On a physical iPhone, `describe` includes a web sign-in sheet or an in-app Safari view that covers the app. The system alert that asks to sign in with a website shows only after `launch-app com.apple.springboard`.
 
-By default, `describe` omits bare structural wrapper containers, redundant child elements whose text is already in an enclosing control, and individual iOS simulator software keyboard letter and utility keys (keeping action keys such as Return, Search, and Delete). Pass `raw: true` to keep them and print full `(x,y,w,h)` frames on every node.
+By default, `describe` omits bare structural wrapper containers and redundant child elements whose text is already in an enclosing control. On an iOS simulator, `describe` also replaces the character and utility keys of the software keyboard with one line that shows the keyboard bounds. This occurs for Latin and non-Latin letter layouts, such as Cyrillic and Greek, and for the number and symbol pages. The action keys, such as Return, Search, and Delete, stay in the tree. Pass `raw: true` to keep all elements and print full `(x,y,w,h)` frames on every node.
+
+### Screenshot comparisons
+
+`screenshot-diff` compares a baseline image with a current image. Each side is a saved PNG (`baselinePath`, `currentPath`) or a live capture of the device (`captureBaseline`, `captureCurrent`). Only one side can be a live capture.
+
+- A live capture has full resolution. Save a baseline with `screenshot` and `scale: 1` so that the sizes match.
+- Argent compares only images of the same size. For a different size, the summary shows `status: dimension_mismatch` and Argent compares nothing. Capture both images on the same device model, in the same orientation and foldable posture. On a Mac app, keep the same window size.
+- Argent ignores the top 6% of the image, where a phone shows the status bar. On a Mac app, Argent compares the full window.
+- `rotation` sets the orientation of a live capture. A physical iPhone and a Mac app ignore it, and HarmonyOS rejects it.
+
+When pixels differ, Argent writes two diff images: `diffPath` at full size and `contextDiffPath` at 30% of the size. Green marks pixels that are brighter in the current image, and red marks pixels that are darker. Yellow rectangles outline the changed areas. `outputDir` sets the directory of the images. The default is a temporary directory.
+
+When pixels differ, Argent also reads the text of both images with Tesseract OCR, in English. Install Tesseract to get text changes (for example, `brew install tesseract`). Without Tesseract, the summary shows `text_analysis: status=unavailable` and lists the changed areas only.
+
+The summary lists the overall status, the percentage of changed pixels, up to 10 text changes, and up to 8 changed areas. Positions are fractions of the image size. A text change has one of these labels:
+
+| Label         | Meaning                                                                                                    |
+| ------------- | ---------------------------------------------------------------------------------------------------------- |
+| `Changed`     | The words of the text changed                                                                              |
+| `Restyled`    | The text changed its appearance: `color`, `contrast`, `size/layout`, `weight/stroke`, or `shape/rendering` |
+| `Moved`       | The text is at a different position. `Moved/restyled` also names the changes in appearance                 |
+| `Appeared`    | The text is only in the current image                                                                      |
+| `Disappeared` | The text is only in the baseline image                                                                     |
+
+`screenshot-diff` captures live on iOS simulators, physical iPhones, Android, HarmonyOS, and Mac apps. On an Apple TV simulator, it compares saved images only. It is not available on remote iOS simulators, Chromium, or Vega.
 
 ## Interacting
 
@@ -462,7 +489,7 @@ Argent sends the full element tree again in these cases:
 - The last full element tree is more than 5 minutes old.
 - The client canceled the call that returned the last full element tree.
 
-A `describe` call always returns the full element tree, with its `Tree id`. With the `disable-auto-describe` flag, a `describe` result has no `Tree id`.
+A `describe` call always returns the full element tree, with its `Tree id`. With `raw: true` or the `disable-auto-describe` flag, a `describe` result has no `Tree id`.
 
 Argent applies the same comparison to automatic screenshots. Each full screenshot carries a `Screenshot id` line. Argent hashes the decoded pixel data of the PNG and compares it with the last full screenshot returned for the same device, from an earlier action or from a `screenshot` call with `includeImageInContext` enabled. When the pixels are identical, Argent sends a short note with that id and tool in place of the image.
 
@@ -767,7 +794,7 @@ On Chromium, `view-network-request-details` returns `initiator` with its type. A
 
 Use these tools for native Mac apps, including [Mac Catalyst](#mac-catalyst-apps). See [Mac apps](/docs/features/mac-apps) for setup and supported workflows.
 
-The `macos-apps` [feature flag](/docs/reference/configuration#feature-flags) is on by default. When disabled, Mac apps disappear from `list-devices`, and tools reject Mac app IDs. The `file-panel` and `menu-bar` tools are available only on a macOS host with the flag enabled.
+The `macos-apps` [feature flag](/docs/reference/configuration#feature-flags) is on by default. When disabled, Mac apps disappear from `list-devices`, and tools reject Mac app IDs. The `file-panel`, `gesture-hover`, and `menu-bar` tools are available only on a macOS host with the flag enabled.
 
 <a id="the-device" />
 
@@ -972,7 +999,7 @@ When several elements match, text checks prefer an open menu or combo box list, 
 | Value          | Current text or state. Date pickers use ISO 8601 in the Mac’s time zone; token fields use comma-separated tokens. |
 | `[clickable]`  | A control that responds to clicks.                                                                                |
 | `password`     | A password field. Its value is omitted.                                                                           |
-| `checked`      | The state of a web checkbox or radio button.                                                                      |
+| `checked`      | A checkbox or radio button that is on. One that is off shows `checkable`.                                         |
 | `scrollHidden` | The number of elements scrolled out of view. Scroll to bring them into the tree.                                  |
 
 Set identifiers in your app:
@@ -1135,7 +1162,7 @@ A short recording may end before a leak check finishes. Follow the report’s wa
 
 #### React profiler on a Mac app
 
-Start a [supported Debug build](/docs/features/mac-apps#profile-a-react-native-app) through Argent.
+Start a [supported Debug build](/docs/features/mac-apps#debug-a-react-native-app) through Argent.
 Pass `id` from the app’s `list-devices` entry as `device_id`, even on a shared Metro. The profiler
 connects directly to Metro.
 
@@ -1162,7 +1189,7 @@ files without a platform suffix. If the recording lacks architecture information
 
 ### JavaScript debugging on a Mac app
 
-The debugger and JS network tools need a [supported Debug build](/docs/features/mac-apps#profile-a-react-native-app) that loads JavaScript from Metro. Start Metro before you launch the app.
+The debugger and JS network tools need a [supported Debug build](/docs/features/mac-apps#debug-a-react-native-app) that loads JavaScript from Metro. Start Metro before you launch the app.
 
 - **Launch.** Start Mac Catalyst apps through Argent so it can identify the runtime. If `boot-device` returns `MACOS_APP_HARDENED_RUNTIME` for a react-native-macos build, start the app from Xcode. Use `network-capture-start` with `layer: "js"` for its JavaScript requests. For screen inspection, gestures, and native capture, launch a supported build through Argent.
 - **Target.** Pass `macos-app-<bundle id>` as `device_id`, and pass `port` if Metro uses a port other than 8081. Keep the Mac app ID on shared Metro. If Metro lists other runtimes but cannot find the Mac app, the tools report `DEBUGGER_TARGET_DEVICE_MISMATCH` (or `reason: "device_mismatch"` in `debugger-status`). Check that the app loaded its Debug bundle from that Metro. The reported logical IDs belong to other targets.
@@ -1177,19 +1204,19 @@ For JavaScript and native request logs, see [Network capture](#network-capture-o
 
 See [Mac app limits](/docs/features/mac-apps#limits) for unsupported app types and features.
 
-| Area                      | Limitation or workaround                                                                                                                                                                                                                                            |
-| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Background windows        | Hiding the app does not pause automation. The next action shows it again without activating it.                                                                                                                                                                     |
-| Multiple windows          | Input and menu commands target the agent’s current window. Panels beside that window may be inaccessible; panels over it can be controlled.                                                                                                                         |
-| Menus                     | Context and pop-up menus can bring the window forward temporarily. Only one menu can stay open on the Mac; another click can close it.                                                                                                                              |
-| Title-bar document menu   | Unavailable while the app runs in the background.                                                                                                                                                                                                                   |
-| Drag and drop             | Cannot cross app boundaries or transfer file promises.                                                                                                                                                                                                              |
-| Gestures                  | Use `gesture-drag`, `gesture-scroll`, and [hover](#hover). `gesture-swipe`, custom touch sequences, pinch, and rotate tools are unsupported.                                                                                                                        |
-| Keyboard layout           | Mac Catalyst uses the current keyboard layout for the key codes of typed characters. Other Mac apps receive US-layout codes.                                                                                                                                        |
-| SwiftUI disclosure groups | Click the chevron. Clicking the group’s center may do nothing.                                                                                                                                                                                                      |
-| SwiftUI focused commands  | Commands using `@FocusedValue` can target the wrong window after a second window opens. Restart the app to recover.                                                                                                                                                 |
-| Protected windows         | Capture protection blocks screenshots, screenshot diffs, e2e snapshots, and screen recordings. Inspection and input still work.                                                                                                                                     |
-| Other tools               | Hardware buttons, device rotation, shake, fold, TV remote, permission settings, [system settings](#system-settings), Chromium tools, and `native-devtools-status` are unsupported. See [Network capture](#network-capture-on-ios-android-and-mac-apps) for traffic. |
+| Area                      | Limitation or workaround                                                                                                                                                                                                                                                                  |
+| ------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Background windows        | Hiding the app does not pause automation. The next action shows it again without activating it.                                                                                                                                                                                           |
+| Multiple windows          | Input and menu commands target the agent’s current window. Panels beside that window may be inaccessible; panels over it can be controlled.                                                                                                                                               |
+| Menus                     | Context and pop-up menus can bring the window forward temporarily. Only one menu can stay open on the Mac; another click can close it.                                                                                                                                                    |
+| Title-bar document menu   | Unavailable while the app runs in the background.                                                                                                                                                                                                                                         |
+| Drag and drop             | Cannot cross app boundaries or transfer file promises.                                                                                                                                                                                                                                    |
+| Gestures                  | Use `gesture-drag`, `gesture-scroll`, and [hover](#hover). `gesture-swipe`, custom touch sequences, pinch, and rotate tools are unsupported.                                                                                                                                              |
+| Keyboard layout           | Mac Catalyst uses the current keyboard layout for the key codes of typed characters. Other Mac apps receive US-layout codes.                                                                                                                                                              |
+| SwiftUI disclosure groups | Click the chevron. Clicking the group’s center may do nothing.                                                                                                                                                                                                                            |
+| SwiftUI focused commands  | Commands using `@FocusedValue` can target the wrong window after a second window opens. Restart the app to recover.                                                                                                                                                                       |
+| Protected windows         | Capture protection blocks screenshots, screenshot diffs, e2e snapshots, and screen recordings. Inspection and input still work.                                                                                                                                                           |
+| Other tools               | Hardware buttons, device rotation, shake, fold, TV remote, permission settings, [system settings](#system-settings), `network-conditions`, Chromium tools, and `native-devtools-status` are unsupported. See [Network capture](#network-capture-on-ios-android-and-mac-apps) for traffic. |
 
 ## Profiling
 
@@ -1303,7 +1330,7 @@ While `react-profiler-stop` collects a run, wait for its result:
 
 #### Prerequisites
 
-- A Mac with Xcode. For an iPhone, connect it by USB cable and follow the [physical device requirements](/docs/features/physical-ios-devices#requirements).
+- A Mac with Xcode. For an iPhone, connect it by USB cable and follow the [physical device requirements](/docs/features/physical-devices#requirements).
 - A Release build installed on the selected device. Build and install it again after code changes; the tool does not build or install the app.
 - For simulator use, boot the simulator and set `allow_simulator: true`.
 
@@ -1332,23 +1359,23 @@ The result includes:
 
 If the trace has no first frame of the app, the tool fails with `LAUNCH_ANALYSIS_NO_FIRST_FRAME`. This occurs when the app stops before its first frame, or when the launch takes longer than `duration_seconds`.
 
-Load the CPU session with `profiler-load` in `load_native` mode, then use `profiler-stack-query` to inspect functions and threads. The trace also opens in Instruments. See [iOS launch performance](/docs/features/ios-launch-performance).
+Load the CPU session with `profiler-load` in `load_native` mode, then use `profiler-stack-query` to inspect functions and threads. The trace also opens in Instruments. See [Profiling app launches](/docs/features/profiling#profiling-app-launches).
 
 <a id="flows" />
 
 ## E2E
 
-The old `flow-*` names (such as `flow-execute`) still call these tools. See [Record and replay e2e tests](/docs/features/e2e).
+The old `flow-*` names (such as `flow-execute`) still call these tools, except `e2e-set-vars`. See [Record and replay e2e tests](/docs/features/e2e).
 
-| Tool                   | Description                                                                |
-| ---------------------- | -------------------------------------------------------------------------- |
-| `e2e-start-recording`  | Start recording a new e2e test, resetting `.argent/e2e/<name>.yaml`        |
-| `e2e-add-step`         | Execute a tool call and record it as a step in the open recording          |
-| `e2e-add-echo`         | Record an echo step that prints a message during replay                    |
-| `e2e-add-script`       | Run a local JavaScript or TypeScript file and add it to the open recording |
-| `e2e-set-vars`         | Update the default vars of the e2e test in an active recording             |
-| `e2e-finish-recording` | Finish the recording and write the e2e test to disk                        |
-| `e2e-execute`          | Run a saved e2e test                                                       |
+| Tool                   | Description                                                                                                   |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------- |
+| `e2e-start-recording`  | Start recording a new e2e test in `.argent/e2e/<name>.yaml`. Replace a saved test only with `overwrite: true` |
+| `e2e-add-step`         | Execute a tool call and record it as a step in the open recording                                             |
+| `e2e-add-echo`         | Record an echo step that prints a message during replay                                                       |
+| `e2e-add-script`       | Run a local JavaScript or TypeScript file and add it to the open recording                                    |
+| `e2e-set-vars`         | Update the default vars of the e2e test in an active recording                                                |
+| `e2e-finish-recording` | Finish the recording and write the e2e test to disk                                                           |
+| `e2e-execute`          | Run a saved e2e test                                                                                          |
 
 When recording with `shutdown: true`, `stepCount` counts entries in the shutdown list. In `e2e-add-step` and `e2e-add-script`, `recorded` starts with `shutdown`. `e2e-finish-recording` reports the count as `shutdownSteps` when the list has entries. See [Record shutdown steps](/docs/reference/e2e-yaml#record-shutdown-steps).
 
@@ -1421,13 +1448,17 @@ When a Chromium page does not answer for 10 seconds (for example, while it shows
 
 `terminate-app` works on iOS and tvOS simulators, Android emulators and devices, and Vega Virtual Devices. On an iOS simulator it succeeds with `terminated: false` when the app is not running or not installed. Android and Vega always report `terminated: true`. Physical iPhones and Mac apps are not supported yet.
 
-In `ui-tree`, fields a platform cannot report yet are listed in `unsupportedFields`. A node is `hidden` when no part of it is on screen inside its ancestors. On iOS, while a system alert shows, `roots` holds the system app first and the app it covers second. On Android, `roots` holds one root per window, topmost first. A system dialog, such as a runtime permission prompt or a crash dialog, sets `alertVisible`, and every node of the app it covers is `covered`. When Android hides the app’s window under the dialog, `foregroundApp` is unset. `foreground-app` returns the same `foregroundApp` and `alertVisible` without reading the tree, plus the app’s `name` on iOS.
+In `ui-tree`, fields a platform cannot report yet are listed in `unsupportedFields`. A node is `hidden` when no part of it is on screen inside its ancestors. On iOS, while a system alert shows, `roots` holds the system app first and the app it covers second. On Android, `roots` holds one root per window, topmost first. A system dialog, such as a runtime permission prompt or a crash dialog, sets `alertVisible`, and every node of the app it covers is `covered`. When Android hides the app’s window under the dialog, `foregroundApp` is unset. `foreground-app` returns the same app as `bundleId`, and `alertVisible`, without reading the tree, plus the app’s `name` on iOS.
 
 ## Relative paths
 
 The client resolves relative paths in file inputs against its working directory. One such input is `appPath` of `reinstall-app`. `GET /tools` lists the file inputs of a tool in `fileInputs`. The MCP server refuses such a path in `project_root` or `e2e_test_path`.
 
 On Windows, a path such as `\team\$archive` starts at the root of the client’s current drive. For these MCP inputs, include the drive letter (for example, `D:\team\$archive`).
+
+## Canceled calls
+
+When the editor cancels a tool call, the MCP server cancels the call on the tool-server. Some tools stop (for example, `e2e-execute`, `run-sequence`, and `await-ui-element`). Other tools continue to the end. After the cancel, the MCP server does not save the files of the result, except for `screen-recording-stop` and `native-profiler-stop`.
 
 ## Footnotes
 

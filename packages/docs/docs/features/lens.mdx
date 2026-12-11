@@ -7,6 +7,8 @@ sidebar_custom_props:
   icon: swatch-book
 ---
 
+# Argent Lens
+
 Argent Lens is a design review window. The agent stages several design variants for an element of the running app. Lens shows the variants beside a live stream of the device. You pick one variant, add comments, and send the decision back to the agent.
 
 <Video
@@ -53,7 +55,7 @@ In a normal agent session, the agent stages the variants with `propose_variant` 
 
 ### From the `argent lens` command
 
-The `argent lens` command opens the Lens window and starts one coding agent in the current terminal. Lens owns this agent. When you submit a round, Lens types your decision into the agent session as a message with the prefix `[Argent Lens]`. The agent does not call `await_user_selection` in this mode. Lens ends when you close the agent.
+The `argent lens` command opens the Lens window and starts one coding agent in the current terminal. Lens owns this agent. When you submit a round, Lens types your decision into the agent session as a message with the prefix `[Argent Lens]`. In this mode, the **Complete** button reads **Request changes**. The agent does not call `await_user_selection` in this mode. Lens ends when you close the agent.
 
 ```bash
 argent lens                      # pick the agent in the window
@@ -67,7 +69,7 @@ argent lens --forget             # forget the remembered agent
 | `-t, --terminal <app>` | Terminal for the new-window fallback: `iterm` or `terminal`         |
 | `--forget`             | Forget the remembered agent, then exit                              |
 
-When more than one agent is installed, the window shows a picker. The picker can remember your choice. Argent stores the choice in the `lens.agent` setting, in the global or in the project configuration.
+When more than one agent is installed, the window shows a picker. The picker can remember your choice. Argent stores the choice in the global `lens.agent` setting. A project `lens.agent` setting takes precedence.
 
 If the current terminal is not interactive, `argent lens` opens the agent in a new iTerm or Terminal window instead.
 
