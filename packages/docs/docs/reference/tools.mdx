@@ -18,7 +18,7 @@ Run `argent tools` to list them from the terminal, `argent tools describe <name>
 | Tool                         | Description                                                                                                                                                                                                        |
 | ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `list-devices`               | List iOS simulators, Android emulators and devices, Chromium apps, Mac apps, Vega (Fire TV) devices, and, with the `harmonyos` flag, HarmonyOS phones and emulators                                                |
-| `boot-device`                | Boot a simulator, emulator, Vega Virtual Device, or, with the `harmonyos` flag, a HarmonyOS emulator, spawn an Electron app, or start a Mac app                                                                    |
+| `boot-device`                | Boot a simulator, emulator, Vega Virtual Device, or, with the `harmonyos` flag, a HarmonyOS emulator, spawn an Electron app or web browser, or start a Mac app                                                     |
 | `release-device`             | End the [device claim](#device-claims) of the session                                                                                                                                                              |
 | `launch-app`                 | Open an app by bundle id (iOS) or package name (Android)                                                                                                                                                           |
 | `restart-app`                | Terminate then relaunch an app                                                                                                                                                                                     |
@@ -92,6 +92,18 @@ On a local iOS simulator, `boot-device`, `launch-app`, `restart-app`, `reinstall
 On Android, `launch-app` and `restart-app` start the app with `am start -W`. Android waits until the app draws its first screen. On most devices, Android stops waiting after 10 seconds. A slow cold start can take longer. Then Android prints `Status: timeout`. Android started the app, but the app can still show a blank or splash screen. In this case, the tool succeeds and returns a `note`. Wait for the screen of the app before the next action. The tool fails when Android does not start the app (for example, when the activity does not exist).
 
 On a local iOS simulator, `boot-device` fails if `simctl list` does not answer within 10 seconds, because Argent cannot read the state of the simulator. In that case, `list-devices` returns a note that says that the list can be incomplete.
+
+`boot-device` with `browser` starts an installed web browser, so that the agent can drive a web app. The values are `chrome`, `chromium`, `edge`, and `brave`. Argent looks for the browser in these locations:
+
+- macOS: `/Applications`, then `~/Applications`.
+- Windows: `Program Files`, `Program Files (x86)`, and `LocalAppData`.
+- Linux: the directories in `PATH`.
+
+Argent starts the browser on a new, empty profile. Argent deletes the profile when the browser exits. If Argent stops before the browser exits, the next `boot-device` with `browser` deletes the profile. The browser opens `about:blank` unless `electronArgs` contains a URL. `electronArgs` adds arguments to the command line of the browser. For a browser without a window, put `--headless=new` in `electronArgs`. The tool fails in these cases:
+
+- The browser is not installed. The message names the supported browsers that are installed.
+- `electronArgs` contains `--user-data-dir`.
+- `electronPort` names a port that is in use on `127.0.0.1`. Without `electronPort`, Argent uses a free port.
 
 On Chromium, `open-url` fails when the URL does not load a page, start a download, or run as a `javascript:` URL. Examples are a URL with no scheme, an unknown scheme, `tel:`, `mailto:`, a host that does not resolve, a response with no content, and a navigation that a `beforeunload` handler on the current page cancels. An HTTP error status such as 404 does not make the tool fail, even when Chromium shows its own error page for it. In headless Chrome, a 401 that asks for credentials makes the tool fail.
 
@@ -324,7 +336,7 @@ A device claim prevents two sessions of one tool-server from using one device:
 
 - Each MCP connection is one session. Subagents that use the MCP connection of their editor share its session.
 - A CLI or SDK process is a session when `ARGENT_SESSION` is set. Processes with the same value share one session. This session is different from the session of an MCP connection.
-- A tool call that names a device claims the device for its session. `e2e-execute` without `device` and `native-profiler-launch-analysis` without `device_id` claim the device that they select. `e2e-execute` also claims each Chromium instance that it starts, until the run ends. `boot-device` claims the device that it starts, restarts or reuses, also when the call names an AVD, image or app path. By `avdName`, it claims the running emulator that it reuses or restarts before it does so.
+- A tool call that names a device claims the device for its session. `e2e-execute` without `device` and `native-profiler-launch-analysis` without `device_id` claim the device that they select. `e2e-execute` also claims each Chromium instance that it starts, until the run ends. `boot-device` claims the device that it starts, restarts or reuses, also when the call names an AVD, image, app path or browser. By `avdName`, it claims the running emulator that it reuses or restarts before it does so.
 - A call from a different session to a claimed device fails with `DEVICE_IN_USE`. The error names the device and does not name the other session. Two MCP connections (such as two editors or two agent CLIs) cannot use one device at the same time.
 - A call without a session claims no device and is never refused, also when it names a device.
 - `list-devices` adds `claim: "this session"` or `claim: "another session"` to a claimed device.

@@ -128,6 +128,7 @@ import {
   type AndroidConfigRequest,
 } from "../../utils/cloud-android/leases";
 import { bootElectronApp, type ElectronBootResult } from "./boot-electron";
+import { BROWSER_NAMES, bootBrowser } from "./boot-browser";
 import { bootMacosApp, type MacosBootResult } from "./boot-macos";
 
 const execFileAsync = promisify(execFile);
@@ -197,12 +198,13 @@ function runningEmulatorHold(session: string | undefined): {
 
 function bootTarget(params: BootDeviceParams): string {
   return (
-    params.udid ??
-    params.avdName ??
-    params.vvdImage ??
-    params.harmonyInstance ??
-    params.electronAppPath ??
-    params.macosAppPath ??
+    params.udid ||
+    params.avdName ||
+    params.vvdImage ||
+    params.harmonyInstance ||
+    params.electronAppPath ||
+    params.browser ||
+    params.macosAppPath ||
     "device"
   );
 }
@@ -2828,7 +2830,7 @@ function bootHarmony(params: {
 const NON_IOS_UDID_HINT: Record<"android" | "chromium" | "vega", string> = {
   android: "Boot an Android emulator by passing `avdName` (an AVD name from `list-devices`).",
   chromium:
-    "A Chromium app listed by `list-devices` is already running and needs no boot; to start an Electron app, pass `electronAppPath`.",
+    "A Chromium app listed by `list-devices` is already running and needs no boot; to start an Electron app, pass `electronAppPath`, or a web browser, `browser`.",
   vega: "Boot a Vega (Fire TV) Virtual Device by passing `vvdImage`.",
 };
 
@@ -2933,7 +2935,7 @@ const capability: ToolCapability = {
 };
 
 // The exactly-one check over `udid`/`avdName`/`vvdImage`/`harmonyInstance`/`electronAppPath`/
-// `macosAppPath` lives in `execute`; the tool description states the constraint for MCP clients.
+// `browser`/`macosAppPath` lives in `execute`; the tool description states the constraint for MCP clients.
 const zodSchema = z.object({
   udid: z
     .string()
@@ -2971,7 +2973,7 @@ const zodSchema = z.object({
     .boolean()
     .optional()
     .describe(
-      "Reboot even if running.<flag:harmonyos> HarmonyOS: also binds running instance to its `hdc` key.</flag:harmonyos><flag:macos-apps> Mac app: quits and restarts the .app (loses unsaved changes).</flag:macos-apps> Ignored for Electron."
+      "Reboot even if running.<flag:harmonyos> HarmonyOS: also binds running instance to its `hdc` key.</flag:harmonyos><flag:macos-apps> Mac app: quits and restarts the .app (loses unsaved changes).</flag:macos-apps> Ignored for Electron and browsers; an `electronPort` already in use fails the boot."
     ),
   sound: z
     .boolean()
@@ -3021,19 +3023,27 @@ const zodSchema = z.object({
   headless: z
     .boolean()
     .optional()
-    .describe("iOS: boot without Simulator.app (`ARGENT_SIMULATOR_NO_WINDOW=1` forces host-wide)."),
+    .describe(
+      "iOS: boot without Simulator.app (`ARGENT_SIMULATOR_NO_WINDOW=1` forces host-wide). For a browser, pass `--headless=new` in `electronArgs`."
+    ),
   electronAppPath: z
     .string()
     .optional()
     .describe("Electron: path to `.app`, binary, or project dir."),
+  browser: z
+    .enum(BROWSER_NAMES)
+    .optional()
+    .describe(
+      "Web: installed Chromium-family browser to launch with a fresh, throwaway profile, on `about:blank` unless `electronArgs` carries a start URL; navigate with `open-url`. Fails naming the installed ones if it is missing. `electronPort` and `electronArgs` apply (e.g. `--headless=new` for a host without a display)."
+    ),
   electronPort: z
     .number()
     .int()
     .min(1024)
     .max(65535)
     .optional()
-    .describe("Electron: CDP port (default: free port)."),
-  electronArgs: z.array(z.string()).optional().describe("Electron: extra CLI args."),
+    .describe("Electron/browser: CDP port (default: free port)."),
+  electronArgs: z.array(z.string()).optional().describe("Electron/browser: extra CLI args."),
   macosAppPath: z
     .string()
     .optional()
@@ -3055,14 +3065,16 @@ export function createBootDeviceTool(
     id: "boot-device",
     // Boots routinely run past the 30s MCP fetch timeout.
     longRunning: true,
-    description: `Start a target device or app and wait until ready: iOS simulator, Android emulator, Vega VVD, <flag:harmonyos>HarmonyOS emulator, </flag:harmonyos><flag:macos-apps>Mac app, </flag:macos-apps>or Electron app.
-Use when starting a stopped target; pass exactly one target key (\`udid\`, \`avdName\`, \`vvdImage\`, <flag:harmonyos>\`harmonyInstance\`, </flag:harmonyos><flag:macos-apps>\`macosAppPath\`, </flag:macos-apps>or \`electronAppPath\`). For TV, physical iPhone, <flag:macos-apps>Mac, </flag:macos-apps><flag:harmonyos>HarmonyOS, </flag:harmonyos>foldables, or boot/AVD/SDK issues, load skill \`argent-targets\` (or call \`get-skill\`) first.
-Returns a platform-tagged payload with the target id (\`udid\` / \`serial\` / \`id\`), \`booted\`, and optional \`note\`.<flag:harmonyos> HarmonyOS starts the instance via DevEco Studio's Emulator manager and waits for its \`hdc\` connect key as \`udid\` (images are served only in mainland China; \`note\` explains any unproven key/readiness).</flag:harmonyos> Fails if the target is missing or cannot boot (failed Android/Electron spawns are cleaned up automatically).`,
+    description: `Start a target device or app and wait until ready: iOS simulator, Android emulator, Vega VVD, <flag:harmonyos>HarmonyOS emulator, </flag:harmonyos><flag:macos-apps>Mac app, </flag:macos-apps>Electron app, or web browser.
+Use when starting a stopped target or when a web app needs a browser; pass exactly one target key (\`udid\`, \`avdName\`, \`vvdImage\`, <flag:harmonyos>\`harmonyInstance\`, </flag:harmonyos><flag:macos-apps>\`macosAppPath\`, </flag:macos-apps>\`electronAppPath\`, or \`browser\`). For TV, physical iPhone, <flag:macos-apps>Mac, </flag:macos-apps><flag:harmonyos>HarmonyOS, </flag:harmonyos>foldables, or boot/AVD/SDK issues, load skill \`argent-targets\` (or call \`get-skill\`) first.
+Returns a platform-tagged payload with the target id (\`udid\` / \`serial\` / \`id\`), \`booted\`, and optional \`note\`.<flag:harmonyos> HarmonyOS starts the instance via DevEco Studio's Emulator manager and waits for its \`hdc\` connect key as \`udid\` (images are served only in mainland China; \`note\` explains any unproven key/readiness).</flag:harmonyos> Fails if the target is missing or cannot boot (failed Android/Electron/browser spawns are cleaned up automatically).`,
     zodSchema,
     alwaysLoad: true,
     searchHint:
-      "boot start launch simulator emulator avd device session ios android vega vvd firetv <flag:harmonyos>harmony harmonyos deveco </flag:harmonyos>cold hot",
+      "boot start launch simulator emulator avd device session ios android vega vvd firetv <flag:harmonyos>harmony harmonyos deveco </flag:harmonyos>cold hot electron browser chrome chromium edge brave web",
     destructive: true,
+    // A browser boot opens a start URL from `electronArgs`.
+    openWorld: true,
     interaction: {
       startedMsg: ({ params }) =>
         `${params.prepareOnly ? "Preparing" : "Starting"} ${bootTarget(params)}`,
@@ -3079,14 +3091,21 @@ Returns a platform-tagged payload with the target id (\`udid\` / \`serial\` / \`
       const hasVega = Boolean(params.vvdImage);
       const hasHarmony = Boolean(params.harmonyInstance);
       const hasElectron = Boolean(params.electronAppPath);
+      const hasBrowser = Boolean(params.browser);
       const hasMacos = Boolean(params.macosAppPath);
-      const provided = [hasUdid, hasAvd, hasVega, hasHarmony, hasElectron, hasMacos].filter(
-        Boolean
-      ).length;
+      const provided = [
+        hasUdid,
+        hasAvd,
+        hasVega,
+        hasHarmony,
+        hasElectron,
+        hasBrowser,
+        hasMacos,
+      ].filter(Boolean).length;
       if (provided !== 1) {
         throw new InvalidToolInputError(
           renderFlagGated(
-            "Provide exactly one of `udid` (iOS), `avdName` (Android), `vvdImage` (Vega VVD), <flag:harmonyos>`harmonyInstance` (HarmonyOS), </flag:harmonyos><flag:macos-apps>`macosAppPath` (Mac app), </flag:macos-apps>or `electronAppPath` (Electron).",
+            "Provide exactly one of `udid` (iOS), `avdName` (Android), `vvdImage` (Vega VVD), <flag:harmonyos>`harmonyInstance` (HarmonyOS), </flag:harmonyos><flag:macos-apps>`macosAppPath` (Mac app), </flag:macos-apps>`electronAppPath` (Electron), or `browser` (web browser).",
             isFlagOffered
           ),
           {
@@ -3244,11 +3263,23 @@ Returns a platform-tagged payload with the target id (\`udid\` / \`serial\` / \`
           })
         );
       }
+      if (hasBrowser) {
+        return claimBooted(
+          ctx?.session,
+          await bootBrowser({
+            browser: params.browser!,
+            port: params.electronPort,
+            extraArgs: params.electronArgs,
+            signal: ctx?.signal,
+          })
+        );
+      }
       return claimBooted(
         ctx?.session,
         await bootElectronApp({
           appPath: params.electronAppPath!,
           port: params.electronPort,
+          signal: ctx?.signal,
           extraArgs: params.electronArgs,
         })
       );

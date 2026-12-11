@@ -83,7 +83,9 @@ const zodSchema = z.object({
   executionPrerequisite: z
     .string()
     .optional()
-    .describe("Fragments only: entry state assumed. Omit for standalone tests."),
+    .describe(
+      "Fragments only: entry state assumed. Omit for standalone tests. A browser booted with `browser` has no launch form and stays a fragment; never point `chromium:` at a browser binary."
+    ),
   requires: z
     .object({
       platform: z
