@@ -48,18 +48,23 @@ async function fetchVotes(issueUrl: string, signal: AbortSignal): Promise<number
   return issue.reactions["+1"];
 }
 
+type Votes = {
+  issueUrl: string;
+  count: number;
+};
+
 function useVotes(issueUrl: string): number | undefined {
-  const [votes, setVotes] = React.useState<number>();
+  const [votes, setVotes] = React.useState<Votes>();
 
   React.useEffect(() => {
     const controller = new AbortController();
     fetchVotes(issueUrl, controller.signal)
-      .then(setVotes)
+      .then((count) => setVotes({ issueUrl, count }))
       .catch(() => undefined);
     return () => controller.abort();
   }, [issueUrl]);
 
-  return votes;
+  return votes?.issueUrl === issueUrl ? votes.count : undefined;
 }
 
 function voteLabel(count: number): string {

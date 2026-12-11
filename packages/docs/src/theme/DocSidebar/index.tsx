@@ -38,6 +38,9 @@ function withDecorations(items: readonly PropSidebarItem[]): PropSidebarItem[] {
     }
 
     const { icon, badge } = item.customProps;
+    if (!icon && typeof badge !== "string") {
+      return item;
+    }
     return {
       ...item,
       label: decoratedLabel(item.label, icon, badge) as unknown as string,

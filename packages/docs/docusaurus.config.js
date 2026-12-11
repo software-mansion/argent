@@ -159,9 +159,8 @@ const config = {
       { ...docsOptions, id: product.id, path: product.dir, routeBasePath: product.routeBasePath },
     ]),
     // Pages moved by renames (Argent flows to Argent e2e, Argent Cloud machines to sessions,
-    // physical iOS devices to physical devices, iOS launch performance into Profiling,
-    // the Argent Cloud Coming soon page to one page per planned integration), and the docs
-    // roots, which have no page of their own.
+    // physical iOS devices to physical devices, iOS launch performance into Profiling),
+    // and the docs roots, which have no page of their own.
     [
       "@docusaurus/plugin-client-redirects",
       {
@@ -170,7 +169,6 @@ const config = {
           { from: "/docs/reference/flow-yaml", to: "/docs/reference/e2e-yaml" },
           { from: "/docs/features/physical-ios-devices", to: "/docs/features/physical-devices" },
           { from: "/docs/cloud/guides/machines", to: "/docs/cloud/guides/sessions" },
-          { from: "/docs/cloud/integrations/planned", to: "/docs/cloud/integrations/detox" },
           {
             from: "/docs/features/ios-launch-performance",
             to: "/docs/features/profiling#profiling-app-launches",
