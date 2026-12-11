@@ -1,14 +1,16 @@
 import type { CloudAndroidCredential } from "@argent/configuration-core";
+import { parseAndroidCatalog, type AndroidCatalog } from "./types";
 
 /**
- * The two Argent Cloud router routes Argent reads itself, to decide whether to
- * show Android emulators at all. Leasing goes through the Argent Cloud client
- * (`cli.ts`).
+ * The Argent Cloud router routes Argent reads itself, to decide whether to
+ * show Android emulators and which presets are available. Leasing goes through
+ * the Argent Cloud client (`cli.ts`).
  *
  * | Route | |
  * |---|---|
  * | `POST /auth/login` `{api_key, allow_android_only}` | a bearer token, `android_only: true` when the key is valid for Android alone |
  * | `GET  /leases` | the login's leases, and `platforms`: what an acquire of this login would be served on |
+ * | `GET  /android/configs` | the tenant's available Android presets and API levels |
  *
  * Errors are `{error, code}` JSON. The router checks the Android grant on
  * every acquire, so this client never decides who may lease an emulator.
@@ -98,4 +100,29 @@ export async function androidAccess(
   const platforms = ((await readJson(res)) as { platforms?: unknown } | null)?.platforms;
   if (!Array.isArray(platforms) || platforms.length === 0) return "unknown";
   return platforms.includes("android") ? "enabled" : "denied";
+}
+
+/**
+ * Reads the tenant's Android emulator configuration catalog, or `null` when
+ * the router predates `/android/configs` (404), fails, or returns an unusable
+ * payload.
+ */
+export async function androidConfigs(
+  config: CloudAndroidCredential,
+  token: string,
+  options: { timeoutMs?: number } = {}
+): Promise<AndroidCatalog | null> {
+  let res: Response;
+  try {
+    res = await fetch(`${config.baseUrl}/android/configs`, {
+      method: "GET",
+      headers: { authorization: `Bearer ${token}` },
+      redirect: "error",
+      signal: AbortSignal.timeout(options.timeoutMs ?? REQUEST_TIMEOUT_MS),
+    });
+  } catch {
+    return null;
+  }
+  if (res.status !== 200) return null;
+  return parseAndroidCatalog(await readJson(res));
 }

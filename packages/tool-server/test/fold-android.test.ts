@@ -192,6 +192,17 @@ vi.mock("../src/utils/check-deps", async (importOriginal) => ({
   ensureDeps: vi.fn(async () => {}),
 }));
 
+const cloudLeasesMock = vi.hoisted(() => ({
+  getCloudAndroidLease: vi.fn(),
+  foldCloudAndroidLease: vi.fn(),
+}));
+vi.mock("../src/utils/cloud-android/leases", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../src/utils/cloud-android/leases")>()),
+  getCloudAndroidLease: (serial: string) => cloudLeasesMock.getCloudAndroidLease(serial),
+  foldCloudAndroidLease: (lease: unknown, target: string, options?: unknown) =>
+    cloudLeasesMock.foldCloudAndroidLease(lease, target, options),
+}));
+
 import { foldTool } from "../src/tools/fold";
 import {
   androidImpl,
@@ -207,6 +218,8 @@ beforeEach(() => {
   vi.useFakeTimers();
   emu = fresh();
   runAdbMock.mockClear();
+  cloudLeasesMock.getCloudAndroidLease.mockReset().mockReturnValue(undefined);
+  cloudLeasesMock.foldCloudAndroidLease.mockReset();
 });
 
 afterEach(() => {
@@ -509,22 +522,95 @@ describe("fold on Android — execute", () => {
     expect(getFailureSignal(err)?.error_code).toBe(FAILURE_CODES.ANDROID_FOLD_FAILED);
   });
 
-  it("rejects a loopback serial, which `adb emu` cannot address", async () => {
+  it("rejects a non-cloud loopback serial, which `adb emu` cannot address", async () => {
     const udid = "127.0.0.1:5581";
-    // Through the tool, the capability reads it as a device.
+    // Capability admits `device: true` for leased cloud Android emulators; the
+    // handler rejects any non-cloud loopback serial before touching adb.
     const gated = await foldTool.execute!({}, { udid, posture: "open" } as never).catch(
       (e: unknown) => e
     );
-    expect(getFailureSignal(gated)?.error_code).toBe(
-      FAILURE_CODES.TOOL_CAPABILITY_UNSUPPORTED_OPERATION
-    );
-    // Past the gate, as an `unknown` serial, the handler rejects it.
+    expect(getFailureSignal(gated)?.error_code).toBe(FAILURE_CODES.ANDROID_FOLD_UNSUPPORTED);
+    expect(String(gated)).toMatch(/only an Android emulator's hinge can be moved/);
+    // Past the gate, as an `unknown` serial, the handler rejects it the same way.
     const err = await androidImpl
       .handler({}, { udid, posture: "open" }, { id: udid, platform: "android", kind: "unknown" })
       .catch((e: unknown) => e);
     expect(getFailureSignal(err)?.error_code).toBe(FAILURE_CODES.ANDROID_FOLD_UNSUPPORTED);
     expect(String(err)).toMatch(/only an Android emulator's hinge can be moved/);
     expect(runAdbMock).not.toHaveBeenCalled();
+  });
+
+  it("routes a leased cloud Android emulator through the Argent Cloud client instead of `adb emu`", async () => {
+    const cloudSerial = "127.0.0.1:15555";
+    const lease = {
+      config: { baseUrl: "https://cloud.example.com", apiKey: "k" },
+      leaseId: "lease-fold-1",
+      instanceId: "host1/emu-1",
+      serial: cloudSerial,
+      androidConfig: {
+        device: "pixel_fold",
+        label: "Pixel Fold",
+        form_factor: "foldable" as const,
+        api_level: 35,
+        width: 2208,
+        height: 1840,
+        density: 420,
+        foldable: true,
+      },
+    };
+    cloudLeasesMock.getCloudAndroidLease.mockImplementation((s: string) =>
+      s === cloudSerial ? lease : undefined
+    );
+    cloudLeasesMock.foldCloudAndroidLease.mockImplementation(
+      async (_lease: unknown, target: string) => {
+        const angle = target === "closed" ? 0 : target === "half-open" ? 90 : Number(target);
+        emu.angle = angle;
+        emu.pending = angle < 30 ? "0" : angle < 150 ? "1" : "2";
+        if (emu.pending === "0" && emu.raisesKeyguard) emu.keyguard = true;
+        afterFold(emu.pending);
+        return { hinge_angle: angle };
+      }
+    );
+
+    emu = fresh({ raisesKeyguard: true });
+    const pending = foldTool.execute!(
+      {},
+      { udid: cloudSerial, posture: "closed" } as never,
+      {} as never
+    );
+    await vi.runAllTimersAsync();
+    const res = await pending;
+
+    expect(cloudLeasesMock.foldCloudAndroidLease).toHaveBeenCalledWith(
+      lease,
+      "closed",
+      expect.any(Object)
+    );
+    expect(runAdbMock).not.toHaveBeenCalledWith(expect.arrayContaining(["emu"]));
+    expect(emu.dismissals).toBe(1);
+    expect(res).toEqual({ posture: "closed", deviceState: "CLOSED", hingeAngle: 0 });
+  });
+
+  it("reports a cloud Android fold client failure as ANDROID_FOLD_FAILED", async () => {
+    const cloudSerial = "127.0.0.1:15555";
+    const lease = {
+      config: { session: "team" },
+      leaseId: "lease-fold-2",
+      instanceId: "host1/emu-2",
+      serial: cloudSerial,
+    };
+    cloudLeasesMock.getCloudAndroidLease.mockReturnValue(lease);
+    cloudLeasesMock.foldCloudAndroidLease.mockRejectedValue(new Error("router fold failed"));
+
+    const err = await foldTool.execute!(
+      {},
+      { udid: cloudSerial, angle: 90 } as never,
+      {} as never
+    ).catch((e: unknown) => e);
+
+    expect(getFailureSignal(err)?.error_code).toBe(FAILURE_CODES.ANDROID_FOLD_FAILED);
+    expect(String(err)).toContain("router fold failed");
+    expect(runAdbMock).not.toHaveBeenCalledWith(expect.arrayContaining(["emu"]));
   });
 
   it("rejects an image without device states as not foldable", async () => {

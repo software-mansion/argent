@@ -6,7 +6,24 @@ import { FAILURE_CODES, FailureError, type FailureCode } from "@argent/registry"
 import { disconnectOrphanedCloudSerial, runAdb } from "../adb";
 import { adbServerAddress } from "../adb-server";
 import { withKeyedLock } from "../keyed-lock";
-import { cloudAndroidAccess, cloudAndroidConfigKey } from "./access";
+import {
+  cachedCloudAndroidToken,
+  cloudAndroidAccess,
+  cloudAndroidAccessEpoch,
+  cloudAndroidConfigKey,
+} from "./access";
+import { androidConfigs as routerAndroidConfigs, login as routerLogin } from "./router";
+import {
+  canonicalAndroidConfigKey,
+  isDefaultAndroidConfigRequest,
+  rawAndroidConfigRequestKey,
+  resolveAndroidConfigRequestKey,
+  type AndroidCatalog,
+  type AndroidConfig,
+  type AndroidConfigRequest,
+  type AndroidFolded,
+  type AndroidFormFactor,
+} from "./types";
 import { cloudAndroidLeaseHolders } from "@argent/configuration-core";
 import {
   cloudAndroidConfig,
@@ -56,6 +73,39 @@ import { ArgentCloudCliError, type CliLease } from "./cli";
 
 /** The `udid` that `boot-device` takes to lease an emulator. */
 export const CLOUD_ANDROID_DEVICE_ID = "argent-cloud:android";
+const CLOUD_ANDROID_PRESET_PREFIX = `${CLOUD_ANDROID_DEVICE_ID}:`;
+
+export type {
+  AndroidCatalog,
+  AndroidConfig,
+  AndroidConfigRequest,
+  AndroidFolded,
+  AndroidFormFactor,
+};
+
+/** Formats a preset id as its `list-devices` / `boot-device` `udid`. */
+export function cloudAndroidPresetDeviceId(presetId: string): string {
+  return `${CLOUD_ANDROID_PRESET_PREFIX}${presetId}`;
+}
+
+/** True for `"argent-cloud:android"` or `"argent-cloud:android:<preset>"`. */
+export function isCloudAndroidDeviceId(udid: string): boolean {
+  return udid === CLOUD_ANDROID_DEVICE_ID || udid.startsWith(CLOUD_ANDROID_PRESET_PREFIX);
+}
+
+/**
+ * Parses `"argent-cloud:android"` (returns `{}`) or
+ * `"argent-cloud:android:<preset>"` (returns `{ preset }`), or `null` for any
+ * other id.
+ */
+export function parseCloudAndroidDeviceId(udid: string): { preset?: string } | null {
+  if (udid === CLOUD_ANDROID_DEVICE_ID) return {};
+  if (udid.startsWith(CLOUD_ANDROID_PRESET_PREFIX)) {
+    const preset = udid.slice(CLOUD_ANDROID_PRESET_PREFIX.length);
+    if (preset.length > 0) return { preset };
+  }
+  return null;
+}
 
 /** For notes shown only with a confirmed grant: when the emulator goes back. */
 export const CLOUD_ANDROID_LIFETIME_NOTE =
@@ -77,6 +127,9 @@ const ADB_TIMEOUT_MS = 5_000;
 const ACCESS_BUDGET_MS = 8_000;
 /** The access check `list-devices` waits for, at most once a minute. */
 const LISTING_ACCESS_BUDGET_MS = 2_500;
+/** How long one Android catalog answer is reused. */
+const CATALOG_TTL_MS = 60_000;
+const MAX_CACHED_CATALOGS = 32;
 /** Time left after the client's queue for adb to connect and the emulator to boot. */
 const ATTACH_RESERVE_MS = 30_000;
 /** How long a held emulator may take to answer over adb before `boot-device` replaces it. */
@@ -105,6 +158,8 @@ export interface CloudAndroidCli {
   heldAndroidLeases: typeof realCli.heldAndroidLeases;
   release: typeof realCli.release;
   releaseAll: typeof realCli.releaseAll;
+  androidConfigs: typeof realCli.androidConfigs;
+  fold: typeof realCli.fold;
 }
 
 function adbKeyPath(): string {
@@ -151,6 +206,8 @@ const defaultCli: CloudAndroidCli = {
   heldAndroidLeases: realCli.heldAndroidLeases,
   release: realCli.release,
   releaseAll: realCli.releaseAll,
+  androidConfigs: realCli.androidConfigs,
+  fold: realCli.fold,
 };
 
 let adb: CloudAndroidAdb = defaultAdb;
@@ -177,6 +234,10 @@ interface Lease {
   leaseId: string;
   instanceId: string;
   serial: string;
+  /** Resolved emulator configuration reported by the router/CLI, if known. */
+  androidConfig?: AndroidConfig;
+  /** Raw request key used when this process acquired the lease, if any. */
+  rawRequestKey?: string;
   /** Tool calls naming the serial that are running. */
   inFlight: number;
   ended: boolean;
@@ -187,6 +248,15 @@ interface Lease {
   /** Set once the client released it, or no longer held it. */
   released: boolean;
 }
+
+interface CachedCatalog {
+  at: number;
+  epoch: number;
+  catalog: AndroidCatalog | null;
+}
+
+const catalogCache = new Map<string, CachedCatalog>();
+const catalogInFlight = new Map<string, Promise<AndroidCatalog | null>>();
 
 /** By adb serial. */
 const leases = new Map<string, Lease>();
@@ -221,6 +291,21 @@ export interface CloudAndroidEmulator {
   instanceId: string;
   /** True when the emulator was already leased by this tool-server. */
   reused: boolean;
+  /** Resolved emulator configuration, when reported by the router/CLI. */
+  config?: AndroidConfig;
+}
+
+export interface CloudAndroidLeaseHandle {
+  config: CloudAndroidConfig;
+  leaseId: string;
+  instanceId: string;
+  serial: string;
+  androidConfig?: AndroidConfig;
+}
+
+export interface CloudAndroidHeldEntry {
+  instanceId: string;
+  config?: AndroidConfig;
 }
 
 type CloudFailureKind =
@@ -329,7 +414,7 @@ function endLease(lease: Lease, reason: string, releaseOnClient: boolean): Promi
 }
 
 /** Tracks `held`, a lease of the session, and keeps its marker fresh. */
-function track(config: CloudAndroidConfig, held: CliLease): Lease {
+function track(config: CloudAndroidConfig, held: CliLease, rawRequestKey?: string): Lease {
   const serial = held.adb_serial!;
   registerCloudAndroidSerial(serial, held.lease_id);
   const lease: Lease = {
@@ -337,6 +422,8 @@ function track(config: CloudAndroidConfig, held: CliLease): Lease {
     leaseId: held.lease_id,
     instanceId: held.instance_id ?? held.lease_id,
     serial,
+    ...(held.config ? { androidConfig: held.config } : {}),
+    ...(rawRequestKey !== undefined ? { rawRequestKey } : {}),
     inFlight: 0,
     ended: false,
     endReason: null,
@@ -350,6 +437,110 @@ function track(config: CloudAndroidConfig, held: CliLease): Lease {
     statusTimer.unref?.();
   }
   return lease;
+}
+
+function cachedCatalogFor(config: CloudAndroidConfig, allowStale = false): AndroidCatalog | null {
+  const hit = catalogCache.get(cloudAndroidConfigKey(config));
+  if (!hit || hit.epoch !== cloudAndroidAccessEpoch()) return null;
+  if (!allowStale && Date.now() - hit.at >= CATALOG_TTL_MS) return null;
+  return hit.catalog;
+}
+
+async function fetchCatalog(
+  config: CloudAndroidConfig,
+  budgetMs: number
+): Promise<AndroidCatalog | null> {
+  if (budgetMs <= 0) return null;
+  if ("session" in config) {
+    return cli.androidConfigs(config, { timeoutMs: budgetMs });
+  }
+  const deadline = Date.now() + budgetMs;
+  let token = cachedCloudAndroidToken(config);
+  if (!token) {
+    try {
+      ({ token } = await routerLogin(config, { timeoutMs: budgetMs }));
+    } catch {
+      return null;
+    }
+  }
+  const left = deadline - Date.now();
+  if (left <= 0) return null;
+  return routerAndroidConfigs(config, token, { timeoutMs: left });
+}
+
+async function withinCatalog(
+  pending: Promise<AndroidCatalog | null>,
+  waitMs: number
+): Promise<AndroidCatalog | null> {
+  if (waitMs <= 0) return null;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const fallback = new Promise<null>((resolve) => {
+    timer = setTimeout(() => resolve(null), waitMs);
+    timer.unref?.();
+  });
+  try {
+    return await Promise.race([pending, fallback]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function cloudAndroidCatalog(
+  config: CloudAndroidConfig,
+  options: { waitMs: number }
+): Promise<AndroidCatalog | null> {
+  const key = cloudAndroidConfigKey(config);
+  const epoch = cloudAndroidAccessEpoch();
+  const hit = catalogCache.get(key);
+  if (hit && hit.epoch === epoch && Date.now() - hit.at < CATALOG_TTL_MS) {
+    return hit.catalog;
+  }
+  const running = catalogInFlight.get(key);
+  if (running) return withinCatalog(running, options.waitMs);
+  const promise = fetchCatalog(config, Math.max(options.waitMs, LISTING_ACCESS_BUDGET_MS)).then(
+    (catalog) => {
+      if (cloudAndroidAccessEpoch() === epoch) {
+        catalogCache.delete(key);
+        catalogCache.set(key, { at: Date.now(), epoch, catalog });
+        while (catalogCache.size > MAX_CACHED_CATALOGS) {
+          catalogCache.delete(catalogCache.keys().next().value!);
+        }
+      }
+      return catalog;
+    },
+    () => null
+  );
+  catalogInFlight.set(key, promise);
+  void promise.finally(() => {
+    if (catalogInFlight.get(key) === promise) catalogInFlight.delete(key);
+  });
+  return withinCatalog(promise, options.waitMs);
+}
+
+function matchesLeaseConfig(
+  lease: Lease,
+  request: AndroidConfigRequest | undefined,
+  catalog: AndroidCatalog | null
+): boolean {
+  const resolvedTarget = resolveAndroidConfigRequestKey(request, catalog);
+  const rawTarget = rawAndroidConfigRequestKey(request);
+  if (lease.androidConfig) {
+    const leaseKey = canonicalAndroidConfigKey(lease.androidConfig);
+    if (resolvedTarget !== null) return leaseKey === resolvedTarget;
+    if (lease.rawRequestKey !== undefined) return lease.rawRequestKey === rawTarget;
+    if (isDefaultAndroidConfigRequest(request)) return !lease.androidConfig.custom_screen;
+    return false;
+  }
+  if (lease.rawRequestKey !== undefined) return lease.rawRequestKey === rawTarget;
+  return isDefaultAndroidConfigRequest(request);
+}
+
+function matchingLease(
+  config: CloudAndroidConfig,
+  request: AndroidConfigRequest | undefined,
+  catalog: AndroidCatalog | null
+): Lease | undefined {
+  return leasesOf(config).find((lease) => matchesLeaseConfig(lease, request, catalog));
 }
 
 /**
@@ -598,7 +789,12 @@ async function untilAborted<T>(work: Promise<T>, signal: AbortSignal): Promise<T
 }
 
 function reuse(lease: Lease): CloudAndroidEmulator {
-  return { serial: lease.serial, instanceId: lease.instanceId, reused: true };
+  return {
+    serial: lease.serial,
+    instanceId: lease.instanceId,
+    reused: true,
+    ...(lease.androidConfig ? { config: lease.androidConfig } : {}),
+  };
 }
 
 /**
@@ -663,6 +859,7 @@ export async function leaseCloudAndroidEmulator(options: {
   force?: boolean;
   timeoutMs: number;
   signal?: AbortSignal;
+  config?: AndroidConfigRequest;
 }): Promise<CloudAndroidEmulator | null> {
   const config = cloudAndroidConfig();
   if (!config || closing) return null;
@@ -670,7 +867,14 @@ export async function leaseCloudAndroidEmulator(options: {
   const timeout = AbortSignal.timeout(Math.max(0, options.timeoutMs));
   const signal = AbortSignal.any([withShutdown(options.signal), timeout]);
   try {
-    return await leaseWithin(config, deadline, signal, timeout, options.force ?? false);
+    return await leaseWithin(
+      config,
+      deadline,
+      signal,
+      timeout,
+      options.force ?? false,
+      options.config
+    );
   } catch (err) {
     if (timeout.aborted && !options.signal?.aborted && !closing && !(err instanceof FailureError)) {
       throw cloudFailure(
@@ -689,7 +893,8 @@ async function leaseWithin(
   deadline: number,
   signal: AbortSignal,
   timeout: AbortSignal,
-  force: boolean
+  force: boolean,
+  androidConfig: AndroidConfigRequest | undefined
 ): Promise<CloudAndroidEmulator | null> {
   const budget = () => Math.min(ACCESS_BUDGET_MS, Math.max(0, deadline - Date.now()));
   let access: Awaited<ReturnType<typeof cloudAndroidAccess>>;
@@ -709,7 +914,8 @@ async function leaseWithin(
   }
   // An uninvited or refused key runs no client command at all.
   if (access.granted || !access.denied) await untilAborted(adopt(config), signal);
-  const held = leasesOf(config)[0];
+  const staleCatalog = cachedCatalogFor(config, true);
+  const held = matchingLease(config, androidConfig, staleCatalog);
   if (!access.granted) {
     if (access.keyRefused) return null;
     if (!held) {
@@ -724,10 +930,18 @@ async function leaseWithin(
     throw notAnswering(held);
   }
   const key = cloudAndroidConfigKey(config);
+  const rawRequestKey = rawAndroidConfigRequestKey(androidConfig);
   return untilAborted(
     withKeyedLock(acquireLocks, key, async () => {
       signal.throwIfAborted();
-      let existing: Lease | undefined = leasesOf(config)[0];
+      let catalog = cachedCatalogFor(config);
+      if (!catalog && leasesOf(config).some((l) => l.androidConfig !== undefined)) {
+        catalog = await untilAborted(
+          cloudAndroidCatalog(config, { waitMs: Math.min(LISTING_ACCESS_BUDGET_MS, budget()) }),
+          signal
+        );
+      }
+      let existing: Lease | undefined = matchingLease(config, androidConfig, catalog);
       if (existing && !force) {
         if (await answers(existing, signal)) return reuse(existing);
         signal.throwIfAborted();
@@ -775,6 +989,7 @@ async function leaseWithin(
           timeoutSecs: Math.max(0, Math.floor((deadline - Date.now() - ATTACH_RESERVE_MS) / 1000)),
           timeoutMs: Math.max(0, deadline - Date.now()),
           signal,
+          ...(androidConfig ? { androidConfig } : {}),
         });
       } catch (err) {
         if (signal.aborted) {
@@ -794,7 +1009,7 @@ async function leaseWithin(
       }
       let lease: Lease;
       try {
-        lease = track(config, granted);
+        lease = track(config, granted, rawRequestKey);
       } catch (err) {
         if ("session" in config) pendingReleases.set(granted.lease_id, config);
         // Unmarked, the emulator would be visible to every other tool-server
@@ -820,39 +1035,85 @@ async function leaseWithin(
         );
         throw err;
       }
-      return { serial: lease.serial, instanceId: lease.instanceId, reused: false };
+      return {
+        serial: lease.serial,
+        instanceId: lease.instanceId,
+        reused: false,
+        ...(lease.androidConfig ? { config: lease.androidConfig } : {}),
+      };
     }),
     signal
   );
 }
 
 /** The caller's emulators, for `list-devices`. */
-export function cloudAndroidLeases(): Array<{ serial: string; instanceId: string }> {
+export function cloudAndroidLeases(): Array<{
+  serial: string;
+  instanceId: string;
+  config?: AndroidConfig;
+}> {
   return leasesOf(cloudAndroidConfig()).map((lease) => ({
     serial: lease.serial,
     instanceId: lease.instanceId,
+    ...(lease.androidConfig ? { config: lease.androidConfig } : {}),
   }));
 }
 
+/** Returns the active cloud Android lease for `serial`, if this tool-server holds it. */
+export function getCloudAndroidLease(serial: string): CloudAndroidLeaseHandle | undefined {
+  const lease = leases.get(serial);
+  if (!lease || lease.ended) return undefined;
+  return {
+    config: lease.config,
+    leaseId: lease.leaseId,
+    instanceId: lease.instanceId,
+    serial: lease.serial,
+    ...(lease.androidConfig ? { androidConfig: lease.androidConfig } : {}),
+  };
+}
+
+/** Moves the hinge of a held foldable cloud Android emulator through the Argent Cloud client. */
+export function foldCloudAndroidLease(
+  lease: CloudAndroidLeaseHandle,
+  target: string,
+  options: { timeoutMs?: number; signal?: AbortSignal } = {}
+): Promise<AndroidFolded> {
+  return cli.fold(lease.config, lease.leaseId, target, options);
+}
+
 /**
- * What `list-devices` may show the caller: its leased emulators, and whether
- * to offer leasing one. Both need a grant confirmed within the last minute;
- * when the router cannot be asked, a held emulator stays unlabeled and nothing
- * is offered. (`boot-device` still hands the caller its own held emulator.)
- * The access check waits at most `LISTING_ACCESS_BUDGET_MS`, also when it
- * joins a slower check another call started.
+ * What `list-devices` may show the caller: its leased emulators, whether to
+ * offer leasing more, and the available configuration catalog (when supported
+ * by the router/CLI). All need a grant confirmed within the last minute; when
+ * the router cannot be asked, held emulators stay unlabeled and nothing is
+ * offered. (`boot-device` still hands the caller its own held emulator.)
+ * Both access and catalog checks stay within `LISTING_ACCESS_BUDGET_MS`.
  */
 export async function cloudAndroidListing(): Promise<{
   offer: boolean;
-  held: Map<string, string>;
+  held: Map<string, CloudAndroidHeldEntry>;
+  catalog?: AndroidCatalog;
 }> {
+  const started = Date.now();
   const config = cloudAndroidConfig();
   if (!config) return { offer: false, held: new Map() };
   const access = await cloudAndroidAccess({ config, waitMs: LISTING_ACCESS_BUDGET_MS });
   if (!access.granted) return { offer: false, held: new Map() };
-  await Promise.race([adopt(config), delay(LISTING_ACCESS_BUDGET_MS, undefined, { ref: false })]);
-  const mine = new Map(leasesOf(config).map((lease) => [lease.serial, lease.instanceId]));
-  return { offer: mine.size === 0, held: mine };
+  const remaining = () => Math.max(0, LISTING_ACCESS_BUDGET_MS - (Date.now() - started));
+  const [, catalog] = await Promise.all([
+    Promise.race([adopt(config), delay(remaining(), undefined, { ref: false })]),
+    cloudAndroidCatalog(config, { waitMs: remaining() }),
+  ]);
+  const mine = new Map<string, CloudAndroidHeldEntry>(
+    leasesOf(config).map((lease) => [
+      lease.serial,
+      {
+        instanceId: lease.instanceId,
+        ...(lease.androidConfig ? { config: lease.androidConfig } : {}),
+      },
+    ])
+  );
+  return { offer: true, held: mine, ...(catalog ? { catalog } : {}) };
 }
 
 /** Whether `serial` is an emulator this tool-server leased. */
@@ -968,6 +1229,8 @@ export function __reopenCloudAndroidForTesting(): void {
   pendingReleases.clear();
   leases.clear();
   endedSerials.clear();
+  catalogCache.clear();
+  catalogInFlight.clear();
   if (statusTimer) clearInterval(statusTimer);
   statusTimer = null;
 }

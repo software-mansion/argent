@@ -2,7 +2,7 @@
 sidebar_position: 1
 sidebar_label: CLI
 title: Argent Cloud CLI reference
-description: "Every iOS command and option of the Argent Cloud CLI: the global options, the session, simulator, tunnel, and test driver commands, and the exit codes."
+description: "Every command and option of the Argent Cloud CLI: the global options, the session, simulator, emulator, tunnel, and test driver commands, and the exit codes."
 sidebar_custom_props:
   icon: terminal
 ---
@@ -30,7 +30,8 @@ Argent includes the Argent Cloud CLI. Run it as `argent cloud`. Without Argent, 
 | ---------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `argent cloud login`               | Log in without reserving a session. See the options below. The CLI prints `Logged in.` or `Logged in as <PRINCIPAL>.`                                                                                                                         |
 | `argent cloud logout`              | Release every session that the login holds and log out. The command also ends and deletes a saved sign-in. It prints `Logged out.` and never fails                                                                                            |
-| `argent cloud acquire`             | Reserve a session. The command accepts `--platform ios` (default), `--timeout <SECS>`, `--no-wait`, and `--json`                                                                                                                              |
+| `argent cloud acquire`             | Reserve a session. The command accepts `--platform <ios\|android>` (default `ios`), Android configuration options, `--timeout <SECS>`, `--no-wait`, and `--json`                                                                              |
+| `argent cloud configs`             | Print available Android emulator presets and API levels. The command accepts `--platform android` and `--json`                                                                                                                                |
 | `argent cloud release`             | Release a session and stay logged in. The command accepts `--lease <LEASE>`, `--all`, and `--json`. When you hold more than one session, use `--lease <LEASE>` to select the session                                                          |
 | `argent cloud attach <MACHINE_ID>` | Switch the daemon to an iOS session that you already hold. The daemon releases its previous session. The CLI prints `Attached to <MACHINE_ID>.`                                                                                               |
 | `argent cloud list`                | Print every session that you hold. The CLI marks the sessions of the current daemon with `*`. If you hold no sessions, the CLI prints `No leases.` The command accepts `--json`                                                               |
@@ -49,12 +50,23 @@ Without `--api-key` and without `ARGENT_CLOUD_API_KEY`, `login` in a terminal si
 
 `acquire` accepts these options:
 
-| Option             | Description                                                                           |
-| ------------------ | ------------------------------------------------------------------------------------- |
-| `--platform ios`   | The platform to reserve. The default is `ios`                                         |
-| `--timeout <SECS>` | The maximum wait for a free session. The default is `1800`. The server caps the value |
-| `--no-wait`        | Fail at once when no session is free. Mutually exclusive with `--timeout`             |
-| `--json`           | Print the reserved session as JSON                                                    |
+| Option                      | Description                                                                                                                                                                                                                           |
+| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--platform <ios\|android>` | The platform to reserve. The default is `ios`                                                                                                                                                                                         |
+| `--device <PRESET>`         | Android only. The device preset ID (for example, `pixel_tablet` or `pixel_fold`). Run `argent cloud configs --platform android` to list available presets                                                                             |
+| `--api-level <N>`           | Android only. The Android API level (for example, `34`, `35`, or `36`)                                                                                                                                                                |
+| `--screen <WIDTHxHEIGHT>`   | Android only. Custom display size in pixels (for example, `1080x1920`). Both values must be even numbers from `320` to `3200`. Accepts an optional `@DPI` suffix, which conflicts with `--density`. Not supported on foldable presets |
+| `--density <DPI>`           | Android only. Custom display density in DPI (`120` to `640`). Not supported on foldable presets                                                                                                                                       |
+| `--timeout <SECS>`          | The maximum wait for a free session. The default is `1800` for iOS, `300` for Android. The server caps the value                                                                                                                      |
+| `--no-wait`                 | Fail at once when no session is free. Mutually exclusive with `--timeout`                                                                                                                                                             |
+| `--json`                    | Print the reserved session as JSON                                                                                                                                                                                                    |
+
+`configs` accepts these options:
+
+| Option               | Description                                                                                                      |
+| -------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| `--platform android` | The platform to inspect. The default is `android`                                                                |
+| `--json`             | Print the available presets, default device, default API level, and whether custom screens are supported as JSON |
 
 ## Simulator commands
 
@@ -62,31 +74,43 @@ Without `--api-key` and without `ARGENT_CLOUD_API_KEY`, `login` in a terminal si
 | --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `argent cloud simctl [ARGS...]`         | Run `xcrun simctl` on the dedicated simulator host with the same arguments. The CLI reproduces the stdout, the stderr, and the exit code of `simctl`. Without arguments, `simctl` prints its own usage. See [simctl passthrough](/docs/cloud/reference/simctl) for the subcommands that use local files |
 | `argent cloud input tap <UDID> <X> <Y>` | Tap the screen at a point. `X` and `Y` are fractions of the screen size from `0.0` to `1.0`. `0.5 0.5` is the center of the screen                                                                                                                                                                      |
-| `argent cloud fold <UDID> <TARGET>`     | Fold or unfold a foldable simulator. See [The fold command](#the-fold-command)                                                                                                                                                                                                                          |
+| `argent cloud fold <ID> <TARGET>`       | Fold or unfold a foldable iOS simulator or Android emulator. See [The fold command](#the-fold-command)                                                                                                                                                                                                  |
 | `argent cloud logs <UDID>`              | Download the crash reports and the logs of a simulator. See [The logs command](#the-logs-command)                                                                                                                                                                                                       |
 
 ### The fold command
 
 ```
-argent cloud fold <UDID> <closed|half-open|open|DEGREES> [--json]
+argent cloud fold <ID> <closed|half-open|open|DEGREES> [--json]
 ```
 
-`fold` moves the hinge of a foldable simulator, such as the iPhone Duo. The target is a posture or an angle in degrees from `0` (closed) to `180` (open). `half-open` is `120` degrees.
+`fold` moves the hinge of a foldable iOS simulator (such as the iPhone Duo) or a foldable Android emulator (such as the Pixel Fold). Pass a simulator UDID for iOS, or a held Android session ID, instance ID, or `adb` serial (`127.0.0.1:<port>`). The target is a posture or an angle in degrees from `0` (closed) to `180` (open). `half-open` is `120` degrees on iOS and `90` degrees on Android.
 
-The command returns after the simulator changes panels. It prints the panel that shows the screen: the cover panel (screen `1`) or the inner panel.
+On iOS, the command returns after the simulator changes panels. It prints the panel that shows the screen: the cover panel (screen `1`) or the inner panel.
 
 ```
 $ argent cloud fold <UDID> open
 Hinge at 180°. Live panel: inner (screen 3)
 ```
 
-`closed` and `open` always change the active panel. A fold to an intermediate angle can keep the current panel. If the active panel is not the panel that the CLI expects for the angle, the CLI prints a warning. The CLI rejects a fold command for a simulator that is not foldable.
+On Android, the command moves the emulator hinge and prints the resulting angle and posture.
 
-With `--json`, the command prints the result as JSON. `live_screen` is `null` if the simulator host cannot find the panel. `warning` is present only if there is a warning.
+```
+$ argent cloud fold <ID> half-open
+Hinge at 90°. Posture: half-open
+```
+
+`closed` and `open` always change the active panel. A fold to an intermediate angle can keep the current panel. If the active panel is not the panel that the CLI expects for the angle, the CLI prints a warning. The CLI rejects a fold command for a device that is not foldable.
+
+With `--json`, the command prints the result as JSON. On iOS, `live_screen` is `null` if the simulator host cannot find the panel. On Android, the payload contains `hinge_angle` and, when a posture matches, `posture`. `warning` is present only if there is a warning.
 
 ```
 $ argent cloud fold <UDID> open --json
 {"hinge_angle":180.0,"live_screen":3}
+```
+
+```
+$ argent cloud fold <ID> half-open --json
+{"hinge_angle":90.0,"posture":"half-open"}
 ```
 
 After a fold, these use the panel that shows the screen:

@@ -59,7 +59,11 @@ import {
   CLOUD_ANDROID_LIFETIME_NOTE,
   CLOUD_ANDROID_SHELL_HINT,
   cloudAndroidListing,
+  cloudAndroidPresetDeviceId,
   endedCloudAndroidSerials,
+  type AndroidConfig,
+  type AndroidFormFactor,
+  type CloudAndroidHeldEntry,
 } from "../../utils/cloud-android/leases";
 import { lastDeviceUse } from "../simulator/device-services";
 import { execFile } from "node:child_process";
@@ -113,16 +117,18 @@ type AndroidDevice = {
   avdName: string | null;
   sdkLevel: number | null;
   runtimeKind?: "mobile" | "tv";
-  /** Present, and true, for an emulator whose AVD profile has a hinge. */
+  /** Present, and true, for an emulator whose AVD profile or cloud config has a hinge. */
   foldable?: true;
   /** Present, and true, for an Argent Cloud emulator this tool-server leased. */
   cloud?: true;
   instanceId?: string;
+  /** Resolved configuration for a leased Argent Cloud Android emulator. */
+  config?: AndroidConfig;
 };
 
 /**
- * An Argent Cloud Android emulator that `boot-device` can lease. Listed only
- * when the router confirmed this API key's Android grant and no lease is held.
+ * An Argent Cloud Android emulator preset that `boot-device` can lease. Listed
+ * whenever the router confirmed this account's Android grant.
  */
 type AndroidCloudEntry = {
   platform: "android";
@@ -131,6 +137,10 @@ type AndroidCloudEntry = {
   name: string;
   state: "stopped";
   cloud: true;
+  formFactor?: AndroidFormFactor;
+  screen?: { width: number; height: number; density: number };
+  apiLevels?: number[];
+  foldable?: true;
 };
 
 /**
@@ -381,7 +391,7 @@ function clientFailure(err: unknown): string {
 }
 
 const CLOUD_ANDROID_OFFER_NOTE =
-  `Android: this account can lease Argent Cloud Android emulators. Pass udid '${CLOUD_ANDROID_DEVICE_ID}' to boot-device to lease a freshly wiped one; it returns the adb serial to drive. ` +
+  `Android: this account can lease Argent Cloud Android emulators. Pass udid '${CLOUD_ANDROID_DEVICE_ID}' (or a preset '${CLOUD_ANDROID_DEVICE_ID}:<preset>') to boot-device to lease a freshly wiped one (with optional androidDevice, androidApiLevel, or androidScreen); it returns the adb serial to drive. ` +
   `${CLOUD_ANDROID_LIFETIME_NOTE} ${CLOUD_ANDROID_SHELL_HINT}`;
 
 function cloudAndroidHeldNote(serials: string[]): string {
@@ -962,8 +972,11 @@ Use when starting a session to discover target ids. Returns { devices, notes? }.
           "macos"
         ),
         withDeadline(
-          cloudAndroidListing().catch(() => ({ offer: false, held: new Map<string, string>() })),
-          { offer: false, held: new Map<string, string>() },
+          cloudAndroidListing().catch((): Awaited<ReturnType<typeof cloudAndroidListing>> => ({
+            offer: false,
+            held: new Map<string, CloudAndroidHeldEntry>(),
+          })),
+          { offer: false, held: new Map<string, CloudAndroidHeldEntry>() },
           "cloud-android"
         ),
       ]);
@@ -1004,21 +1017,31 @@ Use when starting a session to discover target ids. Returns { devices, notes? }.
           )
         ).filter((name): name is string => name !== null)
       );
-      const androidTagged: AndroidDevice[] = android.map((d) => ({
-        platform: "android",
-        serial: d.serial,
-        state: d.state,
-        isEmulator: d.isEmulator,
-        kind: d.isEmulator ? "emulator" : "device",
-        model: d.model,
-        avdName: d.avdName,
-        sdkLevel: d.sdkLevel,
-        runtimeKind: d.runtimeKind,
-        ...(d.avdName !== null && foldableAvds.has(d.avdName) ? { foldable: true as const } : {}),
-        ...(cloudAndroid.held.has(d.serial)
-          ? { cloud: true as const, instanceId: cloudAndroid.held.get(d.serial)! }
-          : {}),
-      }));
+      const androidTagged: AndroidDevice[] = android.map((d) => {
+        const heldCloud = cloudAndroid.held.get(d.serial);
+        const isFoldable =
+          (d.avdName !== null && foldableAvds.has(d.avdName)) ||
+          heldCloud?.config?.foldable === true;
+        return {
+          platform: "android",
+          serial: d.serial,
+          state: d.state,
+          isEmulator: d.isEmulator,
+          kind: d.isEmulator ? "emulator" : "device",
+          model: d.model,
+          avdName: d.avdName,
+          sdkLevel: d.sdkLevel,
+          runtimeKind: d.runtimeKind,
+          ...(isFoldable ? { foldable: true as const } : {}),
+          ...(heldCloud
+            ? {
+                cloud: true as const,
+                instanceId: heldCloud.instanceId,
+                ...(heldCloud.config ? { config: heldCloud.config } : {}),
+              }
+            : {}),
+        };
+      });
       // Drop a running VVD's adb shadow row so it appears only once (as vega),
       // and likewise any serial an external provider has claimed.
       const vvdShadowSerials = await resolveVvdShadowAdbSerials(androidTagged, vega);
@@ -1046,11 +1069,22 @@ Use when starting a session to discover target ids. Returns { devices, notes? }.
           state: "stopped",
           ...(foldableAvds.has(a.name) ? { foldable: true as const } : {}),
         }));
-      const androidListed: AndroidListed[] = [
-        ...androidDeduped,
-        ...avdEntries,
-        ...(cloudAndroid.offer
-          ? [
+      const cloudAndroidEntries: AndroidCloudEntry[] = !cloudAndroid.offer
+        ? []
+        : cloudAndroid.catalog && cloudAndroid.catalog.presets.length > 0
+          ? cloudAndroid.catalog.presets.map((preset) => ({
+              platform: "android",
+              kind: "cloud",
+              udid: cloudAndroidPresetDeviceId(preset.id),
+              name: preset.label,
+              state: "stopped",
+              cloud: true,
+              formFactor: preset.form_factor,
+              screen: { width: preset.width, height: preset.height, density: preset.density },
+              apiLevels: preset.api_levels,
+              ...(preset.foldable ? { foldable: true as const } : {}),
+            }))
+          : [
               {
                 platform: "android",
                 kind: "cloud",
@@ -1058,9 +1092,12 @@ Use when starting a session to discover target ids. Returns { devices, notes? }.
                 name: "Argent Cloud Android emulator",
                 state: "stopped",
                 cloud: true,
-              } satisfies AndroidCloudEntry,
-            ]
-          : []),
+              },
+            ];
+      const androidListed: AndroidListed[] = [
+        ...androidDeduped,
+        ...avdEntries,
+        ...cloudAndroidEntries,
       ];
       androidListed.sort(sortAndroid);
 

@@ -1,6 +1,12 @@
 import { FAILURE_CODES, FailureError, type DeviceInfo } from "@argent/registry";
 import type { PlatformImpl } from "../../../utils/cross-platform-tool";
 import { runAdb } from "../../../utils/adb";
+import {
+  foldCloudAndroidLease,
+  getCloudAndroidLease,
+  type AndroidFolded,
+  type CloudAndroidLeaseHandle,
+} from "../../../utils/cloud-android/leases";
 import { runEmuConsole } from "../../../utils/emulator-console";
 
 /**
@@ -321,6 +327,7 @@ async function fold(
   serial: string,
   params: AndroidFoldParams,
   device: DeviceInfo,
+  cloudLease: CloudAndroidLeaseHandle | undefined,
   signal: AbortSignal | undefined
 ): Promise<AndroidFoldResult> {
   // A fold cancelled while it waited for the lock must not move the hinge.
@@ -347,17 +354,22 @@ async function fold(
   // this read cannot see counts as down.
   const before = await readSnapshot(serial);
 
+  let cloudFolded: AndroidFolded | undefined;
   signal?.throwIfAborted();
   try {
-    if (params.posture) {
+    if (cloudLease) {
+      const target = params.posture ?? String(params.angle);
+      cloudFolded = await foldCloudAndroidLease(cloudLease, target, { signal });
+    } else if (params.posture) {
       await runEmuConsole(serial, ["posture", EMULATOR_POSTURES[params.posture].id]);
     } else {
       await runEmuConsole(serial, ["sensor", "set", "hinge-angle0", String(params.angle)]);
     }
   } catch (err) {
+    if (signal?.aborted) throw err;
     throw failed(
       `Failed to fold ${serial} to ${targetLabel(params)}: ${err instanceof Error ? err.message : String(err)}`,
-      "android_fold_console",
+      cloudLease ? "android_fold_cloud" : "android_fold_console",
       err
     );
   }
@@ -410,6 +422,7 @@ async function fold(
     );
   }
 
+  if (cloudFolded?.warning) warnings.push(cloudFolded.warning);
   if (lockScreenWarning) warnings.push(lockScreenWarning);
   // A lock screen that was up before the fold is not the fold's to clear, but
   // every later tap lands on it.
@@ -427,10 +440,14 @@ async function fold(
   }
 
   let hingeAngle: number | undefined;
-  try {
-    hingeAngle = parseHingeAngle(await runEmuConsole(serial, ["sensor", "get", "hinge-angle0"]));
-  } catch {
-    // The fold is verified by the state; the angle is only reported.
+  if (cloudLease) {
+    hingeAngle = cloudFolded?.hinge_angle;
+  } else {
+    try {
+      hingeAngle = parseHingeAngle(await runEmuConsole(serial, ["sensor", "get", "hinge-angle0"]));
+    } catch {
+      // The fold is verified by the state; the angle is only reported.
+    }
   }
 
   const posture = POSTURES.find((p) => EMULATOR_POSTURES[p].state === stateName);
@@ -447,19 +464,19 @@ export const androidImpl: PlatformImpl<unknown, AndroidFoldParams, AndroidFoldRe
   async handler(_services, params, device: DeviceInfo, options): Promise<AndroidFoldResult> {
     const serial = params.udid;
     const signal = options?.signal;
+    const cloudLease = getCloudAndroidLease(serial);
 
     // A physical foldable has no console to drive its hinge; it is folded by
-    // hand. The capability lets a serial that resolved as `unknown` through.
-    // `adb emu` takes only an `emulator-<port>` serial, so a loopback one
-    // (`127.0.0.1:<port>`), which the capability already reads as a device,
-    // is rejected the same way.
-    if (!/^emulator-\d+$/.test(serial)) {
+    // hand. Leased Argent Cloud Android emulators connect over loopback adb
+    // (`127.0.0.1:<port>`) and fold through the Argent Cloud client instead of
+    // the emulator console; any other non-`emulator-<port>` serial is rejected.
+    if (!cloudLease && !/^emulator-\d+$/.test(serial)) {
       throw unsupported(
         `Cannot fold ${serial}: only an Android emulator's hinge can be moved; fold a physical device by hand.`,
         "android_fold_not_emulator"
       );
     }
 
-    return withDeviceLock(serial, () => fold(serial, params, device, signal));
+    return withDeviceLock(serial, () => fold(serial, params, device, cloudLease, signal));
   },
 };

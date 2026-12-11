@@ -340,6 +340,7 @@ describe("claimTargets", () => {
     expect(claimTargets({ udid: `ext:acme-1:${SIM}` })).toEqual([SIM]);
     expect(claimTargets({ udid: SIM.toLowerCase() })).toEqual([SIM]);
     expect(claimTargets({ udid: "argent-cloud:android" })).toEqual([]);
+    expect(claimTargets({ udid: "argent-cloud:android:pixel_tablet" })).toEqual([]);
     expect(claimTargets({})).toEqual([]);
     expect(claimTargets(undefined)).toEqual([]);
   });

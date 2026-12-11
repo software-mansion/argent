@@ -11,7 +11,9 @@ import * as os from "node:os";
 import * as path from "node:path";
 import {
   acquire,
+  androidConfigs,
   cloudAndroidSession,
+  fold,
   heldAndroidLeases,
   release,
   sessionAllowsAndroid,
@@ -42,9 +44,26 @@ if (env.FAKE_OUTDATED) fail(2, "error: unexpected argument '--platform' found");
 if (args[0] === "login") { fs.writeFileSync(env.FAKE_LOGGED_IN, "1"); process.exit(0); }
 if (!fs.existsSync(env.FAKE_LOGGED_IN)) fail(1, "error: not logged in\\n  hint: Run: argent-cloud login");
 const lease = { lease_id: "l1", platform: "android", instance_id: "h1/emu-1", stream_only: false,
-  created_at_ms: 1, adb_serial: "127.0.0.1:15555", held_here: true };
+  created_at_ms: 1, adb_serial: "127.0.0.1:15555", held_here: true,
+  ...(env.FAKE_LEASE_CONFIG ? { config: JSON.parse(env.FAKE_LEASE_CONFIG) } : {}) };
 const ios = { lease_id: "l0", platform: "ios", machine_id: "m1", created_at_ms: 1, held_here: true };
 if (args[0] === "acquire") { console.log(JSON.stringify(lease)); process.exit(0); }
+if (args[0] === "configs") {
+  if (env.FAKE_CONFIGS_OUTDATED) fail(2, "error: unrecognized subcommand 'configs'");
+  console.log(env.FAKE_CONFIGS ?? JSON.stringify({
+    default_device: "pixel_7",
+    default_api_level: 35,
+    custom_screen_supported: true,
+    presets: [{ id: "pixel_7", label: "Pixel 7", form_factor: "phone", width: 1080, height: 2400, density: 420, api_levels: [35] }],
+  }));
+  process.exit(0);
+}
+if (args[0] === "fold") {
+  if (env.FAKE_FOLD_ERROR) fail(1, "error: " + env.FAKE_FOLD_ERROR);
+  const angle = args[2] === "closed" ? 0 : args[2] === "half-open" ? 90 : args[2] === "open" ? 180 : Number(args[2]);
+  console.log(JSON.stringify({ hinge_angle: angle, ...(args[2] === "half-open" ? { posture: "half-open" } : {}) }));
+  process.exit(0);
+}
 if (args[0] === "status") { console.log(JSON.stringify({ router_url: "x", platforms: env.FAKE_PLATFORMS ? JSON.parse(env.FAKE_PLATFORMS) : undefined, leases: [ios, lease] })); process.exit(0); }
 if (args[0] === "release" && args[2] !== "l1") fail(1, "error: this login holds no lease named \`" + args[2] + "\`; \`argent-cloud status\` lists them");
 if (args[0] === "release") { console.log(JSON.stringify({ released: [lease] })); process.exit(0); }
@@ -80,6 +99,10 @@ afterEach(() => {
   delete process.env.FAKE_LOG;
   delete process.env.FAKE_LOGGED_IN;
   delete process.env.FAKE_OUTDATED;
+  delete process.env.FAKE_LEASE_CONFIG;
+  delete process.env.FAKE_CONFIGS;
+  delete process.env.FAKE_CONFIGS_OUTDATED;
+  delete process.env.FAKE_FOLD_ERROR;
   process.env.PATH = process.env.PATH!.split(path.delimiter).slice(1).join(path.delimiter);
   fs.rmSync(dir, { recursive: true, force: true });
 });
@@ -194,6 +217,145 @@ describe("the Argent Cloud client's lease verbs", () => {
       acquire(CONFIG, { adbKeyPath: "/k", timeoutSecs: 0, timeoutMs: 10_000 })
     ).rejects.toMatchObject({ kind: "missing", message });
     expect(calls()).toEqual([]);
+  });
+
+  it("forwards device, api-level, screen, and density flags on acquire and preserves returned config", async () => {
+    fs.writeFileSync(loggedIn, "1");
+    const resolved = {
+      device: "pixel_tablet",
+      label: "Pixel Tablet",
+      form_factor: "tablet",
+      api_level: 34,
+      width: 1200,
+      height: 1920,
+      density: 320,
+      custom_screen: true,
+    };
+    process.env.FAKE_LEASE_CONFIG = JSON.stringify(resolved);
+
+    const lease = await acquire(CONFIG, {
+      adbKeyPath: "/k/adbkey.pub",
+      timeoutSecs: 60,
+      timeoutMs: 10_000,
+      androidConfig: {
+        device: "pixel_tablet",
+        api_level: 34,
+        screen: { width: 1200, height: 1920, density: 320 },
+      },
+    });
+
+    expect(lease.config).toEqual(resolved);
+    expect(calls()[0]!.args).toEqual([
+      "acquire",
+      "--platform",
+      "android",
+      "--timeout",
+      "60",
+      "--adb-key",
+      "/k/adbkey.pub",
+      "--no-adb",
+      "--device",
+      "pixel_tablet",
+      "--api-level",
+      "34",
+      "--screen",
+      "1200x1920",
+      "--density",
+      "320",
+      "--json",
+    ]);
+  });
+
+  it("reads Android configs from the CLI and falls back to null on older clients", async () => {
+    fs.writeFileSync(loggedIn, "1");
+    const catalog = await androidConfigs(CONFIG, { timeoutMs: 5_000 });
+    expect(catalog).toEqual({
+      default_device: "pixel_7",
+      default_api_level: 35,
+      custom_screen_supported: true,
+      presets: [
+        {
+          id: "pixel_7",
+          label: "Pixel 7",
+          form_factor: "phone",
+          width: 1080,
+          height: 2400,
+          density: 420,
+          api_levels: [35],
+        },
+      ],
+    });
+    expect(calls()[0]!.args).toEqual(["configs", "--platform", "android", "--json"]);
+
+    process.env.FAKE_CONFIGS = JSON.stringify({
+      default_device: "pixel_7",
+      default_api_level: 35,
+      presets: [
+        {
+          id: "pixel_7",
+          label: "Pixel 7",
+          form_factor: "phone",
+          width: 1080,
+          height: 2400,
+          density: 420,
+          api_levels: [34, 35, 36],
+          has_snapshot: true,
+          snapshot_api_levels: [35],
+        },
+      ],
+    });
+    expect(await androidConfigs(CONFIG, { timeoutMs: 5_000 })).toEqual({
+      default_device: "pixel_7",
+      default_api_level: 35,
+      presets: [
+        {
+          id: "pixel_7",
+          label: "Pixel 7",
+          form_factor: "phone",
+          width: 1080,
+          height: 2400,
+          density: 420,
+          api_levels: [34, 35, 36],
+          has_snapshot: true,
+          snapshot_api_levels: [35],
+        },
+      ],
+    });
+
+    process.env.FAKE_CONFIGS = JSON.stringify({
+      default_device: "pixel_7",
+      default_api_level: 35,
+      presets: [
+        {
+          id: "pixel_7",
+          label: "Pixel 7",
+          form_factor: "phone",
+          width: 1080,
+          height: 2400,
+          density: 420,
+          api_levels: [35],
+          snapshot_api_levels: ["bad"],
+        },
+      ],
+    });
+    expect(await androidConfigs(CONFIG, { timeoutMs: 5_000 })).toBeNull();
+    delete process.env.FAKE_CONFIGS;
+
+    process.env.FAKE_CONFIGS_OUTDATED = "1";
+    expect(await androidConfigs(CONFIG, { timeoutMs: 5_000 })).toBeNull();
+  });
+
+  it("runs `argent-cloud fold <leaseId> <target> --json` and parses the hinge angle", async () => {
+    fs.writeFileSync(loggedIn, "1");
+    const res = await fold(CONFIG, "l1", "half-open");
+    expect(res).toEqual({ hinge_angle: 90, posture: "half-open" });
+    expect(calls()[0]!.args).toEqual(["fold", "l1", "half-open", "--json"]);
+
+    process.env.FAKE_FOLD_ERROR = "emulator is not foldable";
+    await expect(fold(CONFIG, "l1", "closed")).rejects.toMatchObject({
+      kind: "failed",
+      message: "emulator is not foldable",
+    });
   });
 
   it("resolves the client again after a spawn finds no binary, as the iOS path does", async () => {

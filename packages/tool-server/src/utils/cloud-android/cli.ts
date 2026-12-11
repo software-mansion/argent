@@ -10,6 +10,13 @@ import {
   forgetArgentCloudBin,
 } from "../argent-cloud-bin";
 import type { CloudAndroidConfig } from "./config";
+import {
+  parseAndroidCatalog,
+  type AndroidCatalog,
+  type AndroidConfig,
+  type AndroidConfigRequest,
+  type AndroidFolded,
+} from "./types";
 
 /**
  * The Argent Cloud client's lease verbs, as the bundled client runs them:
@@ -31,6 +38,7 @@ import type { CloudAndroidConfig } from "./config";
 const SESSION_ENV = "ARGENT_CLOUD_SESSION";
 const DEFAULT_TIMEOUT_MS = 30_000;
 const LOGIN_TIMEOUT_MS = 60_000;
+const FOLD_TIMEOUT_MS = 30_000;
 
 /** A lease as `--json` prints it, for an Android instance. */
 export interface CliLease {
@@ -40,6 +48,7 @@ export interface CliLease {
   machine_id?: string;
   adb_serial?: string;
   held_here: boolean;
+  config?: AndroidConfig;
 }
 
 export class ArgentCloudCliError extends Error {
@@ -213,9 +222,25 @@ async function runLoggedIn(
  */
 export async function acquire(
   config: CloudAndroidConfig,
-  options: { adbKeyPath: string; timeoutSecs: number; timeoutMs: number; signal?: AbortSignal }
+  options: {
+    adbKeyPath: string;
+    timeoutSecs: number;
+    timeoutMs: number;
+    signal?: AbortSignal;
+    androidConfig?: AndroidConfigRequest;
+  }
 ): Promise<CliLease> {
   const wait = options.timeoutSecs > 0 ? ["--timeout", String(options.timeoutSecs)] : ["--no-wait"];
+  const configArgs: string[] = [];
+  const req = options.androidConfig;
+  if (req?.device) configArgs.push("--device", req.device);
+  if (req?.api_level !== undefined) configArgs.push("--api-level", String(req.api_level));
+  if (req?.screen?.width !== undefined && req?.screen?.height !== undefined) {
+    configArgs.push("--screen", `${req.screen.width}x${req.screen.height}`);
+  }
+  if (req?.screen?.density !== undefined) {
+    configArgs.push("--density", String(req.screen.density));
+  }
   const stdout = await runLoggedIn(
     config,
     [
@@ -226,6 +251,7 @@ export async function acquire(
       "--adb-key",
       options.adbKeyPath,
       "--no-adb",
+      ...configArgs,
       "--json",
     ],
     { timeoutMs: options.timeoutMs, signal: options.signal }
@@ -238,6 +264,50 @@ export async function acquire(
     );
   }
   return lease;
+}
+
+/**
+ * Reads the available Android presets and API levels through the CLI
+ * (`argent-cloud configs --platform android --json`), returning `null` when
+ * the client or router does not support it.
+ */
+export async function androidConfigs(
+  config: CloudAndroidConfig,
+  options: { timeoutMs?: number; signal?: AbortSignal } = {}
+): Promise<AndroidCatalog | null> {
+  let stdout: string;
+  try {
+    stdout = await run(config, ["configs", "--platform", "android", "--json"], options);
+  } catch (err) {
+    if (err instanceof ArgentCloudCliError) return null;
+    throw err;
+  }
+  try {
+    return parseAndroidCatalog(parse<unknown>(stdout, "configs"));
+  } catch {
+    return null;
+  }
+}
+
+/** Moves the hinge of a leased foldable cloud Android emulator. */
+export async function fold(
+  config: CloudAndroidConfig,
+  leaseId: string,
+  target: string,
+  options: { timeoutMs?: number; signal?: AbortSignal } = {}
+): Promise<AndroidFolded> {
+  const stdout = await runLoggedIn(config, ["fold", leaseId, target, "--json"], {
+    timeoutMs: options.timeoutMs ?? FOLD_TIMEOUT_MS,
+    signal: options.signal,
+  });
+  const result = parse<AndroidFolded>(stdout, "fold");
+  if (typeof result.hinge_angle !== "number" || !Number.isFinite(result.hinge_angle)) {
+    throw new ArgentCloudCliError(
+      `\`${argentCloudCommand()} fold --json\` printed no hinge_angle`,
+      "failed"
+    );
+  }
+  return result;
 }
 
 /**

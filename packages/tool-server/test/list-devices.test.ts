@@ -2140,6 +2140,7 @@ describe("list-devices and Argent Cloud Android", () => {
   scopeCloudMarkers();
 
   let router: FakeCloudRouter;
+  let client: ReturnType<typeof fakeCloudCli>;
   let disconnected: string[];
   /** The rows `adb devices` prints, below its header. */
   let adbRows: string[];
@@ -2163,7 +2164,8 @@ describe("list-devices and Argent Cloud Android", () => {
       bootCompleted: async () => true,
       disconnectOrphan: async () => {},
     });
-    __setCloudAndroidCliForTesting(fakeCloudCli().cli);
+    client = fakeCloudCli();
+    __setCloudAndroidCliForTesting(client.cli);
     execFileMock.mockImplementation((cmd: string, args: string[]) =>
       cmd === "adb" && args[0] === "devices"
         ? { stdout: `List of devices attached\n${adbRows.join("\n")}\n`, stderr: "" }
@@ -2275,5 +2277,91 @@ describe("list-devices and Argent Cloud Android", () => {
 
     expect(result.devices.some((d) => "serial" in d && d.serial === serial)).toBe(false);
     expect(disconnected).toEqual([serial]);
+  });
+
+  it("emits per-preset cloud entries and enriches running cloud rows with config and foldable", async () => {
+    useKey("paid-invited");
+    router.behavior.configs = {
+      status: 200,
+      body: {
+        default_device: "pixel_7",
+        default_api_level: 35,
+        custom_screen_supported: true,
+        presets: [
+          {
+            id: "pixel_7",
+            label: "Pixel 7",
+            form_factor: "phone",
+            width: 1080,
+            height: 2400,
+            density: 420,
+            api_levels: [34, 35],
+            has_snapshot: true,
+          },
+          {
+            id: "pixel_fold",
+            label: "Pixel Fold",
+            form_factor: "foldable",
+            width: 2208,
+            height: 1840,
+            density: 420,
+            foldable: true,
+            api_levels: [35],
+          },
+        ],
+      },
+    };
+    const foldConfig = {
+      device: "pixel_fold",
+      label: "Pixel Fold",
+      form_factor: "foldable" as const,
+      api_level: 35,
+      width: 2208,
+      height: 1840,
+      density: 420,
+      foldable: true,
+    };
+    client.acquire.push({ config: foldConfig });
+    const { serial } = (await leaseCloudAndroidEmulator({
+      timeoutMs: 10_000,
+      config: { device: "pixel_fold" },
+    }))!;
+    adbRows = [`${serial}\tdevice`];
+
+    const result = await listDevicesTool.execute!({}, {});
+
+    expect(result.devices).toContainEqual(
+      expect.objectContaining({
+        platform: "android",
+        serial,
+        cloud: true,
+        instanceId: "host1/emu-1",
+        foldable: true,
+        config: foldConfig,
+      })
+    );
+    expect(result.devices).toContainEqual({
+      platform: "android",
+      kind: "cloud",
+      udid: "argent-cloud:android:pixel_7",
+      name: "Pixel 7",
+      state: "stopped",
+      cloud: true,
+      formFactor: "phone",
+      screen: { width: 1080, height: 2400, density: 420 },
+      apiLevels: [34, 35],
+    });
+    expect(result.devices).toContainEqual({
+      platform: "android",
+      kind: "cloud",
+      udid: "argent-cloud:android:pixel_fold",
+      name: "Pixel Fold",
+      state: "stopped",
+      cloud: true,
+      formFactor: "foldable",
+      screen: { width: 2208, height: 1840, density: 420 },
+      apiLevels: [35],
+      foldable: true,
+    });
   });
 });

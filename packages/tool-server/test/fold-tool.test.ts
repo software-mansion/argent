@@ -156,7 +156,7 @@ describe("fold tool — input", () => {
     expect(foldTool.capability).toEqual({
       apple: { simulator: true },
       appleRemote: { simulator: true },
-      android: { emulator: true, unknown: true },
+      android: { emulator: true, device: true, unknown: true },
     });
   });
 });

@@ -37,6 +37,7 @@ export interface FakeCloudRouter {
     /** Refuse every key, as the router does once the dashboard revoked it. */
     loginRefusesEveryKey: boolean;
     access: { status: number; body: unknown } | null;
+    configs: { status: number; body: unknown; delayMs?: number } | null;
   };
   close(): Promise<void>;
 }
@@ -50,6 +51,7 @@ export async function startFakeCloudRouter(): Promise<FakeCloudRouter> {
       loginDelayMs: 0,
       loginRefusesEveryKey: false,
       access: null,
+      configs: null,
     },
     close: async () => {},
   };
@@ -113,6 +115,17 @@ export async function startFakeCloudRouter(): Promise<FakeCloudRouter> {
               ? ["android"]
               : ["ios", "android"];
         return reply(200, { leases: [], platforms });
+      }
+      if (req.url === "/android/configs" && req.method === "GET") {
+        if (state.behavior.configs) {
+          const { status, body: payload, delayMs } = state.behavior.configs;
+          if (delayMs && delayMs > 0) {
+            setTimeout(() => reply(status, payload), delayMs);
+            return;
+          }
+          return reply(status, payload);
+        }
+        return reply(404, { error: "not found", code: "not_found" });
       }
       return reply(404, { error: "not found", code: "not_found" });
     });

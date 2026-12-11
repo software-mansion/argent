@@ -120,10 +120,12 @@ import { HARMONY_FLAG } from "../../utils/harmony-flag";
 import { FLAG_META_KEY, renderFlagGated } from "../../utils/flag-gated-text";
 import { UITEST_TIMEOUT_MS, harmonyDisplay, harmonyDumpLayout } from "../../utils/harmony-uitest";
 import {
-  CLOUD_ANDROID_DEVICE_ID,
   CLOUD_ANDROID_LIFETIME_NOTE,
   CLOUD_ANDROID_SHELL_HINT,
   leaseCloudAndroidEmulator,
+  parseCloudAndroidDeviceId,
+  type AndroidConfig,
+  type AndroidConfigRequest,
 } from "../../utils/cloud-android/leases";
 import { bootElectronApp, type ElectronBootResult } from "./boot-electron";
 import { bootMacosApp, type MacosBootResult } from "./boot-macos";
@@ -143,7 +145,7 @@ type CloudAndroidBootResult = {
   platform: "android";
   serial: string;
   booted: true;
-  cloud: { instanceId: string };
+  cloud: { instanceId: string; config?: AndroidConfig };
   note: string;
 };
 
@@ -2830,30 +2832,67 @@ const NON_IOS_UDID_HINT: Record<"android" | "chromium" | "vega", string> = {
   vega: "Boot a Vega (Fire TV) Virtual Device by passing `vvdImage`.",
 };
 
+function buildCloudAndroidConfigRequest(
+  params: BootDeviceParams,
+  udidPreset: string | undefined
+): AndroidConfigRequest | undefined {
+  if (udidPreset && params.androidDevice && params.androidDevice !== udidPreset) {
+    throw new InvalidToolInputError(
+      `Conflicting Argent Cloud Android device presets: \`udid\` names '${udidPreset}', while \`androidDevice\` is '${params.androidDevice}'.`
+    );
+  }
+  const device = udidPreset ?? params.androidDevice;
+  const apiLevel = params.androidApiLevel;
+  const screen = params.androidScreen
+    ? {
+        width: params.androidScreen.width,
+        height: params.androidScreen.height,
+        ...(params.androidScreen.density !== undefined
+          ? { density: params.androidScreen.density }
+          : {}),
+      }
+    : undefined;
+  if (device === undefined && apiLevel === undefined && screen === undefined) {
+    return undefined;
+  }
+  return {
+    ...(device !== undefined ? { device } : {}),
+    ...(apiLevel !== undefined ? { api_level: apiLevel } : {}),
+    ...(screen !== undefined ? { screen } : {}),
+  };
+}
+
 /**
- * Leases an Argent Cloud Android emulator, or reuses the one already held.
+ * Leases an Argent Cloud Android emulator, or reuses a matching one already held.
  * `null` when Argent Cloud Android is not granted here.
  */
 async function bootCloudAndroid(
   params: BootDeviceParams,
+  udidPreset: string | undefined,
   signal: AbortSignal | undefined
 ): Promise<CloudAndroidBootResult | null> {
+  const androidConfig = buildCloudAndroidConfigRequest(params, udidPreset);
   const emulator = await leaseCloudAndroidEmulator({
     force: params.force,
     timeoutMs: params.bootTimeoutMs ?? 480_000,
     signal,
+    ...(androidConfig ? { config: androidConfig } : {}),
   });
   if (!emulator) return null;
   return {
     platform: "android",
     serial: emulator.serial,
     booted: true,
-    cloud: { instanceId: emulator.instanceId },
+    cloud: {
+      instanceId: emulator.instanceId,
+      ...(emulator.config ? { config: emulator.config } : {}),
+    },
     note:
       (emulator.reused
         ? `Reused the Argent Cloud emulator this tool server already leased. \`force: true\` replaces it with a freshly wiped one, also for other sessions using it. `
         : "") +
       `Drive it by serial \`${emulator.serial}\`. Argent connects it as a network adb device, so tools treat it as \`kind: 'device'\`. ` +
+      `Distinct configurations hold separate leases up to your plan limit; at the limit, requesting another configuration waits until the boot timeout unless you release an existing lease or reuse a running configuration. ` +
       `${CLOUD_ANDROID_LIFETIME_NOTE} ${CLOUD_ANDROID_SHELL_HINT}`,
   };
 }
@@ -2962,6 +3001,29 @@ const zodSchema = z.object({
     .int()
     .optional()
     .describe("Android: even console port 5554–5584 (default: first free)."),
+  androidDevice: z
+    .string()
+    .min(1)
+    .optional()
+    .describe(
+      "Argent Cloud Android: preset device id (e.g. `pixel_tablet`, `pixel_fold`). Optional when `udid` names `argent-cloud:android:<preset>`."
+    ),
+  androidApiLevel: z
+    .number()
+    .int()
+    .positive()
+    .optional()
+    .describe("Argent Cloud Android: Android API level (e.g. `34`, `35`, `36`)."),
+  androidScreen: z
+    .object({
+      width: z.number().int().positive(),
+      height: z.number().int().positive(),
+      density: z.number().int().positive().optional(),
+    })
+    .optional()
+    .describe(
+      "Argent Cloud Android: custom display size in pixels (`width`, `height`, optional `density` in DPI; even dimensions only; unsupported on foldables)."
+    ),
   prepareOnly: z
     .boolean()
     .optional()
@@ -3064,9 +3126,10 @@ Returns a platform-tagged payload with the target id (\`udid\` / \`serial\` / \`
           })
         );
       }
-      if (hasUdid && params.udid === CLOUD_ANDROID_DEVICE_ID) {
+      const cloudAndroidTarget = hasUdid ? parseCloudAndroidDeviceId(params.udid!) : null;
+      if (cloudAndroidTarget) {
         // Without an Android grant this id is answered like any other unknown one below.
-        const cloud = await bootCloudAndroid(params, ctx?.signal);
+        const cloud = await bootCloudAndroid(params, cloudAndroidTarget.preset, ctx?.signal);
         if (cloud) return cloud;
       }
       if (hasUdid) {

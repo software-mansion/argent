@@ -53,19 +53,23 @@ let adbCalls: string[];
 /** What `adb devices` says once adb dialed the serial; before that it is not listed. */
 let adbState: string;
 let adbDialed: boolean;
+let adbDialedSerials: Set<string>;
 
 function fakeAdb(): CloudAndroidAdb {
   return {
     readPublicKey: async () => "QUFBQQ== user@host",
     connect: async (serial) => {
       adbCalls.push(`connect ${serial}`);
+      adbDialedSerials.add(serial);
       adbDialed = true;
     },
     disconnect: async (serial) => {
       adbCalls.push(`disconnect ${serial}`);
-      adbDialed = false;
+      adbDialedSerials.delete(serial);
+      adbDialed = adbDialedSerials.size > 0;
     },
-    state: async () => (adbDialed ? adbState : null),
+    state: async (serial) =>
+      adbDialedSerials.has(serial) || (adbDialed && adbDialedSerials.size === 0) ? adbState : null,
     bootCompleted: async () => true,
     disconnectOrphan: async (serial) => void adbCalls.push(`disconnect-orphan ${serial}`),
   };
@@ -105,6 +109,7 @@ beforeEach(async () => {
   adbCalls = [];
   adbState = "device";
   adbDialed = false;
+  adbDialedSerials = new Set();
   __setCloudAndroidAdbForTesting(fakeAdb());
   __setCloudAndroidCliForTesting(client.cli);
 });
@@ -691,5 +696,263 @@ describe("boot-device with the Argent Cloud Android id", () => {
       booted: true,
       cloud: { instanceId: "host1/emu-1" },
     });
+  });
+
+  const SAMPLE_CATALOG = {
+    default_device: "pixel_7",
+    default_api_level: 35,
+    custom_screen_supported: true,
+    presets: [
+      {
+        id: "pixel_7",
+        label: "Pixel 7",
+        form_factor: "phone" as const,
+        width: 1080,
+        height: 2400,
+        density: 420,
+        api_levels: [34, 35],
+        has_snapshot: true,
+      },
+      {
+        id: "pixel_tablet",
+        label: "Pixel Tablet",
+        form_factor: "tablet" as const,
+        width: 2560,
+        height: 1600,
+        density: 320,
+        api_levels: [35],
+        has_snapshot: true,
+      },
+      {
+        id: "pixel_fold",
+        label: "Pixel Fold",
+        form_factor: "foldable" as const,
+        width: 2208,
+        height: 1840,
+        density: 420,
+        foldable: true,
+        api_levels: [35],
+      },
+    ],
+  };
+
+  const PIXEL_7_CONFIG = {
+    device: "pixel_7",
+    label: "Pixel 7",
+    form_factor: "phone" as const,
+    api_level: 35,
+    width: 1080,
+    height: 2400,
+    density: 420,
+  };
+
+  const PIXEL_TABLET_CONFIG = {
+    device: "pixel_tablet",
+    label: "Pixel Tablet",
+    form_factor: "tablet" as const,
+    api_level: 35,
+    width: 2560,
+    height: 1600,
+    density: 320,
+  };
+
+  it("holds concurrent leases per canonical config key and force-replaces only the matching lease", async () => {
+    useKey("paid-invited");
+    router.behavior.configs = { status: 200, body: SAMPLE_CATALOG };
+
+    // 1. Acquire default (resolves to pixel_7 API 35).
+    client.acquire.push({ config: PIXEL_7_CONFIG });
+    const phone = (await leaseCloudAndroidEmulator({ timeoutMs: 10_000 }))!;
+    expect(phone).toMatchObject({
+      serial: FIRST_SERIAL,
+      reused: false,
+      config: PIXEL_7_CONFIG,
+    });
+
+    // 2. Requesting explicit pixel_7 matches the default lease via canonical key.
+    const reusedPhone = (await leaseCloudAndroidEmulator({
+      timeoutMs: 10_000,
+      config: { device: "pixel_7" },
+    }))!;
+    expect(reusedPhone).toEqual({ ...phone, reused: true });
+    expect(client.calls.filter((c) => c === "acquire")).toHaveLength(1);
+
+    // 3. Requesting pixel_tablet acquires a second concurrent lease without releasing pixel_7.
+    client.acquire.push({ config: PIXEL_TABLET_CONFIG });
+    const tablet = (await leaseCloudAndroidEmulator({
+      timeoutMs: 10_000,
+      config: { device: "pixel_tablet" },
+    }))!;
+    expect(tablet).toMatchObject({
+      serial: "127.0.0.1:15565",
+      instanceId: "host1/emu-2",
+      reused: false,
+      config: PIXEL_TABLET_CONFIG,
+    });
+    expect(cloudAndroidLeases()).toHaveLength(2);
+    expect(releases()).toEqual([]);
+
+    // 4. Listing still offers cloud presets while leases are held.
+    const listing = await cloudAndroidListing();
+    expect(listing.offer).toBe(true);
+    expect(listing.held.size).toBe(2);
+    expect(listing.catalog).toEqual(SAMPLE_CATALOG);
+
+    // 5. Force-replacing pixel_tablet releases only lease-2 and keeps lease-1 alive.
+    client.acquire.push({ config: PIXEL_TABLET_CONFIG });
+    const freshTablet = (await leaseCloudAndroidEmulator({
+      timeoutMs: 10_000,
+      force: true,
+      config: { device: "pixel_tablet" },
+    }))!;
+    expect(releases()).toEqual(["release lease-2"]);
+    expect(freshTablet).toMatchObject({
+      instanceId: "host1/emu-3",
+      reused: false,
+      config: PIXEL_TABLET_CONFIG,
+    });
+    expect(cloudAndroidLeases().map((l) => l.instanceId)).toEqual(["host1/emu-1", "host1/emu-3"]);
+
+    // 6. Original phone is still reused.
+    expect(await leaseCloudAndroidEmulator({ timeoutMs: 10_000 })).toEqual({
+      ...phone,
+      reused: true,
+    });
+  });
+
+  it("reuses a preset lacking default_api_level by matching its highest supported API level", async () => {
+    useKey("paid-invited");
+    router.behavior.configs = {
+      status: 200,
+      body: {
+        default_device: "pixel_7",
+        default_api_level: 35,
+        custom_screen_supported: true,
+        presets: [
+          {
+            id: "pixel_7",
+            label: "Pixel 7",
+            form_factor: "phone",
+            width: 1080,
+            height: 2400,
+            density: 420,
+            api_levels: [35],
+          },
+          {
+            id: "legacy_tablet",
+            label: "Legacy Tablet",
+            form_factor: "tablet",
+            width: 2560,
+            height: 1600,
+            density: 320,
+            api_levels: [33, 34],
+          },
+        ],
+      },
+    };
+    const resolvedLegacyTablet = {
+      device: "legacy_tablet",
+      label: "Legacy Tablet",
+      form_factor: "tablet" as const,
+      api_level: 34,
+      width: 2560,
+      height: 1600,
+      density: 320,
+    };
+
+    client.acquire.push({ config: resolvedLegacyTablet });
+    const first = (await leaseCloudAndroidEmulator({
+      timeoutMs: 10_000,
+      config: { device: "legacy_tablet" },
+    }))!;
+    expect(first).toMatchObject({
+      serial: FIRST_SERIAL,
+      reused: false,
+      config: resolvedLegacyTablet,
+    });
+
+    // A second request without androidApiLevel resolves to the preset's highest
+    // API (34, matching AndroidCatalog::resolve) and reuses the existing lease.
+    const second = (await leaseCloudAndroidEmulator({
+      timeoutMs: 10_000,
+      config: { device: "legacy_tablet" },
+    }))!;
+    expect(second).toEqual({ ...first, reused: true });
+    expect(client.calls.filter((c) => c === "acquire")).toHaveLength(1);
+    expect(cloudAndroidLeases()).toHaveLength(1);
+  });
+
+  it("caches /android/configs for 60 s and falls back cleanly on older routers", async () => {
+    useKey("paid-invited");
+    router.behavior.configs = { status: 200, body: SAMPLE_CATALOG };
+
+    const first = await cloudAndroidListing();
+    const second = await cloudAndroidListing();
+    expect(first.catalog).toEqual(SAMPLE_CATALOG);
+    expect(second.catalog).toEqual(SAMPLE_CATALOG);
+    expect(requestsTo("/android/configs")).toHaveLength(1);
+
+    // Older router returning 404 falls back to no catalog while keeping offer=true.
+    router.behavior.configs = null;
+    forgetCloudAndroidAccess();
+    const fallback = await cloudAndroidListing();
+    expect(fallback.offer).toBe(true);
+    expect(fallback.catalog).toBeUndefined();
+  });
+
+  it("fetches presets via cli.androidConfigs in shared login mode", async () => {
+    vi.stubEnv("ARGENT_USE_CLOUD_LOGIN", "1");
+    const status = vi
+      .spyOn(await import("../src/utils/cloud-android/cli"), "sessionAllowsAndroid")
+      .mockResolvedValue(true);
+    try {
+      client.catalog = SAMPLE_CATALOG;
+      const listing = await cloudAndroidListing();
+      expect(listing.offer).toBe(true);
+      expect(listing.catalog).toEqual(SAMPLE_CATALOG);
+      expect(client.calls).toContain("configs");
+      expect(router.requests).toEqual([]);
+    } finally {
+      status.mockRestore();
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("accepts preset udid and config parameters in boot-device and returns cloud.config", async () => {
+    useKey("invited-android-only");
+    client.acquire.push({ config: PIXEL_TABLET_CONFIG });
+
+    const result = await bootDevice.execute(
+      {},
+      {
+        udid: "argent-cloud:android:pixel_tablet",
+        androidApiLevel: 35,
+        androidScreen: { width: 1200, height: 1920, density: 320 },
+      }
+    );
+
+    expect(client.lastAcquire?.androidConfig).toEqual({
+      device: "pixel_tablet",
+      api_level: 35,
+      screen: { width: 1200, height: 1920, density: 320 },
+    });
+    expect(result).toMatchObject({
+      platform: "android",
+      serial: FIRST_SERIAL,
+      booted: true,
+      cloud: { instanceId: "host1/emu-1", config: PIXEL_TABLET_CONFIG },
+    });
+  });
+
+  it("rejects conflicting preset udid and androidDevice in boot-device", async () => {
+    useKey("invited-android-only");
+
+    await expect(
+      bootDevice.execute(
+        {},
+        { udid: "argent-cloud:android:pixel_tablet", androidDevice: "pixel_fold" }
+      )
+    ).rejects.toThrow(/Conflicting Argent Cloud Android device presets/);
+    expect(client.calls).toEqual([]);
   });
 });

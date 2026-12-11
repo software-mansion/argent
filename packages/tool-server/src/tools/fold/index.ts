@@ -77,10 +77,11 @@ const capability: ToolCapability = {
   apple: { simulator: true },
   // Folded by the runner, through the Argent Cloud client's `fold`.
   appleRemote: { simulator: true },
-  // Emulators only: the hinge is moved through the emulator console. `unknown`
-  // is let through and the handler rejects a serial with no console; it also
-  // rejects a profile with no hinge, which the capability cannot see.
-  android: { emulator: true, unknown: true },
+  // Local emulators fold through the emulator console; leased Argent Cloud
+  // Android emulators connect over loopback adb (`kind: "device"`) and fold
+  // through the Argent Cloud client. The handler rejects physical phones and
+  // non-cloud loopback devices as unsupported, as well as profiles without a hinge.
+  android: { emulator: true, device: true, unknown: true },
 };
 
 /** The posture preset at exactly `angle`, if one sits there. */
