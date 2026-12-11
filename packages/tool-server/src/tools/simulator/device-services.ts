@@ -369,7 +369,7 @@ export function lastDeviceUse(
 
 /** A device that a tool call used, as {@link deviceUsage} reports it. */
 export interface DeviceUsage {
-  /** The id `list-devices` shows; for a provider's `ext:` id, the raw udid / serial. */
+  /** The id `list-devices` shows; for a provider's `ext:` id, the raw udid / serial. A UDID is upper case. */
   id: string;
   /** Epoch ms of the last use; now while `busy`. */
   lastUsedAt: number;
@@ -380,7 +380,8 @@ export interface DeviceUsage {
  * {@link lastDeviceUse} for every device that has a stamp, with no device list
  * to match against. A provider's `ext:` id and its raw udid / serial are one
  * device, and so are ids that differ only in case. A UDID is upper case, as
- * `list-devices` shows it; any other id keeps the spelling of the latest use.
+ * simctl and devicectl list it; any other id keeps the spelling of the latest
+ * use.
  */
 export function deviceUsage(services: ReadonlyMap<string, ServiceSnapshot>): DeviceUsage[] {
   const byId = new Map<string, DeviceUsage>();

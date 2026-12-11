@@ -168,7 +168,7 @@ export function listFlags(): ArgentFlag[] {
 
 /** A device that an Argent tool call used. */
 export interface DeviceUsage {
-  /** The id `list-devices` shows. For a device a provider lends, its own udid or serial, not the `ext:` id. */
+  /** The id `list-devices` shows. For a device a provider lends, its own udid or serial, not the `ext:` id. A UDID is upper case. */
   id: string;
   /** When a tool call last used the device, in ms since epoch. While `busy`, the time of the request. */
   lastUsedAt: number;

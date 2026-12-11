@@ -1,7 +1,7 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createServer, type IncomingMessage, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { chmodSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { redirectHomeTo } from "./helpers/home-redirect.js";
@@ -43,15 +43,20 @@ afterEach(async () => {
 
 /**
  * A fake tool-server answering every request with `handler` (a string body as
- * HTML, `null` for no answer), plus the paths it was asked for.
+ * HTML, `null` for no answer, `"reset"` to drop the connection), plus the paths
+ * it was asked for.
  */
 async function fakeServer(
-  handler: (req: IncomingMessage) => { status: number; body?: unknown } | null
+  handler: (req: IncomingMessage) => { status: number; body?: unknown } | null | "reset"
 ): Promise<{ port: number; paths: string[] }> {
   const paths: string[] = [];
   const server = createServer((req, res) => {
     paths.push(req.url ?? "");
     const answer = handler(req);
+    if (answer === "reset") {
+      req.socket.destroy();
+      return;
+    }
     if (!answer) return;
     const html = typeof answer.body === "string";
     res.writeHead(answer.status, { "Content-Type": html ? "text/html" : "application/json" });
@@ -123,19 +128,30 @@ describe("fetchDeviceUsage", () => {
     expect(dead.paths).toEqual([]);
   });
 
-  it("rejects, naming the tool-server, when a live one predates the route or does not answer", async () => {
+  it("rejects within 2 s, naming each live tool-server that does not list its devices", async () => {
     const ok = await fakeServer(() => ({ status: 200, body: { devices: [] } }));
     const old = await fakeServer(() => ({ status: 404, body: "<!DOCTYPE html>Cannot GET" }));
+    const other = await fakeServer(() => ({ status: 200, body: { status: "ok" } }));
+    const reset = await fakeServer(() => "reset");
     const hung = await fakeServer(() => null);
     await record("/ok/tool-server.cjs", ok.port);
     await record("/old/tool-server.cjs", old.port);
+    await record("/other/tool-server.cjs", other.port);
+    await record("/reset/tool-server.cjs", reset.port);
     await record("/hung/tool-server.cjs", hung.port);
 
-    const failure = fetchDeviceUsage();
+    const startedAt = performance.now();
+    const failure = await fetchDeviceUsage().then(
+      () => "resolved",
+      (error: Error) => error.message
+    );
 
-    await expect(failure).rejects.toThrow(`http://127.0.0.1:${old.port} (HTTP 404)`);
-    await expect(failure).rejects.toThrow(`http://127.0.0.1:${hung.port} (`);
-    await expect(failure).rejects.not.toThrow(`:${ok.port}`);
+    expect(performance.now() - startedAt).toBeLessThan(3_500);
+    expect(failure).toContain(`http://127.0.0.1:${old.port} (HTTP 404)`);
+    expect(failure).toContain(`http://127.0.0.1:${other.port} (no device list)`);
+    expect(failure).toContain(`http://127.0.0.1:${reset.port} (other side closed)`);
+    expect(failure).toContain(`http://127.0.0.1:${hung.port} (`);
+    expect(failure).not.toContain(`:${ok.port}`);
   });
 
   it("reads a tool-server that a stale record with an old token also names", async () => {
@@ -160,8 +176,8 @@ describe("fetchDeviceUsage", () => {
     await expect(fetchDeviceUsage()).rejects.toThrow(/writable by other users/);
   });
 
-  it("returns an empty list and records no tool-server when none runs", async () => {
+  it("returns an empty list, and writes no home or record, when no tool-server runs", async () => {
     expect(await fetchDeviceUsage()).toEqual([]);
-    expect(await launcher.readAllToolsServerStates()).toEqual([]);
+    expect(existsSync(launcher.STATE_PATHS.STATE_DIR)).toBe(false);
   });
 });

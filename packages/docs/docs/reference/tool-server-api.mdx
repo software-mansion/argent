@@ -402,11 +402,11 @@ Current Argent clients send `x-argent-client-telemetry: off` with each `POST /to
 }
 ```
 
-| Field        | Value                                                                                                                 |
-| ------------ | --------------------------------------------------------------------------------------------------------------------- |
-| `id`         | The id of the device in `list-devices`. For a device that a provider lends, its own udid or serial, not its `ext:` id |
-| `lastUsedAt` | The time of the last use, in epoch milliseconds. While `busy` is `true`, the time of the request                      |
-| `busy`       | `true` while a tool call uses the device                                                                              |
+| Field        | Value                                                                                                                                          |
+| ------------ | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| `id`         | The id of the device in `list-devices`. For a device that a provider lends, its own udid or serial, not its `ext:` id. A UDID is in upper case |
+| `lastUsedAt` | The time of the last use, in epoch milliseconds. While `busy` is `true`, the time of the request                                               |
+| `busy`       | `true` while a tool call uses the device                                                                                                       |
 
 A device is in the list under the same rules as `inUse` in `list-devices`. See [Devices and apps](/docs/reference/tools#devices-and-apps). The route does not check if the device runs. The Argent SDK reads this route from each tool-server. See [Device usage](/docs/reference/node-client#device-usage).
 

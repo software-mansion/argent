@@ -99,15 +99,17 @@ describe("deviceUsage", () => {
     ]);
   });
 
-  it("reports a physical iPhone UDID in upper case and a serial as its latest use spelled it", () => {
+  it("reports a physical or remote UDID in upper case and a serial as its latest use spelled it", () => {
     const services = snapshot({
       "IosDeviceRunner:00008110-001a2b3c4d5e801e": { lastUsedAt: 100 },
+      [`SimulatorServer:remote:${UDID.toLowerCase()}`]: { lastUsedAt: 100 },
       "AndroidDevtools:R58M12ABCDE": { lastUsedAt: 100 },
       "SimulatorServer:r58m12abcde": { lastUsedAt: 200 },
     });
 
     expect(deviceUsage(services)).toEqual([
       { id: "00008110-001A2B3C4D5E801E", lastUsedAt: 100, busy: false },
+      { id: `remote:${UDID}`, lastUsedAt: 100, busy: false },
       { id: "r58m12abcde", lastUsedAt: 200, busy: false },
     ]);
   });

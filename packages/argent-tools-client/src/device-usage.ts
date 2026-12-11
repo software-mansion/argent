@@ -1,9 +1,10 @@
 import {
-  assertPrivateArgentHome,
+  argentHomeRefusal,
   formatToolsServerUrl,
   healthCheckHost,
   isToolsServerProcessAlive,
   readAllToolsServerStates,
+  UnsafeArgentHomeError,
 } from "./launcher.js";
 
 /** One entry of `GET /device-usage`. */
@@ -19,10 +20,12 @@ const DEVICE_USAGE_TIMEOUT_MS = 2_000;
  * `GET /device-usage` of every tool-server recorded in this Argent home, merged
  * by id. Starts no tool-server, and the route is not activity, so polling this
  * keeps none alive. Rejects when a running tool-server does not list its
- * devices (no answer in time, or a version without the route): they are unknown.
+ * devices, which are then unknown.
  */
 export async function fetchDeviceUsage(): Promise<DeviceUsage[]> {
-  assertPrivateArgentHome();
+  // Unlike assertPrivateArgentHome, creates no home.
+  const refusal = argentHomeRefusal();
+  if (refusal) throw new UnsafeArgentHomeError(refusal);
   // Two records can name one URL. A stale one has a token the server refuses.
   const readsByUrl = new Map<string, Array<Promise<DeviceUsage[] | string | null>>>();
   for (const { state } of await readAllToolsServerStates()) {
@@ -76,8 +79,10 @@ async function readDeviceUsage(
     const body = (await res.json()) as { devices?: unknown } | null;
     return Array.isArray(body?.devices) ? (body.devices as DeviceUsage[]) : "no device list";
   } catch (error) {
+    const cause = (error as { cause?: { code?: unknown; message?: unknown } }).cause;
     // The record outlived its tool-server, and another process got its pid.
-    if ((error as { cause?: { code?: unknown } }).cause?.code === "ECONNREFUSED") return null;
+    if (cause?.code === "ECONNREFUSED") return null;
+    if (typeof cause?.message === "string") return cause.message;
     return error instanceof Error ? error.message : String(error);
   }
 }

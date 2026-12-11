@@ -13,6 +13,7 @@ import {
   isAndroidEmulatorSerial,
   isIosPhysicalUdid,
   parseChromiumCdpPort,
+  stripRemotePrefix,
 } from "./device-info";
 import { externalNativeId } from "./external-devices";
 import { CLOUD_ANDROID_DEVICE_ID } from "./cloud-android/leases";
@@ -287,7 +288,9 @@ export const deviceClaims = new DeviceClaims();
 export function claimKey(deviceId: string): string {
   const nativeId = externalNativeId(deviceId);
   const id = canonicalDeviceId(nativeId) ?? nativeId;
-  return UUID_SHAPE.test(id) || isIosPhysicalUdid(id) ? id.toUpperCase() : id;
+  const udid = stripRemotePrefix(id);
+  if (!UUID_SHAPE.test(udid) && !isIosPhysicalUdid(udid)) return id;
+  return id.slice(0, id.length - udid.length) + udid.toUpperCase();
 }
 
 function parseJson(text: string): unknown {
