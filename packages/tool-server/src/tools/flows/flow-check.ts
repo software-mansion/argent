@@ -6,7 +6,7 @@ import {
   type ToolDefinition,
 } from "@argent/registry";
 import { isFlagOffered } from "../../utils/capability";
-import { flowVarsProblem } from "./flow-utils";
+import { callableToolIds, flowVarsProblem } from "./flow-utils";
 import {
   displayFlowName,
   E2E_TEST_FILE_INPUTS,
@@ -125,6 +125,7 @@ Pass exactly one e2e test source: name (under project_root) or e2e_test_path.`,
           flowName: root.flowName,
           canonical,
           schemas: callableSchemas(registry),
+          callableTools: () => callableToolIds(registry),
           project: root.project,
           vars: params.vars,
         });
