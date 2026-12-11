@@ -1,6 +1,7 @@
 import MDXComponents from "@theme-original/MDXComponents";
 
 import { Card, Cards } from "@site/src/components/Cards";
+import CommandRunner from "@site/src/components/CommandRunner";
 import E2EPlayground from "@site/src/components/E2EPlayground";
 import ElementTreeExplorer from "@site/src/components/ElementTreeExplorer";
 import InstallBuilder from "@site/src/components/InstallBuilder";
@@ -14,6 +15,7 @@ export default {
   ...MDXComponents,
   Card,
   Cards,
+  CommandRunner,
   E2EPlayground,
   ElementTreeExplorer,
   InstallBuilder,

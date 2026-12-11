@@ -2105,7 +2105,7 @@ async function bootVegaImpl(params: {
     // resolve the image that is actually running and label the payload with it
     // rather than assuming the request was honored.
     const current = await listVegaDevices();
-    const runningVvd = current.find((d) => d.kind === "vvd" && d.state === "running" && d.serial);
+    const runningVvd = current.find((d) => d.state === "running" && d.serial);
     const runningImage = runningVvd?.vvdImage ?? null;
     // Only report already-satisfied on a POSITIVE match. An unconfirmable running
     // image (`null` — an unresolved profile with 2+ installed images, or 2+
