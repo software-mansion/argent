@@ -14,7 +14,12 @@ import {
   runDeferredShutdown,
   type FragmentShutdownReport,
 } from "./flow-utils";
-import { summarizeShutdownStep, summarizeSteps } from "./flow-step-definitions";
+import {
+  stepChecks,
+  summarizeShutdownStep,
+  summarizeSteps,
+  type StepChecks,
+} from "./flow-step-definitions";
 import { blocksNotRun } from "./flow-when-tag";
 import { authoringPlatform } from "./flow-utils";
 
@@ -35,6 +40,8 @@ export const flowFinishRecordingTool: ToolDefinition<
     /** The deferred shutdown of the recorded `run:` fragments, which the finish ran. */
     fragmentShutdown?: FragmentShutdownReport;
     summary: string[];
+    /** What `steps:` checks, as far as its step kinds tell. */
+    checks: StepChecks;
     /**
      * The `when:` blocks that a platform guard for another platform kept from
      * running during the recording, as `summary` writes them.
@@ -48,7 +55,7 @@ export const flowFinishRecordingTool: ToolDefinition<
 > = {
   id: "e2e-finish-recording",
   description: `Finish an open e2e recording. Use when all live steps are recorded and the YAML is ready to edit or replay. Runs pending fragment cleanup and releases the device.
-Returns the final \`e2eTestFile\`, \`savedTo\`, step summary, any \`fragmentShutdown\` results, and in \`notRun\` the \`when:\` blocks for another platform, which did not run: replay on that platform before calling the test done. Fails if no recording is open for the given name and project.`,
+Returns the final \`e2eTestFile\`, \`savedTo\`, step summary, \`checks\` (what \`steps:\` checks on every replay, and the actions it leaves unchecked), any \`fragmentShutdown\` results, and in \`notRun\` the \`when:\` blocks for another platform, which did not run: replay on that platform before calling the test done. Fails if no recording is open for the given name and project.`,
   zodSchema,
   destructive: true,
   openWorld: true,
@@ -140,14 +147,18 @@ Returns the final \`e2eTestFile\`, \`savedTo\`, step summary, any \`fragmentShut
     // Assigned in the lock callback, which TypeScript does not follow.
     const ran = fragmentShutdown as FragmentShutdownReport | undefined;
     const notRun = platform ? blocksNotRun(flow, platform) : [];
+    const checks = stepChecks(flow);
 
     return {
       // Name the counts in `message` as well. A caller that reads only
       // `message` would otherwise polish blind.
       message:
-        `Finished recording "${params.name}" e2e test (${flow.steps.length} steps` +
-        (flow.shutdown ? `, ${flow.shutdown.length} shutdown steps` : "") +
+        `Finished recording "${params.name}" e2e test (${plural(flow.steps.length, "step")} ` +
+        `with ${plural(checks.unconditional, "check")}` +
+        (checks.conditional > 0 ? `, plus ${checks.conditional} in when: blocks` : "") +
+        (flow.shutdown ? `, ${plural(flow.shutdown.length, "shutdown step")}` : "") +
         `)` +
+        checksNote(checks) +
         (ran ? `. ${fragmentShutdownNote(ran)}` : "") +
         (notRun.length > 0
           ? `. ${notRun.length === 1 ? "1 when block" : `${notRun.length} when blocks`} did ` +
@@ -161,6 +172,7 @@ Returns the final \`e2eTestFile\`, \`savedTo\`, step summary, any \`fragmentShut
       ...(flow.shutdown ? { shutdownSteps: flow.shutdown.length } : {}),
       ...(ran ? { fragmentShutdown: ran } : {}),
       summary,
+      checks,
       ...(notRun.length > 0 ? { notRun } : {}),
       e2eTestFile: flowFile,
       flowFile,
@@ -168,3 +180,39 @@ Returns the final \`e2eTestFile\`, \`savedTo\`, step summary, any \`fragmentShut
     };
   },
 };
+
+function plural(n: number, noun: string): string {
+  return `${n} ${noun}${n === 1 ? "" : "s"}`;
+}
+
+/** `step 5`, `steps 5 and 6`, `steps 4, 5, and 6`. */
+function stepList(ns: readonly number[]): string {
+  if (ns.length === 1) return `step ${ns[0]}`;
+  if (ns.length === 2) return `steps ${ns[0]} and ${ns[1]}`;
+  return `steps ${ns.slice(0, -1).join(", ")}, and ${ns.at(-1)}`;
+}
+
+/** The finish message's sentences on what the test does not visibly check. */
+function checksNote(checks: StepChecks): string {
+  const { mayCheck, uncheckedActions } = checks;
+  if (checks.unconditional === 0 && !mayCheck) {
+    return (
+      `. No check runs on every replay, so a replay passes whenever its actions find their ` +
+      `targets` +
+      (checks.conditional > 0 ? " and no when: guard holds" : "")
+    );
+  }
+  return (
+    (mayCheck
+      ? `. ${capitalize(stepList(mayCheck))} (run:, script:, or tool:) may check more than counted`
+      : "") +
+    (uncheckedActions
+      ? `. Nothing checks the result of ${stepList(uncheckedActions)}, the last ` +
+        (uncheckedActions.length === 1 ? "action" : "actions")
+      : "")
+  );
+}
+
+function capitalize(text: string): string {
+  return text.charAt(0).toUpperCase() + text.slice(1);
+}

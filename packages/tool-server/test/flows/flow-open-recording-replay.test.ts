@@ -1,0 +1,223 @@
+/**
+ * `e2e-execute` refuses to replay a test whose recording is still open: the
+ * finish runs the deferred fragment cleanup, releases the device, and reports
+ * the summary, and a replay of the open file would skip all of it.
+ */
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { z } from "zod";
+import * as fs from "node:fs/promises";
+import * as os from "node:os";
+import * as path from "node:path";
+import {
+  ArtifactStore,
+  FAILURE_CODES,
+  getFailureSignal,
+  Registry,
+  type ToolContext,
+  type ToolDefinition,
+} from "@argent/registry";
+
+import { createRunFlowTool } from "../../src/tools/flows/flow-run";
+import { createFlowAddStepTool } from "../../src/tools/flows/flow-add-step";
+import { flowStartRecordingTool } from "../../src/tools/flows/flow-start-recording";
+import { flowFinishRecordingTool } from "../../src/tools/flows/flow-finish-recording";
+import { __resetRecordingsForTesting, getRecordingSession } from "../../src/tools/flows/flow-utils";
+
+const DEVICE = "chromium-cdp-9222";
+const OTHER_DEVICE = "chromium-cdp-9333";
+
+let root: string;
+
+beforeEach(async () => {
+  __resetRecordingsForTesting();
+  root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "open-rec-replay-")));
+});
+
+afterEach(async () => {
+  __resetRecordingsForTesting();
+  await fs.rm(root, { recursive: true, force: true });
+});
+
+const file = (name: string) => path.join(root, ".argent", "e2e", `${name}.yaml`);
+
+function registry(): Registry {
+  const reg = new Registry();
+  reg.registerTool(createRunFlowTool(reg));
+  reg.registerTool(createFlowAddStepTool(reg));
+  reg.registerTool({
+    id: "list-devices",
+    description: "",
+    zodSchema: z.object({}),
+    services: () => ({}),
+    execute: async () => ({ devices: [] }),
+  });
+  return reg;
+}
+
+type Run = ToolDefinition<Record<string, unknown>, Record<string, unknown>>;
+const runTool = (reg: Registry) => reg.getTool("e2e-execute") as unknown as Run;
+
+function start(name: string, udid = DEVICE) {
+  return flowStartRecordingTool.execute({}, { name, project_root: root, udid });
+}
+
+function addStep(reg: Registry, name: string, step: string, udid = DEVICE) {
+  const tool = reg.getTool("e2e-add-step") as unknown as ToolDefinition<
+    Record<string, unknown>,
+    { message: string; recorded?: string }
+  >;
+  return tool.execute({}, { name, project_root: root, udid, step, tree: false });
+}
+
+function finish(name: string) {
+  return flowFinishRecordingTool.execute({}, { name, project_root: root });
+}
+
+function runByName(reg: Registry, name: string) {
+  return runTool(reg).execute({}, { name, project_root: root, device: DEVICE });
+}
+
+function runByPath(reg: Registry, filePath: string) {
+  const ctx: ToolContext = {
+    artifacts: new ArtifactStore(),
+    fileInputs: {
+      e2e_test_path: {
+        clientPath: filePath,
+        presentOnHost: true,
+        viaUpload: false,
+        statVerified: true,
+      },
+    },
+  };
+  return runTool(reg).execute(
+    {},
+    { e2e_test_path: filePath, project_root: root, device: DEVICE },
+    ctx
+  );
+}
+
+async function recordFourSteps(reg: Registry, name: string) {
+  await start(name);
+  for (const step of ["echo: one", "wait: 1", "echo: two", "wait: 1"]) {
+    await addStep(reg, name, step);
+  }
+}
+
+describe("e2e-execute on a test whose recording is open", () => {
+  it("refuses a run by name, runs nothing, and leaves the recording open", async () => {
+    const reg = registry();
+    await recordFourSteps(reg, "login");
+    const before = await fs.readFile(file("login"), "utf8");
+
+    const err = await runByName(reg, "login").then(
+      () => undefined,
+      (e: unknown) => e
+    );
+    expect(getFailureSignal(err)).toMatchObject({
+      error_code: FAILURE_CODES.FLOW_RECORDING_OPEN,
+      error_kind: "validation",
+    });
+    expect(String(err)).toContain("e2e-finish-recording");
+
+    const session = await getRecordingSession(root, "login");
+    expect(session?.flow.steps).toHaveLength(4);
+    expect(session?.binding?.device.id).toBe(DEVICE);
+    expect(await fs.readFile(file("login"), "utf8")).toBe(before);
+  });
+
+  it("refuses a run by e2e_test_path of the same file", async () => {
+    const reg = registry();
+    await recordFourSteps(reg, "login");
+
+    const err = await runByPath(reg, file("login")).then(
+      () => undefined,
+      (e: unknown) => e
+    );
+    expect(getFailureSignal(err)?.error_code).toBe(FAILURE_CODES.FLOW_RECORDING_OPEN);
+  });
+
+  it("refuses a run by a symlinked path to the recorded file", async () => {
+    const reg = registry();
+    await recordFourSteps(reg, "login");
+    const link = path.join(root, "alias.yaml");
+    await fs.symlink(file("login"), link);
+
+    const err = await runByPath(reg, link).then(
+      () => undefined,
+      (e: unknown) => e
+    );
+    expect(getFailureSignal(err)?.error_code).toBe(FAILURE_CODES.FLOW_RECORDING_OPEN);
+  });
+
+  it("runs the test once the recording is finished", async () => {
+    const reg = registry();
+    await recordFourSteps(reg, "login");
+    await finish("login");
+
+    const result = await runByName(reg, "login");
+    expect(result).toMatchObject({ ok: true });
+  });
+
+  it("runs another test while a recording of a different file holds the same device", async () => {
+    const reg = registry();
+    await fs.mkdir(path.dirname(file("other")), { recursive: true });
+    await fs.writeFile(file("other"), "version: 3\nsteps:\n  - echo: other\n");
+    await recordFourSteps(reg, "login");
+
+    const result = await runByName(reg, "other");
+    expect(result).toMatchObject({ ok: true });
+    expect((await getRecordingSession(root, "login"))?.binding?.device.id).toBe(DEVICE);
+  });
+
+  it("refuses a run over a link of a test whose recording the client persists", async () => {
+    const reg = registry();
+    // A project root this host does not have: the recording lives in memory.
+    const clientRoot = path.join(root, "not-on-this-host", "project");
+    const clientFile = path.join(clientRoot, ".argent", "e2e", "remote.yaml");
+    await flowStartRecordingTool.execute(
+      {},
+      { name: "remote", project_root: clientRoot, udid: DEVICE },
+      {
+        artifacts: new ArtifactStore(),
+        fileInputs: {
+          project_root: { clientPath: clientRoot, presentOnHost: false, viaUpload: false },
+        },
+      }
+    );
+    // The temp copy the boundary materialized from the client's upload.
+    const uploaded = path.join(root, "upload.yaml");
+    await fs.writeFile(uploaded, "version: 3\nsteps:\n  - echo: uploaded\n");
+
+    const err = await runTool(reg)
+      .execute(
+        {},
+        { name: "remote", project_root: clientRoot, e2e_test_file: uploaded, device: DEVICE },
+        {
+          artifacts: new ArtifactStore(),
+          fileInputs: {
+            e2e_test_file: { clientPath: clientFile, presentOnHost: false, viaUpload: true },
+          },
+        }
+      )
+      .then(
+        () => undefined,
+        (e: unknown) => e
+      );
+    expect(getFailureSignal(err)?.error_code).toBe(FAILURE_CODES.FLOW_RECORDING_OPEN);
+    expect(String(err)).toContain(`project_root "${clientRoot}"`);
+  });
+
+  it("runs a nested e2e-execute in a step line, also of a test whose recording is open", async () => {
+    const reg = registry();
+    await start("inner", OTHER_DEVICE);
+    await addStep(reg, "inner", "echo: inner", OTHER_DEVICE);
+    await start("outer");
+
+    const added = await addStep(
+      reg,
+      "outer",
+      `{ tool: e2e-execute, args: { name: inner, project_root: ${root} } }`
+    );
+    expect(added.recorded).toBeDefined();
+  });
+});

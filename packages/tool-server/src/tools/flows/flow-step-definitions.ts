@@ -289,10 +289,24 @@ interface FlowStepDefinition<S extends FlowStep> {
    * a step that addresses nothing (`echo`, `wait`, `launch`, `tool`, `idle`).
    */
   target: (step: S) => string | undefined;
+  /** What the step adds to the evidence of a replay, for {@link stepChecks}. */
+  role: StepRole;
 }
+
+/**
+ * - `check`: fails the replay when the app or the output is not as expected.
+ * - `action`: drives the device, and fails only when it cannot.
+ * - `neutral`: neither (`echo`, `wait`, and `await: { idle: true }`, which
+ *   waits for stillness and says nothing about what is on screen).
+ * - `opaque`: may check something the step kind does not show (`run:`,
+ *   `script:`, `tool:`).
+ * - `block`: a `when:` block, which runs its steps only when the guard holds.
+ */
+type StepRole = "check" | "action" | "neutral" | "opaque" | "block";
 
 /** `tap` and `long-press` address a point the same way: a selector, else raw coordinates. */
 const POINT_GESTURE_STEP: FlowStepDefinition<Extract<FlowStep, { kind: "tap" | "long-press" }>> = {
+  role: "action",
   // `times` (tap) and `duration` (long-press) change what replays, so a summary
   // line that drops them misdescribes the file. A step line echoes this line
   // alone rather than the growing YAML, so it is the author's only per-step
@@ -328,6 +342,7 @@ const POINT_GESTURE_STEP: FlowStepDefinition<Extract<FlowStep, { kind: "tap" | "
 
 /** `await` and `assert` differ only in how long the runner waits, never in how they read. */
 const UI_CONDITION_STEP: FlowStepDefinition<Extract<FlowStep, { kind: "await" | "assert" }>> = {
+  role: "check",
   summary: (step) => yamlConditionLabel(step),
   target: (step) => conditionLabel(step, selectorLabel),
 };
@@ -340,6 +355,7 @@ const FLOW_STEP_DEFINITIONS: {
   [K in FlowStep["kind"]]: FlowStepDefinition<Extract<FlowStep, { kind: K }>>;
 } = {
   "tool": {
+    role: "opaque",
     summary: (step) =>
       `${escapeInline(String(step.name))} ${renderToolArgs(step.args)}${delayLabel(step)}`,
     // Carries its subject in a report field of its own (`tool`) that renderers
@@ -347,11 +363,13 @@ const FLOW_STEP_DEFINITIONS: {
     target: () => undefined,
   },
   "echo": {
+    role: "neutral",
     summary: (step) => escapeInline(step.message),
     // As for `tool`, but the field is `message`.
     target: () => undefined,
   },
   "launch": {
+    role: "action",
     summary: (step) =>
       escapeInline(typeof step.app === "string" ? step.app : JSON.stringify(step.app)),
     // A launch's app id may be per-platform (`appIdForPlatform`), and a step
@@ -359,12 +377,14 @@ const FLOW_STEP_DEFINITIONS: {
     target: () => undefined,
   },
   "run": {
+    role: "opaque",
     summary: (step) => escapeInline(step.flow),
     // The as-written path (control characters escaped), so a report line shows
     // what the flow references (`run ../shared/login.yaml`), not just the attribution stem.
     target: (step) => escapeInline(step.flow),
   },
   "when": {
+    role: "block",
     summary: (step) => {
       // Pluralize like flow-run's skip reason so the two surfaces agree.
       const count = step.steps.length;
@@ -376,6 +396,7 @@ const FLOW_STEP_DEFINITIONS: {
   "tap": POINT_GESTURE_STEP,
   "long-press": POINT_GESTURE_STEP,
   "swipe": {
+    role: "action",
     // `momentum` and `duration` change what replays, so the summary spells them
     // as it spells tap's `times`. A report target names what the step acts on,
     // so they ride the summary alone.
@@ -393,6 +414,7 @@ const FLOW_STEP_DEFINITIONS: {
     target: (step) => swipeLabel(step, selectorLabel),
   },
   "type": {
+    role: "action",
     summary: (step) =>
       `${yamlSelectorLabel(step.into)} ← ${escapeInline(JSON.stringify(step.text))}`,
     // The typed text rides along, the way an await/assert target carries its
@@ -403,6 +425,7 @@ const FLOW_STEP_DEFINITIONS: {
   "await": UI_CONDITION_STEP,
   "assert": UI_CONDITION_STEP,
   "idle": {
+    role: "neutral",
     summaryKind: "await",
     summary: () => "screen idle",
     // The report already prints the kind, and this step addresses nothing
@@ -410,10 +433,12 @@ const FLOW_STEP_DEFINITIONS: {
     target: () => undefined,
   },
   "wait": {
+    role: "neutral",
     summary: (step) => `${step.ms}ms`,
     target: () => undefined,
   },
   "scroll-to": {
+    role: "action",
     summary: (step) =>
       `${yamlSelectorLabel(step.target)} (${step.direction})` +
       (step.within ? ` within ${yamlSelectorLabel(step.within)}` : "") +
@@ -431,6 +456,7 @@ const FLOW_STEP_DEFINITIONS: {
     },
   },
   "pinch": {
+    role: "action",
     summary: (step) =>
       `scale ${step.scale}${step.selector ? ` on ${yamlSelectorLabel(step.selector)}` : ""}`,
     target: (step) => {
@@ -439,6 +465,7 @@ const FLOW_STEP_DEFINITIONS: {
     },
   },
   "rotate": {
+    role: "action",
     summary: (step) =>
       `by ${step.by}°${step.selector ? ` on ${yamlSelectorLabel(step.selector)}` : ""}`,
     target: (step) => {
@@ -447,14 +474,17 @@ const FLOW_STEP_DEFINITIONS: {
     },
   },
   "fold": {
+    role: "action",
     summary: foldLabel,
     target: foldLabel,
   },
   "system-settings": {
+    role: "action",
     summary: systemSettingsLabel,
     target: systemSettingsLabel,
   },
   "script": {
+    role: "opaque",
     // `path` is the as-written, flow-relative spelling (parseScriptPath rejects
     // absolute and drive-relative forms), so both surfaces name the file the
     // author would open. `timeout` rides the summary alone: it changes what
@@ -465,11 +495,13 @@ const FLOW_STEP_DEFINITIONS: {
     target: (step) => escapeInline(step.path),
   },
   "output-check": {
+    role: "check",
     summaryKind: "assert",
     summary: (step) => outputCheckLabel(step.check),
     target: (step) => outputCheckLabel(step.check),
   },
   "snapshot": {
+    role: "check",
     // `name` interpolates raw on both surfaces. It becomes a baseline filename,
     // so `parseFlow` gates it on FLOW_NAME_PATTERN (letters, digits, `_`, `-`)
     // — and that parse is the only thing that builds a snapshot step, so no
@@ -515,4 +547,65 @@ export function summarizeSteps(flow: FlowFile): string[] {
 /** {@link summarizeStep} for the `n`th step of a `shutdown:` list. */
 export function summarizeShutdownStep(step: FlowStep, n: number | string): string {
   return `shutdown ${summarizeStep(step, n)}`;
+}
+
+/** What the main `steps:` list of an e2e test checks, as far as its step kinds tell. */
+export interface StepChecks {
+  /** Checks in `steps:` that run on every replay: `await` on a UI condition, `assert`, and `snapshot`. */
+  unconditional: number;
+  /** Checks inside `when:` blocks, which run only when the guard holds. */
+  conditional: number;
+  /** The `run:`, `script:`, and `tool:` steps, numbered as `summary` numbers them: each may check something not counted. */
+  mayCheck?: number[];
+  /** The actions at the end of `steps:` that no later step checks, numbered as `summary` numbers them. */
+  uncheckedActions?: number[];
+}
+
+/**
+ * Counts the checks of `steps:` and finds the actions it ends on. `shutdown:`
+ * is cleanup and stays out.
+ *
+ * The rule never claims more than the step kinds show: a `run:`, `script:`, or
+ * `tool:` step may check something, so it is named in `mayCheck` and is never
+ * counted as a check or as an unchecked action. The trailing actions are the
+ * actions after the last check, `mayCheck` step, or `when:` block, skipping
+ * neutral steps; with none of those in `steps:`, there are no trailing actions
+ * to name, since nothing in the test checks anything.
+ */
+export function stepChecks(flow: FlowFile): StepChecks {
+  let unconditional = 0;
+  const mayCheck: number[] = [];
+  for (const [i, step] of flow.steps.entries()) {
+    const role = definitionOf(step).role;
+    if (role === "check") unconditional++;
+    else if (role === "opaque") mayCheck.push(i + 1);
+  }
+  const conditional = flow.steps.reduce(
+    (sum, step) => (step.kind === "when" ? sum + checksIn(step.steps) : sum),
+    0
+  );
+  const uncheckedActions: number[] = [];
+  let checkedEarlier = false;
+  for (let i = flow.steps.length - 1; i >= 0; i--) {
+    const role = definitionOf(flow.steps[i]!).role;
+    if (role === "action") uncheckedActions.unshift(i + 1);
+    else if (role !== "neutral") {
+      checkedEarlier = true;
+      break;
+    }
+  }
+  return {
+    unconditional,
+    conditional,
+    ...(mayCheck.length > 0 ? { mayCheck } : {}),
+    ...(checkedEarlier && uncheckedActions.length > 0 ? { uncheckedActions } : {}),
+  };
+}
+
+/** The checks in `steps`, inside nested `when:` blocks too. */
+function checksIn(steps: readonly FlowStep[]): number {
+  return steps.reduce((sum, step) => {
+    if (step.kind === "when") return sum + checksIn(step.steps);
+    return definitionOf(step).role === "check" ? sum + 1 : sum;
+  }, 0);
 }

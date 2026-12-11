@@ -195,6 +195,8 @@ A `run:` fragment can also declare `requires`. When the run device does not sati
 
 When the file already holds a saved e2e test with steps, and no recording of it is live, `e2e-start-recording` fails with `FLOW_FILE_EXISTS` and changes nothing. Pass `overwrite: true` to replace the test. A recording that the client keeps (see [the tool-server API](/docs/reference/tool-server-api)) is not checked, because the tool-server cannot read the file.
 
+While a recording of an e2e test is open, `e2e-execute` of that e2e test fails with `FLOW_RECORDING_OPEN`, and no step runs. This is true for a run by `name` and for a run by path. Call `e2e-finish-recording` first. A step of a recording that runs an e2e test with `tool: e2e-execute` is not refused. A directory run continues with the next e2e test.
+
 ## Selectors
 
 A selector finds an element on the screen. Write a selector as an explicit map:
@@ -1382,6 +1384,7 @@ The outcome line of an e2e test that produced a report gives the result, the ste
 | `not run (needs a newer Argent)`    | The e2e test file has a `version` that is higher than the version this Argent reads       |
 | `not run (no device resolved)`      | Argent did not resolve one device for the e2e test                                        |
 | `not run (requires not met)`        | The target does not satisfy the `requires` block. Single e2e test runs only               |
+| `not run (recording open)`          | A recording of the e2e test is open. Call `e2e-finish-recording` first                    |
 | `skipped (requires not met)`        | The target does not satisfy the `requires` block. Directory runs only                     |
 | `not run (rejected)`                | The tool-server rejected the e2e test for another reason                                  |
 | `not run (upload failed)`           | The upload of a `run:` fragment failed, so the CLI did not send the e2e test              |

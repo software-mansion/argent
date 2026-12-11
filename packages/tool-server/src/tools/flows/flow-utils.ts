@@ -613,6 +613,20 @@ export function listActiveRecordings(): { name: string; projectRoot: string; ste
   }));
 }
 
+/**
+ * The live recording that writes one of `files`, which name one e2e test file:
+ * its canonical path on this host, and over a link the client's paths. A
+ * session is matched by its key, the canonical path of its file
+ * ({@link resolveFlowKey}), and by its {@link RecordingSession.filePath}, the
+ * path a client-persisted recording's caller spelled.
+ */
+export function recordingOfFile(files: readonly string[]): RecordingSession | undefined {
+  for (const session of recordings.values()) {
+    if (files.includes(session.key) || files.includes(session.filePath)) return session;
+  }
+  return undefined;
+}
+
 export async function requireRecordingSession(
   projectRoot: string,
   name: string
