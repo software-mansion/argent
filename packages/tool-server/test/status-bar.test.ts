@@ -63,7 +63,12 @@ vi.mock("../src/utils/ios-devices", async () => {
 // implementation (against the execFile mock above), so opt back in.
 vi.unmock("../src/utils/status-bar");
 
-import { hasStatusBar, pinStatusBar, restoreStatusBar } from "../src/utils/status-bar";
+import {
+  hasStatusBar,
+  keepsUserStatusBar,
+  pinStatusBar,
+  restoreStatusBar,
+} from "../src/utils/status-bar";
 import { isRemoteTvOsSimulator } from "../src/utils/sim-remote";
 import { getSimulatorRuntimeKind } from "../src/utils/ios-devices";
 
@@ -399,6 +404,24 @@ describe("restoreStatusBar (android)", () => {
 
     expect(await restoreStatusBar(ANDROID_DEVICE)).toBe(false);
     expect(shellCalls().some((c) => c.includes("sysui_demo_allowed 0"))).toBe(true);
+  });
+});
+
+describe("keepsUserStatusBar", () => {
+  it("is true only for a simulator with an override the user set", async () => {
+    const list = (time: string) => ({
+      stdout: `Current Status Bar Overrides:\n=============================\nTime: ${time}\n`,
+      stderr: "",
+    });
+    execFileMock.mockReturnValue(list("10:10"));
+    expect(await keepsUserStatusBar(IOS_SIMULATOR)).toBe(true);
+    execFileMock.mockReturnValue(list("9:37"));
+    expect(await keepsUserStatusBar(IOS_SIMULATOR)).toBe(false);
+    execFileMock.mockReturnValue({ stdout: "", stderr: "" });
+    expect(await keepsUserStatusBar(IOS_SIMULATOR)).toBe(false);
+    expect(await keepsUserStatusBar(ANDROID_DEVICE)).toBe(false);
+    expect(await keepsUserStatusBar(IOS_PHYSICAL_DEVICE)).toBe(false);
+    expect(execFileMock).toHaveBeenCalledTimes(3);
   });
 });
 

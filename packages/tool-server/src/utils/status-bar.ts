@@ -171,6 +171,16 @@ export async function hasStatusBar(device: DeviceInfo): Promise<boolean> {
   }
 }
 
+/**
+ * Whether {@link pinStatusBar} leaves `device` unpinned to keep an override the
+ * user set, so a `false` from it was no failure.
+ */
+export async function keepsUserStatusBar(device: DeviceInfo): Promise<boolean> {
+  return (
+    device.platform === "ios" && !isIosPhysicalDevice(device) && (await hasUserIosOverride(device))
+  );
+}
+
 /** Clears any override. Never throws; false means it may still be applied. */
 export async function restoreStatusBar(device: DeviceInfo): Promise<boolean> {
   try {
