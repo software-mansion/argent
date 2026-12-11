@@ -4,6 +4,7 @@ const callTool = vi.fn();
 const materializeArtifacts = vi.fn();
 const createToolsClient = vi.fn();
 const killToolServer = vi.fn();
+const fetchDeviceUsage = vi.fn();
 
 vi.mock("@argent/tools-client", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@argent/tools-client")>();
@@ -12,6 +13,7 @@ vi.mock("@argent/tools-client", async (importOriginal) => {
     createToolsClient,
     materializeArtifacts,
     killToolServer,
+    fetchDeviceUsage,
   };
 });
 
@@ -28,7 +30,8 @@ vi.mock("@argent/configuration-core", async (importOriginal) => {
 });
 
 const { ToolInvocationError } = await import("@argent/tools-client");
-const { createArgentClient, ArgentToolError, listFlags } = await import("../src/client.js");
+const { createArgentClient, ArgentToolError, getDeviceUsage, listFlags } =
+  await import("../src/client.js");
 
 beforeEach(() => {
   callTool.mockReset();
@@ -181,6 +184,16 @@ describe("createArgentClient", () => {
 
     killToolServer.mockResolvedValue(false);
     expect(await argent.stopServer()).toBe(false);
+  });
+});
+
+describe("getDeviceUsage", () => {
+  it("returns the usage the tool-servers report and passes on a failure to read one", async () => {
+    const usage = [{ id: "U1", lastUsedAt: 5, busy: true }];
+    fetchDeviceUsage.mockResolvedValueOnce(usage).mockRejectedValueOnce(new Error("unknown"));
+
+    expect(await getDeviceUsage()).toEqual(usage);
+    await expect(getDeviceUsage()).rejects.toThrow("unknown");
   });
 });
 

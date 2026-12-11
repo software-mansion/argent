@@ -51,6 +51,23 @@ describe("GET /device-usage", () => {
     handle.dispose();
   });
 
+  it("needs the tool-server's token", async () => {
+    const saved = process.env.ARGENT_AUTH_TOKEN;
+    process.env.ARGENT_AUTH_TOKEN = "t0ken";
+    try {
+      const handle = createHttpApp(stubRegistry({}));
+      await request(handle.app).get("/device-usage").expect(401);
+      await request(handle.app)
+        .get("/device-usage")
+        .set("Authorization", "Bearer t0ken")
+        .expect(200);
+      handle.dispose();
+    } finally {
+      if (saved === undefined) delete process.env.ARGENT_AUTH_TOKEN;
+      else process.env.ARGENT_AUTH_TOKEN = saved;
+    }
+  });
+
   it("lets the tool-server go idle while a program polls it, and is not a tool call", async () => {
     const onIdle = vi.fn();
     const handle = createHttpApp(stubRegistry({}), { idleTimeoutMs: 5 * 60_000, onIdle });

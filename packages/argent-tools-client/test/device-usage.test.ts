@@ -1,7 +1,7 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createServer, type IncomingMessage, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { mkdtempSync, rmSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { redirectHomeTo } from "./helpers/home-redirect.js";
@@ -33,19 +33,29 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
-  await Promise.all(servers.splice(0).map((s) => new Promise((r) => s.close(r))));
+  await Promise.all(
+    servers.splice(0).map((s) => {
+      s.closeAllConnections();
+      return new Promise((r) => s.close(r));
+    })
+  );
 });
 
-/** A fake tool-server answering every request with `handler`, plus the paths it was asked for. */
+/**
+ * A fake tool-server answering every request with `handler` (a string body as
+ * HTML, `null` for no answer), plus the paths it was asked for.
+ */
 async function fakeServer(
-  handler: (req: IncomingMessage) => { status: number; body?: unknown }
+  handler: (req: IncomingMessage) => { status: number; body?: unknown } | null
 ): Promise<{ port: number; paths: string[] }> {
   const paths: string[] = [];
   const server = createServer((req, res) => {
     paths.push(req.url ?? "");
-    const { status, body } = handler(req);
-    res.writeHead(status, { "Content-Type": "application/json" });
-    res.end(body === undefined ? "" : JSON.stringify(body));
+    const answer = handler(req);
+    if (!answer) return;
+    const html = typeof answer.body === "string";
+    res.writeHead(answer.status, { "Content-Type": html ? "text/html" : "application/json" });
+    res.end(answer.body === undefined ? "" : html ? answer.body : JSON.stringify(answer.body));
   });
   servers.push(server);
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
@@ -102,15 +112,52 @@ describe("fetchDeviceUsage", () => {
     expect([...a.paths, ...b.paths]).toEqual(["/device-usage", "/device-usage"]);
   });
 
-  it("skips a dead tool-server's record and one that predates the route", async () => {
+  it("skips a dead tool-server's record and a live pid whose port nothing listens on", async () => {
     const dead = await fakeServer(() => ({ status: 200, body: { devices: [] } }));
-    const old = await fakeServer(() => ({ status: 404, body: { error: "Not found" } }));
+    const gone = await fakeServer(() => ({ status: 200, body: { devices: [] } }));
+    await new Promise((r) => servers.pop()!.close(r));
     await record("/dead/tool-server.cjs", dead.port, { pid: DEAD_PID });
-    await record("/old/tool-server.cjs", old.port);
+    await record("/gone/tool-server.cjs", gone.port);
 
     expect(await fetchDeviceUsage()).toEqual([]);
     expect(dead.paths).toEqual([]);
-    expect(old.paths).toEqual(["/device-usage"]);
+  });
+
+  it("rejects, naming the tool-server, when a live one predates the route or does not answer", async () => {
+    const ok = await fakeServer(() => ({ status: 200, body: { devices: [] } }));
+    const old = await fakeServer(() => ({ status: 404, body: "<!DOCTYPE html>Cannot GET" }));
+    const hung = await fakeServer(() => null);
+    await record("/ok/tool-server.cjs", ok.port);
+    await record("/old/tool-server.cjs", old.port);
+    await record("/hung/tool-server.cjs", hung.port);
+
+    const failure = fetchDeviceUsage();
+
+    await expect(failure).rejects.toThrow(`http://127.0.0.1:${old.port} (HTTP 404)`);
+    await expect(failure).rejects.toThrow(`http://127.0.0.1:${hung.port} (`);
+    await expect(failure).rejects.not.toThrow(`:${ok.port}`);
+  });
+
+  it("reads a tool-server that a stale record with an old token also names", async () => {
+    const sent: Array<string | undefined> = [];
+    const live = await fakeServer((req) => {
+      sent.push(req.headers.authorization);
+      return req.headers.authorization === "Bearer live"
+        ? { status: 200, body: { devices: [{ id: "U1", lastUsedAt: 5, busy: true }] } }
+        : { status: 401 };
+    });
+    await record("/live/tool-server.cjs", live.port, { token: "live" });
+    await record("/stale/tool-server.cjs", live.port, { token: "stale" });
+
+    expect(await fetchDeviceUsage()).toEqual([{ id: "U1", lastUsedAt: 5, busy: true }]);
+    expect(sent.sort()).toEqual(["Bearer live", "Bearer stale"]);
+  });
+
+  it.skipIf(process.platform === "win32")("refuses a home that other users can write", async () => {
+    mkdirSync(launcher.STATE_PATHS.STATE_DIR, { recursive: true });
+    chmodSync(launcher.STATE_PATHS.STATE_DIR, 0o777);
+
+    await expect(fetchDeviceUsage()).rejects.toThrow(/writable by other users/);
   });
 
   it("returns an empty list and records no tool-server when none runs", async () => {

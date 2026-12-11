@@ -177,9 +177,10 @@ export interface DeviceUsage {
 }
 
 /**
- * The devices the Argent tool-servers on this machine use, merged by id. Starts
- * no tool-server and does not count as activity, so a program can poll it.
- * Empty when no tool-server runs.
+ * The devices that the tool-servers of this Argent home use, merged by id.
+ * Starts no tool-server and does not count as activity, so a program can poll
+ * it. Empty when no tool-server runs. Rejects when a running tool-server does
+ * not list its devices, which are then unknown.
  */
 export function getDeviceUsage(): Promise<DeviceUsage[]> {
   return fetchDeviceUsage();

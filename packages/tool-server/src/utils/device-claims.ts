@@ -8,7 +8,12 @@ import { ensureCdpReachable } from "../chromium-server/cdp-session";
 import { adbShell } from "./adb";
 import { runEmuConsole } from "./emulator-console";
 import { canonicalDeviceId } from "./debugger/device-alias";
-import { classifyDevice, isAndroidEmulatorSerial, parseChromiumCdpPort } from "./device-info";
+import {
+  classifyDevice,
+  isAndroidEmulatorSerial,
+  isIosPhysicalUdid,
+  parseChromiumCdpPort,
+} from "./device-info";
 import { externalNativeId } from "./external-devices";
 import { CLOUD_ANDROID_DEVICE_ID } from "./cloud-android/leases";
 
@@ -282,7 +287,7 @@ export const deviceClaims = new DeviceClaims();
 export function claimKey(deviceId: string): string {
   const nativeId = externalNativeId(deviceId);
   const id = canonicalDeviceId(nativeId) ?? nativeId;
-  return UUID_SHAPE.test(id) ? id.toUpperCase() : id;
+  return UUID_SHAPE.test(id) || isIosPhysicalUdid(id) ? id.toUpperCase() : id;
 }
 
 function parseJson(text: string): unknown {

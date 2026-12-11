@@ -1,4 +1,5 @@
 import {
+  assertPrivateArgentHome,
   formatToolsServerUrl,
   healthCheckHost,
   isToolsServerProcessAlive,
@@ -15,25 +16,38 @@ export interface DeviceUsage {
 const DEVICE_USAGE_TIMEOUT_MS = 2_000;
 
 /**
- * `GET /device-usage` of every tool-server running on this machine, merged by
- * id. Starts no tool-server, and the route is not activity, so polling this
- * keeps none alive. A tool-server that does not answer, or predates the route,
- * adds nothing.
+ * `GET /device-usage` of every tool-server recorded in this Argent home, merged
+ * by id. Starts no tool-server, and the route is not activity, so polling this
+ * keeps none alive. Rejects when a running tool-server does not list its
+ * devices (no answer in time, or a version without the route): they are unknown.
  */
 export async function fetchDeviceUsage(): Promise<DeviceUsage[]> {
-  // Keyed by URL: the legacy record and a per-bundle one can name one server.
-  const servers = new Map<string, string | undefined>();
+  assertPrivateArgentHome();
+  // Two records can name one URL. A stale one has a token the server refuses.
+  const readsByUrl = new Map<string, Array<Promise<DeviceUsage[] | string | null>>>();
   for (const { state } of await readAllToolsServerStates()) {
     if (!isToolsServerProcessAlive(state.pid)) continue;
     const url = formatToolsServerUrl(healthCheckHost(state.host ?? "127.0.0.1"), state.port);
-    servers.set(url, state.token);
+    readsByUrl.set(url, [...(readsByUrl.get(url) ?? []), readDeviceUsage(url, state.token)]);
   }
-  const reports = await Promise.all(
-    [...servers].map(([url, token]) => readDeviceUsage(url, token))
-  );
+
+  const devices: DeviceUsage[] = [];
+  const unread: string[] = [];
+  for (const [url, reads] of readsByUrl) {
+    const results = await Promise.all(reads);
+    const lists = results.filter((result): result is DeviceUsage[] => Array.isArray(result));
+    const failure = results.find((result) => typeof result === "string");
+    if (lists.length > 0) devices.push(...lists.flat());
+    else if (failure !== undefined) unread.push(`${url} (${failure})`);
+  }
+  if (unread.length > 0) {
+    throw new Error(
+      `Could not read GET /device-usage of these tool-servers, so their devices are unknown: ${unread.join(", ")}`
+    );
+  }
 
   const byId = new Map<string, DeviceUsage>();
-  for (const device of reports.flat()) {
+  for (const device of devices) {
     const key = device.id.toLowerCase();
     const seen = byId.get(key);
     byId.set(key, {
@@ -45,15 +59,25 @@ export async function fetchDeviceUsage(): Promise<DeviceUsage[]> {
   return [...byId.values()];
 }
 
-async function readDeviceUsage(url: string, token: string | undefined): Promise<DeviceUsage[]> {
+/** The devices, why the tool-server did not list them, or `null` when nothing listens at `url`. */
+async function readDeviceUsage(
+  url: string,
+  token: string | undefined
+): Promise<DeviceUsage[] | string | null> {
   try {
     const res = await fetch(`${url}/device-usage`, {
       headers: token ? { Authorization: `Bearer ${token}` } : {},
       signal: AbortSignal.timeout(DEVICE_USAGE_TIMEOUT_MS),
     });
-    const body = (await res.json()) as { devices?: DeviceUsage[] };
-    return body.devices ?? [];
-  } catch {
-    return [];
+    if (!res.ok) {
+      await res.body?.cancel().catch(() => {});
+      return `HTTP ${res.status}`;
+    }
+    const body = (await res.json()) as { devices?: unknown } | null;
+    return Array.isArray(body?.devices) ? (body.devices as DeviceUsage[]) : "no device list";
+  } catch (error) {
+    // The record outlived its tool-server, and another process got its pid.
+    if ((error as { cause?: { code?: unknown } }).cause?.code === "ECONNREFUSED") return null;
+    return error instanceof Error ? error.message : String(error);
   }
 }

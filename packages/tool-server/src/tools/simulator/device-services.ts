@@ -27,6 +27,7 @@ import { REACT_PROFILER_SESSION_NAMESPACE } from "../../blueprints/react-profile
 import { MACOS_APP_NAMESPACE } from "../../blueprints/macos-app";
 import { ANDROID_NETWORK_INSPECTOR_NAMESPACE } from "../../blueprints/android-network-inspector";
 import { isLogicalKeyedDevice } from "../../utils/debugger/device-alias";
+import { claimKey } from "../../utils/device-claims";
 import { externalNativeId, isExternalDeviceUrn, isExternalId } from "../../utils/external-devices";
 
 /**
@@ -378,8 +379,8 @@ export interface DeviceUsage {
 /**
  * {@link lastDeviceUse} for every device that has a stamp, with no device list
  * to match against. A provider's `ext:` id and its raw udid / serial are one
- * device, and so are ids that differ only in case; the id keeps the spelling of
- * the latest use.
+ * device, and so are ids that differ only in case. A UDID is upper case, as
+ * `list-devices` shows it; any other id keeps the spelling of the latest use.
  */
 export function deviceUsage(services: ReadonlyMap<string, ServiceSnapshot>): DeviceUsage[] {
   const byId = new Map<string, DeviceUsage>();
@@ -390,7 +391,7 @@ export function deviceUsage(services: ReadonlyMap<string, ServiceSnapshot>): Dev
     const deviceId = withoutUrnSuffix(portion);
     // A Metro logicalDeviceId, which names no device.
     if (isLogicalKeyedDevice(deviceId)) continue;
-    const id = externalNativeId(deviceId);
+    const id = claimKey(deviceId);
     const key = id.toLowerCase();
     const seen = byId.get(key);
     byId.set(key, {
