@@ -9,7 +9,7 @@ import {
 } from "../src/tools/describe/platforms/chromium";
 import type { DescribeNode } from "../src/tools/describe/contract";
 import { adaptChromiumTreeForFlows } from "../src/tools/flows/flow-chromium-tree";
-import { findAll, type Selector } from "../src/utils/ui-tree-match";
+import { evaluateCondition, findAll, type Selector } from "../src/utils/ui-tree-match";
 
 /**
  * `DESCRIBE_DOM_SCRIPT` is an IIFE injected via Runtime.evaluate that walks the live
@@ -416,6 +416,16 @@ function inputEl(opts: Opts & { type?: string; value?: string; placeholder?: str
   const node = el({ ...opts, tag: "input" }) as MockElement & Record<string, unknown>;
   Object.setPrototypeOf(node, MockHTMLInputElement.prototype);
   if (opts.type) node.type = opts.type;
+  if (opts.value) node.value = opts.value;
+  if (opts.placeholder) node.placeholder = opts.placeholder;
+  return node;
+}
+
+// A <textarea>: `text` is its default text (the child text node), `value` the
+// live value the user typed.
+function textareaEl(opts: Opts & { value?: string; placeholder?: string }) {
+  const node = el({ ...opts, tag: "textarea" }) as MockElement & Record<string, unknown>;
+  Object.setPrototypeOf(node, MockHTMLTextAreaElement.prototype);
   if (opts.value) node.value = opts.value;
   if (opts.placeholder) node.placeholder = opts.placeholder;
   return node;
@@ -3010,11 +3020,117 @@ describe("DESCRIBE_DOM_SCRIPT visibility rules", () => {
     }
   });
 
-  it("still reads a non-password input's value as its accessible name", () => {
+  it("still reads a non-password input's or textarea's value as its accessible name", () => {
     const { tree } = run([
       inputEl({ type: "text", value: "typed text", attrs: { id: "txt" }, rect: BOX }),
+      textareaEl({ value: "typed text", attrs: { id: "ta" }, rect: BOX }),
     ]);
     expect(findById(tree, "txt")!.label).toBe("typed text");
+    expect(findById(tree, "ta")!.label).toBe("typed text");
+  });
+
+  // Documented in reference/e2e-yaml.mdx.
+  it("reads a field's aria-label, aria-labelledby or placeholder and then its value, skips an aria-labelledby that names no element, reads an element's title, and reads a label once when its text is the same", () => {
+    const labelEl = el({ text: "Email", attrs: { id: "lbl" }, rect: BOX });
+    const field = { type: "text", value: "abc", rect: BOX };
+    const { tree } = run([
+      inputEl({ ...field, attrs: { "id": "aria", "aria-label": "Name" } }),
+      inputEl({ ...field, attrs: { "id": "lb", "aria-labelledby": "lbl" } }),
+      labelEl,
+      inputEl({ ...field, placeholder: "Type here", attrs: { id: "ph" } }),
+      inputEl({
+        ...field,
+        placeholder: "Search",
+        attrs: { "id": "dangling", "aria-labelledby": "nope" },
+      }),
+      textareaEl({ value: "abc", placeholder: "Notes", attrs: { id: "ta-ph" }, rect: BOX }),
+      inputEl({ attrs: { id: "titled", title: "Hint" }, rect: BOX }),
+      el({
+        attrs: { "id": "editor", "contenteditable": "true", "aria-label": "Compose" },
+        rect: BOX,
+      }),
+      el({ text: "Hello", attrs: { id: "tip", title: "Tip" }, rect: BOX }),
+      el({ text: "Close", attrs: { "id": "same", "aria-label": "Close" }, rect: BOX }),
+    ]);
+    expect(findById(tree, "aria")).toMatchObject({ label: "Name", value: "abc" });
+    expect(findById(tree, "lb")).toMatchObject({ label: "Email", value: "abc" });
+    expect(findById(tree, "ph")).toMatchObject({ label: "Type here", value: "abc" });
+    expect(findById(tree, "dangling")).toMatchObject({ label: "Search", value: "abc" });
+    expect(findById(tree, "ta-ph")).toMatchObject({ label: "Notes", value: "abc" });
+    expect(findById(tree, "titled")).toMatchObject({ label: "Hint" });
+    expect(findById(tree, "editor")).toMatchObject({ label: "Compose" });
+    expect(findById(tree, "tip")).toMatchObject({ label: "Tip", value: "Hello" });
+    expect(findById(tree, "same")).toMatchObject({ label: "Close" });
+    expect(findById(tree, "same")?.value).toBeUndefined();
+  });
+
+  // Documented in reference/e2e-yaml.mdx.
+  it("cuts each label and text at 200 characters, so a label the same as a longer text is read twice", () => {
+    const long = "a".repeat(250);
+    const cut = long.slice(0, 200);
+    const target = el({ text: long, attrs: { id: "long-target" }, rect: BOX });
+    const img = el({ tag: "img", attrs: { id: "long-alt" }, rect: BOX }) as MockElement &
+      Record<string, unknown>;
+    Object.setPrototypeOf(img, MockHTMLImageElement.prototype);
+    img.alt = long;
+    const { tree } = run([
+      el({ text: long, attrs: { "id": "same-long", "aria-label": long }, rect: BOX }),
+      el({ text: long, attrs: { id: "plain-long" }, rect: BOX }),
+      target,
+      inputEl({ attrs: { "id": "long-labelledby", "aria-labelledby": "long-target" }, rect: BOX }),
+      inputEl({ placeholder: long, attrs: { id: "long-placeholder" }, rect: BOX }),
+      inputEl({ value: long, attrs: { id: "long-value" }, rect: BOX }),
+      img,
+      el({ attrs: { id: "long-title", title: long }, rect: BOX }),
+    ]);
+    expect(findById(tree, "same-long")).toMatchObject({ label: cut, value: cut });
+    expect(findById(tree, "plain-long")).toMatchObject({ value: cut });
+    expect(findById(tree, "plain-long")?.label).toBeUndefined();
+    for (const id of [
+      "long-labelledby",
+      "long-placeholder",
+      "long-value",
+      "long-alt",
+      "long-title",
+    ]) {
+      expect(findById(tree, id)?.label, id).toBe(cut);
+    }
+  });
+
+  it("reads a textarea's typed text, never its default text, so a cleared one reads no text", () => {
+    const { tree } = run([
+      textareaEl({ text: "Draft", attrs: { id: "cleared" }, rect: BOX }),
+      textareaEl({
+        text: "Draft",
+        value: "Final",
+        placeholder: "Notes",
+        attrs: { id: "edited" },
+        rect: BOX,
+      }),
+    ]);
+    const cleared = findById(tree, "cleared")!;
+    expect([cleared.label, cleared.value]).toEqual([undefined, undefined]);
+    expect(findById(tree, "edited")).toMatchObject({ label: "Notes", value: "Final" });
+    expect(JSON.stringify(tree)).not.toContain("Draft");
+  });
+
+  it("reads a checkbox, radio, range or color input's value and an img's alt before its title", () => {
+    const img = el({ tag: "img", attrs: { id: "logo", title: "Tip" }, rect: BOX }) as MockElement &
+      Record<string, unknown>;
+    Object.setPrototypeOf(img, MockHTMLImageElement.prototype);
+    img.alt = "Logo";
+    const { tree } = run([
+      inputEl({ type: "checkbox", value: "on", attrs: { id: "cb" }, rect: BOX }),
+      inputEl({ type: "radio", value: "on", attrs: { id: "rd" }, rect: BOX }),
+      inputEl({ type: "range", value: "50", attrs: { id: "rg" }, rect: BOX }),
+      inputEl({ type: "color", value: "#000000", attrs: { id: "col" }, rect: BOX }),
+      img,
+    ]);
+    expect(findById(tree, "cb")).toMatchObject({ label: "on" });
+    expect(findById(tree, "rd")).toMatchObject({ label: "on" });
+    expect(findById(tree, "rg")).toMatchObject({ label: "50" });
+    expect(findById(tree, "col")).toMatchObject({ label: "#000000" });
+    expect(findById(tree, "logo")).toMatchObject({ label: "Logo" });
   });
 
   // ---- input focus (the flow type directive's focus wait reads this) ----
@@ -8535,5 +8651,71 @@ describe("DESCRIBE_DOM_SCRIPT scroll positions", () => {
   it("gives describe's read none", () => {
     const { tree } = run(page(), undefined, {}, "CSS1Compat", {}, documentProps());
     expect(tree as Record<string, unknown>).not.toHaveProperty("scrollPosition");
+  });
+});
+
+describe("DESCRIBE_DOM_SCRIPT runner read: text a check reads", () => {
+  const RUNNER = { maxDepth: 96, maxNodes: 12_000, hitTest: true, states: true };
+  const flowTree = (children: MockElement[]) =>
+    adaptChromiumTreeForFlows(withLimits(RUNNER, () => run(children)).tree as DescribeNode);
+
+  // Documented in reference/e2e-yaml.mdx.
+  it("names a checkbox or radio only by a label or title, so '^$' passes on a bare one", () => {
+    const at = (i: number) => ({ x: 0, y: i * 40, w: 200, h: 30 });
+    const remember = el({ tag: "label", text: "Remember me", rect: at(4) });
+    const check = (id: string, i: number, type: string, labels: MockElement[] = []) => {
+      const node = inputEl({ type, value: "on", rect: at(i), attrs: { id } }) as MockElement &
+        Record<string, unknown>;
+      node.checked = true;
+      node.indeterminate = false;
+      node.labels = labels;
+      return node;
+    };
+    const page = () => {
+      const placeheld = check("cb-placeholder", 2, "checkbox");
+      placeheld.placeholder = "Agree";
+      return [
+        check("cb", 0, "checkbox"),
+        check("rd", 1, "radio"),
+        placeheld,
+        check("cb-label", 3, "checkbox", [remember]),
+        remember,
+        inputEl({ type: "range", value: "50", attrs: { id: "rg" }, rect: at(5) }),
+      ];
+    };
+    const flow = flowTree(page());
+    const emptyPasses = (id: string) =>
+      evaluateCondition("text", "^$", findAll(flow, { identifier: id }), "matches");
+    expect(["cb", "rd", "cb-placeholder"].map(emptyPasses)).toEqual([true, true, true]);
+    expect(findAll(flow, { identifier: "cb-label" })[0]!.label).toBe("Remember me");
+    expect(emptyPasses("cb-label")).toBe(false);
+    expect(findAll(flow, { identifier: "rg" })[0]!.label).toBe("50");
+    // describe still reads the form value.
+    expect(findById(run(page()).tree, "cb")!.label).toBe("on");
+  });
+
+  // Documented in reference/e2e-yaml.mdx.
+  it("gives a toggle with no label of its own the text inside it, also of a child with an id", () => {
+    const span = (text: string, x: number, attrs: Record<string, string> = {}) =>
+      Object.assign(el({ tag: "span", text, rect: { x, y: 0, w: 100, h: 30 }, attrs }), {
+        nodeType: 1,
+      });
+    const kids = [span("Wi-Fi", 0, { id: "title" }), span("On", 100)];
+    const toggle = el({
+      tag: "div",
+      attrs: { "role": "switch", "aria-checked": "true" },
+      rect: { x: 0, y: 0, w: 200, h: 30 },
+      children: kids,
+    }) as MockElement & Record<string, unknown>;
+    toggle.childNodes = kids;
+    const flow = flowTree([toggle]);
+    const [sw] = findAll(flow, { role: "switch" });
+    expect(sw!.label).toBe("Wi-Fi On");
+    expect(findAll(flow, { text: "Wi-Fi" }).map((n) => n.role)).toEqual(["span", "switch"]);
+    expect(evaluateCondition("text", "^$", [sw!], "matches")).toBe(false);
+    // A text condition on the child's text reads the child, not the toggle.
+    const wifi = findAll(flow, { text: "Wi-Fi" });
+    expect(evaluateCondition("text", "Wi-Fi", wifi, "equals")).toBe(true);
+    expect(evaluateCondition("text", "Wi-Fi On", wifi, "equals")).toBe(false);
   });
 });

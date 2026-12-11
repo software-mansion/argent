@@ -967,6 +967,127 @@ describe("iOS simulator flow tree projection", () => {
     expect(leaves(tree)).toEqual(["Done", "The", "q"]);
     expect(tree.children.map((c) => c.keyboard)).toEqual([undefined, true, true]);
   });
+
+  // Documented in reference/e2e-yaml.mdx.
+  it("reads an empty text field as empty only without a label or a placeholder, so '^$' passes there", () => {
+    const field = (index: number, id: string, extra: Partial<AXTreeNode>): AXTreeNode => ({
+      index,
+      parentIndex: 0,
+      identifier: id,
+      traits: ["textEntry"],
+      elementType: 49,
+      frame: frame(0.1, index * 0.1, 0.8, 0.05),
+      ...extra,
+    });
+    const tree = adaptIosUiTreeForFlows(
+      adaptAxTree(
+        reply([
+          app,
+          field(1, "plain", {}),
+          field(2, "hinted", { value: "Required", placeholder: "Required", hintShowing: true }),
+          field(3, "labelled", { label: "Email" }),
+          field(4, "filled", { value: "Rex" }),
+        ])
+      )
+    );
+    const emptyPasses = (id: string) =>
+      evaluateCondition("text", "^$", findAll(tree, { identifier: id }), "matches");
+    expect(emptyPasses("plain")).toBe(true);
+    expect(emptyPasses("hinted")).toBe(false);
+    expect(emptyPasses("labelled")).toBe(false);
+    expect(emptyPasses("filled")).toBe(false);
+    expect(
+      evaluateCondition("text", "Required", findAll(tree, { identifier: "hinted" }), "equals")
+    ).toBe(true);
+  });
+
+  // Documented in reference/e2e-yaml.mdx.
+  it("never reads a secure field as empty, and keeps its label and placeholder out of a container", () => {
+    const tree = adaptIosUiTreeForFlows(
+      adaptAxTree(
+        reply([
+          app,
+          {
+            index: 1,
+            parentIndex: 0,
+            identifier: "pin",
+            value: "••••",
+            traits: ["textEntry", "secureTextEntry"],
+            elementType: 50,
+            frame: frame(0.1, 0.1, 0.8, 0.05),
+          },
+          { index: 2, parentIndex: 0, identifier: "form", frame: frame(0, 0.3, 1, 0.2) },
+          {
+            index: 3,
+            parentIndex: 2,
+            label: "Password",
+            value: "••••",
+            traits: ["textEntry", "secureTextEntry"],
+            elementType: 50,
+            frame: frame(0.1, 0.32, 0.8, 0.05),
+          },
+        ])
+      )
+    );
+    const pin = findAll(tree, { identifier: "pin" });
+    expect(pin[0]!.value).toBeUndefined();
+    expect(nodeText(pin[0]!)).toBe("");
+    expect(evaluateCondition("text", "^$", pin, "matches")).toBe(false);
+    expect(evaluateCondition("text", "^[^@]*$", pin, "matches")).toBe(false);
+    expect(
+      evaluateCondition("text", "Password", findAll(tree, { text: "Password" }), "equals")
+    ).toBe(true);
+    expect(evaluateCondition("text", "^$", findAll(tree, { identifier: "form" }), "matches")).toBe(
+      true
+    );
+  });
+
+  // Documented in reference/e2e-yaml.mdx.
+  it("reads a container whose text is all off screen, scrolled out, behind an id or covered as empty", () => {
+    const label = (index: number, parentIndex: number, text: string, y: number, x = 0.1) => ({
+      index,
+      parentIndex,
+      label: text,
+      traits: ["staticText"],
+      elementType: 48,
+      frame: frame(x, y, 0.3, 0.04),
+    });
+    const tree = adaptIosUiTreeForFlows(
+      adaptAxTree(
+        reply([
+          app,
+          { index: 1, parentIndex: 0, identifier: "shown", frame: frame(0, 0.05, 1, 0.08) },
+          label(2, 1, "Here", 0.06),
+          { index: 3, parentIndex: 0, identifier: "offscreen", frame: frame(0, 0.15, 1, 0.08) },
+          label(4, 3, "Gone", 0.16, 1.2),
+          {
+            index: 5,
+            parentIndex: 0,
+            identifier: "list",
+            elementType: 46,
+            frame: frame(0, 0.25, 1, 0.1),
+          },
+          label(6, 5, "Below the fold", 0.5),
+          { index: 7, parentIndex: 0, identifier: "outer", frame: frame(0, 0.6, 1, 0.08) },
+          { index: 8, parentIndex: 7, identifier: "inner", frame: frame(0, 0.6, 1, 0) },
+          label(9, 8, "Inner", 0.61),
+          {
+            index: 10,
+            parentIndex: 0,
+            identifier: "card",
+            covered: true,
+            frame: frame(0, 0.7, 1, 0.08),
+          },
+          label(11, 10, "Under the sheet", 0.71),
+          label(12, 0, "Delete?", 0.85),
+        ])
+      )
+    );
+    const emptyPasses = (id: string) =>
+      evaluateCondition("text", "^$", findAll(tree, { identifier: id }), "matches");
+    expect(emptyPasses("shown")).toBe(false);
+    for (const id of ["offscreen", "list", "outer", "card"]) expect(emptyPasses(id)).toBe(true);
+  });
 });
 
 describe("queryIosSimulatorFlowTree", () => {

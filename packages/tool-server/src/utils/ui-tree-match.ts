@@ -135,8 +135,8 @@ export function nodeText(node: DescribeNode): string {
 // Text a `text` condition reads (and its failure messages quote). Prefers
 // `subtreeText` — hoisted from descendants by the flow adapters — so a check
 // against a testID container reads the text it visibly wraps rather than its
-// own (empty) label. Selector matching stays on `nodeText`, so `tap`/`{ text }`
-// targeting is unaffected.
+// own (empty) label. Selector matching tests the label and the value one at a
+// time and never reads `subtreeText`.
 export function assertText(node: DescribeNode): string {
   return node.subtreeText ?? nodeText(node);
 }
@@ -921,11 +921,11 @@ export function evaluateCondition(
           ? uiTreeMatchInternals.createRegExp(expectedText).test(field)
           : textMatches(field, expectedText, textMatch);
       }
-      // An element with no text at all reads as "", so `matches: '^$'` or a
-      // negative lookahead can check an empty field. Selector matching still
-      // skips empty text, or `.*` would select every unlabeled view. Not a
-      // password field: the iOS tree drops a typed secret, so a filled one
-      // reads "" there, and argent never reads a Mac app's password text.
+      // An element with no text at all reads as "", so `matches: '^$'` can
+      // check it. Selector matching still skips empty text, or `.*` would
+      // select every unlabeled view. Not a password field: the iOS tree drops
+      // a typed secret, so a filled one reads "" there, and argent never reads
+      // a Mac app's password text.
       if (
         textMatch === "matches" &&
         first.password !== true &&

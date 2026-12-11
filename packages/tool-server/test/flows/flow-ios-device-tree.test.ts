@@ -273,6 +273,66 @@ describe("queryIosDeviceFlowTree: flow-contract adaptation", () => {
     expect(findAll(tree, { text: "Continue" })).toHaveLength(1);
   });
 
+  // Documented in reference/e2e-yaml.mdx.
+  it("reads an element's value after its label, so '^$' fails on an unlabelled switch", async () => {
+    const tree = await flowTree([
+      node({ index: 0, depth: 0, type: "Application" }),
+      node({
+        index: 1,
+        depth: 1,
+        parentIndex: 0,
+        type: "Switch",
+        identifier: "notifications",
+        value: "1",
+        rect: { x: 16, y: 120, width: 51, height: 31 },
+      }),
+      node({
+        index: 2,
+        depth: 1,
+        parentIndex: 0,
+        type: "Switch",
+        identifier: "sounds",
+        label: "Sounds",
+        value: "0",
+        rect: { x: 16, y: 200, width: 51, height: 31 },
+      }),
+    ]);
+    const sw = findAll(tree, { identifier: "notifications" });
+    expect(assertText(sw[0]!)).toBe("1");
+    expect(assertText(findAll(tree, { identifier: "sounds" })[0]!)).toBe("Sounds 0");
+    expect(evaluateCondition("text", "^$", sw, "matches")).toBe(false);
+  });
+
+  // Documented in reference/e2e-yaml.mdx.
+  it("reads an empty, unlabelled text, secure, search field or text view as empty, so '^$' passes", async () => {
+    const types = ["TextField", "SecureTextField", "SearchField", "TextView"];
+    // The runner sends no value for an empty field.
+    const fields = [{}, { label: "Email" }, { value: "Rex" }].flatMap((own, row) =>
+      types.map((type, col) =>
+        node({
+          index: 1 + row * types.length + col,
+          depth: 1,
+          parentIndex: 0,
+          type,
+          identifier: `${type}-${row}`,
+          rect: { x: 16 + col * 90, y: 120 + row * 60, width: 80, height: 44 },
+          ...own,
+        })
+      )
+    );
+    const tree = await flowTree([node({ index: 0, depth: 0, type: "Application" }), ...fields]);
+    const read = (row: number) =>
+      types.map((type) => {
+        const matches = findAll(tree, { identifier: `${type}-${row}` });
+        return [assertText(matches[0]!), evaluateCondition("text", "^$", matches, "matches")];
+      });
+
+    // A secure field gets no password mark here, so it reads as empty too.
+    expect(read(0)).toEqual(types.map(() => ["", true]));
+    expect(read(1)).toEqual(types.map(() => ["Email", false]));
+    expect(read(2)).toEqual(types.map(() => ["Rex", false]));
+  });
+
   /**
    * A scrolled web view the way the runner reports it: it drops the nodes off
    * the screen and the unlabelled ones, and hangs their children on the
