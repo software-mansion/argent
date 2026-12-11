@@ -35,37 +35,54 @@ const capability: ToolCapability = {
 // The check therefore runs in `execute`, and the constraint reaches a client
 // only as prose: both fields' `.describe()` restate it, so a caller reading
 // either parameter alone still sees it.
-const zodSchema = z.object({
-  udid: z.string().describe("Target device id from `list-devices`."),
-  text: z
-    .string()
-    .optional()
-    .describe(
-      "Text to type. Cannot be combined with `key` (use `run-sequence`). " +
-        "Supports `{{secret:NAME}}` (first match wins, read fresh from the MCP server's working dir: `ARGENT_SECRET_NAME` env, `NAME` in `.argent/secrets.env`, `ARGENT_SECRET_NAME` in `.env.local`/`.env`, `NAME` in `~/.argent/secrets.env`; ask user to configure missing secrets without sharing values; skips auto-screenshot)."
-    ),
-  key: z
-    .string()
-    .optional()
-    .describe(
-      "Named key. Cannot be combined with `text` or `clear` (use `run-sequence`): enter, escape, backspace, tab, space, arrow-up/down/left/right, f1-f12. " +
-        "Not for Apple/Android TV (use `tv-remote`). Physical iOS: enter/backspace only.<flag:harmonyos> HarmonyOS: enter, backspace, space, arrow-left/right.</flag:harmonyos><flag:macos-apps> Mac: also delete (forward delete), home, end, page-up/down, command+a.</flag:macos-apps>"
-    ),
-  clear: z
-    .boolean()
-    .optional()
-    .describe(
-      "Clear focused field before typing `text`, or alone (cannot combine with `key`). Fails without editable focus. Physical iOS: deletes up to 100 chars, unverified. Unsupported on TV<flag:harmonyos>, HarmonyOS,</flag:harmonyos> or Vega."
-    ),
-  repeat: z
-    .number()
-    .int()
-    .min(1)
-    .max(100)
-    .optional()
-    .describe('Repeat `key` N times (e.g. `{ key: "backspace", repeat: 12 }`). Only with `key`.'),
-  delayMs: z.number().optional().describe("Delay in ms between keys (default 50)."),
-});
+const REPEAT_WITHOUT_KEY =
+  "`repeat` only applies to `key`, not `text` or an empty request — nothing was typed. " +
+  'Pass a named `key` (e.g. { key: "backspace", repeat: 5 }), or omit `repeat`.';
+
+const zodSchema = z
+  .object({
+    udid: z.string().describe("Target device id from `list-devices`."),
+    text: z
+      .string()
+      .optional()
+      .describe(
+        "Text to type. Cannot be combined with `key` (use `run-sequence`). " +
+          "Supports `{{secret:NAME}}` (first match wins, read fresh from the MCP server's working dir: `ARGENT_SECRET_NAME` env, `NAME` in `.argent/secrets.env`, `ARGENT_SECRET_NAME` in `.env.local`/`.env`, `NAME` in `~/.argent/secrets.env`; ask user to configure missing secrets without sharing values; skips auto-screenshot)."
+      ),
+    key: z
+      .string()
+      .optional()
+      .describe(
+        "Named key. Cannot be combined with `text` or `clear` (use `run-sequence`): enter, escape, backspace, tab, space, arrow-up/down/left/right, f1-f12. " +
+          "Not for Apple/Android TV (use `tv-remote`). Physical iOS: enter/backspace only.<flag:harmonyos> HarmonyOS: enter, backspace, space, arrow-left/right.</flag:harmonyos><flag:macos-apps> Mac: also delete (forward delete), home, end, page-up/down, command+a.</flag:macos-apps>"
+      ),
+    clear: z
+      .boolean()
+      .optional()
+      .describe(
+        "Clear focused field before typing `text`, or alone (cannot combine with `key`). Fails without editable focus. Physical iOS: deletes up to 100 chars, unverified. Unsupported on TV<flag:harmonyos>, HarmonyOS,</flag:harmonyos> or Vega."
+      ),
+    repeat: z
+      .number()
+      .int()
+      .min(1)
+      .max(100)
+      .optional()
+      .describe('Repeat `key` N times (e.g. `{ key: "backspace", repeat: 12 }`). Only with `key`.'),
+    delayMs: z.number().optional().describe("Delay in ms between keys (default 50)."),
+  })
+  // A call that asks for nothing typed nothing and still reported success, so
+  // an e2e step recorded from it passed while doing nothing. A refine, not an
+  // `execute` check, so e2e-check refuses such a step without a device.
+  // An empty `text` asks for nothing too: a `type` step never sends one (its
+  // text must resolve non-empty).
+  .refine((p) => p.key !== undefined || p.clear === true || (p.text ?? "") !== "", {
+    error: (issue) =>
+      (issue.input as { repeat?: unknown } | undefined)?.repeat !== undefined
+        ? REPEAT_WITHOUT_KEY
+        : "Pass `text` to type, `key` to press a named key, or `clear: true` to empty the focused field. " +
+          "This call asks for none of them, so it would do nothing.",
+  });
 
 type Params = z.infer<typeof zodSchema>;
 
@@ -113,13 +130,14 @@ Returns { typed, keys, cleared?, verified?, warning?, reactivated? }. Fails if a
       // `key` is an unvalidated free string here, yet these messages reach the
       // event log before `execute` runs.
       //
-      // That ordering also makes `startedMsg` word requests `execute` then
-      // rejects (text+key, `{ key: "" }`), while `completedMsg` runs only after
-      // a success and sees neither. Both see the empty request, a no-op.
+      // That ordering also makes `startedMsg` word requests the schema or
+      // `execute` then rejects (text+key, `{ key: "" }`, the empty request),
+      // while `completedMsg` runs only after a success and sees none of them.
       startedMsg: ({ params }) => {
         if (params.clear && params.key === undefined) {
           return params.text !== undefined ? "Clearing field and entering text" : "Clearing field";
         }
+        if (params.key === undefined && !params.text) return "Using keyboard";
         if (params.text === undefined) {
           return (params.repeat ?? 1) > 1
             ? `Pressing a key ${params.repeat} times`
@@ -184,9 +202,9 @@ Returns { typed, keys, cleared?, verified?, warning?, reactivated? }. Fails if a
           }
         );
       }
-      // An empty `key` is rejected, an empty `text` is not: `key` names one
-      // member of a closed set and `""` is not a member, while `text` is a
-      // payload whose empty value means the same as omitting it (the no-op).
+      // An empty `key` is rejected here: `key` names one member of a closed set
+      // and `""` is not a member. An empty `text` beside a `key` or `clear`
+      // means the same as omitting it; alone, the schema refuses it.
       //
       // Without this the empty name slips between both layers — this tool
       // decides `key` by presence, every backend dispatches it by truthiness
@@ -219,13 +237,9 @@ Returns { typed, keys, cleared?, verified?, warning?, reactivated? }. Fails if a
         );
       }
       if (params.repeat !== undefined && params.key === undefined) {
-        throw new InvalidToolInputError(
-          "`repeat` only applies to `key`, not `text` or an empty request — nothing was typed. " +
-            'Pass a named `key` (e.g. { key: "backspace", repeat: 5 }), or omit `repeat`.',
-          {
-            failure_stage: "keyboard_repeat_without_key",
-          }
-        );
+        throw new InvalidToolInputError(REPEAT_WITHOUT_KEY, {
+          failure_stage: "keyboard_repeat_without_key",
+        });
       }
       const runDispatch = async (callParams: KeyboardParams) => {
         try {
