@@ -100,7 +100,7 @@ const zodSchema = z.object({
             .number()
             .optional()
             .describe(
-              `Extra pause in ms after step settle (default ${DEFAULT_INTER_STEP_DELAY_MS}).`
+              `Extra pause in ms after the step and its settle (default ${DEFAULT_INTER_STEP_DELAY_MS} after a step with no settle; 0 after a settle, a keyboard step, or the last step).`
             ),
         })
         .strict()
@@ -127,6 +127,13 @@ function mayStartTransition(step: Step): boolean {
   return typeof text === "string" && /[\r\n]/.test(text);
 }
 
+// Keys land in order ahead of the next step's input, and the MCP layer
+// settles after the last step.
+function defaultDelayMs(step: Step, next: Step | undefined, settled: boolean): number {
+  if (settled || next === undefined || step.tool === "keyboard") return 0;
+  return DEFAULT_INTER_STEP_DELAY_MS;
+}
+
 function repeatsTap(step: Step, next: Step): boolean {
   return (
     step.tool === "gesture-tap" &&
@@ -151,17 +158,19 @@ function settleFingerprint(root: DescribeNode): string {
   return `${treeFingerprint(root)}\nfocus:${treeFingerprint(root, (node) => node.focused === true)}`;
 }
 
-async function waitForStillTree(readTree: ReadTree, signal?: AbortSignal): Promise<void> {
+/** Resolves to whether any read returned a tree. */
+async function waitForStillTree(readTree: ReadTree, signal?: AbortSignal): Promise<boolean> {
   const deadline = Date.now() + SETTLE_TIMEOUT_MS;
   let previous: string | undefined;
   while (Date.now() < deadline) {
     const read = await settleWithin(readTree(), deadline - Date.now(), signal);
-    if (read.type !== "value") return;
+    if (read.type !== "value") break;
     const fingerprint = settleFingerprint(read.value.tree);
-    if (fingerprint === previous) return;
+    if (fingerprint === previous) break;
     previous = fingerprint;
-    if (!(await sleepOrAbort(SETTLE_POLL_MS, signal))) return;
+    if (!(await sleepOrAbort(SETTLE_POLL_MS, signal))) break;
   }
+  return previous !== undefined;
 }
 
 export function createRunSequenceTool(
@@ -271,17 +280,15 @@ Allowed tools (coords are [0,1] screen fractions; ? = optional):
         }
 
         const next = steps[index + 1];
-        if (
-          readSettleTree &&
-          next &&
+        const settled =
+          readSettleTree !== undefined &&
+          next !== undefined &&
           next.tool !== AWAIT_UI_ELEMENT_TOOL_ID &&
           !repeatsTap(step, next) &&
-          mayStartTransition(step)
-        ) {
-          await waitForStillTree(readSettleTree, signal);
-        }
+          mayStartTransition(step) &&
+          (await waitForStillTree(readSettleTree, signal));
 
-        const delay = step.delayMs ?? DEFAULT_INTER_STEP_DELAY_MS;
+        const delay = step.delayMs ?? defaultDelayMs(step, next, settled);
         if (delay > 0 && !(await sleepOrAbort(delay, signal))) break;
       }
 
