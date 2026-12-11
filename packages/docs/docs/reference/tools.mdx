@@ -7,6 +7,8 @@ sidebar_custom_props:
   icon: wrench
 ---
 
+# Tools reference
+
 Argent exposes its capabilities to the coding agent as MCP tools. You rarely call these by hand, but knowing what exists tells you what you can ask for.
 
 Run `argent tools` to list them from the terminal, `argent tools describe <name>` for the full schema of one, and `argent run <name>` to invoke one directly.
@@ -179,7 +181,7 @@ Argent supports physical iPhones. Physical iPads are not supported. `list-device
 
 For network access, CoreDevice must report `transportType: localNetwork`. Argent brings the tunnel up on the first call and needs its IPv6 address in `fc00::/7`. Argent binds its runner to this address. Processes that can reach the tunnel endpoint can send runner commands. If the runner stops answering on its tunnel address (for example, after the address changes), Argent restarts it on the current address and retries the call once.
 
-See [Physical iOS devices](/docs/features/physical-ios-devices) for signing requirements and the app-scoped interaction contract.
+See [Physical devices](/docs/features/physical-devices#physical-iphones) for signing requirements and the app-scoped interaction contract.
 
 `list-devices` adds two fields to a device when a tool call used a service of the device and that service is still open:
 
@@ -308,7 +310,7 @@ A claim ends when one of these events occurs:
 
 - The session calls `release-device`. With `udid`, the call releases that device. A call without `udid` releases all devices of the session—for example, `argent run release-device`. A device with a call of the session in progress stays claimed until that call ends. A release of a device that the session does not hold does nothing.
 - The MCP connection closes, or the MCP server gets `SIGTERM`, `SIGINT` or `SIGHUP`.
-- No call of the session to the device is in progress, no network capture, screen recording or profiler session that the session started on the device runs, and the last call ended more than 60 seconds ago. This also frees the device of an MCP server that was killed. A capture runs from a successful `network-capture-start`, `screen-recording-start`, `react-profiler-start` or `native-profiler-start`, also one recorded with `e2e-add-step`, until the matching stop call, for at most 30 minutes. A screen recording runs for at most its `timeLimitSeconds`. When a capture reaches its limit, the 60 seconds count from that moment, so the session can still call the stop tool. `stop-all-simulator-servers` ends the captures on the devices that it stops. A `react-profiler-start` that answers `already_running` starts no capture.
+- No call of the session to the device is in progress, no network capture, screen recording or profiler session that the session started on the device runs, and the last call ended more than 60 seconds ago. This also frees the device of an MCP server that was killed. A capture runs from a successful `network-capture-start`, `screen-recording-start`, `react-profiler-start` or `native-profiler-start`, also one recorded with `e2e-add-step`, until the matching stop call, for at most 30 minutes. A screen recording runs for at most its `timeLimitSeconds`. A live e2e recording keeps the claim of the session that started it, until the recording ends or for 30 minutes after its last call. When a capture reaches its limit, the 60 seconds count from that moment, so the session can still call the stop tool. `stop-all-simulator-servers` ends the captures on the devices that it stops. A `react-profiler-start` that answers `already_running` starts no capture.
 - A different emulator, Chromium instance or boot of a phone now answers on the device id, and the session made no call since that start. Android gives the serial of an emulator that stopped to the next emulator on the same port, and a new Chromium instance can use the port of an old one. Argent checks this when a different session uses or lists the device.
 
 The claims are in the memory of the tool-server. A restart of the tool-server removes all claims.
@@ -329,11 +331,15 @@ On Android, `await-screen-idle` does not settle while an app's splash screen is 
 
 By default, `screenshot` captures an Apple TV simulator frame as JPEG and resizes it to PNG. Set `scale` explicitly to avoid JPEG compression. Use `scale: 1` for full-resolution comparisons.
 
+On Chromium, `describe` reads up to 5000 visible elements. It takes every element in the window first, then the elements nearest to the window. When the page has more, a hint tells which part is absent.
+
 `out` of `screenshot` is an absolute path. The MCP server and `argent run` save the PNG at that path on the computer that runs them. They create the missing directories and replace an existing regular file. They do not write to a directory, a device, or a pipe. If they cannot save the file, the MCP result says `Could not save to <path>` and `argent run` exits with an error. An e2e test step and the Node client write nothing. A path in `--out` of `argent run` outranks `out`.
 
 On Chromium, `describe` reports a zero-area frame when a rotated container fully clips an element along one axis.
 
 On Chromium, `describe` shows the current value of a text field or a select element. It does not show the value of a password field, a one-time code field, or a payment card field.
+
+On Android, `describe` shows the system UI that the user opened, for example the notification shade, quick settings or the lock screen. It does not show the status bar, the volume panel or a heads-up notification.
 
 On Android, Chrome 158 and later does not give the page of a regular tab to the accessibility tree. In this case, `describe` reads the DOM of the visible tab through the DevTools socket of the browser:
 
@@ -369,7 +375,32 @@ On an iOS simulator, `describe` can show the placeholder of an empty text field 
 
 On a physical iPhone, `describe` includes a web sign-in sheet or an in-app Safari view that covers the app. The system alert that asks to sign in with a website shows only after `launch-app com.apple.springboard`.
 
-By default, `describe` omits bare structural wrapper containers, redundant child elements whose text is already in an enclosing control, and individual iOS simulator software keyboard letter and utility keys (keeping action keys such as Return, Search, and Delete). Pass `raw: true` to keep them and print full `(x,y,w,h)` frames on every node.
+By default, `describe` omits bare structural wrapper containers and redundant child elements whose text is already in an enclosing control. On an iOS simulator, `describe` also replaces the character and utility keys of the software keyboard with one line that shows the keyboard bounds. This occurs for Latin and non-Latin letter layouts, such as Cyrillic and Greek, and for the number and symbol pages. The action keys, such as Return, Search, and Delete, stay in the tree. Pass `raw: true` to keep all elements and print full `(x,y,w,h)` frames on every node.
+
+### Screenshot comparisons
+
+`screenshot-diff` compares a baseline image with a current image. Each side is a saved PNG (`baselinePath`, `currentPath`) or a live capture of the device (`captureBaseline`, `captureCurrent`). Only one side can be a live capture.
+
+- A live capture has full resolution. Save a baseline with `screenshot` and `scale: 1` so that the sizes match.
+- Argent compares only images of the same size. For a different size, the summary shows `status: dimension_mismatch` and Argent compares nothing. Capture both images on the same device model, in the same orientation and foldable posture. On a Mac app, keep the same window size.
+- Argent ignores the top 6% of the image, where a phone shows the status bar. On a Mac app, Argent compares the full window.
+- `rotation` sets the orientation of a live capture. A physical iPhone and a Mac app ignore it, and HarmonyOS rejects it.
+
+When pixels differ, Argent writes two diff images: `diffPath` at full size and `contextDiffPath` at 30% of the size. Green marks pixels that are brighter in the current image, and red marks pixels that are darker. Yellow rectangles outline the changed areas. `outputDir` sets the directory of the images. The default is a temporary directory.
+
+When pixels differ, Argent also reads the text of both images with Tesseract OCR, in English. Install Tesseract to get text changes (for example, `brew install tesseract`). Without Tesseract, the summary shows `text_analysis: status=unavailable` and lists the changed areas only.
+
+The summary lists the overall status, the percentage of changed pixels, up to 10 text changes, and up to 8 changed areas. Positions are fractions of the image size. A text change has one of these labels:
+
+| Label         | Meaning                                                                                                    |
+| ------------- | ---------------------------------------------------------------------------------------------------------- |
+| `Changed`     | The words of the text changed                                                                              |
+| `Restyled`    | The text changed its appearance: `color`, `contrast`, `size/layout`, `weight/stroke`, or `shape/rendering` |
+| `Moved`       | The text is at a different position. `Moved/restyled` also names the changes in appearance                 |
+| `Appeared`    | The text is only in the current image                                                                      |
+| `Disappeared` | The text is only in the baseline image                                                                     |
+
+`screenshot-diff` captures live on iOS simulators, physical iPhones, Android, HarmonyOS, and Mac apps. On an Apple TV simulator, it compares saved images only. It is not available on remote iOS simulators, Chromium, or Vega.
 
 ## Interacting
 
@@ -1135,7 +1166,7 @@ A short recording may end before a leak check finishes. Follow the report’s wa
 
 #### React profiler on a Mac app
 
-Start a [supported Debug build](/docs/features/mac-apps#profile-a-react-native-app) through Argent.
+Start a [supported Debug build](/docs/features/mac-apps#debug-a-react-native-app) through Argent.
 Pass `id` from the app’s `list-devices` entry as `device_id`, even on a shared Metro. The profiler
 connects directly to Metro.
 
@@ -1162,7 +1193,7 @@ files without a platform suffix. If the recording lacks architecture information
 
 ### JavaScript debugging on a Mac app
 
-The debugger and JS network tools need a [supported Debug build](/docs/features/mac-apps#profile-a-react-native-app) that loads JavaScript from Metro. Start Metro before you launch the app.
+The debugger and JS network tools need a [supported Debug build](/docs/features/mac-apps#debug-a-react-native-app) that loads JavaScript from Metro. Start Metro before you launch the app.
 
 - **Launch.** Start Mac Catalyst apps through Argent so it can identify the runtime. If `boot-device` returns `MACOS_APP_HARDENED_RUNTIME` for a react-native-macos build, start the app from Xcode. Use `network-capture-start` with `layer: "js"` for its JavaScript requests. For screen inspection, gestures, and native capture, launch a supported build through Argent.
 - **Target.** Pass `macos-app-<bundle id>` as `device_id`, and pass `port` if Metro uses a port other than 8081. Keep the Mac app ID on shared Metro. If Metro lists other runtimes but cannot find the Mac app, the tools report `DEBUGGER_TARGET_DEVICE_MISMATCH` (or `reason: "device_mismatch"` in `debugger-status`). Check that the app loaded its Debug bundle from that Metro. The reported logical IDs belong to other targets.
@@ -1303,7 +1334,7 @@ While `react-profiler-stop` collects a run, wait for its result:
 
 #### Prerequisites
 
-- A Mac with Xcode. For an iPhone, connect it by USB cable and follow the [physical device requirements](/docs/features/physical-ios-devices#requirements).
+- A Mac with Xcode. For an iPhone, connect it by USB cable and follow the [physical device requirements](/docs/features/physical-devices#requirements).
 - A Release build installed on the selected device. Build and install it again after code changes; the tool does not build or install the app.
 - For simulator use, boot the simulator and set `allow_simulator: true`.
 
@@ -1332,23 +1363,24 @@ The result includes:
 
 If the trace has no first frame of the app, the tool fails with `LAUNCH_ANALYSIS_NO_FIRST_FRAME`. This occurs when the app stops before its first frame, or when the launch takes longer than `duration_seconds`.
 
-Load the CPU session with `profiler-load` in `load_native` mode, then use `profiler-stack-query` to inspect functions and threads. The trace also opens in Instruments. See [iOS launch performance](/docs/features/ios-launch-performance).
+Load the CPU session with `profiler-load` in `load_native` mode, then use `profiler-stack-query` to inspect functions and threads. The trace also opens in Instruments. See [Profiling app launches](/docs/features/profiling#profiling-app-launches).
 
 <a id="flows" />
 
 ## E2E
 
-The old `flow-*` names (such as `flow-execute`) still call these tools, except `e2e-set-vars`. See [Record and replay e2e tests](/docs/features/e2e).
+Each tool except `e2e-set-vars` and `e2e-tree` also answers to its old `flow-*` name (such as `flow-execute`). See [Record and replay e2e tests](/docs/features/e2e).
 
-| Tool                   | Description                                                                                                   |
-| ---------------------- | ------------------------------------------------------------------------------------------------------------- |
-| `e2e-start-recording`  | Start recording a new e2e test in `.argent/e2e/<name>.yaml`. Replace a saved test only with `overwrite: true` |
-| `e2e-add-step`         | Execute a tool call and record it as a step in the open recording                                             |
-| `e2e-add-echo`         | Record an echo step that prints a message during replay                                                       |
-| `e2e-add-script`       | Run a local JavaScript or TypeScript file and add it to the open recording                                    |
-| `e2e-set-vars`         | Update the default vars of the e2e test in an active recording                                                |
-| `e2e-finish-recording` | Finish the recording and write the e2e test to disk                                                           |
-| `e2e-execute`          | Run a saved e2e test                                                                                          |
+| Tool                   | Description                                                                                                                                                                                                                                                |
+| ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `e2e-start-recording`  | Start recording a new e2e test in `.argent/e2e/<name>.yaml` on the device `udid`. Replace a saved test only with `overwrite: true`. The recording holds the device and pins its status bar until the finish, or until 30 min pass without a recording call |
+| `e2e-add-step`         | Run one YAML step on the recording’s device. Argent saves a successful step. A failed step can change the device, but Argent does not save it. A `when` tag puts the step in a [`when:` block](/docs/reference/e2e-yaml#record-optional-steps)             |
+| `e2e-add-echo`         | Record an echo step that prints a message during replay. A `when` tag puts the step in a `when:` block                                                                                                                                                     |
+| `e2e-add-script`       | Run a local JavaScript or TypeScript file and add it to the open recording. A `when` tag puts the step in a `when:` block                                                                                                                                  |
+| `e2e-set-vars`         | Update the default vars of the e2e test in an active recording                                                                                                                                                                                             |
+| `e2e-finish-recording` | Finish the recording and write the e2e test to disk                                                                                                                                                                                                        |
+| `e2e-execute`          | Run a saved e2e test                                                                                                                                                                                                                                       |
+| `e2e-tree`             | Read the tree that the e2e runner uses. Use it to write selectors for a recording or to diagnose a replay                                                                                                                                                  |
 
 When recording with `shutdown: true`, `stepCount` counts entries in the shutdown list. In `e2e-add-step` and `e2e-add-script`, `recorded` starts with `shutdown`. `e2e-finish-recording` reports the count as `shutdownSteps` when the list has entries. See [Record shutdown steps](/docs/reference/e2e-yaml#record-shutdown-steps).
 
@@ -1421,7 +1453,7 @@ When a Chromium page does not answer for 10 seconds (for example, while it shows
 
 `terminate-app` works on iOS and tvOS simulators, Android emulators and devices, and Vega Virtual Devices. On an iOS simulator it succeeds with `terminated: false` when the app is not running or not installed. Android and Vega always report `terminated: true`. Physical iPhones and Mac apps are not supported yet.
 
-In `ui-tree`, fields a platform cannot report yet are listed in `unsupportedFields`. A node is `hidden` when no part of it is on screen inside its ancestors. On iOS, while a system alert shows, `roots` holds the system app first and the app it covers second. On Android, `roots` holds one root per window, topmost first. A system dialog, such as a runtime permission prompt or a crash dialog, sets `alertVisible`, and every node of the app it covers is `covered`. When Android hides the app’s window under the dialog, `foregroundApp` is unset. `foreground-app` returns the same app as `bundleId`, and `alertVisible`, without reading the tree, plus the app’s `name` on iOS.
+In `ui-tree`, fields a platform cannot report yet are listed in `unsupportedFields`. A node is `hidden` when no part of it is on screen inside its ancestors. On iOS, a node of web content is `obscured` when its frame is on screen but no part of it shows, because a CSS `overflow` clips it or something covers it. On iOS, while a system alert shows, `roots` holds the system app first and the app it covers second. On Android, `roots` holds one root per window, topmost first. A system dialog, such as a runtime permission prompt or a crash dialog, sets `alertVisible`, and every node of the app it covers is `covered`. When Android hides the app’s window under the dialog, `foregroundApp` is unset. `foreground-app` returns the same app as `bundleId`, and `alertVisible`, without reading the tree, plus the app’s `name` on iOS. On iOS, `interfaceOrientation` gives the orientation of the UI, as UIKit names it.
 
 ## Relative paths
 

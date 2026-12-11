@@ -175,7 +175,8 @@ describe("the client's walk and the runner's parse name the same run: targets", 
     ],
     [
       "the map form, with and without a metroPort",
-      "steps:\n  - run: { path: login, metroPort: 8096 }\n  - run:\n      path: sub/mapped.yaml\n" +
+      // Version 3: a run: metroPort needs it.
+      "version: 3\nsteps:\n  - run: { path: login, metroPort: 8096 }\n  - run:\n      path: sub/mapped.yaml\n" +
         "  - when: { platform: ios }\n    steps:\n      - run: { path: sub/in-when, metroPort: 8097 }\n",
     ],
     [

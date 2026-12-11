@@ -49,6 +49,15 @@ import { SECRET_PLACEHOLDER_MARKER } from "../../utils/secrets";
 import { MACOS_APPS_FLAG, isFlagOffered } from "../../utils/capability";
 import { MACOS_MODIFIERS, type MacosModifier } from "../../utils/macos-modifiers";
 import { withKeyedLock } from "../../utils/keyed-lock";
+import { claimKey } from "../../utils/device-claims";
+import type { RecordingRunState } from "./flow-run";
+import {
+  __resetRecordingDevicesForTesting,
+  ownRecordingDevice,
+  releaseRecordingDevice,
+  touchRecordingDevice,
+  type DeviceBinding,
+} from "./recording-device";
 import { MAX_ROTATE_BY_DEG } from "./flow-rotate-geometry";
 import {
   holdsOutputMarker,
@@ -403,37 +412,6 @@ export function isLinkedRecorderCall(
   return session.persist === "client" || ctx?.linked === true;
 }
 
-/**
- * One recorded step's warning, plus the anchor saying WHICH step it judged.
- *
- * The number it is filed under is a position, and a mid-recording hand edit
- * moves positions. Comparing the finished flow against the recorder's own view
- * catches an edit made after the last append; carrying the judged step catches
- * one that moved a step out from under its number — see `anchoredWarnings` in
- * flow-finish-recording.ts. An edit the recorder then appended OVER defeats
- * both, and is settled at the append itself — see {@link dropMovedWarnings}.
- */
-export interface RecordedStepWarning {
-  /** The warning text `flow-add-step` raised on that step's `message`. */
-  warning: string;
-  /**
-   * WHICH question the warning answers, because the two are not the same news.
-   *
-   * - `conversion` — the cross-tree re-probe ran (or tried to) and this is its
-   *   verdict on converting the step to `await:`/`assert:`. A polish-time
-   *   question; the raw step replays fine either way.
-   * - `wait` — the live wait itself came back `success: false`, so the probe
-   *   was skipped. Nothing here is about conversion: a genuine miss is a step
-   *   FAILURE at replay, and the other causes leave the step unjudged.
-   */
-  kind: "conversion" | "wait";
-  /**
-   * The judged step as `stepAnchor` renders it: its identity, independent of
-   * where it now sits.
-   */
-  step: string;
-}
-
 export interface RecordingSession {
   name: string;
   projectRoot: string;
@@ -453,30 +431,6 @@ export interface RecordingSession {
   filePath: string;
   /** In-memory flow content — authoritative in "client" mode. */
   flow: FlowFile;
-  /**
-   * Cross-tree probe verdicts, by 1-based step number.
-   *
-   * The verdict answers a POLISH-time question, and polish begins after
-   * `flow-finish-recording`. The warning is raised on one step's `message`, so
-   * without this it has scrolled out of every artifact by the time it is
-   * actionable. Accumulate it here and let the finish payload carry it.
-   */
-  stepWarnings?: Map<number, RecordedStepWarning>;
-  /**
-   * The same verdicts for the steps recorded into `shutdown:`, by their 1-based
-   * number in that list. The finish attaches one only to the shutdown step it
-   * still anchors to.
-   */
-  shutdownStepWarnings?: Map<number, RecordedStepWarning>;
-  /**
-   * How many verdicts this recording raised and then DROPPED, because a hand
-   * edit moved the step each one judged (see {@link dropMovedWarnings}).
-   *
-   * Dropping is right, but it is not the same news as never having raised one,
-   * and the finish payload is otherwise identical either way. Counted here
-   * because the verdicts themselves are gone by then.
-   */
-  discardedWarnings?: number;
   /**
    * What the recorded script steps returned, in recording order: the document
    * a replay holds at the same point. `e2e-add-script` hands it to the script
@@ -501,6 +455,18 @@ export interface RecordingSession {
    * ({@link runDeferredShutdown}).
    */
   deferredShutdown?: NonNullable<NonNullable<ToolContext["flowOutput"]>["deferredShutdown"]>[];
+  /**
+   * The run state of the recording's step lines, made at the start on the
+   * device of its `udid`. `ranSeq` orders the step lines
+   * of all recordings, so `e2e-tree` reads with the state of the recording
+   * that ran last on its device ({@link recordingRunStateOn}).
+   */
+  runner?: { state: RecordingRunState; ranSeq: number };
+  /**
+   * The recording's hold on its device (`udid` at the start): absent once it
+   * lapsed, and the next step line takes the device again.
+   */
+  binding?: DeviceBinding;
   /** LRU order for the eviction backstop. See {@link touch}. */
   lastTouchedSeq: number;
 }
@@ -598,6 +564,8 @@ function evictIfOverCapacity(): void {
       }
     }
     if (oldestKey === undefined) return;
+    // The device is free at once; its status bar is restored in the background.
+    void releaseRecordingDevice(recordings.get(oldestKey)!);
     recordings.delete(oldestKey);
   }
 }
@@ -608,21 +576,22 @@ interface RecordingSessionInit {
   persist: FlowPersistMode;
   filePath: string;
   flow: FlowFile;
+  runner?: RecordingSession["runner"];
+  binding?: DeviceBinding;
 }
 
 /**
- * Begin a recording. Returns the session it replaced when one was already live
- * on the same key (a re-record of the same flow, which discards the earlier
- * take), or null.
+ * Begin a recording, replacing the session live on the same key (a re-record
+ * of the same flow, which discards the earlier take). Returns the new session.
  */
-export async function startRecordingSession(
-  init: RecordingSessionInit
-): Promise<RecordingSession | null> {
+export async function startRecordingSession(init: RecordingSessionInit): Promise<RecordingSession> {
   const key = await resolveFlowKey(init.projectRoot, init.name);
-  const previous = recordings.get(key) ?? null;
-  recordings.set(key, { ...init, key, lastTouchedSeq: touch() });
+  const session: RecordingSession = { ...init, key, lastTouchedSeq: touch() };
+  recordings.set(key, session);
+  // Before the eviction below can drop it: from here on, the session releases its device.
+  ownRecordingDevice(session);
   evictIfOverCapacity();
-  return previous;
+  return session;
 }
 
 export async function getRecordingSession(
@@ -723,6 +692,7 @@ export async function requireRecordingSession(
     );
   }
   session.lastTouchedSeq = touch();
+  touchRecordingDevice(session);
   return session;
 }
 
@@ -735,14 +705,40 @@ export async function requireRecordingSession(
  * finish reports success while the session stays live, unfinishable, and
  * holding the key against its own restart.
  */
-export function clearRecordingSession(session: RecordingSession): void {
+export function clearRecordingSession(session: RecordingSession): Promise<void> {
   recordings.delete(session.key);
+  return releaseRecordingDevice(session);
+}
+
+/** Mark a step line of `session` as the last one run, by any recording. */
+export function stepLineRan(session: RecordingSession): void {
+  if (session.runner) session.runner.ranSeq = touch();
+}
+
+/**
+ * The run state of the live recording whose last step line ran on `deviceId`,
+ * the recording that ran a step line last when several are bound to it.
+ */
+export function recordingRunStateOn(deviceId: string): RecordingRunState | undefined {
+  const key = claimKey(deviceId);
+  let latest: RecordingSession["runner"];
+  for (const { runner } of recordings.values()) {
+    if (
+      runner &&
+      claimKey(runner.state.device.id) === key &&
+      runner.ranSeq > (latest?.ranSeq ?? -1)
+    ) {
+      latest = runner;
+    }
+  }
+  return latest?.state;
 }
 
 export function __resetRecordingsForTesting(): void {
   recordings.clear();
   flowFileLocks.clear();
   keyResolutions.clear();
+  __resetRecordingDevicesForTesting();
 }
 
 /**
@@ -829,13 +825,35 @@ export type GestureTarget = { selector: FlowSelector } | { x: number; y: number 
  * on this flow-side type and is dropped before the engine sees the selector
  * (see `selectorAlternatives`).
  */
-export type FlowSelector = Omit<Selector, "within" | "after" | "next"> & {
+export type FlowSelector = Omit<Selector, "has" | "within" | "after" | "next"> & {
   loose?: boolean;
   any?: boolean;
+  has?: FlowSelector;
   within?: FlowSelector;
   after?: FlowSelector;
   next?: FlowSelector;
 };
+
+/**
+ * The state fields of a selector map, in the order a selector prints them. A
+ * state narrows which matches count; it does not name an element.
+ */
+export const SELECTOR_STATES = ["selected", "checked", "disabled"] as const;
+type SelectorState = (typeof SELECTOR_STATES)[number];
+
+/**
+ * The selector keys that came with version 3. The iOS simulator runner of an
+ * older file (`version-2/`) would drop them and match another element.
+ */
+const VERSION_3_SELECTOR_KEYS = [...SELECTOR_STATES, "has"] as const;
+type Version3SelectorKey = (typeof VERSION_3_SELECTOR_KEYS)[number];
+
+/**
+ * Filled by {@link parseSelector} with the version 3 keys its selectors carry:
+ * parseFlow clears it, parses, and reads it, all synchronously, to refuse them
+ * in an older file.
+ */
+let parsedVersion3Keys = new Set<Version3SelectorKey>();
 
 /**
  * The selector itself plus every selector nested in its relation tree. Used by
@@ -937,7 +955,14 @@ export type FlowStep =
    */
   | { kind: "idle"; timeout?: number; stableFor?: number }
   | { kind: "wait"; ms: number }
-  | { kind: "scroll-to"; target: FlowSelector; direction: ScrollDirection; within?: FlowSelector }
+  | {
+      kind: "scroll-to";
+      target: FlowSelector;
+      direction: ScrollDirection;
+      within?: FlowSelector;
+      /** Where each increment goes down, instead of the point the runner picks. */
+      from?: GestureTarget;
+    }
   | { kind: "pinch"; selector?: FlowSelector; scale: number }
   | { kind: "rotate"; selector?: FlowSelector; by: number }
   /**
@@ -1146,6 +1171,9 @@ export function chromiumLaunchSpec(
  * the CSS combinators (flow trees are flat — see the `Selector` type), each
  * taking a full nested selector (bare-string sugar included) that may nest
  * further:
+ *   - `has: <selector>` — CSS `:has()`: the element's frame holds the frame of
+ *     a distinct element matching the scope, e.g.
+ *     `{ id: task-row, has: { text: "Buy milk" } }`. Version 3 files only.
  *   - `within: <selector>` — CSS descendant: the element's frame sits inside
  *     the frame of a distinct element matching the scope,
  *     e.g. `{ text: "Delete", within: { id: "settings-card" } }`.
@@ -1159,10 +1187,11 @@ export function chromiumLaunchSpec(
  */
 type YamlSelector =
   | string
-  | (Omit<Selector, "identifier" | "text" | "textMatches" | "within" | "after" | "next"> & {
+  | (Omit<Selector, "identifier" | "text" | "textMatches" | "has" | "within" | "after" | "next"> & {
       id?: string;
       any?: boolean;
       text?: string | { matches: string };
+      has?: YamlSelector;
       within?: YamlSelector;
       after?: YamlSelector;
       next?: YamlSelector;
@@ -1239,7 +1268,8 @@ type YamlIdleCondition = { idle: true; stableFor?: number; timeout?: number };
 
 /** `scroll-to` body: a bare target (scrolls down), or a map with options. */
 type YamlScrollBody =
-  YamlSelector | { target: YamlSelector; direction?: ScrollDirection; within?: YamlSelector };
+  | YamlSelector
+  | { target: YamlSelector; direction?: ScrollDirection; within?: YamlSelector; from?: YamlTarget };
 
 /**
  * A `when:` guard body: exactly one UI condition key (the await/assert shapes,
@@ -1293,8 +1323,8 @@ type YamlFlowFile = {
  * exact inverse (bare string ⇒ loose, map ⇒ strict). Collapsing a strict text
  * selector too would promote it to loose on re-parse, sending it through the
  * identifier-first fallback it was never verified against — e.g. a
- * recorder-captured `{ text: "Save" }` hijacked by a `testID="save"` elsewhere
- * on screen.
+ * recorded `{ text: "Save" }` hijacked by a `testID="save"` elsewhere on
+ * screen.
  */
 export function selectorToYaml(sel: FlowSelector): YamlSelector {
   // `parseSelector` accepts a closed key set, so anything else serializes into a
@@ -1323,9 +1353,9 @@ export function selectorToYaml(sel: FlowSelector): YamlSelector {
   // constraint, so guard the serialization boundary too: an empty or
   // invisible-only text value (icon-font Private Use Area glyphs, zero-width
   // characters) would produce YAML that DISPLAYS as an empty selector and that
-  // this function's inverse rejects. Recorders never hit it (deriveSelector
-  // refuses invisible text and falls back to coordinates); a hand-built
-  // selector fails loudly instead of writing a flow no one can read or replay.
+  // this function's inverse rejects. A parsed selector never holds one; a
+  // hand-built selector fails loudly instead of writing a flow no one can read
+  // or replay.
   if (sel.text !== undefined && (typeof sel.text !== "string" || !hasVisibleText(sel.text))) {
     throw new Error(
       "Cannot serialize e2e test selector: `text` must contain at least one visible character " +
@@ -1356,8 +1386,11 @@ export function selectorToYaml(sel: FlowSelector): YamlSelector {
     if (scopeCount === 0) {
       throw new Error(
         "Cannot serialize e2e test selector: `any` matches every element on screen, so it needs a " +
-          `scope (${SELECTOR_RELATIONS.join("/")}) to narrow what it selects.`
+          `scope (${ANY_SCOPES}) to narrow what it selects.`
       );
+    }
+    if (sel.has !== undefined) {
+      throw new Error(`Cannot serialize e2e test selector: ${ANY_HAS_REFUSAL}.`);
     }
   } else if (
     scopeCount > 0 &&
@@ -1369,7 +1402,7 @@ export function selectorToYaml(sel: FlowSelector): YamlSelector {
     throw new Error(
       `Cannot serialize e2e test selector: a scope (${SELECTOR_RELATIONS.join("/")}) only narrows ` +
         "where to look — the selector still needs its own text/id/role naming what to find " +
-        "there, or `any: true` for any element."
+        (sel.has === undefined ? "there, or `any: true` for any element." : "there.")
     );
   }
 
@@ -1383,6 +1416,7 @@ export function selectorToYaml(sel: FlowSelector): YamlSelector {
       sel.identifier !== undefined ||
       sel.role !== undefined ||
       sel.any !== undefined ||
+      SELECTOR_STATES.some((state) => sel[state] !== undefined) ||
       SELECTOR_RELATIONS.some((relation) => sel[relation] !== undefined))
   ) {
     const incompatible = [
@@ -1390,6 +1424,7 @@ export function selectorToYaml(sel: FlowSelector): YamlSelector {
       sel.identifier !== undefined ? "identifier" : undefined,
       sel.role !== undefined ? "role" : undefined,
       sel.any !== undefined ? "any" : undefined,
+      ...SELECTOR_STATES.map((state) => (sel[state] !== undefined ? state : undefined)),
       ...SELECTOR_RELATIONS.map((relation) => (sel[relation] !== undefined ? relation : undefined)),
     ].filter((field): field is string => field !== undefined);
     throw new Error(
@@ -1411,12 +1446,29 @@ export function selectorToYaml(sel: FlowSelector): YamlSelector {
   // YAML spells the identifier field `id` (parseSelector maps it back), and the
   // internal `textMatches` field spells `text: { matches }`. A relational scope
   // recurses — each level keeps its own bare-string/map spelling.
-  const { loose: _loose, any, identifier, textMatches, within, after, next, ...rest } = sel;
-  const scopes = { within, after, next };
+  const {
+    loose: _loose,
+    any,
+    identifier,
+    textMatches,
+    selected,
+    checked,
+    disabled,
+    has,
+    within,
+    after,
+    next,
+    ...rest
+  } = sel;
+  const states = { selected, checked, disabled };
+  const scopes = { has, within, after, next };
   const out: Exclude<YamlSelector, string> = { ...rest };
   if (any) out.any = true;
   if (textMatches !== undefined) out.text = { matches: textMatches };
   if (identifier !== undefined) out.id = identifier;
+  for (const state of SELECTOR_STATES) {
+    if (states[state] !== undefined) out[state] = states[state];
+  }
   for (const relation of SELECTOR_RELATIONS) {
     const scope = scopes[relation];
     if (scope !== undefined) out[relation] = selectorToYaml(scope);
@@ -1457,8 +1509,9 @@ export function escapeInline(value: string): string {
 export function describeSelector(s: FlowSelector): string {
   // Split off the non-string members before Object.entries so the remaining
   // values are all strings; the scopes render separately below.
-  const { loose: _loose, any, within, after, next, ...rest } = s;
-  const scopes = { within, after, next };
+  const { loose: _loose, any, selected, checked, disabled, has, within, after, next, ...rest } = s;
+  const states = { selected, checked, disabled };
+  const scopes = { has, within, after, next };
   const fields = Object.entries(rest)
     // `identifier` is spelled `id` in flow YAML — print the spelling the flow
     // file uses. A regex matcher prints in /slashes/ so it can't be misread as
@@ -1472,6 +1525,10 @@ export function describeSelector(s: FlowSelector): string {
   // The universal selector prints as CSS spells it, so a relation-only target
   // never renders as an empty string.
   const parts = [any ? "*" : undefined, fields || undefined].filter((p) => p !== undefined);
+  // A state is a boolean, which prints bare: `checked=true`.
+  for (const state of SELECTOR_STATES) {
+    if (states[state] !== undefined) parts.push(`${state}=${states[state]}`);
+  }
   // Each scope renders after the fields, parenthesized so a nested scope's own
   // fields can't be misread as the target's, and labelled with the YAML key.
   for (const relation of SELECTOR_RELATIONS) {
@@ -1869,7 +1926,7 @@ function toYamlStep(step: FlowStep): YamlStep {
     case "scroll-to": {
       const target = selectorToYaml(step.target);
       // Sugar the common case back to a bare target: default direction, no container.
-      if (typeof target === "string" && step.direction === "down" && !step.within) {
+      if (typeof target === "string" && step.direction === "down" && !step.within && !step.from) {
         return { "scroll-to": target };
       }
       return {
@@ -1877,6 +1934,7 @@ function toYamlStep(step: FlowStep): YamlStep {
           target,
           direction: step.direction,
           ...(step.within ? { within: selectorToYaml(step.within) } : {}),
+          ...(step.from ? { from: swipeTargetToYaml(step.from, "scroll-to.from") } : {}),
         },
       };
     }
@@ -2085,6 +2143,7 @@ const SELECTOR_KEYS: readonly string[] = [
   "identifier",
   "role",
   "any",
+  ...SELECTOR_STATES,
   ...SELECTOR_RELATIONS,
 ];
 
@@ -2098,6 +2157,10 @@ const WRITABLE_SELECTOR_KEYS = Object.keys({
   role: true,
   any: true,
   loose: true,
+  selected: true,
+  checked: true,
+  disabled: true,
+  has: true,
   within: true,
   after: true,
   next: true,
@@ -2106,7 +2169,7 @@ const WRITABLE_SELECTOR_KEYS = Object.keys({
 /**
  * Total scopes one selector may carry, counted across its whole relation TREE
  * rather than down a single branch. A size bound, not a depth bound, because
- * each level can open three branches: capping depth alone still admits 3^depth
+ * each level can open four branches: capping depth alone still admits 4^depth
  * scopes, and the runner's loose-alternative expansion is exponential in the
  * number of bare-string scopes (`selectorAlternatives`), so a few hundred bytes
  * of YAML could exhaust the heap before a single tree read. Bounding the count
@@ -2115,6 +2178,16 @@ const WRITABLE_SELECTOR_KEYS = Object.keys({
  * object. Hand-authored selectors carry one or two scopes.
  */
 const MAX_SELECTOR_SCOPES = 6;
+
+// Each element around the anchor holds it (the screen, the list, the row), and
+// `any` takes the first in reading order: the outermost, which the several-
+// matches check counts as one with the row inside it.
+const ANY_HAS_REFUSAL =
+  "`any: true` with `has` matches every element around the anchor, the screen and the " +
+  "list too — name the container by its id, text, or role instead";
+
+// The scopes an `any: true` selector can take.
+const ANY_SCOPES = SELECTOR_RELATIONS.filter((relation) => relation !== "has").join("/");
 
 function parseSelector(
   raw: unknown,
@@ -2145,6 +2218,7 @@ function parseSelector(
   // nothing: it only narrows WHERE to look, so the selector still needs its own
   // fields, or the explicit `any: true` universal marker.
   const scopes: { [K in SelectorRelation]?: FlowSelector } = {};
+  const states: { [K in SelectorState]?: boolean } = {};
   let universal = false;
   let fieldsRaw = raw;
   if (raw !== null && typeof raw === "object" && !Array.isArray(raw)) {
@@ -2152,10 +2226,22 @@ function parseSelector(
     const present = SELECTOR_RELATIONS.filter((relation) => relation in restRaw);
     for (const relation of present) {
       // One shared budget across the whole tree: sibling branches spend from it
-      // too, so three-way nesting cannot multiply.
+      // too, so four-way nesting cannot multiply.
       budget.scopes--;
+      if (relation === "has") parsedVersion3Keys.add("has");
       scopes[relation] = parseSelector(restRaw[relation], `${where}.${relation}`, budget);
       delete restRaw[relation];
+    }
+    // A state only narrows which match counts, like a scope: it is not a field
+    // that names the element, so it is split off before the `any` rule.
+    for (const state of SELECTOR_STATES) {
+      if (!(state in restRaw)) continue;
+      if (typeof restRaw[state] !== "boolean") {
+        badEntry(raw, `${where}: \`${state}\` takes true or false`);
+      }
+      states[state] = restRaw[state] as boolean;
+      delete restRaw[state];
+      parsedVersion3Keys.add(state);
     }
     if ("any" in restRaw) {
       if (restRaw.any !== true) {
@@ -2178,21 +2264,20 @@ function parseSelector(
       if (present.length === 0) {
         badEntry(
           raw,
-          `${where}: \`any: true\` matches every element on screen — pair it with a scope (${SELECTOR_RELATIONS.join(
-            "/"
-          )}) so it selects something specific`
+          `${where}: \`any: true\` matches every element on screen — pair it with a scope (${ANY_SCOPES}) so it selects something specific`
         );
       }
+      if (scopes.has !== undefined) badEntry(raw, `${where}: ${ANY_HAS_REFUSAL}`);
       universal = true;
     } else if (present.length > 0 && Object.keys(restRaw).length === 0) {
       badEntry(
         raw,
-        `${where}: a selector's \`${present.join("`/`")}\` only scopes where to look — the selector still needs its own text/id/role naming what to find there (or \`any: true\` for any element)`
+        `${where}: a selector's \`${present.join("`/`")}\` only scopes where to look — the selector still needs its own text/id/role naming what to find there${present.includes("has") ? "" : " (or `any: true` for any element)"}`
       );
     }
     fieldsRaw = restRaw;
   }
-  const attachScopes = (sel: FlowSelector): FlowSelector => ({ ...sel, ...scopes });
+  const attachScopes = (sel: FlowSelector): FlowSelector => ({ ...sel, ...states, ...scopes });
   if (universal) return attachScopes({ any: true });
   // Map form: `id` is the YAML spelling of the internal `identifier` field.
   // `identifier` still parses as an alias (existing flow files), but a map
@@ -2728,7 +2813,7 @@ function parseLaunch(raw: unknown): Launch {
 
 // The directive key that names each step kind, used to reject a step carrying
 // zero, several, or misspelled ones.
-export const STEP_DIRECTIVE_KEYS: readonly string[] = [
+const STEP_DIRECTIVE_KEYS: readonly string[] = [
   "echo",
   "launch",
   "run",
@@ -3136,19 +3221,6 @@ function parseFold(body: unknown, entry: unknown): FlowStep {
   return step;
 }
 
-/**
- * The `fold:` step a recorded `fold` tool call becomes, or undefined when the
- * call's args are not the directive's (the recorder then keeps a raw
- * `tool: fold` step, as it does for any call it cannot rewrite).
- */
-export function foldStepFromArgs(args: Record<string, unknown>): FlowStep | undefined {
-  try {
-    return parseFold(args, { fold: args });
-  } catch {
-    return undefined;
-  }
-}
-
 const SYSTEM_SETTING_KEYS: readonly string[] = Object.keys(settingsSchema.shape);
 
 const SYSTEM_SETTINGS_SHAPE_HINT =
@@ -3184,20 +3256,6 @@ function parseSystemSettings(body: unknown, entry: unknown): FlowStep {
     kind: "system-settings",
     settings: Object.fromEntries(Object.keys(obj).map((key) => [key, data[key]])),
   };
-}
-
-/**
- * The `system-settings:` step a recorded `system-settings` tool call becomes,
- * or undefined when the call changed nothing (a read) or its `settings` are
- * not a valid body.
- */
-export function systemSettingsStepFromArgs(args: Record<string, unknown>): FlowStep | undefined {
-  if (args.settings === undefined) return undefined;
-  try {
-    return parseSystemSettings(args.settings, { "system-settings": args.settings });
-  } catch {
-    return undefined;
-  }
 }
 
 /**
@@ -3324,7 +3382,7 @@ function parseWhenCondition(raw: unknown): WhenCondition {
  * ONE counter shared by every block directive: a per-directive counter would let
  * an alternating chain evade all of them.
  */
-const MAX_BLOCK_DEPTH = 20;
+export const MAX_BLOCK_DEPTH = 20;
 
 /**
  * Guard a block directive's recursion depth. Called FIRST in a block's parse —
@@ -4027,6 +4085,9 @@ function* outputReferenceFields(step: FlowStep): Generator<StepField> {
     case "scroll-to":
       yield* selectorFields(step.target, "scroll-to.target");
       if (step.within) yield* selectorFields(step.within, "scroll-to.within");
+      if (step.from && "selector" in step.from) {
+        yield* selectorFields(step.from.selector, "scroll-to.from");
+      }
       return;
     case "snapshot":
       // The baseline is keyed by the crop selector, so it is spelled in the file.
@@ -4059,28 +4120,9 @@ function* outputReferenceFields(step: FlowStep): Generator<StepField> {
   }
 }
 
-/** Whether `text` opens an `{{output:...}}` or a `{{var:...}}` reference. */
 /** Whether `text` holds a `{{var:...}}` or `{{output:...}}` reference, resolved when the step runs. */
 export function holdsReferenceMarker(text: string): boolean {
   return holdsOutputMarker(text) || holdsVarMarker(text);
-}
-
-/**
- * Whether this step, or one nested in it, spells an output or var reference.
- *
- * {@link assertOutputReferences} judges a WHOLE flow, and a host-mode append
- * re-parses the file before it pushes — so its refusal can name a step that was
- * already there (a mid-recording hand edit) rather than the one being appended.
- * A caller that reports the refusal asks this which of the two it is holding.
- */
-export function holdsReference(step: FlowStep): boolean {
-  for (const field of outputReferenceFields(step)) {
-    if (holdsReferenceMarker(field.value)) return true;
-  }
-  if (step.kind === "script" && step.env) {
-    if (Object.values(step.env).some(holdsReferenceMarker)) return true;
-  }
-  return blockSteps(step)?.some(holdsReference) ?? false;
 }
 
 /**
@@ -4147,9 +4189,9 @@ export function secretVarProblem(step: FlowStep, vars: FlowVars): string | undef
 
 /**
  * Why a field of the step's own body holds a reference it cannot, or
- * undefined. A recorder asks it of a call before the call runs.
+ * undefined.
  */
-export function stepReferenceProblem(step: FlowStep): string | undefined {
+function stepReferenceProblem(step: FlowStep): string | undefined {
   for (const field of outputReferenceFields(step)) {
     if (!holdsReferenceMarker(field.value)) continue;
     const locator = escapeInline(
@@ -4518,13 +4560,13 @@ function fromYamlStep(
       };
     }
     if (body === null || typeof body !== "object") {
-      badEntry(raw, "scroll-to needs a target selector or { target, direction?, within? }");
+      badEntry(raw, "scroll-to needs a target selector or { target, direction?, within?, from? }");
     }
     const b = body as Record<string, unknown>;
     // A misspelled `directon` would silently fall back to the default and
     // scroll the opposite way.
     if (!Array.isArray(b)) {
-      rejectUnknownKeys(raw, b, ["target", "direction", "within"], "scroll-to");
+      rejectUnknownKeys(raw, b, ["target", "direction", "within", "from"], "scroll-to");
     }
     if (
       b.direction !== undefined &&
@@ -4551,6 +4593,7 @@ function fromYamlStep(
       direction: (b.direction as ScrollDirection | undefined) ?? "down",
     };
     if (b.within !== undefined) step.within = parseSelector(b.within, "scroll-to.within");
+    if (b.from !== undefined) step.from = parseTarget(b.from, "scroll-to.from");
     return step;
   }
 
@@ -4649,13 +4692,18 @@ function fromYamlStep(
  *   in the screen's portrait-native space, which a landscape UI lies sideways
  *   in.
  * - 2: they are in the UI's upright space, as screenshots and describe frames
- *   are, and as on every other platform.
+ *   are, and as on every other platform. The points of versions 1 and 2 differ
+ *   only for a landscape or upside-down UI on an iOS simulator.
+ * - 3: its points are as in version 2. On an iOS simulator, its selectors
+ *   resolve against the accessibility tree `describe` shows, not the UIView
+ *   hierarchy. Selector states, `has`, and `scroll-to.from` need it.
  *
- * The two differ only for a landscape or upside-down UI on an iOS simulator.
- * A version 1 file still runs as it was recorded: the runner turns its points
- * (flow-legacy-points.ts).
+ * An older file still runs as it was recorded. On an iOS simulator, a version 1
+ * or 2 e2e test runs on the runner from before version 3
+ * (`version-2/flow-run.ts`), and a version 1 fragment that a newer test runs has
+ * its points turned (flow-legacy-points.ts).
  */
-const FLOW_FILE_VERSION = 2;
+const FLOW_FILE_VERSION = 3;
 
 /**
  * The format version of each flow {@link parseFlow} read from a file older
@@ -4668,6 +4716,48 @@ const olderFormatVersions = new WeakMap<FlowFile, number>();
 /** The format version `flow` was read in: this build's own unless parseFlow read an older file. */
 export function flowFormatVersion(flow: FlowFile): number {
   return olderFormatVersions.get(flow) ?? FLOW_FILE_VERSION;
+}
+
+/**
+ * The version 3 selector keys of the flows parseFlow read, as a phrase for
+ * {@link version3SelectorUse}, beside the flow like {@link olderFormatVersions}.
+ */
+const version3SelectorUses = new WeakMap<FlowFile, string>();
+
+/** "a selector's `checked` and `has`": the keys of the set, in their fixed order. */
+function version3UsePhrase(keys: ReadonlySet<Version3SelectorKey>): string | undefined {
+  const named = VERSION_3_SELECTOR_KEYS.filter((key) => keys.has(key)).map((key) => `\`${key}\``);
+  if (named.length === 0) return undefined;
+  const list =
+    named.length <= 2
+      ? named.join(" and ")
+      : `${named.slice(0, -1).join(", ")}, and ${named.at(-1)}`;
+  return `a selector's ${list}`;
+}
+
+/**
+ * The selector keys of `flow` (as parseFlow read it) that need version 3 — a
+ * state (`selected`, `checked`, `disabled`) or `has` — as a phrase such as
+ * "a selector's `has`". Undefined when it has none.
+ */
+export function version3SelectorUse(flow: FlowFile): string | undefined {
+  return version3SelectorUses.get(flow);
+}
+
+/** The flows parseFlow read that hold a `scroll-to.from`, beside the flow like {@link olderFormatVersions}. */
+const scrollToFromFlows = new WeakSet<FlowFile>();
+
+/** Whether `flow` (as parseFlow read it) holds a `scroll-to.from`, which needs version 3. */
+export function usesScrollToFrom(flow: FlowFile): boolean {
+  return scrollToFromFlows.has(flow);
+}
+
+/**
+ * Whether an e2e test file is older than version 3. On an iOS simulator such a
+ * file runs on the e2e runner from before version 3 (`version-2/flow-run.ts`).
+ */
+export function isBeforeVersion3(flow: FlowFile): boolean {
+  return flowFormatVersion(flow) < 3;
 }
 
 function requiresToYaml({ platform, runtimeKind }: FlowRequires): YamlFlowFile["requires"] {
@@ -4702,6 +4792,8 @@ export function serializeFlow(flow: FlowFile): string {
 }
 
 export function validateFlow(flow: FlowFile): void {
+  assertBlockNesting(flow.steps);
+  assertBlockNesting(flow.shutdown ?? []);
   assertOutputReferences(flow.steps);
   if (flow.shutdown) assertOutputReferences(flow.shutdown, [], "Shutdown step");
   if (isE2eFlow(flow) && flow.executionPrerequisite) {
@@ -4714,6 +4806,30 @@ export function validateFlow(flow: FlowFile): void {
         error_kind: "validation",
       }
     );
+  }
+}
+
+/**
+ * The parser's cap on nested blocks ({@link MAX_BLOCK_DEPTH}), for a flow built
+ * in code: a `when` tag nests blocks that no parse has seen, and a file past
+ * the cap would be written and then fail to load.
+ */
+function assertBlockNesting(steps: readonly FlowStep[], depth = 0): void {
+  for (const step of steps) {
+    if (step.kind !== "when") continue;
+    if (depth >= MAX_BLOCK_DEPTH) {
+      throw new FailureError(
+        `\`when:\` blocks would nest deeper than ${MAX_BLOCK_DEPTH} levels, the most an e2e ` +
+          `test file allows.`,
+        {
+          error_code: FAILURE_CODES.FLOW_FILE_INVALID,
+          failure_stage: "flow_file_validate",
+          failure_area: "tool_server",
+          error_kind: "validation",
+        }
+      );
+    }
+    assertBlockNesting(step.steps, depth + 1);
   }
 }
 
@@ -4795,6 +4911,7 @@ function parseFlowContent(content: string, stepErrors?: StepParseError[]): FlowF
   }
 
   if (!("steps" in parsed) || !Array.isArray(parsed.steps)) throw notAFlow();
+  parsedVersion3Keys = new Set();
 
   // Same strictness as step bodies: a misspelled top-level key must not be silently dropped.
   const topKeys: readonly string[] = [
@@ -4852,7 +4969,56 @@ function parseFlowContent(content: string, stepErrors?: StepParseError[]): FlowF
     ...(shutdown.length > 0 ? { shutdown } : {}),
   };
   validateFlow(flow);
+  // `scroll-to.from` came with version 3: an iOS simulator runs an older file
+  // on the runner from before it, which would drop it.
+  const fromIn = (list: FlowStep[]): boolean =>
+    list.some(
+      (s) => (s.kind === "scroll-to" && s.from !== undefined) || fromIn(blockSteps(s) ?? [])
+    );
+  const usesFrom = fromIn([...steps, ...shutdown]);
+  if (version < FLOW_FILE_VERSION && usesFrom) {
+    throw new FailureError(
+      "Invalid e2e test file: scroll-to.from needs `version: 3` at the top of the file",
+      {
+        error_code: FAILURE_CODES.FLOW_FILE_INVALID,
+        failure_stage: "flow_file_parse",
+        failure_area: "tool_server",
+        error_kind: "validation",
+      }
+    );
+  }
+  // So did `run.metroPort`, which that runner would drop.
+  const portIn = (list: FlowStep[]): boolean =>
+    list.some(
+      (s) => (s.kind === "run" && s.metroPort !== undefined) || portIn(blockSteps(s) ?? [])
+    );
+  if (version < FLOW_FILE_VERSION && portIn([...steps, ...shutdown])) {
+    throw new FailureError(
+      "Invalid e2e test file: run.metroPort needs `version: 3` at the top of the file",
+      {
+        error_code: FAILURE_CODES.FLOW_FILE_INVALID,
+        failure_stage: "flow_file_parse",
+        failure_area: "tool_server",
+        error_kind: "validation",
+      }
+    );
+  }
+  // Selector states and `has` came with version 3 too.
+  const version3Use = version3UsePhrase(parsedVersion3Keys);
+  if (version < FLOW_FILE_VERSION && version3Use !== undefined) {
+    throw new FailureError(
+      `Invalid e2e test file: ${version3Use} ${parsedVersion3Keys.size > 1 ? "need" : "needs"} \`version: 3\` at the top of the file`,
+      {
+        error_code: FAILURE_CODES.FLOW_FILE_INVALID,
+        failure_stage: "flow_file_parse",
+        failure_area: "tool_server",
+        error_kind: "validation",
+      }
+    );
+  }
   if (version < FLOW_FILE_VERSION) olderFormatVersions.set(flow, version);
+  if (version3Use !== undefined) version3SelectorUses.set(flow, version3Use);
+  if (usesFrom) scrollToFromFlows.add(flow);
   return flow;
 }
 
@@ -5185,9 +5351,7 @@ export async function writeNewFlowFile(filePath: string, content: string): Promi
  * For counting what a truncate is about to destroy, and therefore only ever
  * called in "host" mode: in "client" mode the file lives on the client's machine
  * and this host cannot read it at all, so the in-memory copy is both the take
- * and the only thing countable — the guarantee below does not carry across that
- * boundary. The agent-facing statement of it lives in
- * `packages/skills/skills/argent-create-e2e/references/live-authoring.md`.
+ * and the only thing countable. The guarantee below applies only in host mode.
  *
  * The file — not the session's in-memory `flow` — is the take in "host" mode:
  * {@link appendStep} re-reads it before every append and `flow-finish-recording`
@@ -5261,7 +5425,7 @@ export async function setRecordingVars(
       const updated = serializeFlow(flow);
       await writeFlowFile(session.filePath, updated);
       // The re-read may take in a hand edit, as an append's does.
-      adoptRecordedFile(session, parseFlow(updated));
+      session.flow = parseFlow(updated);
       return { vars: session.flow.vars ?? {}, savedTo: session.filePath };
     }
     const flow = apply(session.flow);
@@ -5272,18 +5436,99 @@ export async function setRecordingVars(
   });
 }
 
-/** Read and parse the flow file, append a step, write it back. */
-async function appendStep(filePath: string, step: FlowStep, block: RecordedBlock): Promise<string> {
+/** Whether two `when:` guards are the same condition, however each was spelled. */
+export function sameGuard(a: WhenCondition, b: WhenCondition): boolean {
+  // Through JSON: a field the parser left undefined is no difference.
+  return isDeepStrictEqual(JSON.parse(JSON.stringify(a)), JSON.parse(JSON.stringify(b)));
+}
+
+/**
+ * Where a recorder saves a step: in `block`, inside the chain of last `when:`
+ * blocks whose guards are `into`, outermost first. Without `into`, after the
+ * last entry of `block`.
+ */
+export interface StepPlacement {
+  block: RecordedBlock;
+  /** The guards of the last blocks the step goes into, outermost first. */
+  into?: readonly WhenCondition[];
+  /** The guards of the blocks the step opens there, which were checked against the file. */
+  open?: readonly WhenCondition[];
+}
+
+/**
+ * `flow` with `step` saved at `placement`, as a copy. Throws when the file
+ * changed since the placement was chosen: the last entries of the list no
+ * longer hold the `when:` blocks of `into`, or the step would now join a block
+ * of `open` that another call opened meanwhile. `position` is the 1-based path
+ * of the saved step: `[4, 2]` is step 2 of the block at step 4.
+ */
+export function placeStep(
+  flow: FlowFile,
+  step: FlowStep,
+  placement: StepPlacement
+): { flow: FlowFile; position: number[] } {
+  const into = placement.into ?? [];
+  const opens = placement.open?.[0];
+  const listName = placement.block === "shutdown" ? "shutdown list" : "steps list";
+  const changed = (what: string) =>
+    new FailureError(`${what}: the e2e test file changed. Nothing was saved.`, {
+      error_code: FAILURE_CODES.FLOW_FILE_WRITE_FAILED,
+      failure_stage: "flow_place_step",
+      failure_area: "tool_server",
+      error_kind: "validation",
+    });
+  const position: number[] = [];
+  const insert = (list: readonly FlowStep[], depth: number): FlowStep[] => {
+    const last = list.at(-1);
+    if (depth === into.length) {
+      if (opens && last?.kind === "when" && sameGuard(last.condition, opens)) {
+        throw changed(
+          `Another call opened the when block for this step as the last entry of the ${listName} ` +
+            `after its guard was checked`
+        );
+      }
+      position.push(list.length + 1);
+      return [...list, step];
+    }
+    if (last?.kind !== "when" || !sameGuard(last.condition, into[depth]!)) {
+      throw changed(`The when block for this step is no longer the last entry of the ${listName}`);
+    }
+    position.push(list.length);
+    return [...list.slice(0, -1), { ...last, steps: insert(last.steps, depth + 1) }];
+  };
+  const next =
+    placement.block === "shutdown"
+      ? { ...flow, shutdown: insert(flow.shutdown ?? [], 0) }
+      : { ...flow, steps: insert(flow.steps, 0) };
+  return { flow: next, position };
+}
+
+/**
+ * The flow a recorder places a step against: the file on the host, where a
+ * hand edit made mid-recording is part of the take, or the in-memory copy
+ * that travels to the client.
+ */
+export async function recordedFlow(session: RecordingSession): Promise<FlowFile> {
+  return session.persist === "host"
+    ? parseFlow(await fs.readFile(session.filePath, "utf8"))
+    : session.flow;
+}
+
+/** Read and parse the flow file, place a step, write it back. */
+async function appendStep(
+  filePath: string,
+  step: FlowStep,
+  placement: StepPlacement
+): Promise<{ updated: string; position: number[] }> {
   const content = await fs.readFile(filePath, "utf8");
-  const flow = parseFlow(content);
-  (block === "shutdown" ? (flow.shutdown ??= []) : flow.steps).push(step);
+  const { flow, position } = placeStep(parseFlow(content), step, placement);
   // Re-validate with the new step: a leading `launch` recorded into a
   // prerequisite-bearing recording must error here (nothing written), not
   // produce a file that fails to validate at replay.
   validateFlow(flow);
   const updated = serializeFlow(flow);
   await writeFlowFile(filePath, updated);
-  return updated;
+  return { updated, position };
 }
 
 export function clientFileDirective(filePath: string, content: string): ClientFileDirective {
@@ -5379,166 +5624,19 @@ function assertSessionStillLive(session: RecordingSession, step: FlowStep): void
 }
 
 /**
- * One step rendered for comparison, or `null` where it has no rendering.
- *
- * A cyclic YAML alias inside a step's `args` materializes as a cyclic object,
- * and `JSON.stringify` throws on it. A throw here would fail an append that has
- * already written the step and already run it on the device, so the retry it
- * invites would repeat both. The same guard as `renderToolArgs`.
- */
-function renderStepForCompare(step: FlowStep): string | null {
-  try {
-    return JSON.stringify(step);
-  } catch {
-    return null;
-  }
-}
-
-/**
- * Do `n` steps of `now` starting at `nowFrom` match `n` steps of `before`
- * starting at `beforeFrom`?
- *
- * Both sides are {@link parseFlow} output, so absent an edit they parse
- * byte-identical prefixes and `JSON.stringify` compares them exactly. No
- * key-order difference can exist between two parses of the same bytes.
- *
- * A step with no rendering is NOT the same step: {@link anchorHolds} drops the
- * verdict rather than report it against a step whose identity is unknown.
- *
- * Both offsets are 0 for an unedited file; {@link anchorHolds} moves them to
- * ask about the alignments an edit inside the prefix would produce. Both sides
- * arrive pre-rendered, because each alignment would otherwise repeat the same
- * work.
- */
-function sameStepRun(
-  now: (string | null)[],
-  before: (string | null)[],
-  n: number,
-  nowFrom: number,
-  beforeFrom: number
-): boolean {
-  if (now.length < nowFrom + n || before.length < beforeFrom + n) return false;
-  for (let i = 0; i < n; i += 1) {
-    const rendered = now[nowFrom + i];
-    if (rendered === null || rendered !== before[beforeFrom + i]) {
-      return false;
-    }
-  }
-  return true;
-}
-
-/**
- * Is the step at number `n` still the step the verdict at `n` judged?
- *
- * Matching the prefix at the unedited alignment is necessary but not enough. A
- * length change says a step was removed or added, and a prefix that ALSO
- * matches the alignment such an edit would leave behind is consistent with the
- * edit having happened inside it. Two adjacent identical waits hide the shift,
- * and a verdict is not a function of content: the probe read the live device at
- * that step's moment, so identical waits can diverge at one position and agree
- * at another.
- *
- * So a resized file keeps a verdict only where the alignments DISAGREE. The
- * edit can sit anywhere in the prefix, so every position is tried at every size
- * the length change admits. What stays out of reach is an edit that leaves the
- * length alone — a reorder of two identical steps has no witness at all.
- */
-function anchorHolds(now: (string | null)[], before: (string | null)[], n: number): boolean {
-  if (!sameStepRun(now, before, n, 0, 0)) return false;
-  // A deletion slides `before` forward from the splice on; an insertion slides
-  // `now` forward. Ask only about the direction the length change allows.
-  const deleted = before.length - now.length;
-  const inserted = now.length - before.length;
-  for (let at = 0; at < n; at += 1) {
-    // The base check above already compared everything before `at`, so each
-    // hypothesis only accounts for the `n - at` steps the splice moved.
-    for (let size = 1; size <= deleted; size += 1) {
-      if (sameStepRun(now, before, n - at, at, at + size)) return false;
-    }
-    for (let size = 1; size <= inserted; size += 1) {
-      if (sameStepRun(now, before, n - at, at + size, at)) return false;
-    }
-  }
-  return true;
-}
-
-/**
- * Drop the verdicts a mid-recording hand edit moved, at the one moment the move
- * is visible.
- *
- * Host mode re-reads the file before every append, so an edit becomes part of
- * the take and `session.flow` catches up to it. After that the finish has
- * nothing left to compare, and a verdict can land on a step it never judged
- * while the step it did judge reads clean.
- *
- * The append that ABSORBS the edit still holds both views, so ask here. A
- * verdict at number `n` survives only where {@link anchorHolds} shows the first
- * `n` steps are still those steps. Verdicts behind the edit keep theirs.
- *
- * Returns how many were dropped, so the finish can report a shortfall rather
- * than a clean bill of health.
- */
-function dropMovedWarnings(
-  warnings: Map<number, RecordedStepWarning> | undefined,
-  now: FlowStep[],
-  before: FlowStep[]
-): number {
-  if (!warnings) return 0;
-  // Render both views once. Every verdict asks about the same two lists.
-  const nowRendered = now.map(renderStepForCompare);
-  const beforeRendered = before.map(renderStepForCompare);
-  let dropped = 0;
-  for (const n of [...warnings.keys()]) {
-    if (anchorHolds(nowRendered, beforeRendered, n)) continue;
-    warnings.delete(n);
-    dropped += 1;
-  }
-  return dropped;
-}
-
-/**
- * Take a host-mode re-read of the file as the recorder's view, and drop the
- * verdicts of both lists that a hand edit in it moved ({@link dropMovedWarnings}).
- * `appended` names the list the re-read added one step to, which the previous
- * view did not hold.
- */
-export function adoptRecordedFile(
-  session: RecordingSession,
-  flow: FlowFile,
-  appended?: RecordedBlock
-): void {
-  const before = session.flow;
-  session.flow = flow;
-  const { steps, shutdown = [] } = flow;
-  session.discardedWarnings =
-    (session.discardedWarnings ?? 0) +
-    dropMovedWarnings(
-      session.stepWarnings,
-      appended === "steps" ? steps.slice(0, -1) : steps,
-      before.steps
-    ) +
-    dropMovedWarnings(
-      session.shutdownStepWarnings,
-      appended === "shutdown" ? shutdown.slice(0, -1) : shutdown,
-      before.shutdown ?? []
-    );
-}
-
-/**
  * Append a step to a recording and persist it. In "host" mode the file on disk
  * is re-read first, so a manual edit made mid-recording is honored; in "client"
  * mode this process never sees the client's disk, so the in-memory copy is
- * authoritative and the updated YAML travels back in the directive.
- *
- * That re-read is also the only chance anyone gets to NOTICE a hand edit, so
- * it is checked against the view it replaces — see {@link dropMovedWarnings}.
- * Client mode needs no such check: this host never sees the client's file.
+ * authoritative and the updated YAML travels back in the directive. `tag`
+ * saves the step inside the last `when:` blocks ({@link placeStep}).
  */
 export async function appendStepToFlow(
   session: RecordingSession,
   step: FlowStep,
-  block: RecordedBlock = "steps"
-): Promise<{ savedTo: FlowSavedTo; stepCount: number }> {
+  block: RecordedBlock = "steps",
+  tag?: Pick<StepPlacement, "into" | "open">
+): Promise<{ savedTo: FlowSavedTo; stepCount: number; position: number[]; flow: FlowFile }> {
+  const placement: StepPlacement = { block, ...tag };
   // The session's OWN key, not a fresh resolution of it: the lock this append
   // takes and the identity {@link assertSessionStillLive} checks must be the
   // same one, or a key that moved under the session (a symlink repointed
@@ -5548,32 +5646,34 @@ export async function appendStepToFlow(
     assertSessionStillLive(session, step);
     session.lastTouchedSeq = touch();
     if (session.persist === "host") {
-      adoptRecordedFile(session, parseFlow(await appendStep(session.filePath, step, block)), block);
+      const { updated, position } = await appendStep(session.filePath, step, placement);
+      session.flow = parseFlow(updated);
       // Count inside the lock, off the just-refreshed `session.flow`: a caller
       // reading `session.flow.steps.length` after this returns would be racing a
       // concurrent same-key append, which can reassign `session.flow` between
       // the release here and that read.
-      return { savedTo: session.filePath, stepCount: recordedCount(session.flow, block) };
-    }
-    const list = block === "shutdown" ? (session.flow.shutdown ??= []) : session.flow.steps;
-    list.push(step);
-    try {
-      // Both can reject on a bad step — validateFlow on a cross-field
-      // violation, serializeFlow on an unrepresentable one (e.g. a tap with
-      // un-normalized coordinates). Roll back on either: in client mode this
-      // in-memory copy is the ONLY copy, so leaving the rejected step in it
-      // would poison every later append and the finish itself.
-      validateFlow(session.flow);
-      const flowFile = serializeFlow(session.flow);
       return {
-        savedTo: clientFileDirective(session.filePath, flowFile),
-        stepCount: list.length,
+        savedTo: session.filePath,
+        stepCount: recordedCount(session.flow, block),
+        position,
+        flow: session.flow,
       };
-    } catch (err) {
-      list.pop(); // nothing was recorded
-      if (session.flow.shutdown?.length === 0) delete session.flow.shutdown;
-      throw err;
     }
+    // A copy: in client mode the in-memory flow is the ONLY copy, so a step
+    // that validateFlow (a cross-field violation) or serializeFlow (an
+    // unrepresentable step, e.g. a tap with un-normalized coordinates)
+    // rejects must leave it as it was, or it would poison every later append
+    // and the finish itself.
+    const { flow, position } = placeStep(session.flow, step, placement);
+    validateFlow(flow);
+    const flowFile = serializeFlow(flow);
+    session.flow = flow;
+    return {
+      savedTo: clientFileDirective(session.filePath, flowFile),
+      stepCount: recordedCount(flow, block),
+      position,
+      flow,
+    };
   });
 }
 
@@ -5716,18 +5816,23 @@ async function afterDeferredShutdown<R extends { message: string }>(
 /**
  * A recorder whose `shutdown: true` calls first run the deferred fragment
  * shutdown ({@link afterDeferredShutdown}): a replay runs it before the test's
- * own shutdown steps, and what it returns reaches them.
+ * own shutdown steps, and what it returns reaches them. `refuse` runs before
+ * it, so a call it refuses runs nothing.
  */
 export function deferredShutdownFirst<
   P extends { name: string; project_root: string; shutdown?: boolean | undefined },
   R extends { message: string; fragmentShutdown?: FragmentShutdownReport },
->(tool: ToolDefinition<P, R>): ToolDefinition<P, R> {
+>(
+  tool: ToolDefinition<P, R>,
+  refuse?: (session: RecordingSession, params: P, ctx: ToolContext | undefined) => Promise<void>
+): ToolDefinition<P, R> {
   const record = tool.execute.bind(tool);
   return {
     ...tool,
     async execute(services, params, ctx) {
       if (!params.shutdown) return record(services, params, ctx);
       const session = await requireRecordingSession(params.project_root, params.name);
+      await refuse?.(session, params, ctx);
       return afterDeferredShutdown(session, ctx, () => record(services, params, ctx));
     },
   };

@@ -106,7 +106,8 @@ function registry(behaviour: { metroDown?: boolean } = {}): Registry {
 }
 
 async function writeTest(name: string, yaml: string): Promise<void> {
-  await fs.writeFile(e2e(`${name}.yaml`), yaml);
+  // Version 3: on an iOS simulator an older file runs on the version 2 runner.
+  await fs.writeFile(e2e(`${name}.yaml`), `version: 3\n${yaml}`);
 }
 
 async function run(r: Registry, name: string, extra: Record<string, unknown> = {}) {
@@ -158,6 +159,16 @@ describe("a run with no metroPort", () => {
 });
 
 describe("a run with metroPort", () => {
+  it("refuses an older file on an iOS simulator, whose runner has no Metro port", async () => {
+    // Written raw: writeTest makes version 3. The run: step makes it resolve a device.
+    await writeTest("inner", `steps:\n  - tool: metro-tool\n`);
+    await fs.writeFile(e2e("old.yaml"), "version: 2\nsteps:\n  - run: inner.yaml\n");
+    await expect(run(registry(), "old", { metroPort: 8097 })).rejects.toThrow(
+      'E2E test "old" was not run. On an iOS simulator, metroPort needs `version: 3`'
+    );
+    expect(calls).toEqual([]);
+  });
+
   it("replaces every Metro port, also one the file wrote, and touches no other port", async () => {
     const result = await run(registry(), "steps", { metroPort: 8097 });
     expect(result.ok).toBe(true);
@@ -355,7 +366,7 @@ shutdown:
   it("is written back as the map, and a plain path stays a plain path", () => {
     const text =
       "steps:\n  - run: { path: frag.yaml, metroPort: 8099 }\n  - run: { path: other.yaml }\n";
-    const yaml = serializeFlow(parseFlow(text));
+    const yaml = serializeFlow(parseFlow(`version: 3\n${text}`));
     expect(parseFlow(yaml).steps).toEqual([
       { kind: "run", flow: "frag.yaml", metroPort: 8099 },
       { kind: "run", flow: "other.yaml" },
@@ -369,26 +380,41 @@ shutdown:
     ['metroPort: "8096"', /metroPort/],
     ["metroPort: 8096, port: 1", /`port`/],
   ])("refuses run: { path: frag.yaml, %s }", (extra, message) => {
-    expect(() => parseFlow(`steps:\n  - run: { path: frag.yaml, ${extra} }\n`)).toThrow(message);
+    expect(() => parseFlow(`version: 3\nsteps:\n  - run: { path: frag.yaml, ${extra} }\n`)).toThrow(
+      message
+    );
+  });
+
+  it("refuses a run: metroPort in a file older than version 3", () => {
+    expect(() => parseFlow("steps:\n  - run: { path: frag.yaml, metroPort: 8096 }\n")).toThrow(
+      "run.metroPort needs `version: 3`"
+    );
+    expect(() =>
+      parseFlow(
+        "version: 2\nsteps:\n  - when: { platform: ios }\n    steps:\n      - run: { path: frag.yaml, metroPort: 8096 }\n"
+      )
+    ).toThrow("run.metroPort needs `version: 3`");
+    expect(parseFlow("version: 2\nsteps:\n  - run: { path: frag.yaml }\n").steps).toEqual([
+      { kind: "run", flow: "frag.yaml" },
+    ]);
   });
 
   it("refuses a run: map without a path", () => {
-    expect(() => parseFlow("steps:\n  - run: { metroPort: 8096 }\n")).toThrow(/needs a `path`/);
+    expect(() => parseFlow("version: 3\nsteps:\n  - run: { metroPort: 8096 }\n")).toThrow(
+      /needs a `path`/
+    );
   });
 
-  it("is what the recorder writes for a live e2e-execute call with a metroPort", async () => {
+  it("is recorded from a step line as written, and the fragment runs on that port", async () => {
     const r = registry();
-    await flowStartRecordingTool.execute({}, { name: "rec", project_root: root });
-    const add = (args: Record<string, unknown>) =>
-      r.invokeTool("e2e-add-step", {
-        name: "rec",
-        project_root: root,
-        command: "e2e-execute",
-        args: JSON.stringify({ project_root: root, prerequisiteAcknowledged: true, ...args }),
-      });
-    await add({ name: "inner", metroPort: "8096" });
-    await add({ name: "inner" });
-    // The live call ran its fragment on that port.
+    const udid = "00000000-0000-0000-0000-0000000000ab";
+    await writeTest("inner", `steps:\n  - tool: metro-tool\n`);
+    await flowStartRecordingTool.execute({}, { udid, name: "rec", project_root: root });
+    const add = (step: string) =>
+      // No runner tree to read here.
+      r.invokeTool("e2e-add-step", { name: "rec", project_root: root, udid, step, tree: false });
+    await add("run: { path: inner.yaml, metroPort: 8096 }");
+    await add("run: inner.yaml");
     expect(portsOf("metro-tool")).toEqual([8096, "absent"]);
     const saved = parseFlow(await fs.readFile(e2e("rec.yaml"), "utf8"));
     expect(saved.steps).toEqual([

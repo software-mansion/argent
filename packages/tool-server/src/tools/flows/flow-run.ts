@@ -47,6 +47,7 @@ import {
   flowNameCasingError,
   flowPathCasingError,
   isBlockStep,
+  isBeforeVersion3,
   parseFlow,
   flowFormatVersion,
   resolveStepReferences,
@@ -66,6 +67,7 @@ import {
   ClientProjectAccess,
   clientBaselineDir,
   HostProjectAccess,
+  StagedBaselines,
   type ProjectAccess,
 } from "./project-access";
 import {
@@ -128,18 +130,16 @@ import {
   invokeOnDevice,
   ABORTED_OUTCOME,
   probeWhenCondition,
+  actedOnThrow,
   type ActionEnv,
   type DirectiveOutcome,
 } from "./flow-actions";
+import { isNativeDevtoolsBlockResult } from "../../blueprints/native-devtools";
 import {
-  buildAppStateMessage,
-  isInjectableBundleId,
-  isNativeDevtoolsBlockResult,
-  nativeDevtoolsRef,
-  NATIVE_DEVTOOLS_CONNECT_BUDGET_MS,
-  type NativeDevtoolsApi,
-  type NativeDevtoolsAppState,
-} from "../../blueprints/native-devtools";
+  NATIVE_READY_POLL_MS,
+  NATIVE_READY_TIMEOUT_MS,
+  waitForForegroundApp,
+} from "./flow-launch-ready";
 import { androidDevtoolsRef, type AndroidDevtoolsApi } from "../../blueprints/android-devtools";
 import {
   chromiumCdpRef,
@@ -152,6 +152,7 @@ import { untrackChromiumPort } from "../../utils/chromium-discovery";
 import { isChromiumWindowHidden } from "../../utils/chromium-visibility";
 import {
   isIosPhysicalDevice,
+  isIosSimulator,
   isMacosBundleId,
   macosAppIdFromBundleId,
   parseChromiumCdpPort,
@@ -160,6 +161,7 @@ import {
 import { assertSupported, MACOS_APPS_FLAG } from "../../utils/capability";
 import { FLAG_ENUM_META_KEY } from "../../utils/flag-gated-text";
 import { getTrackedMacosApp, otherWorktreeOfBuild } from "../../utils/macos-apps";
+import { createRunFlowTool as createVersion2RunFlowTool } from "./version-2/flow-run";
 import {
   runSnapshot,
   warmSnapshotCapture,
@@ -169,7 +171,7 @@ import {
 import type { ArtifactHandle } from "../../artifacts";
 import { SECRET_PLACEHOLDER_MARKER } from "../../utils/secrets";
 import { describeVega } from "../describe/platforms/vega";
-import { pinStatusBar, restoreStatusBar } from "../../utils/status-bar";
+import { holdStatusBar, reassertStatusBar } from "../../utils/status-bar-pins";
 import { claimKey, claimPickedDevice, deviceClaims } from "../../utils/device-claims";
 
 // A dual-source call (name + e2e_test_path) must be diagnosed by the schema's
@@ -226,6 +228,11 @@ export interface StepReport {
    * ({@link networkCaptureWarning}).
    */
   warning?: string;
+  /**
+   * A step line of a recording that failed after it changed the device: what
+   * it did, as "scrolled 3 times". Absent in a replay.
+   */
+  acted?: string;
   /** Underlying tool id for `tool` steps. */
   tool?: string;
   /** Tool result for `tool` steps. */
@@ -341,7 +348,7 @@ export interface FlowPrerequisiteNotice {
 
 /**
  * The tools a `tool:` step can start a nested `flow-execute` with: itself, and
- * `flow-add-step` with `command: flow-execute`, which runs the call live.
+ * `e2e-add-step`, whose step line can run one live.
  */
 const FLOW_STARTING_TOOLS: ReadonlySet<string> = new Set(["e2e-execute", "e2e-add-step"]);
 
@@ -421,45 +428,16 @@ function nestingFailure(message: string): FailureError {
  */
 const POST_LAUNCH_SETTLE_MS = 1500;
 
-/**
- * Flows resolve selectors against the native UIView tree, served over the
- * native-devtools connection the injected dylib opens asynchronously after
- * launch. `fetchFlowTree` treats a missing connection as a hard per-read error
- * (it never degrades to the collapsing AX tree — see flow-tree.ts), so without
- * this gate a slow cold start would fail the first directive with a raw
- * tree-source error instead of reporting it on the launch step.
- *
- * Deliberately the same constant as the budget the measurement allows a dial: a
- * gate that waited longer would time out onto `unregistered`, whose remedy is a
- * tool-server restart, for an app the state machine still considered worth
- * waiting for.
- *
- * Exported so the gate's reason text can be pinned against it.
- */
-export const NATIVE_READY_TIMEOUT_MS = NATIVE_DEVTOOLS_CONNECT_BUDGET_MS;
-const NATIVE_READY_POLL_MS = 250;
-
-/**
- * How long the launch step has spent on the app by the time the gate takes its
- * verdict: the post-launch settle plus the whole connect wait. The gate's own
- * timeout is only the second half, so quoting it alone understates the age of a
- * process the step launched — the fact the remedies below rest on. Exported so
- * they can be pinned against it. A launch step quotes the time it measured
- * from the start of its restart-app call instead, so the figure also counts
- * restart-app itself, for example its wait for native network capture.
- */
-export const LAUNCH_TO_VERDICT_MS = POST_LAUNCH_SETTLE_MS + NATIVE_READY_TIMEOUT_MS;
+export { NATIVE_READY_TIMEOUT_MS };
 
 /**
  * `tool:` steps that can change or relaunch the foreground app — running one
- * drops {@link ActionEnv.treeTarget} outright instead of keeping it as an
- * unpinned hint, since the launched app may no longer be on screen at all, and
- * spends {@link ActionEnv.treeOutage}. `button` is included for its `home` case;
- * distinguishing button kinds would couple this list to that tool's arg schema.
- *
- * `launch-app` and `restart-app` re-set the id from their own `bundleId` once
- * they return, as an unpinned hint — they name the app they switched to, where
- * the rest leave it unknown.
+ * spends {@link ActionEnv.treeOutage}. `button` is included for its `home`
+ * case; distinguishing button kinds would couple this list to that tool's arg
+ * schema. None of them moves {@link ActionEnv.treeTarget}: the pin stays on the
+ * launched app, so a read after the app left the foreground fails instead of
+ * reading another app's tree. Only `launch-app` and `restart-app` re-pin, to
+ * the app their own `bundleId` names, once they return.
  */
 const FOREGROUND_CHANGING_TOOLS = new Set([
   "launch-app",
@@ -468,144 +446,6 @@ const FOREGROUND_CHANGING_TOOLS = new Set([
   "open-url",
   "button",
 ]);
-
-/**
- * Poll until native-devtools is connected for `bundleId`. Returns null once
- * connected, on abort (the caller reports the cancellation itself), and for an
- * app whose hierarchy this gate cannot wait for at all. Otherwise the reason the
- * connection never came up: the resolution error when the service is
- * unreachable, else the state measured off the running process, rewritten for
- * the one thing that distinguishes this caller — it has just launched the app.
- *
- * Measured rather than guessed: "re-run to relaunch" here would be the same
- * restart loop `appConnectionState` exists to break.
- */
-async function waitForNativeDevtools(
-  registry: Registry,
-  device: DeviceInfo,
-  bundleId: string,
-  signal?: AbortSignal,
-  relaunchedAt?: number
-): Promise<string | null> {
-  let api: NativeDevtoolsApi;
-  try {
-    const ref = nativeDevtoolsRef(device);
-    api = await registry.resolveService<NativeDevtoolsApi>(ref.urn, ref.options);
-  } catch (err) {
-    // Withheld for the same reason as the timeout below: an app the native
-    // tools refuse to target was never going to be served by this service.
-    if (!isInjectableBundleId(bundleId)) return null;
-    return `the native-devtools service is unavailable for ${bundleId} (${errMsg(err)})`;
-  }
-  const deadline = Date.now() + NATIVE_READY_TIMEOUT_MS;
-  for (;;) {
-    if (signal?.aborted) return null;
-    if (api.isConnected(bundleId)) return null;
-    if (Date.now() >= deadline) break;
-    if (!(await sleepOrAbort(NATIVE_READY_POLL_MS, signal))) return null;
-  }
-  // Timed out with no connection. An app the native tools refuse to target has
-  // no hierarchy to wait for, so that is its expected outcome rather than a
-  // launch failure; the refusal bites only where a selector needs the hierarchy,
-  // and `fetchFlowTree` reports it there.
-  //
-  // The wait itself still runs, deliberately: whether the dylib loads into a
-  // simulator system app is unsettled (#453 saw `connected: false` for
-  // com.apple.Preferences on iOS 26.5, an E2E run `connected: true` on 18.5).
-  // Only the VERDICT is withheld — before a measurement no arm below would
-  // consult for such an app, costing several uninterruptible simctl round-trips.
-  if (!isInjectableBundleId(bundleId)) return null;
-  // Measure why — the state may have flipped to connected since the last poll.
-  // The loop's abort check covers every exit but this one (`break` follows it
-  // synchronously); an abort during the uninterruptible measurement is caught by
-  // the caller, which drops the reason.
-  const state = await api.appConnectionState(bundleId).catch(() => "indeterminate" as const);
-  if (state === "connected") return null;
-  return flowLaunchGateReason(
-    bundleId,
-    state,
-    relaunchedAt === undefined ? undefined : Date.now() - relaunchedAt
-  );
-}
-
-/**
- * The measured diagnosis, rewritten for the one fact that separates this caller
- * from every other consumer of {@link buildAppStateMessage}: it has just run
- * `restart-app` on this bundle id and spent `spentMs` on it, at least
- * {@link LAUNCH_TO_VERDICT_MS}.
- *
- * Those messages are written for a reader who has not launched anything, so
- * emitted verbatim they hand back the action this step just took and an author
- * who obeys re-runs the flow into the identical state. Each state gets the
- * sentence that is true *after* a launch instead; the switch is exhaustive so a
- * state added later cannot inherit a remedy written for a reader who never
- * launched.
- */
-export function flowLaunchGateReason(
-  bundleId: string,
-  state: Exclude<NativeDevtoolsAppState, "connected">,
-  spentMs = LAUNCH_TO_VERDICT_MS
-): string {
-  const measured = buildAppStateMessage(bundleId, state);
-  switch (state) {
-    case "not_running":
-      // The step launched it and it is gone: a relaunch provably reproduces
-      // this, so the measured remedy reads as advice to change nothing.
-      return (
-        `${bundleId} was relaunched by this step and is no longer running ${spentMs} ms later, ` +
-        `so it exited after launch rather than failing to connect. Re-running the e2e test repeats the same launch: ` +
-        `start it by hand (launch-app, then describe or screenshot) to see the crash or early exit first.`
-      );
-    case "stale_process":
-      // The first sentence must not pick between the state's two producers: a
-      // process carrying no argent injection at all, or one carrying THIS
-      // endpoint and merely older than the listener — the measured text names
-      // both, and blaming the launchd environment would be false for the second.
-      // The environment IS right on a SECOND landing: a re-run's process is
-      // younger than any long-up listener, which rules that producer out (it
-      // needs `processAge + grace >= listenerAge`).
-      return (
-        `${measured} This step already relaunched it, so the process it measured predates whatever the ` +
-        `relaunch would have given it — re-run the e2e test to launch again. If it lands here twice, the ` +
-        `simulator's launchd environment is not holding argent's instrumentation: re-boot the device ` +
-        `(boot-device with force) before re-running.`
-      );
-    case "unregistered":
-      // Everywhere else this verdict reads the app's whole lifetime; here only
-      // this step's launch plus its wait, which a cold start can outlast — so the
-      // measured remedy would have the author restart a healthy tool-server. The
-      // figure is the whole spend: the poll checks the live map once before its
-      // first sleep, so a dial during the post-launch settle counts too.
-      return (
-        `${measured} A cold start slower than the ${spentMs} ms this step waited reads the ` +
-        `same way — if that is likely, re-run the e2e test to relaunch and wait again before restarting anything.`
-      );
-    case "connecting":
-      // A process seconds old, though this step launched the app
-      // spentMs ago — something relaunched it in between, so the
-      // handshake being waited on belongs to that later process. "Wait" is
-      // still right; crediting this step with that launch is not.
-      return (
-        `${measured} This step launched it ${spentMs} ms before that reading, so the process ` +
-        `being measured started after the step's own launch — something relaunched it in between. Re-run ` +
-        `the e2e test once the app is settled.`
-      );
-    case "indeterminate":
-      return (
-        `${measured} This step already performed that one restart, so re-run the e2e test at most once more ` +
-        `before restarting the tool-server rather than the app.`
-      );
-    case "provider_attached":
-      // The measured text offers a retry to a reader whose app has only just
-      // started; this step already spent that wait. What survives is the half
-      // that does not ask argent to restart a process the provider owns.
-      return (
-        `${measured} This step already waited ${spentMs} ms after launching it, so the ` +
-        `provider is lending a different app rather than one still connecting. Re-run the e2e test only ` +
-        `once it is lending this one; otherwise drive the app by coordinate.`
-      );
-  }
-}
 
 /**
  * Poll until the Vega automation toolkit — the only tree source on Vega —
@@ -640,8 +480,8 @@ async function waitForVegaAutomation(
  * Probe whether the android-devtools helper — the full-hierarchy source flows
  * resolve testIDs against (`flow-android-tree.ts`) — is usable.
  *
- * Unlike iOS's native-devtools (a connection the injected dylib opens
- * asynchronously *after* launch), the Android helper is a separate
+ * Unlike the iOS accessibility tree (which names the launched app only once
+ * it is in the foreground), the Android helper is a separate
  * `am instrument` process the registry spawns synchronously on first
  * `resolveService`: one resolution either brings it up (install + spawn + ping
  * handshake in the factory) or it can't run on this device. Hence a one-shot
@@ -663,34 +503,24 @@ async function androidDevtoolsReady(
 }
 
 /**
- * Gate a launch on the platform's full-hierarchy tree source being ready. If
- * it never comes up, every selector read would fail — `fetchFlowTree` refuses
- * to degrade to the trimmed AX tree — so the launch step fails outright with an
- * actionable, platform-specific reason instead of letting the first directive
- * surface a raw tree-source error.
+ * Gate a launch on the platform's flow tree source serving the launched app.
+ * If it never does, every selector read would fail — `fetchFlowTree` has no
+ * other source — so the launch step fails outright with an actionable,
+ * platform-specific reason instead of letting the first directive surface a
+ * raw tree-source error.
  *
- * Returns null when ready, when the platform needs no gate, when the run was
- * aborted, and for an iOS app the native tools refuse to target (see
- * {@link waitForNativeDevtools}) — there the launch is not what failed.
- * Otherwise the reason to report.
+ * Returns null when ready, when the platform needs no gate, and when the run
+ * was aborted. Otherwise the reason to report.
  *
- * The iOS wait is per bundle, and it does more than confirm readiness. A
- * successful launch pins later tree reads to this bundle
- * ({@link FlowTreeTarget}), so the read no longer has to agree with
- * auto-targeting about which app is frontmost — but the pin only names the app,
- * it does not prove the app can serve a hierarchy. This wait is the closest
- * evidence the gate has, so a launch that skips it hands the next selector step
- * a pin to a process whose tree source is not up yet. It is not a guarantee:
- * the wait ends on `isConnected`, which simulator-wide injection lets a
- * `com.apple.*` process satisfy, and the first selector read refuses that pin
- * anyway (see `queryFullHierarchyTree`).
+ * A successful iOS simulator launch pins later tree reads to this bundle
+ * ({@link FlowTreeTarget}): a read that finds another app in the foreground
+ * then fails with that fact instead of a selector miss.
  */
 async function treeSourceGate(
   registry: Registry,
   device: DeviceInfo,
   bundleId: string,
-  signal?: AbortSignal,
-  relaunchedAt?: number
+  signal?: AbortSignal
 ): Promise<string | null> {
   if (isIosPhysicalDevice(device) && !signal?.aborted) {
     // Physical devices read the XCUITest runner, not native devtools.
@@ -706,16 +536,11 @@ async function treeSourceGate(
       );
     }
   }
-  // Both iOS simulator platforms gate the same way: `waitForNativeDevtools`
-  // resolves the service through `nativeDevtoolsRef(device)`, which the
-  // blueprint serves over TCP for a remote sim.
+  // Both iOS simulator platforms gate the same way: the ax-service blueprint
+  // serves a remote sim over TCP.
   if ((device.platform === "ios" || device.platform === "ios-remote") && !signal?.aborted) {
-    const reason = await waitForNativeDevtools(registry, device, bundleId, signal, relaunchedAt);
-    if (reason !== null && !signal?.aborted) {
-      // Every reason names the bundle id, so the prefix must not: doubled, it
-      // reads as two failures reported back to back.
-      return `could not connect to native devtools. ${reason}`;
-    }
+    const reason = await waitForForegroundApp(registry, device, bundleId, signal);
+    if (reason !== null && !signal?.aborted) return reason;
   }
   if (device.platform === "android" && !signal?.aborted) {
     const { ready, reason } = await androidDevtoolsReady(registry, device);
@@ -778,8 +603,8 @@ function refreshMacosDeviceKind(state: ExecState): void {
 /**
  * Execute a `launch` step: start the app from a clean state — terminate and
  * relaunch via `restart-app`, so a copy left running by a prior run can't leak
- * state in — then settle and wait for the platform's full-hierarchy tree source
- * ({@link treeSourceGate}). Failures are reported as step outcomes, not thrown,
+ * state in — then settle and wait for the platform's flow tree source to serve
+ * it ({@link treeSourceGate}). Failures are reported as step outcomes, not thrown,
  * so the run still returns a structured report; a run cancelled mid-launch
  * returns the shared aborted outcome (reported as a skip).
  *
@@ -808,6 +633,7 @@ async function runLaunch(state: ExecState, app: Launch): Promise<DirectiveOutcom
   }
   // The previous app is terminating and the new one has not started, so a
   // failed or aborted launch must not leave the old target behind.
+  const before = { treeTarget: state.treeTarget, appStarted: state.appStarted };
   state.treeTarget = undefined;
   state.appStarted = true;
   // An `{ app, args }` entry's args reach only its own platform. A Mac app
@@ -820,7 +646,6 @@ async function runLaunch(state: ExecState, app: Launch): Promise<DirectiveOutcom
         ? (appLaunchArgs(app, "macos") ?? [])
         : undefined;
   let restart: unknown;
-  const relaunchedAt = Date.now();
   try {
     restart = await invokeOnDevice(env, "restart-app", {
       bundleId,
@@ -830,25 +655,30 @@ async function runLaunch(state: ExecState, app: Launch): Promise<DirectiveOutcom
     // A cancellation makes the sub-tool reject; that rejection is the abort,
     // not an app failure, so it must not be attributed to restart-app.
     if (signal?.aborted) return ABORTED_OUTCOME;
-    return { ok: false, reason: `restart-app failed: ${errMsg(err)}` };
+    // It may have stopped the app before it failed.
+    return {
+      ok: false,
+      reason: `restart-app failed: ${errMsg(err)}`,
+      acted: `may have stopped ${bundleId}`,
+    };
   }
   // A blocked precheck is RESOLVED rather than thrown, and returns before the
-  // terminate and the launch — so the app was never started. Every remedy below
-  // is written for one this step did launch: unread, the gate measures an app
-  // that never ran and `not_running` becomes "it exited after launch".
+  // terminate and the launch — so the app was never started, and the gate
+  // would wait the whole budget for it.
   if (isNativeDevtoolsBlockResult("restart-app", restart)) {
+    // Nothing was stopped, so the app in front is the one before.
+    state.treeTarget = before.treeTarget;
+    state.appStarted = before.appStarted;
     return { ok: false, reason: `restart-app did not start ${bundleId}: ${restart.message}` };
   }
   refreshMacosDeviceKind(state);
   if (!(await sleepOrAbort(POST_LAUNCH_SETTLE_MS, signal))) return ABORTED_OUTCOME;
-  const gate = await treeSourceGate(registry, device, bundleId, signal, relaunchedAt);
+  const gate = await treeSourceGate(registry, device, bundleId, signal);
   // The gate returns null (ready) on abort — check the signal before trusting
   // it, or a cancelled gate would read as a launch that verified readiness.
   if (signal?.aborted) return ABORTED_OUTCOME;
-  if (gate) return { ok: false, reason: gate };
-  // A FRESH object every time, never a mutation of the previous target: the
-  // app just cold-started, so a re-pin has to re-arm `probeAnswered`.
-  state.treeTarget = { bundleId, pinned: true, probeAnswered: false };
+  if (gate) return { ok: false, reason: gate, acted: `restarted ${bundleId}` };
+  state.treeTarget = { bundleId };
   // A Mac app's note: argent force-quit its own copy, or the new process
   // showed no window in time. An Android app's note: Android stopped waiting
   // before the app drew its first frame. The launch worked either way.
@@ -887,7 +717,14 @@ async function runLaunch(state: ExecState, app: Launch): Promise<DirectiveOutcom
 async function runChromiumLaunch(state: ExecState, app: Launch): Promise<DirectiveOutcome> {
   const { registry, device, signal } = deviceEnv(state);
 
-  if (state.chromiumLaunched) return bootChromiumForLaunch(state, app);
+  if (state.chromiumLaunched) {
+    // The instance would go down at the end of the call, and the recording
+    // would lose its device.
+    if (state.recordingLine) {
+      return { ok: false, reason: "A recording cannot boot a second Chromium instance." };
+    }
+    return bootChromiumForLaunch(state, app);
+  }
   state.chromiumLaunched = true;
 
   const spec = chromiumLaunchSpec(app);
@@ -1195,8 +1032,6 @@ interface ExecState extends Omit<ActionEnv, "device"> {
   updateBaselines: boolean;
   reports: StepReport[];
   stopped: boolean;
-  /** Whether the status bar was pinned for this run (and so must be restored). */
-  pinned: boolean;
   /**
    * Chromium instances the runner booted, oldest first — torn down in reverse at
    * run end. A chromium standalone flow's leading launch has its boot hoisted into
@@ -1277,6 +1112,311 @@ interface ExecState extends Omit<ActionEnv, "device"> {
    * it about settings a running app reads only at start.
    */
   appStarted: boolean;
+  /**
+   * The run is one step line of a recording ({@link runRecordingStep}). It
+   * stays on the recording's device, so a launch that would boot another
+   * Chromium instance fails, and a failed step says what it changed (`acted`).
+   */
+  recordingLine: boolean;
+}
+
+/** The `acted` of a failed report: only a recording line says what a failed step did. */
+function actedOf(state: ExecState, what: string | undefined): { acted?: string } {
+  return state.recordingLine && what !== undefined ? { acted: what } : {};
+}
+
+/**
+ * The run state of a recording's step lines: what a replay holds between two
+ * steps about the device, kept on the recording so that each step line starts
+ * where the one before it ended. What a run must tear down (the Chromium
+ * instances it booted, its device claims) belongs to one call only.
+ */
+export interface RecordingRunState {
+  /** The device the recording's step lines run on. */
+  device: DeviceInfo;
+  treeTarget?: ActionEnv["treeTarget"];
+  treeOutage: NonNullable<ActionEnv["treeOutage"]>;
+  lastRead: NonNullable<ActionEnv["lastRead"]>;
+  snapshotApps: Map<string, string>;
+  networkCaptureNoted: Map<string, string>;
+  chromiumLaunched: boolean;
+  attachedAppPath?: string;
+  appStarted: boolean;
+}
+
+/**
+ * The run state a replay holds after the steps of `flow`, as far as the file
+ * tells: the app of its last top-level `launch`, or `tool: launch-app` /
+ * `restart-app` step, is pinned, and on Chromium a `launch` attached to the
+ * instance.
+ */
+export function newRecordingRunState(device: DeviceInfo, flow: FlowFile): RecordingRunState {
+  const launch = flow.steps.findLast((step) => step.kind === "launch");
+  const pin = flow.steps.findLast((step) => step.kind === "launch" || toolLaunchedApp(step));
+  const launched = pin && toolLaunchedApp(pin);
+  const bundleId =
+    pin?.kind === "launch"
+      ? device.platform !== "chromium"
+        ? appIdForPlatform(pin.app, device.platform)
+        : undefined
+      : // A reference resolves only in a replay: no pin, rather than a wrong one.
+        launched && !launched.includes("{{")
+        ? launched
+        : undefined;
+  return {
+    device,
+    ...(bundleId ? { treeTarget: { bundleId } } : {}),
+    treeOutage: {},
+    lastRead: {},
+    snapshotApps: new Map(),
+    networkCaptureNoted: new Map(),
+    chromiumLaunched: launch !== undefined && device.platform === "chromium",
+    appStarted:
+      launch !== undefined ||
+      flow.steps.some(
+        (step) =>
+          step.kind === "tool" && step.name !== "button" && FOREGROUND_CHANGING_TOOLS.has(step.name)
+      ) ||
+      Boolean(flow.executionPrerequisite),
+  };
+}
+
+/** The app a `tool: launch-app` or `restart-app` step re-pins a replay to. */
+function toolLaunchedApp(step: FlowStep): string | undefined {
+  if (step.kind !== "tool" || (step.name !== "launch-app" && step.name !== "restart-app")) {
+    return undefined;
+  }
+  const launched = (step.args as { bundleId?: unknown } | undefined)?.bundleId;
+  return typeof launched === "string" ? launched : undefined;
+}
+
+/** The fields of a recording's run state that a step can change. */
+function runStateFields(run: RecordingRunState) {
+  return {
+    device: run.device,
+    treeTarget: run.treeTarget,
+    chromiumLaunched: run.chromiumLaunched,
+    attachedAppPath: run.attachedAppPath,
+    appStarted: run.appStarted,
+  };
+}
+
+/**
+ * Writes what `state` changed back to `run`. With `since`, only the fields
+ * that differ from it: a fragment shutdown or step line that ran meanwhile
+ * keeps its own changes.
+ */
+function keepRunState(
+  run: RecordingRunState,
+  state: ExecState,
+  since?: ReturnType<typeof runStateFields>
+): void {
+  const now: ReturnType<typeof runStateFields> = {
+    device: state.device ?? run.device,
+    treeTarget: state.treeTarget,
+    chromiumLaunched: state.chromiumLaunched,
+    attachedAppPath: state.attachedAppPath,
+    appStarted: state.appStarted,
+  };
+  for (const key of Object.keys(now) as (keyof typeof now)[]) {
+    if (!since || now[key] !== since[key]) Object.assign(run, { [key]: now[key] });
+  }
+}
+
+/**
+ * Put back what an unsaved step's `launch` changed: the file has no such
+ * launch. With `left` (the fields as the step itself left them), only while
+ * both still hold those values: a fragment shutdown drained meanwhile keeps
+ * what it set, and the two fields stay a pair.
+ */
+export function restoreLaunch(
+  run: RecordingRunState,
+  before: LaunchFields,
+  left?: LaunchFields
+): void {
+  if (
+    left &&
+    (run.chromiumLaunched !== left.chromiumLaunched || run.attachedAppPath !== left.attachedAppPath)
+  )
+    return;
+  run.chromiumLaunched = before.chromiumLaunched;
+  if (before.attachedAppPath === undefined) delete run.attachedAppPath;
+  else run.attachedAppPath = before.attachedAppPath;
+}
+
+/** The run state that a `launch` changes. */
+function launchFields(run: LaunchFields): LaunchFields {
+  return { chromiumLaunched: run.chromiumLaunched, attachedAppPath: run.attachedAppPath };
+}
+
+type LaunchFields = Pick<RecordingRunState, "chromiumLaunched" | "attachedAppPath">;
+
+/** Where a step line runs: the recording's file and what its steps read. */
+export interface RecordingStepInput {
+  run: RecordingRunState;
+  step: FlowStep;
+  /** Run the step as a step of the `shutdown:` block. */
+  shutdown: boolean;
+  /** The recording's file: the anchor of `run:` targets, `script:` paths, and baselines. */
+  filePath: string;
+  /**
+   * The call is over a link: the step reads the files the client sent with
+   * it, anchored on the recording's real file on the client (`canonical`),
+   * and keys its baselines in the client's `baselineDir`.
+   */
+  client?: { project: ClientProjectAccess; canonical: string; baselineDir: string };
+  /** The e2e test's name. */
+  display: string;
+  projectRoot: string;
+  /** The test's `vars:`. */
+  fileVars: FlowVars;
+  /** The output document the step starts from. */
+  output: FlowOutput;
+  onResolve?: ActionEnv["onResolve"];
+}
+
+export interface RecordingStepResult {
+  reports: StepReport[];
+  /** The call was cancelled. */
+  aborted: boolean;
+  /** The output document after the step. */
+  output: FlowOutput;
+  /** The step typed a `{{secret:...}}` placeholder, so the screen may show it. */
+  typedSecret: boolean;
+  /** The snapshot keys the step added or moved to another app: the run state's, once the step is saved. */
+  snapshotChanges: Map<string, string>;
+  /**
+   * The `shutdown:` blocks of the fragments that the step's `run:` steps
+   * loaded, not yet run ({@link deferShutdown}). Only for a step of `steps:`.
+   */
+  deferredShutdown?: ReturnType<typeof deferShutdown>;
+  /**
+   * The baselines the step's snapshots wrote, held until the caller saves the
+   * step and applies them.
+   */
+  baselines: StagedBaselines;
+  /**
+   * The launch fields right before the step's were written back (with what a
+   * fragment shutdown drained during the step set), and as the step left them.
+   */
+  launch: { before: LaunchFields; after: LaunchFields };
+}
+
+/**
+ * Run one step of a recording with the code of a replay: an {@link ExecState}
+ * built from the recording's run state, which takes back the state after the
+ * step, also after a failure, since it describes the device.
+ */
+export async function runRecordingStep(
+  registry: Registry,
+  ctx: ToolContext | undefined,
+  input: RecordingStepInput
+): Promise<RecordingStepResult> {
+  const { run } = input;
+  const since = runStateFields(run);
+  const snapshotsBefore = new Map(run.snapshotApps);
+  const { client } = input;
+  const canonicalPath = client?.canonical ?? (await canonicalFlowPath(input.filePath));
+  const project = client?.project ?? new HostProjectAccess();
+  const baselines = new StagedBaselines(project);
+  const state: ExecState = {
+    registry,
+    ctx,
+    device: run.device,
+    deviceIsExplicit: true,
+    signal: ctx?.signal,
+    treeTarget: run.treeTarget,
+    treeOutage: run.treeOutage,
+    lastRead: run.lastRead,
+    // The caller may have acted on the app since the last step line.
+    lastActionAt: Date.now(),
+    ...(input.onResolve ? { onResolve: input.onResolve } : {}),
+    flowsDir: path.dirname(canonicalPath),
+    viaUpload: false,
+    project: baselines,
+    baselineDir:
+      client?.baselineDir ?? baselineDirFor(canonicalPath, input.display, hostBaselinesDirectory),
+    updateBaselines: false,
+    reports: [],
+    stopped: false,
+    owned: [],
+    endClaims: new Map(),
+    chromiumLaunched: run.chromiumLaunched,
+    // A copy: the caller keeps the step's changes only when the step is saved.
+    snapshotApps: new Map(snapshotsBefore),
+    // Per step: a step line that types a secret returns no tree. A step line
+    // that a replay runs shares that replay's taint, both ways.
+    secret: ctx?.flowSecret ?? {},
+    ...(run.device.platform === "chromium" ? { attachedDeviceId: run.device.id } : {}),
+    ...(run.attachedAppPath !== undefined ? { attachedAppPath: run.attachedAppPath } : {}),
+    projectRoot: input.projectRoot,
+    runVars: {},
+    output: { doc: input.output },
+    scriptLogBudget: createScriptLogBudget(),
+    networkCaptureNoted: run.networkCaptureNoted,
+    ...(ctx?.emitProgress ? { onStepReport: ctx.emitProgress } : {}),
+    shutdownQueue: [],
+    inShutdown: false,
+    appStarted: run.appStarted,
+    recordingLine: true,
+  };
+  const scope: StepScope = {
+    runStack: [...(ctx?.flowStack ?? []), { canonical: canonicalPath, display: input.display }],
+    fileVars: input.fileVars,
+    rootDisplay: input.display,
+    depth: 0,
+    legacyPoints: false,
+    recording: true,
+  };
+  let threw = true;
+  // What an unsaved step's launch is put back to: the run's values right
+  // before the step's are written back, so a fragment shutdown drained while
+  // the step ran keeps what it set.
+  let launched: LaunchFields;
+  try {
+    if (input.shutdown) {
+      // As a replay runs a step of the shutdown block: a `run:` step's own
+      // shutdown runs right after it.
+      state.shutdownQueue.push({ steps: [input.step], scope });
+      await execShutdown(state);
+    } else {
+      await execSteps(state, [input.step], scope);
+    }
+    threw = false;
+  } finally {
+    // The device as the step left it, for the next step line.
+    launched = launchFields(run);
+    keepRunState(run, state, since);
+    // A step that did not pass is not saved: the file still has no launch.
+    const passed =
+      !threw &&
+      !state.signal?.aborted &&
+      !state.reports.some((r) => r.status === "fail" || r.status === "error");
+    // Nor the app that a launch named for the attached instance, which is
+    // what the recording's snapshots are keyed to.
+    if (!passed) restoreLaunch(run, launched);
+    await teardownOwned(state);
+  }
+  return {
+    reports: state.reports,
+    aborted: state.signal?.aborted === true,
+    output: state.output.doc,
+    typedSecret: state.secret.typed === true,
+    snapshotChanges: new Map(
+      [...state.snapshotApps].filter(([key, app]) => snapshotsBefore.get(key) !== app)
+    ),
+    ...(!input.shutdown && canDeferShutdown(state, false)
+      ? {
+          deferredShutdown: deferShutdown(
+            // Outside this line's staging, so its snapshots compare.
+            { ...state, project },
+            run
+          ),
+        }
+      : {}),
+    baselines,
+    launch: { before: launched, after: launchFields(state) },
+  };
 }
 
 /**
@@ -1374,12 +1514,13 @@ function toolSchemas(registry: Registry): ToolSchemaLookup {
  * link does not carry, and each is lifted on its own once it does. A nested
  * run checks its own flow again when it starts (a `flow-add-step` call runs
  * one without this check first); `origin` words the refusal for that flow.
+ * A step line sets `origin.remedy`, which replaces the advice for a replay.
  */
 export function assertUploadSelfContained(
   registry: Registry,
   flow: FlowFile,
   closure: { project: ClientProjectAccess; rootCanonical: string } | undefined,
-  origin: { subject: string; arrival: string } = {
+  origin: { subject: string; arrival: string; remedy?: string } = {
     subject: "This e2e test",
     arrival: "it arrived as an upload",
   }
@@ -1489,12 +1630,15 @@ export function assertUploadSelfContained(
     `${origin.subject} is not self-contained, and ${origin.arrival}. The steps below read ` +
       `or write project files, which stay on the client:\n` +
       offending.map((o) => `  - ${o.line}`).join("\n") +
-      `\nRun the e2e test on the computer that runs the tool-server, with no link and no ` +
-      `ARGENT_TOOLS_URL, so that the tool-server reads the files in place.` +
+      `\n${
+        origin.remedy ??
+        "Run the e2e test on the computer that runs the tool-server, with no link and no " +
+          "ARGENT_TOOLS_URL, so that the tool-server reads the files in place."
+      }` +
       `${uploadUpdateHint(servable)}` +
       // An older client lists e2e_test_path from this schema but collects the
-      // files only for flow_path.
-      (servable.length > 0
+      // files only for flow_path. A step line has no such param.
+      (servable.length > 0 && origin.remedy === undefined
         ? " A client older than the e2e_test_path param sends those files for a test passed as flow_path."
         : "") +
       toolFilePathHints(toolFileFixes),
@@ -1584,11 +1728,12 @@ type Params = z.infer<typeof zodSchema>;
 export function createRunFlowTool(
   registry: Registry
 ): ToolDefinition<Params, FlowRunResult | FlowPrerequisiteNotice> {
+  const version2Runner = createVersion2RunFlowTool(registry);
   return {
     id: "e2e-execute",
-    description: `Run a saved YAML e2e test end to end. Use when replaying a recorded path or QA regression (use gesture tools for one-off actions, \`e2e-start-recording\` to author tests). Pass exactly one e2e test source: \`name\` or \`e2e_test_path\`.
-Returns a per-step report (\`ok: false\` on step failure). A main-step failure skips remaining main steps, then runs \`shutdown:\` steps (marked \`shutdown: true\`; failure sets \`shutdownFailed\`).
-Over a link (\`argent link\` / \`ARGENT_TOOLS_URL\`), the client uploads the test, \`run:\` fragments, baselines, and absolute \`.png\`/\`.yaml\` args; steps needing other client files (e.g. \`script:\`, recording tools, directories) fail before step 1. Fails if the YAML is invalid, no unique matching device is booted, or pre-step link validation fails.`,
+    description: `Run a saved YAML e2e test end to end. Use when replaying a recorded path or regression. Choose exactly one e2e test source, \`name\` or \`e2e_test_path\`. Use \`e2e-start-recording\` to author a test.
+Returns \`ok\` and a per-step report, or a notice if a fragment's prerequisite still needs acknowledgment. A main-step failure skips later main steps and runs cleanup. Check \`shutdownFailed\` for failed cleanup. A false \`when:\` guard can skip steps in a successful run.
+Fails before the first step if the YAML is invalid, a required device cannot be selected, or link validation fails. Over a link, the client uploads the test, fragments, baselines, and eligible PNG, YAML, and audio file arguments with absolute paths. Scripts and directory arguments require a run without a link.`,
     zodSchema,
     aliases: ["flow-execute"],
     destructive: true,
@@ -1602,7 +1747,7 @@ Over a link (\`argent link\` / \`ARGENT_TOOLS_URL\`), the client uploads the tes
     longRunning: true,
     fileInputs: E2E_TEST_FILE_INPUTS,
     services: () => ({}),
-    async execute(_services, params, ctx?: ToolContext) {
+    async execute(services, params, ctx?: ToolContext) {
       const runStartedAt = Date.now();
       const signal = ctx?.signal;
       const root = await readRootTest(params, ctx);
@@ -1762,13 +1907,40 @@ Over a link (\`argent link\` / \`ARGENT_TOOLS_URL\`), the client uploads the tes
         throw error;
       }
 
+      // An e2e test file older than version 3 on an iOS simulator runs on the
+      // runner it was written for: the whole call, kept unchanged in version-2/.
+      // Nothing has touched the device yet, and it repeats the checks above.
+      if (device !== null && isIosSimulator(device) && isBeforeVersion3(flow)) {
+        try {
+          // That runner has no Metro port of the run, and would drop it.
+          if (params.metroPort !== undefined) {
+            throw preflightFailure({
+              code: FAILURE_CODES.TOOL_INPUT_INVALID,
+              message:
+                `E2E test "${flowName}" was not run. On an iOS simulator, metroPort needs ` +
+                "`version: 3` at the top of the e2e test.",
+            });
+          }
+          return await version2Runner.execute(services, params, ctx);
+        } finally {
+          try {
+            // That runner restores the status bar without a hold, also under a live recording.
+            await reassertStatusBar(device);
+          } finally {
+            // That runner takes and ends a claim of its own, not this one.
+            endClaim?.();
+          }
+        }
+      }
+
       // Normalize the status bar (clock/battery/signal) for the whole run so it
       // never drives a snapshot diff. Pinned before step 1 — it's a device-level
       // override independent of the app, so a standalone flow's leading launch step
       // (relaunch + settle) doubles as propagation headroom. No-op (returns
-      // false) on chromium/vega and on a run already cancelled; restored on
-      // teardown.
-      const statusBarPinned = device !== null && (await pinStatusBar(device, signal));
+      // null) on chromium/vega and on a run already cancelled; released on
+      // teardown. A hold, so a run inside a live recording on this device does
+      // not clear the recording's pin.
+      const releaseStatusBar = device !== null ? await holdStatusBar(device, signal) : null;
       if (device !== null && !signal?.aborted && mayRunSnapshotStep(flow)) {
         void warmSnapshotCapture(registry, device);
       }
@@ -1800,6 +1972,9 @@ Over a link (\`argent link\` / \`ARGENT_TOOLS_URL\`), the client uploads the tes
         // its own, which is why that step spends this verdict rather than
         // inheriting whatever the sub-run proved.
         treeOutage: {},
+        // Same shape and sharing as `treeOutage`: the tree of the last read,
+        // for a miss reason that reads it instead of the device.
+        lastRead: {},
         // The caller may have acted on the app right before this run.
         lastActionAt: Date.now(),
         flowsDir,
@@ -1809,7 +1984,6 @@ Over a link (\`argent link\` / \`ARGENT_TOOLS_URL\`), the client uploads the tes
         updateBaselines: Boolean(params.updateBaselines),
         reports: [],
         stopped: false,
-        pinned: statusBarPinned,
         owned: resolved.booted ? [resolved.booted] : [],
         endClaims: new Map(endClaim && device ? [[device.id, endClaim]] : []),
         ...(resolved.booted ? { hoistedBootMs: Date.now() - resolveStartedAt } : {}),
@@ -1828,6 +2002,7 @@ Over a link (\`argent link\` / \`ARGENT_TOOLS_URL\`), the client uploads the tes
         shutdownQueue: [],
         inShutdown: false,
         appStarted: Boolean(flow.executionPrerequisite),
+        recordingLine: false,
       };
 
       let aborted: boolean;
@@ -1839,6 +2014,7 @@ Over a link (\`argent link\` / \`ARGENT_TOOLS_URL\`), the client uploads the tes
           depth: 0,
           legacyPoints: flowFormatVersion(flow) < 2,
           ...(params.metroPort !== undefined ? { metroPort: params.metroPort } : {}),
+          recording: false,
         };
         if (flow.shutdown) state.shutdownQueue.push({ steps: flow.shutdown, scope: rootScope });
         // A throw out of the steps (a progress consumer that throws, say) still
@@ -1872,9 +2048,9 @@ Over a link (\`argent link\` / \`ARGENT_TOOLS_URL\`), the client uploads the tes
         // status-bar restore / chromium teardown lands after every step
         // already ran, and must not flip a finished run to FAIL.
         aborted = state.signal?.aborted === true;
-        // Restored on the device the pin was applied to — `state.device` may
+        // Released on the device the pin was applied to — `state.device` may
         // have moved on since.
-        if (state.pinned && device) await restoreStatusBar(device);
+        await releaseStatusBar?.();
         await teardownOwned(state);
       }
 
@@ -2384,7 +2560,8 @@ interface StepScope {
   /**
    * The steps are from a version 1 file, whose raw points and raw tool steps
    * are in an iOS simulator's portrait-native space (flow-legacy-points.ts).
-   * Set per file: a fragment of either version can run from the other.
+   * Set per file: a fragment of version 1 can run from a newer test, and the
+   * other way round.
    */
   legacyPoints: boolean;
   /**
@@ -2396,6 +2573,12 @@ interface StepScope {
    * own `port` stands, and a step without one resolves the device's port.
    */
   metroPort?: number;
+  /**
+   * The steps run to be recorded: a step line, and a `when:` block in it
+   * (`ActionEnv.recording`). Not a `run:` fragment's steps: they were saved
+   * for a replay, and run by its rules.
+   */
+  recording: boolean;
 }
 
 /** The vars in effect in `scope`: the test files' defaults, under the run's own. */
@@ -2484,7 +2667,7 @@ function mayRunSnapshotStep(flow: FlowFile): boolean {
 }
 
 /** Steps that only read the screen or wait, so the screen cannot change because of them. */
-const SCREEN_READING_STEPS: ReadonlySet<FlowStep["kind"]> = new Set([
+export const SCREEN_READING_STEPS: ReadonlySet<FlowStep["kind"]> = new Set([
   "echo",
   "await",
   "assert",
@@ -2673,18 +2856,22 @@ function canDeferShutdown(state: ExecState, viaUpload: boolean): boolean {
  * `reports`, numbered on from those already there.
  */
 function deferShutdown(
-  state: ExecState
+  state: ExecState,
+  run?: RecordingRunState
 ): (ctx: ToolContext | undefined, output: { doc: FlowOutput }, reports: object[]) => Promise<void> {
   const queue = state.shutdownQueue;
   return async (ctx, output, reports) => {
-    const { onStepReport: _, ...rest } = state;
+    const { onStepReport: _, onResolve: _resolve, ...rest } = state;
+    const since = run ? runStateFields(run) : undefined;
     const later: ExecState = {
       ...rest,
+      // A step line's fragment: on the device as the later step lines left it.
+      ...since,
+      ...(run ? { snapshotApps: run.snapshotApps } : {}),
       ctx,
       signal: ctx?.signal,
       reports: reports as StepReport[],
       stopped: false,
-      pinned: false,
       owned: [],
       endClaims: new Map(),
       output,
@@ -2696,6 +2883,7 @@ function deferShutdown(
     try {
       await execShutdown(later);
     } finally {
+      if (run) keepRunState(run, later, since);
       // A launch in shutdown may boot an instance of its own.
       await teardownOwned(later);
     }
@@ -2851,6 +3039,7 @@ async function execWhenStep(
   const guardStartedAt = Date.now();
 
   let met: boolean;
+  let guardWarning: { warning?: string } = {};
   if (step.condition.kind === "output") {
     const check = evaluateOutputCheck(step.condition.check, state.output.doc);
     label += `: ${escapeInline(check.reason)}`;
@@ -2864,8 +3053,10 @@ async function execWhenStep(
     met = platform === step.condition.platform;
   } else {
     const probe = await probeWhenCondition(deviceEnv(state), step.condition);
+    // The guard's warning (a cut tree) rides its marker, whatever the verdict.
+    if (probe.warning !== undefined) guardWarning = { warning: probe.warning };
     if (probe.aborted) {
-      pushReport(state, { ...marker, status: "skip", reason: "run aborted" });
+      pushReport(state, { ...marker, status: "skip", reason: "run aborted", ...guardWarning });
       reportBlockSkipped(state, step.steps, inner, "run aborted");
       return;
     }
@@ -2876,6 +3067,7 @@ async function execWhenStep(
         reason: `could not evaluate when guard (${label}): ${probe.reason}`,
         startedAt: guardStartedAt,
         durationMs: Date.now() - guardStartedAt,
+        ...guardWarning,
       });
       state.stopped = true;
       reportBlockSkipped(state, step.steps, inner, "when guard errored");
@@ -2892,6 +3084,7 @@ async function execWhenStep(
       reason: `condition not met (${label}) — block skipped (${n} step${n === 1 ? "" : "s"})`,
       startedAt: guardStartedAt,
       durationMs: Date.now() - guardStartedAt,
+      ...guardWarning,
     });
     reportBlockSkipped(state, step.steps, inner, "when block skipped");
     return;
@@ -2905,6 +3098,7 @@ async function execWhenStep(
     reason: `condition met (${label})`,
     startedAt: guardStartedAt,
     durationMs: Date.now() - guardStartedAt,
+    ...guardWarning,
   });
   await execSteps(state, step.steps, inner);
 }
@@ -2987,6 +3181,7 @@ async function execRunStep(
     fileVars,
     legacyPoints: flowFormatVersion(fragment) < 2,
     ...(step.metroPort !== undefined ? { metroPort: step.metroPort } : {}),
+    recording: false,
   });
   // Queued once the fragment loads, so it runs even when one of its steps
   // fails. At the run's end, beside the test's own shutdown, not indented
@@ -2997,7 +3192,10 @@ async function execRunStep(
   await execSteps(state, fragment.steps, fragmentScope);
 }
 
-type ScriptStepOutcome = Pick<StepReport, "status" | "reason" | "scriptLog" | "scriptLogTruncated">;
+type ScriptStepOutcome = Pick<
+  StepReport,
+  "status" | "reason" | "scriptLog" | "scriptLogTruncated" | "acted"
+>;
 
 /**
  * A `script` step's `reason` is written by the child: its own `throw` message
@@ -3038,7 +3236,7 @@ async function runScriptStep(
   step: Extract<FlowStep, { kind: "script" }>,
   scope: StepScope
 ): Promise<ScriptStepOutcome> {
-  const { outcome, result, unknownSecret } = await runFlowScriptStep({
+  const { outcome, result, unknownSecret, ran } = await runFlowScriptStep({
     flowDir: scopeFlowDir(scope),
     step,
     projectRoot: state.projectRoot,
@@ -3050,9 +3248,13 @@ async function runScriptStep(
     ...(state.signal ? { signal: state.signal } : {}),
   });
   if (outcome.status === "pass" && result?.output) state.output.doc = result.output;
-  return outcome.reason === undefined || unknownSecret
-    ? outcome
-    : { ...outcome, reason: oneLineReason(outcome.reason) };
+  const acted = outcome.status === "fail" || outcome.status === "error" ? ran !== "no" : false;
+  return {
+    ...(outcome.reason === undefined || unknownSecret
+      ? outcome
+      : { ...outcome, reason: oneLineReason(outcome.reason) }),
+    ...actedOf(state, acted ? "ran its script" : undefined),
+  };
 }
 
 type LeafStep = Exclude<FlowStep, BlockStep | { kind: "run" }>;
@@ -3123,7 +3325,7 @@ async function runFold(
 async function runSystemSettings(
   state: ExecState,
   step: Extract<FlowStep, { kind: "system-settings" }>
-): Promise<DirectiveOutcome> {
+): Promise<DirectiveOutcome & { result?: unknown }> {
   const { registry, ctx, signal } = state;
   const device = deviceEnv(state).device;
   if (signal?.aborted) return ABORTED_OUTCOME;
@@ -3156,6 +3358,7 @@ async function runSystemSettings(
       ok: true,
       reason: `${changed}${notes}`,
       ...(warning !== undefined ? { warning } : {}),
+      result,
     };
   } catch (err) {
     if (signal?.aborted) return ABORTED_OUTCOME;
@@ -3192,6 +3395,7 @@ async function execLeafStep(
         status: r.ok ? "pass" : "error",
         reason: r.reason,
         ...(r.warning !== undefined ? { warning: r.warning } : {}),
+        ...(r.ok ? {} : actedOf(state, r.acted)),
       };
     }
 
@@ -3207,17 +3411,20 @@ async function execLeafStep(
     case "rotate": {
       // A directive that *throws* (vs. reporting a failed outcome) must still
       // land in the structured report rather than abort the whole run
-      // unreported.
+      // unreported. Every status carries the step's warning.
+      let legacyWarning: string | undefined;
       try {
         const env = deviceEnv(state);
         const legacy = scope.legacyPoints
           ? await uprightLegacyPoints(env.device, step)
           : { step, warning: undefined };
-        const r = await runDirective(env, legacy.step);
+        legacyWarning = legacy.warning;
+        const r = await runDirective({ ...env, recording: scope.recording }, legacy.step);
         const warning = [legacy.warning, r.warning].filter((w) => w !== undefined).join(" ");
+        const warned = warning ? { warning } : {};
         // A run cancelled mid-directive is a skip (matching the pre-step guard
         // and `wait`), never a step failure — the app did nothing wrong.
-        if (r.aborted) return { ...base, status: "skip", reason: r.reason };
+        if (r.aborted) return { ...base, status: "skip", reason: r.reason, ...warned };
         // `indeterminate` is `idle`'s only non-passing outcome: a screen that
         // merely kept moving passes with a warning, and so does one that
         // rendered nothing, so what is left here is a wait that could not run
@@ -3227,21 +3434,37 @@ async function execLeafStep(
         // that the app was never judged. Scoped to `idle`, whose whole verdict
         // rests on being able to observe the screen, and to platforms with no
         // flow tree source, where every read fails.
+        // `error` is set by a step that could not run for a cause outside the
+        // app (the Argent library in it is not connected).
         if (
           !r.ok &&
-          r.indeterminate &&
-          (step.kind === "idle" || (device !== null && !supportsFlowTree(device.platform)))
+          (r.error === true ||
+            (r.indeterminate &&
+              (step.kind === "idle" || (device !== null && !supportsFlowTree(device.platform)))))
         ) {
-          return { ...base, status: "error", reason: r.reason };
+          return {
+            ...base,
+            status: "error",
+            reason: r.reason,
+            ...warned,
+            ...actedOf(state, r.acted),
+          };
         }
         return {
           ...base,
           status: r.ok ? "pass" : "fail",
           reason: r.reason,
-          ...(warning ? { warning } : {}),
+          ...warned,
+          ...(r.ok ? {} : actedOf(state, r.acted)),
         };
       } catch (err) {
-        return { ...base, status: "error", reason: errMsg(err) };
+        return {
+          ...base,
+          status: "error",
+          reason: errMsg(err),
+          ...(legacyWarning !== undefined ? { warning: legacyWarning } : {}),
+          ...actedOf(state, actedOnThrow(err)),
+        };
       }
     }
 
@@ -3271,6 +3494,8 @@ async function execLeafStep(
         status: r.ok ? "pass" : "fail",
         reason: r.reason,
         ...(r.warning !== undefined ? { warning: r.warning } : {}),
+        // A recording returns the map that puts the device back.
+        ...(state.recordingLine && r.result !== undefined ? { result: r.result } : {}),
       };
     }
 
@@ -3282,6 +3507,8 @@ async function execLeafStep(
           name: step.name,
           maxMismatch: step.maxMismatch ?? DEFAULT_MAX_MISMATCH,
           updateBaselines: state.updateBaselines,
+          // Only a recording's step line holds its writes until the step is saved.
+          recording: state.project instanceof StagedBaselines,
           cropOn: step.cropOn,
           appIdentity: snapshotAppIdentity(state),
           seenKeys: state.snapshotApps,
@@ -3324,22 +3551,15 @@ async function execLeafStep(
       if (step.delayMs && !(await sleepOrAbort(step.delayMs, signal))) {
         return { ...base, status: "skip", tool: step.name, reason: "run aborted during delay" };
       }
-      // A raw tool step's effect on the device is opaque to the runner, so it
-      // stops vouching for the foreground app: reads go back to auto-resolve,
-      // the only honest target after it, keeping the launched app as an
-      // unpinned hint unless the tool could change the foreground app outright.
-      // Applied BEFORE invoking, since a tool that throws mid-way may still
-      // have switched apps. The next `launch` step re-pins.
+      // A raw tool step keeps the launch pin: its effect on the device is
+      // opaque, and a read that no longer checks the foreground would let a
+      // `hidden` check pass on whichever app is in front. A relaunch is the
+      // repair a proven tree outage asks for by name - the same clear
+      // `runLaunch` makes for the directive spelling.
+      // Put back when the tool ran nothing.
+      const appStartedBefore = state.appStarted;
       if (FOREGROUND_CHANGING_TOOLS.has(step.name)) {
-        state.treeTarget = undefined;
         if (step.name !== "button") state.appStarted = true;
-        // A relaunch is also the repair a proven tree outage asks for by name -
-        // the same clear `runLaunch` makes for the directive spelling.
-        if (state.treeOutage) state.treeOutage.proven = undefined;
-      } else if (state.treeTarget?.pinned) {
-        state.treeTarget = { ...state.treeTarget, pinned: false };
-        // A verdict proven against the pinned branch's gates says nothing
-        // about the auto-resolve path the demote switches reads onto.
         if (state.treeOutage) state.treeOutage.proven = undefined;
       }
       // A nested orchestrator runs its tools outside this run's holder -
@@ -3355,6 +3575,11 @@ async function execLeafStep(
       // the flow a nested `flow-execute` names, which gets the files the client
       // sent with the call for its own steps.
       let prepared: PreparedToolStep | undefined;
+      // The tool got the call, so it may have changed the device, unless it only
+      // reads or does not exist.
+      let invoked = false;
+      const known = registry.getTool(step.name);
+      const ranTool = !known || known.readOnly ? undefined : `ran the tool ${step.name}`;
       try {
         // `Registry.invokeTool` does not assert capabilities (only the HTTP edge
         // does), and most tools pick their backend by elimination: on a Mac app
@@ -3375,6 +3600,7 @@ async function execLeafStep(
           step.name,
           nestedRunArgs(state, scope, step.name, args)
         );
+        invoked = true;
         const result = await invokeSubTool(registry, ctx, step.name, prepared.args, {
           ...(prepared.fileInputs ? { fileInputs: prepared.fileInputs } : {}),
           // The two tools that can start a nested run continue this run's
@@ -3391,6 +3617,10 @@ async function execLeafStep(
             typeof result === "object" &&
             result !== null &&
             (result as { reason?: unknown }).reason === "metro_not_running";
+          // A precheck that stopped the tool before its work: it did nothing
+          // on the device.
+          const blocked = isNativeDevtoolsBlockResult(step.name, result);
+          if (blocked) state.appStarted = appStartedBefore;
           return {
             ...base,
             status: verdict.status,
@@ -3399,20 +3629,18 @@ async function execLeafStep(
             result,
             outputHint,
             args,
+            ...actedOf(state, blocked ? undefined : ranTool),
           };
         }
-        // The target the clear above dropped, restored for the two tools whose
-        // args name the app they just started: they change WHICH app is in
-        // front, not whether the run has one, so discarding the id sends the
-        // iOS tree source back to auto-targeting's "Launch or restart the app
-        // first" — the very advice the measured diagnosis replaces. UNPINNED,
-        // like any other raw tool step. After the invoke, like `runLaunch`: a
-        // tool that threw started nothing.
+        // The two tools whose args name the app they just started re-pin to
+        // it: they change WHICH app is in front, which is how a flow switches
+        // apps on purpose. After the invoke, like `runLaunch`: a tool that
+        // threw started nothing.
         let warning: string | undefined;
         if (step.name === "launch-app" || step.name === "restart-app") {
           const launched = (args as { bundleId?: unknown }).bundleId;
           if (typeof launched === "string") {
-            state.treeTarget = { bundleId: launched, pinned: false, probeAnswered: false };
+            state.treeTarget = { bundleId: launched };
           }
           warning = networkCaptureWarning(state, launched, result);
           refreshMacosDeviceKind(state);
@@ -3447,11 +3675,20 @@ async function execLeafStep(
           getFailureSignal(err)?.error_code === FAILURE_CODES.DEBUGGER_METRO_NOT_RUNNING;
         const reason =
           (reframed ?? errMsg(err)) + metroPortHint(state, scope, step.name, notRunning);
+        // An argument the tool refused, by its schema or before its work, ran
+        // nothing. A finer input code (a character the keyboard cannot type)
+        // may come after a part of the work.
+        const ranNothing =
+          !invoked ||
+          reframed !== undefined ||
+          getFailureSignal(err)?.error_code === FAILURE_CODES.TOOL_INPUT_INVALID;
+        if (ranNothing) state.appStarted = appStartedBefore;
         return {
           ...base,
           status: "error",
           tool: step.name,
           reason: prepared ? withClientPaths(prepared, reason) : reason,
+          ...actedOf(state, ranNothing ? undefined : ranTool),
         };
       } finally {
         await prepared?.cleanup();

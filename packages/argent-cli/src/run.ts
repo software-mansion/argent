@@ -101,7 +101,7 @@ async function readStdin(): Promise<string> {
 function printToolHelp(meta: ToolMeta): void {
   const description = meta.description?.trim() ?? "";
   const schema = meta.inputSchema as JsonSchema | undefined;
-  // A tool with its own `args` field (e.g. flow-add-step) shows `--args` as a per-field
+  // A tool with its own `args` field shows `--args` as a per-field
   // flag in the schema block, so the whole-payload escape hatch no longer applies.
   const hasOwnArgsField = schema?.properties?.args !== undefined;
   const isImageTool = meta.outputHint === "image";

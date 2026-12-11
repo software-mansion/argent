@@ -19,6 +19,47 @@ function clock(start = 0): { now: () => number; advance: (ms: number) => void } 
 const noBoot = async () => null;
 
 describe("DeviceClaims", () => {
+  it("keeps a live recording's device past the idle window until its hold ends or lapses", async () => {
+    const time = clock();
+    const claims = new DeviceClaims(1_000, time.now, noBoot);
+    const call = await claims.claim("a", [EMU]);
+    if (call.ok) call.done(true);
+    // Only the claiming session's recording holds the device.
+    claims.holdForRecording("b", EMU, time.now() + 60_000);
+    time.advance(1_001);
+    const free = await claims.claim("b", [EMU]);
+    expect(free.ok).toBe(true);
+    if (free.ok) free.done(true);
+    claims.release("b");
+
+    const again = await claims.claim("a", [EMU]);
+    if (again.ok) again.done(true);
+    claims.holdForRecording("a", EMU, time.now() + 60_000);
+    time.advance(30_000);
+    // Stopping the captures leaves the recording's hold.
+    claims.endCaptures([EMU]);
+    expect((await claims.claim("b", [EMU])).ok).toBe(false);
+
+    // The finish ends it, and the idle window starts again.
+    claims.endRecordingHold(EMU);
+    time.advance(1_000);
+    expect((await claims.claim("b", [EMU])).ok).toBe(false);
+    time.advance(1);
+    const ended = await claims.claim("b", [EMU]);
+    expect(ended.ok).toBe(true);
+    if (ended.ok) ended.done(true);
+    claims.release("b");
+
+    // A hold no call refreshes lapses at its end.
+    const last = await claims.claim("a", [EMU]);
+    if (last.ok) last.done(true);
+    claims.holdForRecording("a", EMU, time.now() + 5_000);
+    time.advance(6_000);
+    expect((await claims.claim("b", [EMU])).ok).toBe(false);
+    time.advance(1);
+    expect((await claims.claim("b", [EMU])).ok).toBe(true);
+  });
+
   it("lets the claiming session call again and refuses another session", async () => {
     const claims = new DeviceClaims(1_000, Date.now, noBoot);
     const first = await claims.claim("a", [SIM]);
@@ -148,7 +189,9 @@ describe("DeviceClaims", () => {
     const failed = await claims.claim("a", [EMU], "screen-recording-start");
     if (failed.ok) failed.done(false);
     time.advance(1_001);
-    expect((await claims.claim("b", [EMU])).ok).toBe(true);
+    const free = await claims.claim("b", [EMU]);
+    expect(free.ok).toBe(true);
+    if (free.ok) free.done(true);
     claims.release("b");
 
     const start = await claims.claim("a", [SIM], "screen-recording-start");
@@ -162,18 +205,68 @@ describe("DeviceClaims", () => {
   it("holds a capture started or stopped through e2e-add-step like a direct one", async () => {
     const time = clock();
     const claims = new DeviceClaims(1_000, time.now, noBoot);
-    const step = (command: string) => ({ command, args: JSON.stringify({ udid: SIM }) });
-    const recorded = await claims.claim("a", [SIM], "e2e-add-step", step("network-capture-start"));
-    if (recorded.ok) recorded.done(true, { toolResult: { status: "ok" } });
+    const line = (tool: string) => ({ step: `tool: ${tool}`, udid: SIM });
+    const passed = (tool: string) => ({
+      message: "Recorded step 1.",
+      recorded: `1. tool: ${tool}`,
+      toolResult: { status: "ok" },
+      resolved: [],
+    });
+    const recorded = await claims.claim("a", [SIM], "e2e-add-step", line("network-capture-start"));
+    if (recorded.ok) recorded.done(true, passed("network-capture-start"));
     const direct = await claims.claim("a", [EMU], "network-capture-start");
     if (direct.ok) direct.done(true, { status: "ok" });
     time.advance(1_001);
     expect((await claims.claim("b", [SIM])).ok).toBe(false);
 
-    const stop = await claims.claim("a", [EMU], "e2e-add-step", step("network-capture-stop"));
-    if (stop.ok) stop.done(true, { toolResult: { status: "ok" } });
+    const stop = await claims.claim("a", [EMU], "e2e-add-step", {
+      ...line("network-capture-stop"),
+      udid: EMU,
+    });
+    if (stop.ok) stop.done(true, passed("network-capture-stop"));
     time.advance(1_001);
     expect((await claims.claim("b", [EMU])).ok).toBe(true);
+  });
+
+  it("holds a capture that a passed step line started, and none for a step line that failed", async () => {
+    const time = clock();
+    const claims = new DeviceClaims(1_000, time.now, noBoot);
+    const line = {
+      step: "tool: network-capture-start\nargs: { bundleId: com.example }",
+      udid: SIM,
+    };
+    const failed = await claims.claim("a", [EMU], "e2e-add-step", { ...line, udid: EMU });
+    if (failed.ok)
+      failed.done(true, { message: "Not recorded: the app is not running.", resolved: [] });
+    const passed = await claims.claim("a", [SIM], "e2e-add-step", line);
+    if (passed.ok)
+      passed.done(true, {
+        message: "Recorded step 1.",
+        recorded: "1. tool: network-capture-start",
+        resolved: [],
+      });
+    time.advance(1_001);
+
+    expect((await claims.claim("b", [EMU])).ok).toBe(true);
+    expect((await claims.claim("b", [SIM])).ok).toBe(false);
+  });
+
+  it("holds a capture that a step line started for its time limit only", async () => {
+    const time = clock();
+    const claims = new DeviceClaims(1_000, time.now, noBoot);
+    const line = { step: "tool: screen-recording-start\nargs: { timeLimitSeconds: 5 }", udid: SIM };
+    const start = await claims.claim("a", [SIM], "e2e-add-step", line);
+    if (start.ok) {
+      start.done(true, {
+        message: "Recorded step 1.",
+        recorded: "1. tool: screen-recording-start",
+        toolResult: { status: "recording", timeLimitSeconds: 5 },
+        resolved: [],
+      });
+    }
+    time.advance(6_001);
+
+    expect((await claims.claim("b", [SIM])).ok).toBe(true);
   });
 
   it("gives the owner a full idle window after a recording's time limit, and holds nothing for an already running profiler", async () => {
@@ -245,13 +338,7 @@ describe("claimTargets", () => {
     expect(claimTargets({ device: EMU, project_root: "/p" })).toEqual([EMU]);
     expect(claimTargets({ devices: [SIM, EMU, SIM] })).toEqual([SIM, EMU]);
     expect(claimTargets({ udid: `ext:acme-1:${SIM}` })).toEqual([SIM]);
-    expect(
-      claimTargets({ command: "gesture-tap", args: `{"udid":"${SIM.toLowerCase()}"}` })
-    ).toEqual([SIM]);
-    expect(
-      claimTargets({ command: "gesture-tap", shutdown: true, args: `{"udid":"${SIM}"}` })
-    ).toEqual([SIM]);
-    expect(claimTargets({ command: "gesture-tap", args: "not json" })).toEqual([]);
+    expect(claimTargets({ udid: SIM.toLowerCase() })).toEqual([SIM]);
     expect(claimTargets({ udid: "argent-cloud:android" })).toEqual([]);
     expect(claimTargets({})).toEqual([]);
     expect(claimTargets(undefined)).toEqual([]);
