@@ -403,7 +403,8 @@ export async function openRecordingRefusal(
     code: FAILURE_CODES.FLOW_RECORDING_OPEN,
     message:
       `The recording "${session.name}" (${steps} ${steps === 1 ? "step" : "steps"}) of this ` +
-      `e2e test is still open, so nothing ran. Call e2e-finish-recording with name ` +
+      `e2e test is still open, so e2e-execute refuses it and runs no step. Call ` +
+      `e2e-finish-recording with name ` +
       `"${session.name}" and project_root "${session.projectRoot}" first: it runs pending ` +
       `fragment cleanup, releases the device, and returns the summary. Then run the e2e test again.`,
   };

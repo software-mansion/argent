@@ -200,18 +200,19 @@ function checksNote(checks: StepChecks): string {
   }
   return (
     (mayCheck
-      ? `. ${capitalize(stepList(mayCheck))} ${mayCheck.length === 1 ? "is or holds" : "are or hold"} ` +
-        `run:, script:, or tool: steps, which may check more than counted`
+      ? `. ${capitalize(stepList(mayCheck))} ` +
+        (mayCheck.length === 1
+          ? "is or holds a run:, script:, or tool: step, which may check more than counted"
+          : "are or hold run:, script:, or tool: steps, which may check more than counted")
       : "") +
     (checks.unconditional === 0 && !mayCheck
       ? checks.conditional > 0
         ? ". Every check of steps: is in a when: block, so it runs only when its guard holds"
         : ". No step outside shutdown: checks anything"
       : "") +
-    (afterLastCheck
-      ? `. ${capitalize(stepList(afterLastCheck))}, the last ` +
-        `${afterLastCheck.length === 1 ? "action, comes" : "actions, come"} after the last check`
-      : "")
+    // Scoped to steps: since shutdown: and the deferred shutdown of a run:
+    // fragment run later and may check these actions.
+    (afterLastCheck ? `. No check of steps: comes after ${stepList(afterLastCheck)}` : "")
   );
 }
 

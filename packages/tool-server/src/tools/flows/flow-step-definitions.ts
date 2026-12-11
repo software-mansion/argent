@@ -562,7 +562,11 @@ export interface StepChecks {
    * not counted.
    */
   mayCheck?: number[];
-  /** The actions after the last check of `steps:`, numbered as `summary` numbers them. */
+  /**
+   * The actions after the last check of `steps:`, numbered as `summary` numbers
+   * them. A check in `shutdown:` or in a `run:` fragment's deferred shutdown
+   * still runs after them.
+   */
   afterLastCheck?: number[];
   /** No step of the file, `shutdown:` included, is or may be a check. */
   none?: true;

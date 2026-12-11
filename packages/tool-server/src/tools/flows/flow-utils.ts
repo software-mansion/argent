@@ -243,8 +243,8 @@ function flowPathIn(flowsDir: string, name: string): string {
  *
  * The same resolution {@link writeFlowFile} performs before its swap, so the key
  * and the write agree by construction — fallbacks included: where no flows dir
- * exists yet both keep the pure-path spelling (and the write does produce two
- * files), and for a dangling vault symlink both follow the link by hand
+ * exists yet both resolve its nearest existing ancestor, so the key stays the
+ * same once the dir is created, and for a dangling vault symlink both follow the link by hand
  * ({@link followDanglingLink}), collapsing the two spellings onto the one file
  * the write produces there.
  *
@@ -252,8 +252,8 @@ function flowPathIn(flowsDir: string, name: string): string {
  * `realpath` there simply fails to find the variant spelling.
  *
  * "client" mode needs no special case. When the caller's root does not exist
- * on this host, both `realpath` calls fail and the fallback returns
- * {@link getFlowPath} unchanged. When it does (a link to 127.0.0.1, or a
+ * on this host, the key is {@link getFlowPath} with its nearest existing
+ * ancestor resolved, which no later call resolves differently. When it does (a link to 127.0.0.1, or a
  * client path this host also has), the key is this host's real path, which is
  * harmless: the key is only an identity.
  */
@@ -5139,7 +5139,7 @@ async function followDanglingLink(linkPath: string): Promise<string> {
     // `realpath` to have refused the whole path.
     const real = await fs.realpath(resolved).catch(() => null);
     if (real !== null) return real;
-    const targetDir = await fs.realpath(path.dirname(resolved)).catch(() => path.dirname(resolved));
+    const targetDir = await realDir(path.dirname(resolved));
     current = path.join(targetDir, path.basename(resolved));
   }
   return current;

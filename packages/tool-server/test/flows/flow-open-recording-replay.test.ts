@@ -207,8 +207,46 @@ describe("e2e-execute on a test whose recording is open", () => {
       expect.objectContaining({ code: FAILURE_CODES.FLOW_RECORDING_OPEN }),
     ]);
 
+    // A hand edit that breaks the file still reports the open recording first.
+    await fs.writeFile(file("login"), "version: 3\nsteps:\n  - frobnicate: true\n");
+    const broken = await check.execute({}, { name: "login", project_root: root });
+    expect(broken.problems[0]).toMatchObject({ code: FAILURE_CODES.FLOW_RECORDING_OPEN });
+    expect(broken.problems.length).toBeGreaterThan(1);
+
+    await fs.writeFile(file("login"), "version: 3\nsteps:\n  - echo: one\n");
     await finish("login");
     expect((await check.execute({}, { name: "login", project_root: root })).problems).toEqual([]);
+  });
+
+  it("refuses an upload whose client spelling has a symlink, by the client's canonical path", async () => {
+    const reg = registry();
+    await recordFourSteps(reg, "login");
+    const alias = path.join(root, "alias-root");
+    await fs.symlink(root, alias);
+    const uploaded = path.join(root, "upload.yaml");
+    await fs.copyFile(file("login"), uploaded);
+
+    const err = await runTool(reg)
+      .execute(
+        {},
+        { e2e_test_path: uploaded, project_root: root, device: DEVICE },
+        {
+          artifacts: new ArtifactStore(),
+          fileInputs: {
+            e2e_test_path: {
+              clientPath: path.join(alias, ".argent", "e2e", "login.yaml"),
+              canonical: file("login"),
+              presentOnHost: false,
+              viaUpload: true,
+            },
+          },
+        }
+      )
+      .then(
+        () => undefined,
+        (e: unknown) => e
+      );
+    expect(getFailureSignal(err)?.error_code).toBe(FAILURE_CODES.FLOW_RECORDING_OPEN);
   });
 
   it("refuses a run by a symlinked path to the recorded file", async () => {
@@ -247,7 +285,9 @@ describe("e2e-execute on a test whose recording is open", () => {
   it("refuses a run over a link of a test whose recording the client persists", async () => {
     const reg = registry();
     // A project root this host does not have: the recording lives in memory.
-    const clientRoot = path.join(root, "not-on-this-host", "project");
+    // Spelled under the unresolved temp dir (a symlink on macOS), so the key
+    // differs from the spelling and only the session's filePath matches.
+    const clientRoot = path.join(os.tmpdir(), `not-on-this-host-${path.basename(root)}`, "project");
     const clientFile = path.join(clientRoot, ".argent", "e2e", "remote.yaml");
     await flowStartRecordingTool.execute(
       {},

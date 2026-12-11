@@ -113,23 +113,59 @@ describe("e2e-finish-recording reports the checks of steps:", () => {
       ].join("\n")
     );
     expect(result.checks).toEqual({ unconditional: 1, conditional: 0, afterLastCheck: [3, 5] });
-    expect(result.message).toContain("Steps 3 and 5, the last actions, come after the last check.");
+    expect(result.message).toContain("No check of steps: comes after steps 3 and 5.");
   });
 
-  it("names nothing after the last check when a when: block ends the test", async () => {
+  it("names nothing after the last check when a when: block comes after it", async () => {
     const result = await finishWith(
       [
         "version: 3",
         "steps:",
         "  - await: { visible: { id: home-screen } }",
-        "  - tap: { id: star }",
         "  - when: { visible: { id: starred } }",
         "    steps:",
         "      - tap: { id: close }",
+        "  - tap: { id: star }",
         "",
       ].join("\n")
     );
     expect(result.checks).toEqual({ unconditional: 1, conditional: 0 });
+  });
+
+  it("scopes the actions after the last check to steps: when shutdown: checks them", async () => {
+    const result = await finishWith(
+      [
+        "version: 3",
+        "steps:",
+        "  - await: { visible: { text: Idle } }",
+        "  - tap: { id: save }",
+        "shutdown:",
+        "  - assert: { text: { in: { id: status }, equals: Idle } }",
+        "",
+      ].join("\n")
+    );
+    expect(result.checks).toEqual({ unconditional: 1, conditional: 0, afterLastCheck: [2] });
+    expect(result.message).toContain("No check of steps: comes after step 2.");
+    expect(result.message).not.toContain("the last action");
+  });
+
+  it("does not say a replay passes when shutdown: holds a nested script: step", async () => {
+    const result = await finishWith(
+      [
+        "version: 3",
+        "steps:",
+        "  - tap: { id: save }",
+        "shutdown:",
+        "  - when: { platform: chromium }",
+        "    steps:",
+        "      - when: { visible: { id: banner } }",
+        "        steps:",
+        "          - script: { path: ../../scripts/reset.mjs }",
+        "",
+      ].join("\n")
+    );
+    expect(result.checks).toEqual({ unconditional: 0, conditional: 0 });
+    expect(result.message).not.toContain("passes whenever");
   });
 
   it("counts checks in when: blocks, nested ones too, without saying none runs", async () => {
@@ -174,7 +210,9 @@ describe("e2e-finish-recording reports the checks of steps:", () => {
         "    args: { condition: visible, selector: { text: Draft } }",
         "  - when: { platform: chromium }",
         "    steps:",
-        "      - script: { path: ../../scripts/seed.mjs }",
+        "      - when: { visible: { id: seed } }",
+        "        steps:",
+        "          - script: { path: ../../scripts/seed.mjs }",
         "",
       ].join("\n")
     );
