@@ -31,7 +31,9 @@ const stillScreen: DescribeTreeData = {
   },
 };
 
-vi.mock("../src/tools/describe/platforms/ios", () => ({ describeIos: async () => stillScreen }));
+const readTree = vi.fn(async () => stillScreen);
+
+vi.mock("../src/tools/describe/platforms/ios", () => ({ describeIos: () => readTree() }));
 
 import { createRunSequenceTool } from "../src/tools/run-sequence";
 import { DEFAULT_INTER_STEP_DELAY_MS } from "../src/utils/timing";
@@ -59,6 +61,7 @@ async function run(steps: object[], settle?: boolean): Promise<void> {
 
 beforeEach(() => {
   pauses.mockReset();
+  readTree.mockImplementation(async () => stillScreen);
 });
 
 describe("run-sequence default pause", () => {
@@ -78,6 +81,14 @@ describe("run-sequence default pause", () => {
     await run([tap, tapElsewhere]);
 
     expect(pauses.mock.calls.map(([ms]) => ms)).not.toContain(DEFAULT_INTER_STEP_DELAY_MS);
+  });
+
+  it("keeps the default pause when the settle cannot read the tree", async () => {
+    readTree.mockRejectedValue(new Error("helper unavailable"));
+
+    await run([tap, type]);
+
+    expect(pauses.mock.calls).toEqual([[DEFAULT_INTER_STEP_DELAY_MS]]);
   });
 
   it("keeps an explicit delayMs", async () => {

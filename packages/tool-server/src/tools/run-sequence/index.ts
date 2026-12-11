@@ -158,17 +158,19 @@ function settleFingerprint(root: DescribeNode): string {
   return `${treeFingerprint(root)}\nfocus:${treeFingerprint(root, (node) => node.focused === true)}`;
 }
 
-async function waitForStillTree(readTree: ReadTree, signal?: AbortSignal): Promise<void> {
+/** Resolves to whether any read returned a tree. */
+async function waitForStillTree(readTree: ReadTree, signal?: AbortSignal): Promise<boolean> {
   const deadline = Date.now() + SETTLE_TIMEOUT_MS;
   let previous: string | undefined;
   while (Date.now() < deadline) {
     const read = await settleWithin(readTree(), deadline - Date.now(), signal);
-    if (read.type !== "value") return;
+    if (read.type !== "value") break;
     const fingerprint = settleFingerprint(read.value.tree);
-    if (fingerprint === previous) return;
+    if (fingerprint === previous) break;
     previous = fingerprint;
-    if (!(await sleepOrAbort(SETTLE_POLL_MS, signal))) return;
+    if (!(await sleepOrAbort(SETTLE_POLL_MS, signal))) break;
   }
+  return previous !== undefined;
 }
 
 export function createRunSequenceTool(
@@ -278,15 +280,15 @@ Allowed tools (coords are [0,1] screen fractions; ? = optional):
         }
 
         const next = steps[index + 1];
-        const settles =
+        const settled =
           readSettleTree !== undefined &&
           next !== undefined &&
           next.tool !== AWAIT_UI_ELEMENT_TOOL_ID &&
           !repeatsTap(step, next) &&
-          mayStartTransition(step);
-        if (readSettleTree && settles) await waitForStillTree(readSettleTree, signal);
+          mayStartTransition(step) &&
+          (await waitForStillTree(readSettleTree, signal));
 
-        const delay = step.delayMs ?? defaultDelayMs(step, next, settles);
+        const delay = step.delayMs ?? defaultDelayMs(step, next, settled);
         if (delay > 0 && !(await sleepOrAbort(delay, signal))) break;
       }
 
