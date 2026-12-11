@@ -197,6 +197,21 @@ describe("e2e-execute on a test whose recording is open", () => {
     await fs.access(marker);
   });
 
+  it("refuses before the executionPrerequisite notice of the test", async () => {
+    const reg = registry();
+    await start("login");
+    await fs.writeFile(
+      file("login"),
+      "version: 3\nexecutionPrerequisite: logged out\nsteps:\n  - echo: one\n"
+    );
+
+    const err = await runByName(reg, "login").then(
+      () => undefined,
+      (e: unknown) => e
+    );
+    expect(getFailureSignal(err)?.error_code).toBe(FAILURE_CODES.FLOW_RECORDING_OPEN);
+  });
+
   it("reports the open recording from e2e-check", async () => {
     const reg = registry();
     await recordFourSteps(reg, "login");
@@ -322,13 +337,14 @@ describe("e2e-execute on a test whose recording is open", () => {
     expect(String(err)).toContain(`project_root "${clientRoot}"`);
   });
 
-  it("refuses, then after the finish runs, a linked recording whose root was spelled through a symlink", async () => {
+  it("refuses, and lets the refusal's remedy finish, a linked recording whose root was spelled through a symlink", async () => {
     const reg = registry();
     const real = path.join(root, "real");
     await fs.mkdir(real);
     const spelled = path.join(root, "spelled");
     await fs.symlink(real, spelled);
-    // No .argent/e2e yet: the recording's key keeps the spelling.
+    // No .argent/e2e yet: the key must already be the real path the client's
+    // file will have, or the run and the finish below miss the session.
     const started = await flowStartRecordingTool.execute(
       {},
       { name: "linked", project_root: spelled, udid: DEVICE },

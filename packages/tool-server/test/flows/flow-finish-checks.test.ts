@@ -98,6 +98,35 @@ describe("e2e-finish-recording reports the checks of steps:", () => {
     expect(result.message).not.toContain("passes whenever");
   });
 
+  it("counts an output check", async () => {
+    const result = await finishWith(
+      [
+        "version: 3",
+        "steps:",
+        "  - tap: { id: save }",
+        "  - assert: { output: user.id, exists: true }",
+        "",
+      ].join("\n")
+    );
+    expect(result.checks).toEqual({ unconditional: 1, conditional: 0 });
+  });
+
+  it("does not say a replay passes when a shutdown: when: block holds a check", async () => {
+    const nested = await finishWith(
+      [
+        "version: 3",
+        "steps:",
+        "  - tap: { id: save }",
+        "shutdown:",
+        "  - when: { visible: { id: dialog } }",
+        "    steps:",
+        "      - assert: { visible: { id: dialog } }",
+        "",
+      ].join("\n")
+    );
+    expect(nested.message).not.toContain("passes whenever");
+  });
+
   it("names the actions after the last check, skipping neutral steps", async () => {
     const result = await finishWith(
       [
