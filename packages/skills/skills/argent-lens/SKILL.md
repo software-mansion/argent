@@ -3,7 +3,7 @@ name: argent-lens
 description: Propose on-screen UI design variants in Argent Lens. Use when presenting visual A/B design choices to the user.
 ---
 
-> **Prerequisite: feature flag.** This workflow is gated behind the `argent-lens` flag (off by default). Run `argent enable argent-lens` once before using it. If `propose_variant` comes back not-found, the flag is off; enable it and retry.
+> **Prerequisite: feature flag.** This workflow is gated behind the `argent-lens` flag (off by default). Turn it on once before using it: call `set-flag` with `name: "argent-lens"` and `enabled: true`. If `propose_variant` comes back not-found, the flag is off; turn it on and retry.
 
 ## 1. Overview
 

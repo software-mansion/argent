@@ -95,7 +95,7 @@ describe("the harmonyos flag", () => {
     expect(off.status).toBe(400);
     // The capability gate answers before any HarmonyOS dependency check could.
     expect(off.body.error).toMatch(
-      /^Tool 'describe' is not supported on harmony device \(HarmonyOS support is off; turn it on with `argent enable harmonyos`\)/
+      /^Tool 'describe' is not supported on harmony device \(HarmonyOS support is off; turn it on with the set-flag tool or `argent enable harmonyos`\)/
     );
 
     flags.add("harmonyos");

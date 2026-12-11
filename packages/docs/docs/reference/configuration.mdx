@@ -34,6 +34,8 @@ argent config set lens.agent codex --scope project
 argent config get ios.additionalDeviceSets
 ```
 
+The agent writes or removes a key with the [`set-config`](/docs/reference/tools#change-settings) tool. The tool refuses `telemetry.enabled`, `android.sdkRoot`, `scripts.maxTimeoutMs`, and `scripts.heapLimitMb`: Only you change these keys.
+
 ### Available keys
 
 | Key                        | Scopes          | Merge            | Description                                                                                                                                                                                                                                          |
@@ -107,6 +109,8 @@ argent enable argent-lens                    # global
 argent enable argent-lens --scope project    # this project only
 ```
 
+The agent turns a flag on or off with the [`set-flag`](/docs/reference/tools#change-settings) tool. The tool refuses `forward-secrets`: Only you change that flag.
+
 ### Available flags
 
 | Flag                        | Default | Description                                                                                                                                                                                                                                                   |
@@ -152,6 +156,8 @@ To turn a globally enabled flag off in one project only, write the value in the 
 ### Effect of a change
 
 Argent reads the flag files at each request. Thus `argent enable` and `argent disable` take effect immediately. You do not restart the tool-server.
+
+The MCP server reads the `disable-auto-screenshot`, `always-auto-screenshot`, `disable-auto-describe`, and `whats-new` flags only when it starts. After a change to one of these flags, reconnect the MCP server in the editor.
 
 A tool that a flag controls is available to the agent only while the flag is on. If the flag is off, the tool is absent from the tool list and the agent cannot call it.
 

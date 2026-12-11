@@ -126,7 +126,7 @@ function macosFlagHint(platform?: FlowPlatform): string {
   const reason = platform === "macos" ? macosAppsUnavailableReason() : null;
   if (!reason) return "";
   return reason === MACOS_APPS_FLAG_OFF_REASON
-    ? " The macos-apps flag is off, so no Mac app is listed. Run: argent enable macos-apps."
+    ? " The macos-apps flag is off, so no Mac app is listed. Turn it on with the set-flag tool, or run: argent enable macos-apps."
     : ` No Mac app is listed: ${reason}.`;
 }
 

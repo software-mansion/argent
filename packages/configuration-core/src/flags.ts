@@ -25,6 +25,13 @@ export interface FlagDefinition {
   // Opt-OUT flag: on until explicitly disabled, so `argent disable <name>` persists
   // an explicit `false` instead of unsetting. Only `isFeatureEnabled` applies it.
   readonly defaultEnabled?: boolean;
+  // Only `argent enable` / `argent disable` change it: the `set-flag` tool
+  // refuses, so nothing an agent reads can talk it into the change.
+  readonly cliOnly?: boolean;
+  // The MCP server reads it, on the machine of the editor and once, when it
+  // starts. A change applies after that server restarts, and with a linked
+  // tool-server the `set-flag` tool refuses it: it would write the wrong machine.
+  readonly readByClient?: boolean;
   // The flag follows the caller: an argent client sends its own value with every
   // call, and the tool-server applies it to that call alone, so a linked client's
   // choice holds on a remote tool-server without changing it for other callers.
@@ -39,15 +46,18 @@ export const FLAG_REGISTRY: readonly FlagDefinition[] = [
   {
     name: "disable-auto-screenshot",
     description: "Disable the automatic screenshot captured after interaction tools.",
+    readByClient: true,
   },
   {
     name: "always-auto-screenshot",
     description:
       "Always attach an automatic screenshot in MCP responses after every interaction tool. By default, MCP captures a post-action screenshot adaptively when the screen needs visual inspection (unsettled, sparse/unlabeled/degraded tree, unchanged tree after an action, or visual-spatial gestures).",
+    readByClient: true,
   },
   {
     name: "disable-auto-describe",
     description: "Disable the accessibility element tree appended after interaction tools.",
+    readByClient: true,
   },
   {
     name: "argent-lens",
@@ -83,6 +93,7 @@ export const FLAG_REGISTRY: readonly FlagDefinition[] = [
     name: "forward-secrets",
     description:
       "Over `argent link` or ARGENT_TOOLS_URL, resolve each `{{secret:NAME}}` a call names on this machine and send the value with the call, so a remote tool-server can type a secret it does not hold. The linked tool-server then receives every secret of this machine that a call names, so link only one you trust with all of them. Values go only over https:// with the certificate checked, or to a loopback address. Off by default.",
+    cliOnly: true,
   },
   {
     name: "ios-audio-always-inserted",
@@ -107,6 +118,7 @@ export const FLAG_REGISTRY: readonly FlagDefinition[] = [
       "After an update, tell the agent the highlights of the new Argent version on its first tool call. " +
       "On by default; turn it off with `argent disable whats-new`.",
     defaultEnabled: true,
+    readByClient: true,
   },
   {
     name: "macos-apps",

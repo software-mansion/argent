@@ -38,7 +38,9 @@ describe("service plumbing", () => {
     flag.off();
     const refuse = () => requireMacosApp({ macosApp: app }, "gesture-tap", macDevice);
     expect(refuse).toThrow(UnsupportedOperationError);
-    expect(refuse).toThrow(/macos-apps flag is off\. Run: argent enable macos-apps/);
+    expect(refuse).toThrow(
+      /macos-apps flag is off\. Turn it on with the set-flag tool, or run: argent enable macos-apps/
+    );
   });
 
   it("resolves the library lazily through the registry, after the flag check", async () => {

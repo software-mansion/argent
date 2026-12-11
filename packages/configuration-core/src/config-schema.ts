@@ -28,6 +28,18 @@ export interface ConfigDefinition<T = unknown> {
    */
   readonly manageCommand?: string;
   /**
+   * Only `argent config set/unset` change it: the `set-config` tool refuses, so
+   * nothing an agent reads can talk it into the change.
+   */
+  readonly cliOnly?: boolean;
+  /**
+   * The client reads it (the MCP server or the `argent` command), on the
+   * machine of the user, and the tool-server never does. With a linked
+   * tool-server those are two machines, so the `set-config` tool refuses the
+   * key there: it would write the wrong one.
+   */
+  readonly readByClient?: boolean;
+  /**
    * When ARGENT_HOME_DIR moves the global scope, a `false` opt-out stored in
    * the user's own ~/.argent still holds. For booleans about something every
    * Argent home shares.
@@ -144,6 +156,8 @@ export const CONFIG_SCHEMA: readonly ConfigDefinition[] = [
     description: "Coding-agent id remembered by `argent lens` to skip the picker.",
     scopes: ["project", "global"],
     parse: asString,
+    // Only `argent lens` reads it, on the machine where the user runs that command.
+    readByClient: true,
     merge: "prioritize-local",
     example: "claude",
   },
@@ -178,6 +192,10 @@ export const CONFIG_SCHEMA: readonly ConfigDefinition[] = [
     expected: "an absolute path, or one starting with `~/`",
     merge: "prioritize-local",
     example: "~/Library/Android/sdk",
+    // The root names the `adb` and `emulator` that argent runs when PATH has
+    // none, so an agent must not choose it, least of all on the machine of a
+    // linked tool-server. An SDK in a usual place is found without the key.
+    cliOnly: true,
   },
   {
     key: "android.adbServerPort",
@@ -206,6 +224,7 @@ export const CONFIG_SCHEMA: readonly ConfigDefinition[] = [
     parse: asString,
     // Resolved on the client (the machine the mp4 is persisted to), so with a
     // remote `argent link` tool-server it is the *client's* config that decides.
+    readByClient: true,
     merge: "prioritize-local",
     example: "~/Movies/argent",
   },
@@ -228,6 +247,8 @@ export const CONFIG_SCHEMA: readonly ConfigDefinition[] = [
   // Global-scope only: a checked-in `.argent/config.json` must not raise the
   // ceiling on how much of the machine a script step may occupy. `merge` is
   // nominal here — the project scope of a global-only key is never read.
+  // `cliOnly` for the same reason: the agent that writes a script step must not
+  // raise its own ceiling.
   {
     key: "scripts.maxTimeoutMs",
     description:
@@ -244,6 +265,7 @@ export const CONFIG_SCHEMA: readonly ConfigDefinition[] = [
     merge: "prioritize-global",
     default: 5 * 60_000,
     example: "300000",
+    cliOnly: true,
   },
   {
     key: "scripts.heapLimitMb",
@@ -261,6 +283,7 @@ export const CONFIG_SCHEMA: readonly ConfigDefinition[] = [
     merge: "prioritize-global",
     default: 512,
     example: "512",
+    cliOnly: true,
   },
 ] as const;
 

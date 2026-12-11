@@ -1373,7 +1373,7 @@ Load the CPU session with `profiler-load` in `load_native` mode, then use `profi
 
 ## E2E
 
-Each tool except `e2e-set-vars` and `e2e-tree` also answers to its old `flow-*` name (such as `flow-execute`). See [Record and replay e2e tests](/docs/features/e2e).
+Each tool except `e2e-set-vars`, `e2e-tree`, and `e2e-check` also answers to its old `flow-*` name (such as `flow-execute`). See [Record and replay e2e tests](/docs/features/e2e).
 
 | Tool                   | Description                                                                                                                                                                                                                                                |
 | ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -1385,6 +1385,7 @@ Each tool except `e2e-set-vars` and `e2e-tree` also answers to its old `flow-*` 
 | `e2e-finish-recording` | Finish the recording and write the e2e test to disk                                                                                                                                                                                                        |
 | `e2e-execute`          | Run a saved e2e test. Fails while a recording of the e2e test is open                                                                                                                                                                                      |
 | `e2e-tree`             | Read the tree that the e2e runner uses. Use it to write selectors for a recording or to diagnose a replay                                                                                                                                                  |
+| `e2e-check`            | Check an e2e test without a device and without running a step                                                                                                                                                                                              |
 
 When recording with `shutdown: true`, `stepCount` counts entries in the shutdown list. In `e2e-add-step` and `e2e-add-script`, `recorded` starts with `shutdown`. `e2e-finish-recording` reports the count as `shutdownSteps` when the list has entries. See [Record shutdown steps](/docs/reference/e2e-yaml#record-shutdown-steps).
 
@@ -1415,10 +1416,45 @@ Staged through [Argent Lens](/docs/features/lens) so you can compare proposals a
 | `get-skill`      | Read an Argent skill or one of its reference guides, or list the skills     |
 | `update-argent`  | Apply a pending Argent update                                               |
 | `dismiss-update` | Postpone the update reminder and the automatic update for a number of hours |
+| `set-flag`       | Turn a feature flag on or off                                               |
+| `set-config`     | Write or remove a configuration key                                         |
 
 `get-skill` takes an optional `name` and an optional `reference`. Omit `name` to list the available skills and their reference files. Pass `name` to read `SKILL.md` for that skill. Pass `name` and `reference` (`references/ios-device-setup.md` or `ios-device-setup.md`) to read a reference guide linked from a skill; `get-skill` ignores trailing `#anchor` fragments and resolves relative links to `SKILL.md` or another bundled skill. Passing `reference` without `name`, or passing an unknown `name` or `reference`, returns an error that lists the valid options. Argent lists and reads `argent-lens` only on macOS, and only when the `argent-lens` flag is on.
 
 Argent hides `update-argent`, `dismiss-update`, and the update reminder when `ARGENT_DISABLE_UPDATE_CHECK` is `1` or `true`. That variable does not hide `get-skill`. See [Tool-server environment variables](/docs/reference/configuration#tool-server).
+
+### Change settings
+
+`set-flag` and `set-config` write the same files as `argent enable`, `argent disable`, and `argent config`. Thus the agent does not need the `argent` command to change a setting. See [Configuration](/docs/reference/configuration) for the flags, the keys, and the files.
+
+| Parameter      | Tool         | Description                                                                              |
+| -------------- | ------------ | ---------------------------------------------------------------------------------------- |
+| `name`         | `set-flag`   | The name of the flag                                                                     |
+| `enabled`      | `set-flag`   | `true` turns the flag on. `false` turns the flag off                                     |
+| `key`          | `set-config` | The configuration key                                                                    |
+| `value`        | `set-config` | The new value as text. Argent reads the text as `argent config set` does                 |
+| `unset`        | `set-config` | `true` removes the value at the scope. The agent passes `value` or `unset`, but not both |
+| `scope`        | Both         | `global` or `project`. The default is `global`                                           |
+| `project_root` | Both         | The absolute path of the project root. Required with the `project` scope                 |
+
+With the `project` scope, the tool writes to the project that `project_root` names. The tools refuse `project_root` without the `project` scope, because the change would be global. The tools refuse the `project` scope over a link, because the project is not on the machine of the tool-server.
+
+Each result contains `effective`, the value that the tool-server reads after the change. The tool-server reads the project files of the directory where it started. Thus `effective` can differ from the value that the agent wrote, and `message` then names the cause. `e2e.baselinesDirectory` is the exception: Argent reads that key in the project of each e2e test, and `effective` is the value in the project of the change.
+
+The tool-server does not read `recordings.directory` or `lens.agent`. The client reads `recordings.directory`, and the `argent lens` command reads `lens.agent`, both on the client host. For these keys, `effective` is the value in the project of the change. Over a link, `set-config` refuses these keys, because the tool would write the file on the machine of the tool-server. Run `argent config set` on the client host instead.
+
+The MCP server, which is also on the client host, reads the `disable-auto-screenshot`, `always-auto-screenshot`, `disable-auto-describe`, and `whats-new` flags when it starts. After `set-flag` changes one of these flags, the result tells the agent that the change applies after the MCP server restarts. Over a link, `set-flag` refuses these flags for the same reason as `recordings.directory`.
+
+The client reads the `video-watermark` flag and sends the value with each tool call. See [Flags over a link](/docs/reference/configuration#flags-over-a-link). Thus, over a link, `set-flag` refuses this flag too. Run `argent disable video-watermark` on the client host instead. An older client sends no value. For that client, `set-flag` writes the flag on the machine of the tool-server.
+
+The same rules apply when an e2e test calls `set-flag` or `set-config` in a `tool:` step and the test runs over a link.
+
+The tools refuse the settings that only you change:
+
+- The `forward-secrets` flag
+- The `telemetry.enabled`, `android.sdkRoot`, `scripts.maxTimeoutMs`, and `scripts.heapLimitMb` keys
+
+Argent runs `adb` and `emulator` from the directory that `android.sdkRoot` names when they are not on `PATH`. Thus the agent does not select this directory.
 
 ## SDK-only tools
 
@@ -1430,7 +1466,6 @@ Argent hides these tools from MCP, so the agent does not see them. Call them wit
 | `ui-tree`                                | Get the raw accessibility tree as nested JSON, iOS simulator and Android | `describe`                                       |
 | `foreground-app`                         | Get the app in front, iOS simulator and Android                          | None                                             |
 | `fill`                                   | Set the text of the focused text field                                   | `keyboard`                                       |
-| `e2e-check`                              | Check an e2e test without a device. Use `argent e2e check` instead       | `e2e-execute`                                    |
 | `native-devtools-status`                 | Check whether native devtools are connected and injection is prepared    | Any other `native-*` tool                        |
 | `native-describe-screen`                 | Read the app’s native accessibility screen description                   | `describe`                                       |
 | `native-user-interactable-view-at-point` | Inspect the deepest view at a point that would receive touch input       | `native-view-at-point` with `hitTest: true`      |

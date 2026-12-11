@@ -85,8 +85,6 @@ at lists the steps from the e2e test to the problem, each { step, run?, e2e?, wh
 Pass exactly one e2e test source: name (under project_root) or e2e_test_path.`,
     zodSchema,
     readOnly: true,
-    // `argent e2e check` calls it.
-    hideFromMcp: true,
     fileInputs: E2E_TEST_FILE_INPUTS,
     services: () => ({}),
     interaction: {
