@@ -143,7 +143,7 @@ Commit these files:
 
 Teammates then install the project dependencies (for example, with `npm install`). They do not run `argent init`.
 
-Pass `--global` to force the default install type in scripts. `--local` and `--global` are mutually exclusive. A non-interactive (`--yes`) run makes a global install, unless the project already has a project install.
+Pass `--global` to force the default install type. `--local` and `--global` are mutually exclusive. A script must also pass `--yes`. A `--yes` run makes a global install, unless the project already has a project install.
 
 Add `--no-telemetry` to also commit a telemetry opt-out for the repository. A project install then writes `.argent/config.json` with `telemetry.enabled: false`, which turns telemetry off on every clone. See [Telemetry and privacy](/docs/reference/telemetry#opt-out-for-a-whole-repository).
 

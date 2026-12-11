@@ -37,6 +37,8 @@ sidebar_custom_props:
 
 Run `argent --help` for the list of commands, and `argent <command> --help` for the options of one command. Run `argent --version` (`-v`) to print the installed version. An unknown command prints the list of commands and exits with code `1`.
 
+`argent init`, `update`, `uninstall`, `link` and `unlink` ask questions on a terminal. When stdin is not a terminal, as in CI or a Dockerfile, a command that must ask a question stops with exit code 2. To run these commands without a terminal, pass `--yes`. For `link`, also pass a target or `--host`.
+
 ## `argent init`
 
 `argent init` installs Argent, registers the MCP server in your editors, and installs the skills and rules. Without `--global`, `--local`, or `--yes`, the command asks for the install type.
@@ -233,7 +235,7 @@ The target is one of these:
 
 Without a target, `--host`, and `--yes`, `argent link` asks for the host and the port.
 
-Before Argent saves the link, it checks that the tool-server answers. When the check fails, `argent link` asks what to do. With `--yes`, it exits with code `1` instead.
+Before Argent saves the link, it checks that the tool-server answers. When the check fails, `argent link` asks what to do. With `--yes`, or without a terminal, it exits with code `1` instead.
 
 ## `argent unlink`
 
