@@ -375,12 +375,8 @@ describe("android keyboard impl — routing, keys count, result shape", () => {
   });
 
   it("no-ops on an empty request (neither key nor text): { typed:'', keys:0 }, zero adb", async () => {
-    // The tool's rule on `text`/`key` is at-most-one, not exactly-one, so an
-    // empty request stays a silent no-op returning { typed:"", keys:0 } and
-    // issuing no adb call — the same contract every keyboard backend
-    // (simulator-server, tv, vega) follows. Pin it so a future change to that
-    // behaviour (e.g. making it throw) is a deliberate, visible edit rather than
-    // an unnoticed drift.
+    // The schema refuses an empty call, but `{{secret:NAME}}` with an empty
+    // value passes it and reaches the backend as an empty `text`.
     const res = await impl.handler({}, { udid: SERIAL } as KeyboardParams, phone);
     expect(res).toEqual({ typed: "", keys: 0 });
     expect(adbShell).not.toHaveBeenCalled();
