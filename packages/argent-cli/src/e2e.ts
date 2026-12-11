@@ -1722,6 +1722,8 @@ function rejectionVerdict(code: string | undefined): string {
       return "not run (no device resolved)";
     case FAILURE_CODES.FLOW_REQUIREMENTS_UNMET:
       return "not run (requires not met)";
+    case FAILURE_CODES.FLOW_RECORDING_OPEN:
+      return "not run (recording open)";
     case FAILURE_CODES.FILE_INPUT_UPLOAD_FAILED:
       return "not run (upload failed)";
     default:
