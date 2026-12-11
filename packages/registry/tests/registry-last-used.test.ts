@@ -71,6 +71,24 @@ describe("Registry -- lastUsedAt", () => {
     expect(duringCall).toBe(1_010_000);
   });
 
+  it("flags a service busy only while a call is using it", async () => {
+    const registry = new Registry();
+    registry.registerBlueprint(createMockBlueprint("Sim"));
+    let duringCall: true | undefined;
+    registry.registerTool({
+      id: "await-screen-idle",
+      services: () => ({ sim: "Sim:dev-1" }),
+      execute: async () => {
+        duringCall = registry.getSnapshot().services.get("Sim:dev-1")?.busy;
+      },
+    });
+
+    await registry.invokeTool("await-screen-idle");
+
+    expect(duringCall).toBe(true);
+    expect(registry.getSnapshot().services.get("Sim:dev-1")).not.toHaveProperty("busy");
+  });
+
   it("keeps a service a dispatched step used in use until the dispatching call ends", async () => {
     const registry = new Registry();
     registry.registerBlueprint(createMockBlueprint("Sim"));

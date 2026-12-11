@@ -216,6 +216,8 @@ These calls do not count as use:
 
 A HarmonyOS device never gets the fields. On a Vega device, only debugger tools and network tools count as use.
 
+Another program can read when Argent last used each device, without a tool call. See [`GET /device-usage`](/docs/reference/tool-server-api#get-device-usage).
+
 With `macos-apps` enabled, `list-devices` includes Mac apps that Argent started and that are still running. See [Mac app IDs and kinds](#start-and-restart-an-app).
 
 ### Accessibility on a pre-booted iOS simulator

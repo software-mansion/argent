@@ -545,7 +545,7 @@ function primaryGid(): number | undefined {
   }
 }
 
-class UnsafeArgentHomeError extends Error {
+export class UnsafeArgentHomeError extends Error {
   override name = "UnsafeArgentHomeError";
 }
 

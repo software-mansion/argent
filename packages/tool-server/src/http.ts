@@ -98,6 +98,7 @@ import {
 } from "./chromium-server/http-api";
 import { resolveDevice as resolveDeviceForWs } from "./utils/device-info";
 import { RESULT_NOTE_KEY } from "./tools/screenshot/dropped-geometry";
+import { deviceUsage } from "./tools/simulator/device-services";
 import { renderFlagGated } from "./utils/flag-gated-text";
 import { directCallFailure } from "./utils/tool-result-verdict";
 import { ARGENT_HOME_HEADER, argentHomeId, isLocalConnection } from "./utils/argent-home-id";
@@ -802,6 +803,11 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
       namespaces: snapshot.namespaces,
       tools: snapshot.tools,
     });
+  });
+
+  // Not activity, so a program that polls it keeps no tool-server alive.
+  app.get("/device-usage", (_req: Request, res: Response) => {
+    res.json({ devices: deviceUsage(registry.getSnapshot().services) });
   });
 
   // The client tars a file or dir and streams it here before the tool call.

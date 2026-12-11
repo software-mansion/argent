@@ -346,11 +346,13 @@ export class Registry {
     for (const call of this.inFlightCalls) for (const urn of call) inUse.add(urn);
     const services = new Map<string, ServiceSnapshot>();
     for (const [urn, node] of this.services) {
-      const lastUsedAt = inUse.has(urn) ? now : this.lastUsedAt.get(urn);
+      const busy = inUse.has(urn);
+      const lastUsedAt = busy ? now : this.lastUsedAt.get(urn);
       services.set(urn, {
         state: node.state,
         dependents: [...node.dependents],
         ...(lastUsedAt !== undefined ? { lastUsedAt } : {}),
+        ...(busy ? { busy: true as const } : {}),
       });
     }
     return {
