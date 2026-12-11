@@ -258,14 +258,14 @@ export function setRememberedAgent(agentId: string, options: ConfigPathOptions =
 
 /**
  * Forget the remembered `argent lens` agent in both scopes (so the picker shows
- * again). Returns the config files it changed; throws naming the file it could not write.
+ * again). Returns the scopes it changed; throws naming the file it could not write.
  */
-export function clearRememberedAgent(options: ConfigPathOptions = {}): string[] {
-  const cleared: string[] = [];
+export function clearRememberedAgent(options: ConfigPathOptions = {}): FlagScope[] {
+  const cleared: FlagScope[] = [];
   for (const scope of ["global", "project"] as const) {
     const file = configFilePath(scope, options);
     try {
-      if (unsetConfigValue(LENS_AGENT_KEY, scope, options)) cleared.push(file);
+      if (unsetConfigValue(LENS_AGENT_KEY, scope, options)) cleared.push(scope);
     } catch (err) {
       const reason = err instanceof Error ? err.message : String(err);
       throw new Error(`Could not write ${file}: ${reason}`, { cause: err });

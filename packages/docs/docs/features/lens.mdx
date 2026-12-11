@@ -67,7 +67,7 @@ argent lens --forget             # forget the remembered agent
 | `-t, --terminal <app>` | Terminal for the new-window fallback: `iterm` or `terminal`         |
 | `--forget`             | Forget the remembered agent, then exit                              |
 
-When more than one agent is installed, the window shows a picker. The picker can remember your choice. Argent stores the choice in the global `lens.agent` setting. A project `lens.agent` setting takes precedence. `argent lens --forget` clears the setting in both configurations.
+When more than one agent is installed, the window shows a picker. The picker can remember your choice. Argent stores the choice in the global `lens.agent` setting. A project `lens.agent` setting takes precedence. `argent lens --forget` clears the setting in both configurations. When it changes the project configuration, it prints that file’s path so you can review the change before you commit.
 
 If the current terminal is not interactive, `argent lens` opens the agent in a new iTerm or Terminal window instead.
 

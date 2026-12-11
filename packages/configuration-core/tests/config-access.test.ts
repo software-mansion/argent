@@ -190,8 +190,14 @@ describe("clearRememberedAgent", () => {
   it("clears a project-scope agent that shadows the global one", () => {
     setConfigValue("lens.agent", "claude", "global", opts());
     setConfigValue("lens.agent", "codex", "project", opts());
-    clearRememberedAgent(opts());
+    expect(clearRememberedAgent(opts())).toEqual(["global", "project"]);
     expect(getRememberedAgent(opts())).toBeNull();
+  });
+
+  it("reports only the scopes it changed", () => {
+    setConfigValue("lens.agent", "codex", "project", opts());
+    expect(clearRememberedAgent(opts())).toEqual(["project"]);
+    expect(clearRememberedAgent(opts())).toEqual([]);
   });
 
   it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
