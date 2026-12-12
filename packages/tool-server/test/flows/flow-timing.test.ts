@@ -135,4 +135,23 @@ describe("flow step timing", () => {
     expect(durations).toEqual([250, 500]);
     expect(result.durationMs).toBe(FILE_MS + sum);
   });
+
+  it("reports when each step that ran started", async () => {
+    await writeFlow("frag", flow([assertOn("Ready")]));
+    await writeFlow(
+      "starts",
+      flow([
+        whenOn("Ready", [tapOn("Ready")]),
+        { kind: "run", flow: "frag.yaml" },
+        assertOn("Missing"),
+        echo("after"),
+      ])
+    );
+    const result = await run("starts");
+    const t = T0 + FILE_MS;
+
+    expect(
+      result.steps.map((s) => `${s.kind}:${s.startedAt === undefined ? "-" : s.startedAt - t}`)
+    ).toEqual(["when:0", "tap:250", "run:750", "assert:790", "assert:1040", "echo:-"]);
+  });
 });

@@ -18,7 +18,7 @@ export class UnsupportedOperationError extends Error {
     const detail = reason ? ` (${reason})` : "";
     const next =
       device.platform === "ios" && device.kind === "device"
-        ? " Use a simulator, or see the argent-ios-device-interact skill."
+        ? " Use a simulator, or see the argent-targets skill."
         : "";
     super(
       `Tool '${toolId}' is not supported on ${device.platform} ${device.kind}${detail}.${next}`
@@ -151,6 +151,20 @@ export function macosAppsUnavailableReason(): string | null {
 export function isFlagOffered(flag: string): boolean {
   if (flag === MACOS_APPS_FLAG) return macosAppsUnavailableReason() === null;
   return isFeatureEnabled(flag);
+}
+
+// Re-evaluated per request (each call re-reads `~/.argent/flags.json` and the
+// project override), so `argent enable/disable <flag>` takes effect without
+// restarting the long-lived tool-server. `hideWhen` hides a tool against live
+// server state even when its flag is on — `await_user_selection` vanishes during
+// an `argent lens` CLI session.
+export function isToolExposed(
+  def: { featureFlag?: string; hideWhen?: () => boolean } | undefined
+): boolean {
+  if (!def) return false;
+  if (def.featureFlag && !isFlagOffered(def.featureFlag)) return false;
+  if (def.hideWhen?.()) return false;
+  return true;
 }
 
 const MACOS_POINTER_ONLY =

@@ -5,19 +5,35 @@ import {
   type DescribeNode,
   type DescribeSource,
   type DescribeTreeData,
+  type FlowCover,
+  type HitCheckMissing,
+  type ScrollAction,
 } from "../describe/contract";
 import { isBlindRead } from "../describe/blind-read";
 import {
   selectorToNode,
+  countedMatches,
   findAll,
   evaluateCondition,
   textCheckTarget,
+  boundingFrame,
   frameContains,
+  type PositionPart,
+  identifierMatches,
+  isShown,
+  firstInReadingOrder,
   isVisible,
   assertText,
   macFieldText,
   nodeText,
   treeFingerprint,
+  keyboardDrawsAt,
+  KEYBOARD_COVER,
+  frameArea,
+  matchNode,
+  matchesWholeText,
+  partScopeAnchor,
+  textMatches,
   type Selector,
   type WaitCondition,
   type TextMatchMode,
@@ -28,10 +44,22 @@ import { renderFlagGated } from "../../utils/flag-gated-text";
 import { isFlagOffered } from "../../utils/capability";
 import { bindDeviceArgs } from "./flow-device";
 import { fetchFlowTree, supportsFlowTree } from "./flow-tree";
-import { quotedText } from "../../utils/typed-secrets";
+import { quotedText, textQuoter } from "../../utils/typed-secrets";
+import { elementLine, quotedCover, TREE_CUT } from "./flow-tree-text";
+import { holdsKeyboard, readIosSimulatorUiTree, SYSTEM_ALERT_COVER } from "./flow-ios-tree";
+import { iosTouchesDropped, measureMissingLibrary, type Press } from "./flow-ios-hit";
+import {
+  buildAppStateMessage,
+  NATIVE_DEVTOOLS_CONNECT_BUDGET_MS,
+  type NativeDevtoolsAppState,
+} from "../../blueprints/native-devtools";
+import { NATIVE_DESCRIBE_ROLES } from "../describe/platforms/ios/ios-native-adapter";
+import type { UiTreeNode } from "../ui-tree";
 import {
   capturePixelsWithin,
   comparePixels,
+  cropPixels,
+  pixelCaptureTimeoutMs,
   statusBarMaskFraction,
   type PixelFrame,
 } from "./flow-pixels";
@@ -66,8 +94,9 @@ import {
 } from "./flow-utils";
 
 /**
- * The app an iOS tree read should describe, and how far the runner will vouch
- * for it (see `queryFullHierarchyTree` for what each level buys).
+ * The app an iOS simulator tree read expects in the foreground. The read fails
+ * when the tree names another foreground app: the app crashed, or a step
+ * opened another one (see `queryIosSimulatorFlowTree`).
  */
 export interface FlowTreeTarget {
   /**
@@ -75,26 +104,6 @@ export interface FlowTreeTarget {
    * `tool:` `launch-app`/`restart-app` step, of the app that step started.
    */
   bundleId: string;
-  /**
-   * Whether the runner still vouches that `bundleId` is what is on screen. A
-   * pinned read targets it directly, skipping the auto-resolve fan-out that
-   * probes every connected app. Unpinned, it is only a hint: auto-resolve
-   * decides the target, and `bundleId` breaks the tie solely when that
-   * resolution times out.
-   */
-  pinned: boolean;
-  /**
-   * Whether a pinned read's `Application.getState` probe has ever answered for
-   * THIS target. MUTATED IN PLACE by `queryFullHierarchyTree` (its only writer
-   * after construction) so every read of the same pin sees it — `deviceEnv`
-   * shallow-spreads the run state, so they all reach the same object.
-   *
-   * It is the only evidence the runner has that the app's main queue was ever
-   * serviced, which tells the two causes of a timed-out probe apart. A later
-   * `launch` builds a fresh target, since a re-pinned app cold-starts again;
-   * an unpinned target neither consults nor arms it.
-   */
-  probeAnswered: boolean;
 }
 
 /** Everything a directive needs to act on the run's device. */
@@ -107,10 +116,8 @@ export interface ActionEnv {
    * The app the run's most recent successful `launch` step started - or, after
    * a `tool:` `launch-app`/`restart-app` step, the app that step's own args
    * named - and whether the runner still vouches for it being on screen.
-   * Demoted to an unpinned hint by a raw `tool:` step (its effect on the
-   * foreground is opaque to the runner), dropped outright by a `tool:` step
-   * that can change the foreground app and by a launch attempt until it
-   * succeeds (see `FOREGROUND_CHANGING_TOOLS` in flow-run). Shared with nested
+   * Other raw `tool:` steps keep it; a launch attempt drops it until it
+   * succeeds (see `runLaunch` in flow-run). Shared with nested
    * `run:` flows, since ExecState is per-run. Only iOS tree reads consume it
    * (see `fetchFlowTree`).
    */
@@ -119,9 +126,8 @@ export interface ActionEnv {
    * Run-scoped memo of a tree source that answered nothing: written by a
    * {@link settleTree} that failed every read attempt, cleared by any directive
    * read that comes back — they all go through {@link readFlowTree} — by a
-   * relaunch (`launch:` or one of flow-run's `FOREGROUND_CHANGING_TOOLS`), by a
-   * raw `tool:` step that demotes a pinned {@link ActionEnv.treeTarget}, and by
-   * a nested orchestrator step, which can do either out of this holder's sight.
+   * relaunch (`launch:` or one of flow-run's `FOREGROUND_CHANGING_TOOLS`), and
+   * by a nested orchestrator step, which can do either out of this holder's sight.
    * One holder per run, built in flow-run's ExecState and shared by every
    * `deviceEnv`. A `tool:` step's own read clears nothing: it goes through
    * `invokeSubTool` and never reaches {@link readFlowTree}. Nor is the clear
@@ -144,6 +150,46 @@ export interface ActionEnv {
    * `ActionEnv` by hand, which leaves every settle on its own budget.
    */
   treeOutage?: { proven?: { deviceId: string; error: Error } };
+  /**
+   * The tree of the run's most recent read that goes through
+   * {@link readFlowTree}, with what that read found covering the app
+   * (`DescribeTreeData.cover`, read only with the tree) and whether the source
+   * cut it at a size limit (`DescribeTreeData.truncated`). A read that fails
+   * clears the tree and the flag. A cut read keeps its tree: a cover it found
+   * is still positive evidence. A miss reason reads them instead of reading
+   * the device again. One holder per run, shared with nested `run:` flows like
+   * {@link ActionEnv.treeOutage}. Absent for a caller that builds an
+   * `ActionEnv` by hand.
+   */
+  lastRead?: { tree?: DescribeNode; cover?: FlowCover; truncated?: boolean };
+  /**
+   * When the run's last step that can change the screen ended (`Date.now()`).
+   * A `snapshot` keeps settling until a quiet window past it has elapsed.
+   */
+  lastActionAt?: number;
+  /**
+   * Called for each selector a step resolves, on each tree it judged: with
+   * the element it matched (the pick of an action, else the first visible
+   * match in reading order), or with none. A later call for the same selector
+   * object replaces an earlier one. A recording uses it to say what matched.
+   */
+  onResolve?: (resolution: SelectorResolution) => void;
+  /**
+   * The step runs to be recorded: an action whose selector names several
+   * elements ({@link countedMatches}) fails and lists them, instead of taking
+   * one by the pick's tie-breaks. A replay, and a `run:` fragment of a
+   * recording, picks as always.
+   */
+  recording?: boolean;
+}
+
+/** One {@link ActionEnv.onResolve} call. */
+export interface SelectorResolution {
+  selector: FlowSelector;
+  /** The read the selector was judged on. */
+  data: DescribeTreeData;
+  /** The element of `data.tree` it matched, absent when none did. */
+  node?: DescribeNode;
 }
 
 /** Outcome of a selector directive: ok, or a machine-readable reason it failed. */
@@ -158,16 +204,27 @@ export interface DirectiveOutcome {
    * read after the element had matched. The `when:` guard probe errors on it
    * rather than silently skipping a block a broken tree source can't vouch for;
    * a plain `assert` reports it as an ordinary failure; `idle`, which has no
-   * condition to fall back on, is scored `error`; the recorder's cross-tree
-   * re-probe keeps the step and warns that the conversion is UNKNOWN, not
-   * known-bad.
+   * condition to fall back on, is scored `error`.
    */
   indeterminate?: boolean;
+  /**
+   * The step could not act on or judge the app, for a cause outside it (the
+   * Argent library in the app is not connected): reported as `error`, not
+   * `fail`. A condition sets `indeterminate` with it, so a `when:` guard
+   * errors too.
+   */
+  error?: boolean;
   /**
    * The step passed, but the WAY it passed weakens it as proof — carried into
    * the step report.
    */
   warning?: string;
+  /**
+   * A step that did not pass changed the device before it failed: what it
+   * did, as "scrolled 3 times". A recording says so, since its file does not
+   * have the change.
+   */
+  acted?: string;
 }
 
 /**
@@ -237,6 +294,7 @@ const TYPE_FOCUS_TIMEOUT_MS = 3000;
 // Both macOS sources poll: on a Mac app the focused field was in the tree for
 // 24 of 24 `type` steps, with the screen locked and unlocked.
 const FOCUS_REPORTING_SOURCES: ReadonlySet<DescribeSource> = new Set([
+  "ax-service",
   "native-devtools",
   "android-devtools",
   "cdp-dom",
@@ -276,6 +334,13 @@ export const SETTLE_TIMEOUT_MS = 3000;
 // `scroll-to` pays that on every one of its rounds.
 const SETTLE_MIN_READS = 2;
 
+// How often a settle re-reads while the app would drop a touch (see
+// `iosTouchesDropped`): a view controller transition is in flight, or what the
+// step presses is in motion. Shorter than SETTLE_POLL_MS: the tree has stopped
+// changing, and only the transition or the animation is waited out, so the
+// step goes on soon after it ends.
+const HOLD_POLL_MS = 50;
+
 // `scroll-to`: a bounded number of momentum-free increments, each travelling
 // half the clip window along the scroll axis — < 1 viewport, so consecutive
 // viewports overlap and a target can never be skipped over between two settle
@@ -301,12 +366,13 @@ const EDGE_EPS = 0.005;
  * True in either of two shapes:
  *
  * 1. Fully within the clip, with its *entry* edge (set by the direction: `down`
- *    reveals from the bottom) strictly inside by `EDGE_EPS`. Every describe
- *    adapter clips a partly-scrolled element's frame to the viewport
- *    (iOS/Chromium clamp their rects to [0,1]; Android uiautomator reports
- *    bounds already clipped to the scroll container), so a half-revealed
- *    element sits exactly flush against the edge it is being revealed from —
- *    clearing that edge means the whole element has cleared the fold.
+ *    reveals from the bottom) strictly inside by `EDGE_EPS`. A half-revealed
+ *    element sits exactly flush against the edge it is being revealed from:
+ *    every flow tree clamps frames to the screen, Android, Chromium and Mac
+ *    apps clip them to their scroll containers too, and the caller clips a
+ *    target its scroll window cuts (`clipBounds`, set by every flow tree but
+ *    Vega's) to that window, since an iOS frame runs on past it. Clearing that
+ *    edge means the whole element has cleared the fold.
  * 2. Spanning the whole clip along the axis (both edges covered, with
  *    `EDGE_EPS` slack). A target at least as large as the clip can never fit
  *    both edges inside it, so shape 1 is arithmetically unsatisfiable for it,
@@ -355,10 +421,9 @@ const CONDITION_DARK_TAIL_TOLERANCE_MS = POLL_INTERVAL_MS * 2;
  * `assert`, deliberately not an await-sized wait. `indeterminate` distinguishes
  * an unreadable tree (unknown, not false) from a plainly unmet condition.
  *
- * Both callers want exactly that window: the `when:` block guard, where a
- * skipped block must not add a dead wait to every clean run (unknown → error,
- * unmet → skip), and the recorder's cross-tree re-probe, because that is the
- * window an `assert:` conversion would get.
+ * The `when:` block guard wants exactly that window: a skipped block must not
+ * add a dead wait to every clean run (unknown → error, unmet → skip). Like
+ * `assert`, it waits longer for the app's library on an iOS simulator.
  */
 export function probeWhenCondition(
   env: ActionEnv,
@@ -379,7 +444,7 @@ export function probeWhenCondition(
  * matches a `testID="foo"` as well as visible text. Explicit `{ text }` /
  * `{ id }` selectors carry no flag and match strictly.
  *
- * Every relational scope (`within`/`after`/`next`) expands recursively and
+ * Every relational scope (`has`/`within`/`after`/`next`) expands recursively and
  * cross-combines, identifier-first at every level. No `loose` flag survives at
  * any depth.
  *
@@ -387,14 +452,14 @@ export function probeWhenCondition(
  * bounds it: only a bare string is loose, a bare string carries no scope of its
  * own, and the parser caps a selector's whole relation tree at
  * MAX_SELECTOR_SCOPES. (That cap is a tree-SIZE bound for exactly this reason:
- * a depth bound alone would admit 3^depth loose leaves.)
+ * a depth bound alone would admit 4^depth loose leaves.)
  *
  * `any` is dropped here: a field-less selector is already what the match engine
  * reads as "every element".
  */
 function selectorAlternatives(sel: FlowSelector): Selector[] {
-  const { loose, any: _any, within, after, next, ...own } = sel;
-  const scopes = { within, after, next };
+  const { loose, any: _any, has, within, after, next, ...own } = sel;
+  const scopes = { has, within, after, next };
   let alts: Selector[] =
     loose && own.text !== undefined ? [{ identifier: own.text }, { text: own.text }] : [own];
   for (const relation of SELECTOR_RELATIONS) {
@@ -407,34 +472,196 @@ function selectorAlternatives(sel: FlowSelector): Selector[] {
 }
 
 /**
- * Resolve a selector's matches honoring the bare-string `loose` fallback. A pass
- * wins outright only when it has a *visible* match — the same criterion
- * {@link flowSelectorToFrame} falls through on, so `await`/`assert` and
- * `tap`/`type` resolve a bare string to the same element. An all-zero-area pass
- * is kept only as a last resort, so `exists` still sees those nodes without
- * blocking the text pass from finding the visible element.
+ * The tree as the conditions (`await`, `assert`, `when:`) and `scroll-to`'s
+ * target check read it: without the on-screen keyboard. A key that says
+ * "done" would keep `visible` true and `hidden` false after the app's "Done"
+ * left, and stop a scroll before its target showed. Actions still target keys
+ * (see {@link flowSelectorToNode}). A flow tree is flat, leaves under one root,
+ * so dropping the root's keyboard children drops every key.
  */
-function flowFindAll(tree: DescribeNode, sel: FlowSelector): DescribeNode[] {
+function withoutKeyboard(tree: DescribeNode): DescribeNode {
+  if (!tree.children.some((n) => n.keyboard === true)) return tree;
+  return { ...tree, children: tree.children.filter((n) => n.keyboard !== true) };
+}
+
+/**
+ * The tree without the elements of notification banners, for `scroll-to`'s
+ * target check: no scroll brings a banner into view, and a banner that shows
+ * the target's text would end the scroll before the target shows.
+ */
+function withoutBanners(tree: DescribeNode): DescribeNode {
+  if (!tree.children.some((n) => n.banner === true)) return tree;
+  return { ...tree, children: tree.children.filter((n) => n.banner !== true) };
+}
+
+/**
+ * Resolve a selector's matches honoring the bare-string `loose` fallback, for
+ * the conditions: on the tree {@link withoutKeyboard}, so a lookup that finds
+ * only a key finds nothing and the next one runs. A pass wins outright only
+ * when it has a *visible* match — the criterion {@link flowSelectorToNode}
+ * falls through on too, so `await`/`assert` and `tap`/`type` resolve a bare
+ * string to the same app element. An all-zero-area pass is kept only as a last
+ * resort, so `exists` still sees those nodes without blocking the text pass
+ * from finding the visible element. A pass whose on-screen matches Android
+ * reports as hidden comes before that, and after a pass with a shown match.
+ */
+function flowFindAll(
+  tree: DescribeNode,
+  sel: FlowSelector,
+  matchFieldValues = false
+): DescribeNode[] {
+  const app = withoutKeyboard(tree);
+  let hidden: DescribeNode[] | undefined;
   let fallback: DescribeNode[] = [];
   for (const s of selectorAlternatives(sel)) {
-    const matches = findAll(tree, s);
-    if (matches.some(isVisible)) return matches;
+    const matches = findAll(app, s, matchFieldValues);
+    if (matches.some(isShown)) return matches;
+    if (!hidden && matches.some(isVisible)) hidden = matches;
     if (fallback.length === 0) fallback = matches;
   }
-  return fallback;
+  return hidden ?? fallback;
 }
 
-/** Identifier-first-then-text resolution for a (possibly loose) selector. */
-function flowSelectorToNode(tree: DescribeNode, sel: FlowSelector): DescribeNode | undefined {
-  for (const s of selectorAlternatives(sel)) {
-    const node = selectorToNode(tree, s);
-    if (node) return node;
+/**
+ * Identifier-first-then-text resolution of a (possibly loose) selector to the
+ * element an action targets ({@link selectorToNode}). A lookup whose pick is a
+ * key of the on-screen keyboard does not end the search: a later one may find
+ * an app element, which wins (a bare `tap: Delete` means the app's "Delete",
+ * not the iOS delete key with the id "delete"). Nor does a pick that Android
+ * reports as hidden: a later lookup's shown element wins, as in
+ * {@link flowFindAll}. Nor does a pick that something covers: a later lookup's
+ * free element wins, and the covered one beats a hidden one. Nor does an
+ * element of a notification banner: an app element that a banner covers waits
+ * for it to go. The first banner element picked, then the first key, is the
+ * target only when no lookup picks an app element.
+ * `matchFieldValues`: a `type` step's `into`, which may name a text field by
+ * the text it holds (see `findAll`).
+ */
+function flowSelectorToNode(
+  tree: DescribeNode,
+  sel: FlowSelector,
+  matchFieldValues = false
+): DescribeNode | undefined {
+  return flowSelectorPick(tree, sel, matchFieldValues)?.node;
+}
+
+/** {@link flowSelectorToNode}'s pick, with the strict selector alternative that gave it. */
+function flowSelectorPick(
+  tree: DescribeNode,
+  sel: FlowSelector,
+  matchFieldValues = false
+): SelectorPick | undefined {
+  let key: SelectorPick | undefined;
+  let banner: SelectorPick | undefined;
+  let hidden: SelectorPick | undefined;
+  let covered: SelectorPick | undefined;
+  // The covered and hidden picks, in lookup order.
+  const blocked: SelectorPick[] = [];
+  const withPassed = (pick: SelectorPick): SelectorPick => ({
+    ...pick,
+    passed: blocked.filter((p) => p !== pick).map(({ node, alt }) => ({ node, selector: alt })),
+  });
+  for (const alt of selectorAlternatives(sel)) {
+    const node = selectorToNode(tree, alt, matchFieldValues);
+    const pick = node && { node, alt, tree, matchFieldValues, passed: [] };
+    if (pick === undefined) continue;
+    if (pick.node.keyboard === true) {
+      key ??= pick;
+      continue;
+    }
+    if (pick.node.banner === true) {
+      banner ??= pick;
+      continue;
+    }
+    if (pick.node.hidden !== true && pick.node.coveredBy === undefined) return withPassed(pick);
+    blocked.push(pick);
+    if (pick.node.hidden === true) hidden ??= pick;
+    else covered ??= pick;
   }
-  return undefined;
+  const pick = covered ?? hidden ?? banner ?? key;
+  return pick && withPassed(pick);
 }
 
-function flowSelectorToFrame(tree: DescribeNode, sel: FlowSelector): DescribeFrame | undefined {
-  return flowSelectorToNode(tree, sel)?.frame;
+/** A selector's pick: the node, the strict alternative that gave it, and the tree it was found in. */
+interface SelectorPick {
+  node: DescribeNode;
+  alt: Selector;
+  tree: DescribeNode;
+  matchFieldValues: boolean;
+  /**
+   * The covered or hidden picks of a bare string's other lookups, passed over
+   * for this one. Once its cover goes, such a pick takes the action instead.
+   */
+  passed: { node: DescribeNode; selector: Selector }[];
+}
+
+/**
+ * A condition that found no shown element before a cut: a `hidden` that passes, a
+ * `when:` guard that is not met. The texts name the cause, not the limits:
+ * the iOS ones live in the accessibility service and can change.
+ */
+function cutAbsenceWarning(sel: FlowSelector): string {
+  return (
+    `${TREE_CUT}, and no element shown before the cut matched ${describeSelector(sel)}. An element ` +
+    `past the cut is not in the tree, so this result does not prove that the element is absent.`
+  );
+}
+
+/** A `text` check whose result rests on the text of a container the cut left short. */
+function cutContainerWarning(sel: FlowSelector): string {
+  return `${TREE_CUT}, so the text of ${describeSelector(sel)} holds only the elements before the cut.`;
+}
+
+/** A miss on a cut tree: `missed` is the miss text with no scroll hint. */
+function cutMissReason(missed: string): string {
+  return (
+    `${missed}: the UI tree was cut at a size limit, and an element past the cut is not in the ` +
+    `tree. Reduce what the screen shows before this step (for example, close a long list or web ` +
+    `page).`
+  );
+}
+
+const CUT_SCROLL_END =
+  ". The UI tree was cut at a size limit, so the end of the scroll is not certain.";
+
+/**
+ * On a cut tree, the warning for an action whose target's text matched only a
+ * part of the picked node's label or value: an exact match can be past the
+ * cut. Only the text fields of the alternative that gave the node count
+ * ({@link matchesWholeText}), so a selector with no text gets none. The same
+ * for a scope of the selector (`has`, `within`, `after`, `next`) that found the node
+ * only through such a part match ({@link partScopeAnchor}).
+ */
+function partMatchWarning(
+  env: ActionEnv,
+  data: DescribeTreeData,
+  sel: FlowSelector,
+  pick: SelectorPick | undefined
+): string | undefined {
+  if (!data.truncated || pick === undefined) return undefined;
+  const { node, alt } = pick;
+  const advice = `An exact match can be past the cut. Use the full text or the id.`;
+  if ((alt.text !== undefined || alt.textMatches !== undefined) && !matchesWholeText(node, alt)) {
+    const text = quotedText(data, env.device.id, node, matchedField(alt));
+    return `${TREE_CUT}, and ${describeSelector(sel)} matched only a part of the text "${text}". ${advice}`;
+  }
+  const part = partScopeAnchor(pick.tree, alt, node, pick.matchFieldValues);
+  if (part === undefined) return undefined;
+  const scope = `the ${part.relation} scope ${describeSelector(part.scope)}`;
+  const text =
+    part.anchor === undefined
+      ? "a text"
+      : `the text "${quotedText(data, env.device.id, part.anchor, matchedField(part.scope))}"`;
+  return `${TREE_CUT}, and ${scope} matched only a part of ${text}. ${advice}`;
+}
+
+/** The field a selector's text matched in, label first as matching tries it. */
+function matchedField(sel: Selector): (n: DescribeNode) => string {
+  const textOnly: Selector = { text: sel.text, textMatches: sel.textMatches };
+  return (n) =>
+    n.label !== undefined && matchNode({ ...n, value: undefined }, textOnly)
+      ? n.label
+      : (n.value ?? n.label ?? "");
 }
 
 /**
@@ -459,19 +686,44 @@ function provenTreeOutage(env: ActionEnv): Error | undefined {
  * frame, and the settle that took already cleared it.
  */
 function readFlowTree(env: ActionEnv): Promise<DescribeTreeData> {
-  return fetchFlowTree(env.registry, env.device, env.treeTarget).then((data) => {
-    if (env.treeOutage) env.treeOutage.proven = undefined;
-    return data;
-  });
+  return fetchFlowTree(env.registry, env.device, env.treeTarget).then(
+    (data) => {
+      if (env.treeOutage) env.treeOutage.proven = undefined;
+      if (env.lastRead) {
+        env.lastRead.tree = data.tree;
+        env.lastRead.cover = data.cover;
+        env.lastRead.truncated = data.truncated === true;
+      }
+      return data;
+    },
+    (err: unknown) => {
+      if (env.lastRead) {
+        env.lastRead.tree = undefined;
+        env.lastRead.truncated = undefined;
+      }
+      throw err;
+    }
+  );
 }
 
 /**
  * Re-read the describe tree until two consecutive reads are identical — the UI
  * has settled (a scroll's fling has stopped, an animation finished). Returns the
- * stable tree, the last tree read on timeout (best effort), or undefined if the
- * run was aborted. Resolving a frame from a settled tree is what keeps a tap
- * from landing mid-deceleration (where a scroll view swallows it) or acting on a
- * frame that has already moved.
+ * read of the stable tree, of the last tree read on timeout (best effort), or
+ * undefined if the run was aborted. The read carries its own `truncated`: on a
+ * timeout it can be older than {@link ActionEnv.lastRead}. Resolving a frame
+ * from a settled tree is what keeps a tap from landing mid-deceleration (where
+ * a scroll view swallows it) or acting on a frame that has already moved.
+ *
+ * On an iOS simulator a stable tree is not enough: while UIKit presents or
+ * dismisses a controller, the tree already holds the final frames and the
+ * app drops every touch. The same holds for a point the step will press
+ * (`presses`, read off the stable tree) while an animation there makes UIKit
+ * drop the touch or send it to another view: the tree already reports the
+ * state the animation ends in. So once two reads match, the app is asked
+ * whether it would drop a touch ({@link iosTouchesDropped}), and while it would the
+ * settle keeps reading, every {@link HOLD_POLL_MS}, until the deadline, after
+ * which the press goes out as it would have without the check.
  *
  * Throws when EVERY read attempt failed: that is a tree-source outage
  * (`fetchFlowTree` refuses to degrade to a trimmed tree), not a mid-animation
@@ -496,11 +748,14 @@ function readFlowTree(env: ActionEnv): Promise<DescribeTreeData> {
  */
 export async function settleTree(
   env: ActionEnv,
-  opts: { skipProvenOutage?: boolean } = {}
-): Promise<DescribeNode | undefined> {
+  opts: {
+    skipProvenOutage?: boolean;
+    presses?: (data: DescribeTreeData) => readonly Press[];
+  } = {}
+): Promise<DescribeTreeData | undefined> {
   const deadline = Date.now() + SETTLE_TIMEOUT_MS;
   let prevFp: string | undefined;
-  let prevTree: DescribeNode | undefined;
+  let prevRead: DescribeTreeData | undefined;
   let lastError: Error | undefined;
   let reads = 0;
   for (;;) {
@@ -513,9 +768,9 @@ export async function settleTree(
     // of the window would fail the slow cold start #778 raised
     // `ViewHierarchy.getFullHierarchy` to a 15s RPC tier to ride out.
     const read = await settleWithin(readFlowTree(env), undefined, env.signal);
-    let tree: DescribeNode | undefined;
+    let data: DescribeTreeData | undefined;
     if (read.type === "value") {
-      tree = read.value.tree;
+      data = read.value;
     } else if (read.type === "error") {
       // transient describe failure mid-navigation — retry until the deadline
       lastError = read.cause;
@@ -526,24 +781,174 @@ export async function settleTree(
     // gesture would still be dispatched after cancellation with the step
     // recorded as a pass instead of the uniform aborted skip.
     if (env.signal?.aborted) return undefined;
-    if (tree !== undefined) {
-      const fp = treeFingerprint(tree);
-      if (prevFp !== undefined && fp === prevFp) return tree;
+    let dropping = false;
+    if (data !== undefined) {
+      const fp = treeFingerprint(data.tree);
+      if (prevFp !== undefined && fp === prevFp) {
+        // An iOS app presenting or dismissing a controller, or animating at
+        // a point the step presses, drops or misroutes a touch, and its tree
+        // already holds the final frames. Asked only once the tree stopped
+        // changing, so a still screen pays one call per settle. Raced against
+        // the signal like the read, so a wedged app cannot hold a cancelled
+        // run for the call's 1 s timeout.
+        const check = await settleWithin(
+          iosTouchesDropped(env.registry, env.device, data, opts.presses?.(data)),
+          undefined,
+          env.signal
+        );
+        if (env.signal?.aborted) return undefined;
+        dropping = check.type === "value" && check.value;
+        if (!dropping) return data;
+      }
       prevFp = fp;
-      prevTree = tree;
+      prevRead = data;
     }
     if (Date.now() >= deadline) {
       // Owed another attempt: retry back-to-back rather than sleeping out a
       // poll interval the window no longer has (`waitForCondition`'s final
       // poll does the same). Bounded — `reads` rises on every pass.
       if (reads < SETTLE_MIN_READS) continue;
-      if (prevTree === undefined && lastError !== undefined) {
+      if (prevRead === undefined && lastError !== undefined) {
         if (env.treeOutage) env.treeOutage.proven = { deviceId: env.device.id, error: lastError };
         throw lastError;
       }
-      return prevTree;
+      return prevRead;
     }
-    if (!(await sleepOrAbort(SETTLE_POLL_MS, env.signal))) return undefined;
+    const pollMs = dropping ? HOLD_POLL_MS : SETTLE_POLL_MS;
+    if (!(await sleepOrAbort(pollMs, env.signal))) return undefined;
+  }
+}
+
+/**
+ * A gesture that presses an element at the centre of its frame, named as a
+ * refusal names what was not sent: `type` taps its field first, a swipe puts
+ * the finger down on its `from` end.
+ */
+type TouchGesture = "tap" | "long-press" | "text" | "swipe" | "pinch" | "rotate";
+
+/**
+ * Why a gesture must not press an element at its centre: what covers it there
+ * (`coveredBy`, the keyboard included), or, on Chromium, that it is a disabled
+ * form control, which the browser sends no click. Elsewhere `disabled` comes
+ * from accessibility data, which an app can set on a control that still acts.
+ * `no-library`: on an iOS simulator, the read could not ask the app's library
+ * what covers the element (`DescribeTreeData.hitCheckMissing`), so a press
+ * there may not reach it; `state` is the remedy measured when the wait ended.
+ * Not for a key of the keyboard or an element of a notification banner, which
+ * the library does not judge, nor for a connected library whose call failed:
+ * as before it answered at all, a missed cover only means the next read asks
+ * again.
+ */
+type TouchBlock =
+  | { kind: "covered"; by: string; name: string }
+  | { kind: "disabled" }
+  | { kind: "no-library"; missing: HitCheckMissing; state?: string };
+
+function touchBlock(
+  env: ActionEnv,
+  data: DescribeTreeData,
+  node: DescribeNode
+): TouchBlock | undefined {
+  if (node.coveredBy !== undefined) {
+    return { kind: "covered", by: node.coveredBy, name: quotedCover(data, env.device.id, node) };
+  }
+  if (node.disabled === true && node.ariaDisabled !== true && env.device.platform === "chromium") {
+    return { kind: "disabled" };
+  }
+  const missing = data.hitCheckMissing;
+  if (missing && missing.cause !== "no-answer" && node.keyboard !== true && node.banner !== true) {
+    return { kind: "no-library", missing };
+  }
+  return undefined;
+}
+
+/**
+ * Measure the app once when a wait for its library ends with it not
+ * connected: "connected" when the dial landed meanwhile (read once more),
+ * else the record with the cause and the remedy found now. Undefined when the
+ * run was cancelled.
+ */
+async function measureLibrary(
+  env: ActionEnv,
+  missing: HitCheckMissing
+): Promise<"connected" | { missing: HitCheckMissing; state?: string } | undefined> {
+  const measured = await settleWithin(
+    measureMissingLibrary(env.registry, env.device, missing.bundleId),
+    undefined,
+    env.signal
+  );
+  if (measured.type !== "value") return undefined;
+  const m = measured.value;
+  if (m === "connected") return "connected";
+  return "cause" in m
+    ? { missing: { ...missing, cause: m.cause } }
+    : // The service may have started since the read said it did not run.
+      {
+        missing: { ...missing, cause: "not-connected" },
+        state: libraryRemedy(missing.bundleId, m.state),
+      };
+}
+
+/**
+ * What to do about the measured state, said for an e2e test: its steps, not
+ * the tools `buildAppStateMessage` names for an agent driving the device. Never
+ * coordinates, which skip the check this error is about.
+ */
+function libraryRemedy(app: string, state: Exclude<NativeDevtoolsAppState, "connected">): string {
+  const relaunch = `Start the e2e test with \`launch: ${app}\`, then run it again.`;
+  switch (state) {
+    case "stale_process":
+      return (
+        `The running ${app} process was started before this tool-server put the library in ` +
+        `place (outside argent, or by another tool-server). ${relaunch}`
+      );
+    case "not_running":
+      return `${app} is not running. ${relaunch}`;
+    case "connecting":
+      return `${app} started moments ago, and its library is still connecting. Run the e2e test again.`;
+    case "unregistered":
+      return (
+        `${app} loaded the library, which never connected to this tool-server. Another ` +
+        `tool-server may hold this simulator. Stop it, run \`argent server stop\`, then run the ` +
+        `e2e test again. If the error stays, the library cannot connect from this app.`
+      );
+    case "indeterminate":
+      return (
+        `The process of ${app} could not be inspected. ${relaunch} If the error stays, run ` +
+        `\`argent server stop\`, then run the e2e test again.`
+      );
+    case "provider_attached":
+      return buildAppStateMessage(app, state);
+  }
+}
+
+/**
+ * Why a step that needs the app's library to tell what covers its target
+ * ended without it. `cannot` says what the runner could not do, from "so".
+ */
+function missingLibraryReason(missing: HitCheckMissing, cannot: string, state?: string): string {
+  const app = missing.bundleId;
+  switch (missing.cause) {
+    case "no-service":
+      return (
+        `the Argent library in ${app} is not connected: the native devtools service of this ` +
+        `tool-server is not running for this simulator, ${cannot}. Start the e2e test with ` +
+        `\`launch: ${app}\`, then run it again.`
+      );
+    case "too-old":
+      return (
+        `the Argent library in ${app} is too old for e2e tests (${missing.error}), ${cannot}. ` +
+        `Relaunch the app with a \`launch: ${app}\` step. If the error stays, update argent ` +
+        `(the \`update-argent\` tool or \`npm i -g @swmansion/argent@latest\`), run ` +
+        `\`argent server stop\`, then run the e2e test again.`
+      );
+    case "not-connected":
+      return `the Argent library in ${app} is not connected, ${cannot}.${state ? ` ${state}` : ""}`;
+    case "no-answer":
+      return (
+        `the Argent library in ${app} did not answer the runner's reads in time, ${cannot}. ` +
+        `The app may be busy. Run the e2e test again.`
+      );
   }
 }
 
@@ -556,28 +961,135 @@ export async function settleTree(
  * or the first still-unresolved selector in argument order once the deadline
  * passes — the two must stay distinguishable, or a cancelled step reads as a
  * genuine "element not found".
+ *
+ * A selector given a gesture in `touched` is one the action presses at the
+ * centre of its element. While its match is blocked there ({@link touchBlock}:
+ * a cover, the keyboard included, a disabled Chromium control, or an app's
+ * library that is not connected, not running or too old), the press would not
+ * reach it, so the selector stays unresolved, and the timeout result carries
+ * the block. While the library is not connected or the service not running,
+ * the deadline is the connect budget; a library too old to answer ends the
+ * wait at once. The step waits for the block to go and never takes another
+ * match in its place. A selector with no match at all is the miss
+ * reported before a blocked one. While recording
+ * ({@link ActionEnv.recording}), a selector given a gesture that names several
+ * elements fails at once, on the first tree where every selector resolves and
+ * nothing blocks.
+ *
+ * Each settle holds the centers of the touched selectors' matches, and
+ * `press`, a point the step presses that no selector names, while the app
+ * would drop a touch there (see {@link settleTree}).
+ *
+ * `warning`: on a cut tree, a target whose text matched only a part of its
+ * element (see {@link partMatchWarning}). `truncated` on a miss: the source cut
+ * the last tree the miss was judged on.
  */
 async function waitForFrames(
   env: ActionEnv,
-  selectors: readonly (FlowSelector | undefined)[]
-): Promise<(DescribeFrame | undefined)[] | "aborted" | { unresolved: FlowSelector }> {
+  selectors: readonly (FlowSelector | undefined)[],
+  matchFieldValues = false,
+  touched: readonly (TouchGesture | undefined)[] = [],
+  press?: { x: number; y: number }
+): Promise<{ frames: (DescribeFrame | undefined)[]; warning?: string } | "aborted" | FramesMiss> {
   const pending = selectors.flatMap((selector, i) => (selector ? [{ i, selector }] : []));
-  if (pending.length === 0) return selectors.map(() => undefined);
-  const deadline = Date.now() + DEFAULT_ACTION_TIMEOUT_MS;
+  if (pending.length === 0) return { frames: selectors.map(() => undefined) };
+  const started = Date.now();
+  const deadline = started + DEFAULT_ACTION_TIMEOUT_MS;
+  // While the app's library is not connected, the wait runs to the connect
+  // budget: the library dials seconds after the app shows.
+  let waitUntil = deadline;
+  let measured = false;
   let unresolved = pending[0].selector;
+  let blocked: FramesMiss["blocked"];
+  let truncated: boolean | undefined;
+  let noLibrary: HitCheckMissing | undefined;
+  // Where the step presses on a read, with the element it means to press.
+  const presses = (data: DescribeTreeData): Press[] => [
+    ...pending.flatMap(({ i, selector }) => {
+      if (touched[i] === undefined) return [];
+      const node = flowSelectorPick(data.tree, selector, matchFieldValues)?.node;
+      if (!node?.frame) return [];
+      return [
+        {
+          ...getDescribeTapPoint(node.frame),
+          ...(node.identifier ? { identifier: node.identifier } : {}),
+          ...(node.label ? { label: node.label } : {}),
+        },
+      ];
+    }),
+    ...(press ? [press] : []),
+  ];
   for (;;) {
     if (env.signal?.aborted) return "aborted";
-    const tree = await settleTree(env);
-    if (tree) {
-      const frames = selectors.map((s) => (s ? flowSelectorToFrame(tree, s) : undefined));
-      const missing = pending.find(({ i }) => frames[i] === undefined);
-      if (!missing) return frames;
+    const settled = await settleTree(env, { presses });
+    if (settled) {
+      const tree = settled.tree;
+      truncated = settled.truncated === true;
+      noLibrary = settled.hitCheckMissing;
+      const picks = selectors.map((s) =>
+        s ? flowSelectorPick(tree, s, matchFieldValues) : undefined
+      );
+      const nodes = picks.map((pick) => pick?.node);
+      for (const { i, selector } of pending) {
+        env.onResolve?.({ selector, data: settled, node: nodes[i] });
+      }
+      const blockOf = (i: number): TouchBlock | undefined => {
+        const node = nodes[i];
+        return touched[i] !== undefined && node !== undefined
+          ? touchBlock(env, settled, node)
+          : undefined;
+      };
+      const missing =
+        pending.find(({ i }) => nodes[i] === undefined) ??
+        pending.find(({ i }) => blockOf(i) !== undefined);
+      if (!missing) {
+        for (const { i, selector } of pending) {
+          const pick = picks[i];
+          if (!env.recording || touched[i] === undefined || pick === undefined) continue;
+          const matches = countedMatches(
+            pick.tree,
+            pick.alt,
+            pick.node,
+            pick.matchFieldValues,
+            pick.passed
+          );
+          if (matches.length > 1) {
+            return {
+              unresolved: selector,
+              ambiguous: { gesture: touched[i]!, data: settled, matches },
+            };
+          }
+        }
+        const parts = pending.map(({ i, selector }) =>
+          partMatchWarning(env, settled, selector, picks[i])
+        );
+        return { frames: nodes.map((node) => node?.frame), ...warnedBy(...new Set(parts)) };
+      }
       unresolved = missing.selector;
+      const block = blockOf(missing.i);
+      blocked = block && { gesture: touched[missing.i]!, block };
+      if (block?.kind === "no-library") {
+        // No wait updates a library. A service can still start: a fresh
+        // tool-server answers before its simulator watcher creates one.
+        if (block.missing.cause === "too-old") return { unresolved, blocked, truncated, noLibrary };
+        waitUntil = started + NATIVE_DEVTOOLS_CONNECT_BUDGET_MS;
+      } else {
+        waitUntil = deadline;
+      }
     } else if (env.signal?.aborted) {
       return "aborted"; // settleTree bailed on the abort, not on a blank read
     }
-    if (Date.now() >= deadline) return { unresolved };
-    const sleepMs = Math.min(POLL_INTERVAL_MS, Math.max(0, deadline - Date.now()));
+    if (Date.now() >= waitUntil) {
+      if (blocked?.block.kind === "no-library" && !measured) {
+        measured = true;
+        const m = await measureLibrary(env, blocked.block.missing);
+        if (m === undefined) return "aborted";
+        if (m === "connected") continue;
+        blocked = { ...blocked, block: { kind: "no-library", ...m } };
+      }
+      return { unresolved, blocked, truncated, noLibrary };
+    }
+    const sleepMs = Math.min(POLL_INTERVAL_MS, Math.max(0, waitUntil - Date.now()));
     if (!(await sleepOrAbort(sleepMs, env.signal))) return "aborted";
   }
 }
@@ -590,15 +1102,48 @@ async function waitForFrames(
  * be reported as a genuine "element not found" failure.
  *
  * Exported for `snapshot: { cropOn }` (flow-visual.ts), which resolves the crop
- * element's frame with the same settle + auto-wait.
+ * element's frame with the same settle + auto-wait, and carries its warning.
  */
 export async function waitForFrame(
   env: ActionEnv,
-  selector: FlowSelector
-): Promise<DescribeFrame | "aborted" | undefined> {
-  const frames = await waitForFrames(env, [selector]);
-  if (frames === "aborted") return "aborted";
-  return Array.isArray(frames) ? frames[0] : undefined;
+  selector: FlowSelector,
+  matchFieldValues = false
+): Promise<{ frame: DescribeFrame; warning?: string } | { fail: DirectiveOutcome }> {
+  const frames = await waitForFrames(env, [selector], matchFieldValues);
+  if (frames === "aborted") return { fail: ABORTED_OUTCOME };
+  if ("frames" in frames) return { frame: frames.frames[0]!, ...warned(frames) };
+  return { fail: await targetMissReason(env, frames) };
+}
+
+/** What {@link waitForFrames} returns when a selector did not resolve in time, or named several elements while recording. */
+interface FramesMiss {
+  unresolved: FlowSelector;
+  /** The selector matched, and its match was blocked for this gesture. */
+  blocked?: { gesture: TouchGesture; block: TouchBlock };
+  /** The source cut the last tree the miss was judged on. */
+  truncated?: boolean;
+  /** The last tree the miss was judged on was read without the app's library. */
+  noLibrary?: HitCheckMissing;
+  /** While recording: the selector named several elements on `data` (see {@link countedMatches}). */
+  ambiguous?: { gesture: TouchGesture; data: DescribeTreeData; matches: DescribeNode[] };
+}
+
+/**
+ * {@link waitForFrame} for the element `gesture` presses at its centre (a tap,
+ * a long-press, the focus tap of `type`, a pinch or rotate): a blocked match
+ * does not resolve (see {@link waitForFrames}). Returns the frame or the step's
+ * failure.
+ */
+async function waitForTouchFrame(
+  env: ActionEnv,
+  selector: FlowSelector,
+  gesture: TouchGesture,
+  matchFieldValues = false
+): Promise<{ frame: DescribeFrame; warning?: string } | { fail: DirectiveOutcome }> {
+  const frames = await waitForFrames(env, [selector], matchFieldValues, [gesture]);
+  if (frames === "aborted") return { fail: ABORTED_OUTCOME };
+  if ("frames" in frames) return { frame: frames.frames[0]!, ...warned(frames) };
+  return { fail: await targetMissReason(env, frames) };
 }
 
 function framesOverlap(a: DescribeFrame, b: DescribeFrame): boolean {
@@ -644,6 +1189,96 @@ function anchorScrollFrames(tree: DescribeNode, anchor: { x: number; y: number }
   return frames;
 }
 
+// The end of a scroll where neither start point moved anything: a swipe that
+// another view took looks the same, so say what to try.
+const NO_SWIPE_MOVED =
+  " (no swipe from 2 start points moved the content; if it can still scroll, set from: to an " +
+  "element or a point on it)";
+
+// Where a `scroll-to` increment may go down, as fractions of its region. The
+// center comes first, so a screen with no nested scroller scrolls as
+// before; along the axis, the side with room for a longer travel comes first.
+const START_ACROSS = [0.5, 0.15, 0.85];
+const START_ALONG_TRAILING = [0.5, 0.75, 0.25];
+const START_ALONG_LEADING = [0.5, 0.25, 0.75];
+const START_GRID_OFF_MOVER = 100;
+
+/**
+ * Points where a scroll increment toward `direction` may go down in `region`,
+ * best first: a grid on `region`, the center first. The scroller to move is
+ * the `within` container (then `region` is its frame), else the largest
+ * scroller under the center of `region` that is not a strip thin along the
+ * axis and longer across it. A point does worse for each scroller
+ * under it that is at most half as long along the axis as that one (a nested
+ * list or a carousel, which can take the swipe), worse still off the scroller
+ * to move, and worst on the keyboard. With no such scroller under the
+ * center, the center stays first, and the points on the largest such scroller
+ * in `region` come next, judged against that one. Equal points keep the grid order. A center on the keyboard stays
+ * first: the step refuses to swipe there. Each point is judged where the
+ * swipe really starts, after `fit`.
+ */
+function scrollStartCandidates(
+  tree: DescribeNode,
+  region: DescribeFrame,
+  direction: ScrollDirection,
+  within: boolean,
+  fit: (p: { x: number; y: number }) => { x: number; y: number }
+): StartCandidate[] {
+  const vertical = direction === "up" || direction === "down";
+  const along = (f: DescribeFrame): number => (vertical ? f.height : f.width);
+  const scrollers: DescribeFrame[] = [];
+  const walk = (node: DescribeNode): void => {
+    if (isScrollContainer(node) && isVisible(node)) scrollers.push(node.frame);
+    node.children.forEach(walk);
+  };
+  walk(tree);
+  const center = fit(getDescribeTapPoint(region));
+  if (keyboardDrawsAt(tree, center)) return [{ p: center, score: Infinity, blocked: true }];
+  const largest = (frames: DescribeFrame[]): DescribeFrame | undefined =>
+    frames.reduce<DescribeFrame | undefined>(
+      (a, f) => (!a || frameArea(f) > frameArea(a) ? f : a),
+      undefined
+    );
+  const across = (f: DescribeFrame): number => (vertical ? f.width : f.height);
+  // A strip thin along the axis and longer across it (a tab strip, a
+  // carousel) scrolls the other way: it is not the list to move.
+  const carries = (f: DescribeFrame): boolean =>
+    along(f) >= along(region) / 4 || across(f) <= along(f);
+  const mover = within
+    ? region
+    : largest(scrollers.filter((f) => carries(f) && frameContains(f, center.x, center.y)));
+  const onto = mover ?? largest(scrollers.filter((f) => carries(f) && framesOverlap(f, region)));
+  const blockers = onto
+    ? scrollers.filter((f) => framesOverlap(f, onto) && along(f) <= along(onto) / 2 + 1e-9)
+    : [];
+  const alongOrder =
+    direction === "down" || direction === "right" ? START_ALONG_TRAILING : START_ALONG_LEADING;
+  const points: StartCandidate[] = [];
+  for (const a of alongOrder) {
+    for (const c of START_ACROSS) {
+      const [fx, fy] = vertical ? [c, a] : [a, c];
+      const p = fit({ x: region.x + fx * region.width, y: region.y + fy * region.height });
+      const keys = keyboardDrawsAt(tree, p);
+      const nested = blockers.filter((f) => frameContains(f, p.x, p.y)).length;
+      const score = keys
+        ? Infinity
+        : (onto && !frameContains(onto, p.x, p.y) ? START_GRID_OFF_MOVER : 0) + nested;
+      points.push({ p, score, blocked: keys || nested > 0 });
+    }
+  }
+  const first = points[0]!;
+  const sorted = points.sort((a, b) => a.score - b.score);
+  return mover ? sorted : [first, ...sorted.filter((c) => c !== first)];
+}
+
+interface StartCandidate {
+  p: { x: number; y: number };
+  // Lower is better: see scrollStartCandidates.
+  score: number;
+  // On a nested scroller or on the keyboard.
+  blocked: boolean;
+}
+
 function collectFocused(node: DescribeNode, acc: DescribeNode[]): DescribeNode[] {
   if (node.focused) acc.push(node);
   for (const child of node.children) collectFocused(child, acc);
@@ -672,7 +1307,7 @@ async function waitForFocus(
     try {
       const { tree, source } = await readFlowTree(env);
       if (!FOCUS_REPORTING_SOURCES.has(source)) return;
-      const target = flowSelectorToFrame(tree, into) ?? tappedFrame;
+      const target = flowSelectorToNode(tree, into, true)?.frame ?? tappedFrame;
       if (collectFocused(tree, []).some((n) => framesOverlap(n.frame, target))) return;
     } catch {
       // transient describe failure — retry until the deadline
@@ -683,6 +1318,9 @@ async function waitForFocus(
   }
 }
 
+/** What a suspected end of a scroll turned out to be: see `stillMoving`. */
+type Verdict = "end" | "stuck" | "offers" | "moved" | "unseen";
+
 interface ScrollResolve {
   /** The target's frame once it became visible. */
   frame?: DescribeFrame;
@@ -692,6 +1330,8 @@ interface ScrollResolve {
   aborted?: boolean;
   /** What the scroll gestures had to say (see {@link toolWarning}). */
   warning?: string;
+  /** The runner could not judge the target: report as `error`, not `fail`. */
+  error?: true;
 }
 
 // gesture-scroll's refusal on a Mac app at a point where nothing scrolls.
@@ -718,6 +1358,70 @@ function leadingRoom(
   }
 }
 
+/** The part of `frame` inside `clip` along the axis (`vertical` or not); unchanged across it. */
+function shownAlong(frame: DescribeFrame, clip: DescribeFrame, vertical: boolean): DescribeFrame {
+  if (vertical) {
+    const y = Math.max(frame.y, clip.y);
+    const end = Math.min(frame.y + frame.height, clip.y + clip.height);
+    return { ...frame, y, height: Math.max(0, end - y) };
+  }
+  const x = Math.max(frame.x, clip.x);
+  const end = Math.min(frame.x + frame.width, clip.x + clip.width);
+  return { ...frame, x, width: Math.max(0, end - x) };
+}
+
+/** Where a scroll increment goes down: `anchor`, else the centre of `region`, on the screen. */
+function scrollAnchor(
+  region: DescribeFrame,
+  anchor?: { x: number; y: number }
+): { x: number; y: number } {
+  return {
+    x: clamp01(anchor ? anchor.x : region.x + region.width / 2),
+    y: clamp01(anchor ? anchor.y : region.y + region.height / 2),
+  };
+}
+
+/** How far one scroll increment toward `direction` in `region` travels, at most `limit`. */
+function incrementDistance(
+  direction: ScrollDirection,
+  region: DescribeFrame,
+  limit: number
+): number {
+  const extent = direction === "up" || direction === "down" ? region.height : region.width;
+  return Math.min(limit, SCROLL_INCREMENT, Math.max(MIN_SCROLL_INCREMENT, extent / 2));
+}
+
+/**
+ * Where a swipe that starts near `at` goes down: on the part of `region` the
+ * screen shows, moved along the axis only as far as a travel of
+ * MIN_SCROLL_INCREMENT needs to fit there, so the swipe does not land as a tap.
+ * The travel past that is cut where the screen ends. A wheel has no travel, so
+ * on a pointer desktop it is `at`.
+ */
+function fittedStart(
+  env: ActionEnv,
+  direction: ScrollDirection,
+  region: DescribeFrame,
+  at: { x: number; y: number }
+): { x: number; y: number } {
+  const p = scrollAnchor(region, at);
+  if (isPointerDesktop(env.device)) return p;
+  const dist = incrementDistance(direction, region, MIN_SCROLL_INCREMENT);
+  // `sign` is where the finger travels: up for `down`, left for `right`.
+  const fit = (at: number, start: number, size: number, sign: number): number => {
+    const from = Math.max(0, start);
+    const to = Math.min(1, start + size);
+    // A center the screen's edge clamped starts from the part that shows.
+    const v = at > from && at < to ? at : (from + to) / 2;
+    const lo = sign < 0 ? from + dist : from;
+    const hi = sign < 0 ? to : to - dist;
+    return lo > hi ? v : Math.min(hi, Math.max(lo, v));
+  };
+  return direction === "down" || direction === "up"
+    ? { x: p.x, y: fit(p.y, region.y, region.height, direction === "down" ? -1 : 1) }
+    : { x: fit(p.x, region.x, region.width, direction === "right" ? -1 : 1), y: p.y };
+}
+
 /**
  * Dispatch one momentum-free scroll increment anchored at `anchor`, else at the
  * center of `region`. The anchor (the touch-down / wheel point) is what selects the scroll
@@ -738,10 +1442,8 @@ async function scrollIncrement(
   limit = Infinity,
   anchor: { x: number; y: number } | undefined = undefined
 ): Promise<string | undefined> {
-  const cx = clamp01(anchor ? anchor.x : region.x + region.width / 2);
-  const cy = clamp01(anchor ? anchor.y : region.y + region.height / 2);
-  const extent = direction === "up" || direction === "down" ? region.height : region.width;
-  const dist = Math.min(limit, SCROLL_INCREMENT, Math.max(MIN_SCROLL_INCREMENT, extent / 2));
+  const { x: cx, y: cy } = scrollAnchor(region, anchor);
+  const dist = incrementDistance(direction, region, limit);
 
   if (isPointerDesktop(env.device)) {
     // Positive deltaY/deltaX reveals content below / to the right (see gesture-scroll).
@@ -792,6 +1494,48 @@ async function scrollIncrement(
 }
 
 /**
+ * Whether the innermost scroller under the swipe point says where its content
+ * is (`scrollPosition`), so an equal fingerprint means it did not move. A
+ * scroller around it that shows a scroll bar says nothing about a nested one
+ * that shows none, and `contentFrames` alone do not count: cards that snap
+ * show at the same frames after each swipe. A Chromium entry with a frame
+ * (`x,y,w,h@...`) is a scroller of its own.
+ */
+function innermostHasPosition(under: DescribeNode[], at: { x: number; y: number }): boolean {
+  let inner = Infinity;
+  let positioned = Infinity;
+  for (const n of under) {
+    if (n.scrollPosition !== undefined) {
+      for (const entry of n.scrollPosition.split(";")) {
+        const sep = entry.indexOf("@");
+        let frame = n.frame;
+        if (sep >= 0) {
+          const [x, y, width, height] = entry.slice(0, sep).split(",").map(Number);
+          frame = { x: x!, y: y!, width: width!, height: height! };
+          if (!frameContains(frame, at.x, at.y)) continue;
+        }
+        positioned = Math.min(positioned, frameArea(frame));
+      }
+    } else if (n.scrollable || n.contentFrames !== undefined || n.canScroll !== undefined) {
+      inner = Math.min(inner, frameArea(n.frame));
+    }
+  }
+  // A Chromium entry and its scroller's node differ only by rounding.
+  return positioned !== Infinity && positioned <= inner + 0.001;
+}
+
+/**
+ * Whether `actions` (an Android scroller's `canScroll`) still scroll toward
+ * `direction`. A view that gives directional actions is read by them;
+ * otherwise `forward` reveals what is below or to the right, and `backward`
+ * the rest.
+ */
+function offersScroll(actions: readonly ScrollAction[], direction: ScrollDirection): boolean {
+  if (actions.some((a) => a !== "forward" && a !== "backward")) return actions.includes(direction);
+  return actions.includes(direction === "down" || direction === "right" ? "forward" : "backward");
+}
+
+/**
  * Scroll until `target` is as visible as it can get within the scroll viewport
  * along the scroll axis — fully inside it, or (for a target at least as large as
  * the viewport) spanning it — returning its frame. Each round settles the tree,
@@ -802,29 +1546,232 @@ async function scrollIncrement(
  * previous round's, the container has hit its end (or the anchor scrolls
  * nothing) and the target is accepted wherever it landed: the LAST item sits
  * flush against the far edge and can never clear it, and a genuinely stuck
- * partial can't be improved either. A target already fully on screen returns
- * immediately.
+ * partial can't be improved either. The fingerprint holds where a scroller's
+ * content shows when the tree knows it (`contentFrames`, `scrollPosition`), so
+ * the scroll goes on while they change, and an equal one ends it when the
+ * innermost scroller under the swipe has a `scrollPosition`. Without one, an
+ * Android scroller's `canScroll` says whether it can go on; one that says so
+ * at two suspected ends in a row while scrollers nest where the swipe goes
+ * down or offer only `forward` and `backward`, or a scope with neither, is
+ * judged by the screen: a capture,
+ * one more increment, another capture, and the scroll goes on while the
+ * pixels move. A target already fully on screen returns
+ * immediately. A target that something covers (`coveredBy`: a tab bar, a
+ * sticky header, the keyboard) is not in view yet, so the scroll goes on until
+ * it clears the cover or the end. Each exit that accepts the target where it
+ * stopped fails instead while it is covered: the tap that follows would go to
+ * the cover. A cover a scroll cannot move (`coverWindow`: a sheet, a dialog,
+ * an alert) fails the step at once, before a swipe lands on it.
+ *
+ * On an iOS simulator, a read without the app's library (`hitCheckMissing`)
+ * has no covers but the keyboard's. A round that would accept the target on
+ * such a read reads again, without scrolling, until the library answers or
+ * the connect budget from the step's start runs out, then reports `error`.
  */
 async function scrollToVisible(
   env: ActionEnv,
   target: FlowSelector,
   direction: ScrollDirection,
-  within: FlowSelector | undefined
+  within: FlowSelector | undefined,
+  from: (() => Promise<{ x: number; y: number } | ScrollResolve>) | undefined,
+  // Counts the scrolls sent, also when the step fails.
+  counter: { scrolls: number },
+  // The element `from` names, for the several-matches check of a recording.
+  fromSelector?: FlowSelector
 ): Promise<ScrollResolve> {
-  let prevFp: string | undefined;
+  // The last round's tree.
+  let prevTree: DescribeNode | undefined;
   let prevShown: number | undefined;
-  // Whether the walker's anchor is spent: a wheel there left the cut in place.
+  // Whether the cut's anchor is spent: a scroll there left the cut in place.
   let anchorSpent = false;
   let warning: string | undefined;
-  for (let i = 0; i < MAX_SCROLL_ITERATIONS; i++) {
+  // What covered the target on the last round that matched it.
+  let lastCover: string | undefined;
+  // The last read had no match for the target.
+  let missingNow = false;
+  const started = Date.now();
+  // A wait for the app's library measured the app once (see `libraryPending`).
+  let measured = false;
+  // The source cut the tree the loop last judged at a size limit.
+  let cutRead = false;
+  // The tree the loop last judged was read without the app's library.
+  let noLibrary: HitCheckMissing | undefined;
+  // On a cut tree, the target's text matched only a part of its element.
+  let partWarning: string | undefined;
+  // At the last suspected end: the screen as it was then, when the pixels
+  // judged it, and whether the Android scrollers said the scroll goes on.
+  let endPixels: PixelFrame | undefined;
+  let captured = false;
+  let mask: number | undefined;
+  let actionsSaidMore = false;
+  // Where an increment goes down: `from`, resolved before the first swipe that
+  // starts there (`fromPoint`), else a point the loop picks.
+  let fromPoint: { x: number; y: number } | undefined;
+  // One suspected end (`retried`) moves the picked point off the one where it
+  // got stuck, `stuckAt`, to `secondStart` for the rest of the step.
+  let stuckAt: { x: number; y: number } | undefined;
+  let secondStart: { x: number; y: number } | undefined;
+  let retried = false;
+  // What the content said at the last suspected end.
+  let verdict: Verdict | undefined;
+  // A round changed the fingerprint, or the screen moved across a swipe.
+  let movedAny = false;
+  // The last round judged the end and read again for the app's library: an
+  // equal tree is the same end, judged with no capture and no swipe.
+  let endWait = false;
+  // The same for the `within` container, kept once a round used it.
+  let withinWarning: string | undefined;
+  const found = (frame: DescribeFrame): ScrollResolve => ({
+    frame,
+    ...warnedBy(warning, withinWarning, partWarning),
+  });
+  // What covers the target where the tap that follows would press it.
+  const coverOf = (data: DescribeTreeData, node: DescribeNode): string | undefined =>
+    node.coveredBy !== undefined ? quotedCover(data, env.device.id, node) : undefined;
+  // The scroll stopped with the target where `cover` covers it.
+  const coveredEnd = (cover: string): ScrollResolve => ({
+    reason:
+      cover === KEYBOARD_COVER
+        ? `the element matching ${describeSelector(target)} was under the on-screen keyboard, ` +
+          `and scrolling ${direction} did not bring it above the keyboard. Close the keyboard ` +
+          `before this step`
+        : `reached the end of the scroll with ${describeSelector(target)} covered by ${cover}: ` +
+          "a tap at its center goes to the cover. Add a step before this one that moves the cover away.",
+    ...warnedBy(warning, withinWarning),
+  });
+  // The target never showed uncovered: say so when it looks stale, or that the tree was cut.
+  // `end`: the scroll stopped moving, which a cut tree cannot vouch for.
+  const missed = async (reason: string, end = false): Promise<ScrollResolve> => {
+    // A scroll toward a cover at the leading edge (a sticky header) carries a
+    // target it covers out of view.
+    if (lastCover !== undefined && lastCover !== KEYBOARD_COVER && missingNow) {
+      const leading = { down: "top", up: "bottom", right: "left", left: "right" }[direction];
+      const opposite = { down: "up", up: "down", right: "left", left: "right" }[direction];
+      return {
+        reason:
+          `${describeSelector(target)} was covered by ${lastCover}, and scrolling ${direction} ` +
+          `moved it out of view. If the cover is at the ${leading} edge, scroll with ` +
+          `direction: ${opposite}.`,
+        ...warnedBy(warning, withinWarning),
+      };
+    }
+    if (lastCover !== undefined) {
+      if (end || lastCover === KEYBOARD_COVER) return coveredEnd(lastCover);
+      return {
+        reason:
+          `${describeSelector(target)} is covered by ${lastCover} after ` +
+          `${MAX_SCROLL_ITERATIONS} scroll attempts: a tap at its center goes to the cover. Add a ` +
+          "step before this one that moves the cover away.",
+        ...warnedBy(warning, withinWarning),
+      };
+    }
+    const stale = await staleSelectorReason(env, target, reason, {
+      ignoresKeys: true,
+      scrollTo: { within: within !== undefined, end },
+      noLibrary,
+      cut: cutRead,
+    });
+    if (stale === "aborted") return { aborted: true };
+    const cut = end ? `${reason}${CUT_SCROLL_END}` : cutMissReason(reason);
+    return {
+      reason: stale ?? withNoLibraryControls(cutRead ? cut : reason, noLibrary),
+      ...warnedBy(warning, withinWarning),
+    };
+  };
+  // On a read without the app's library, a round that would accept the target
+  // reads again instead (see above). "wait" to read again; a result to end the
+  // step; undefined when the read can be judged.
+  const libraryPending = async (): Promise<"wait" | ScrollResolve | undefined> => {
+    const missing = noLibrary;
+    if (!missing || missing.cause === "no-answer") return undefined;
+    const fail = (m: HitCheckMissing, state?: string): ScrollResolve => ({
+      error: true,
+      reason: missingLibraryReason(
+        m,
+        `so the runner cannot check what covers ${describeSelector(target)}, and scroll-to ` +
+          "cannot tell whether it is in view",
+        state
+      ),
+      ...warnedBy(warning, withinWarning),
+    });
+    if (missing.cause === "too-old") return fail(missing);
+    if (Date.now() < started + NATIVE_DEVTOOLS_CONNECT_BUDGET_MS) {
+      const left = started + NATIVE_DEVTOOLS_CONNECT_BUDGET_MS - Date.now();
+      if (!(await sleepOrAbort(Math.min(POLL_INTERVAL_MS, left), env.signal))) {
+        return { aborted: true };
+      }
+      return "wait";
+    }
+    if (measured) return fail(missing);
+    measured = true;
+    const m = await measureLibrary(env, missing);
+    if (m === undefined) return { aborted: true };
+    if (m === "connected") return "wait";
+    return fail(m.missing, m.state);
+  };
+  // Accept the target where it is, once the read can tell what covers it.
+  const accept = async (frame: DescribeFrame): Promise<"wait" | ScrollResolve> =>
+    (await libraryPending()) ?? found(frame);
+  // At a suspected end (two equal fingerprints of `scoped`): whether the content
+  // still moves, so the scroll goes on. "end" when the scrollers say they
+  // cannot go on; "offers" when they say they can, though the tree did not
+  // change; "stuck" when the last increment moved nothing, which may be the
+  // end or a swipe another scroller took; "moved" when the screen moved; and
+  // "unseen" on the first capture of the screen, which has nothing to compare
+  // with. `at` is where the next increment goes down. Undefined on abort.
+  const stillMoving = async (
+    scoped: DescribeNode[],
+    at: { x: number; y: number },
+    scope: DescribeFrame[]
+  ): Promise<Verdict | undefined> => {
+    // Only a scroller under the swipe can take it: a carousel row elsewhere in
+    // the list, or a sidebar's scroll bar, says nothing about the list's end.
+    const under = scoped.filter((n) => frameContains(n.frame, at.x, at.y));
+    if (innermostHasPosition(under, at)) return "stuck";
+    const scrollers = under.filter((n) => n.canScroll !== undefined);
+    if (scrollers.length > 0) {
+      if (!scrollers.some((n) => offersScroll(n.canScroll!, direction))) return "end";
+      // With scrollers nested at that point, the swipe may move another one
+      // than the one that says it can scroll, and `forward` alone does not say
+      // along which axis: the screen decides from the second such end in a row.
+      const unsure =
+        scrollers.length > 1 ||
+        scrollers.every((n) => n.canScroll!.every((a) => a === "forward" || a === "backward"));
+      if (!unsure || !actionsSaidMore) {
+        actionsSaidMore = true;
+        return "offers";
+      }
+    }
+    const timeout = pixelCaptureTimeoutMs(env.device, !captured);
+    const now = await capturePixelsWithin(env, Date.now() + timeout, !captured);
+    captured = true;
+    if (env.signal?.aborted) return undefined;
+    if (now === undefined) return "stuck";
+    const before = endPixels;
+    endPixels = now;
+    if (before === undefined) return "unseen";
+    mask ??= await statusBarMaskFraction(env.device);
+    // Only the scrolled region: an animation elsewhere does not mean it moved.
+    const box = boundingFrame(scope) ?? FULL_SCREEN;
+    if (comparePixels(cropPixels(before, box, mask), cropPixels(now, box, mask)) !== "moving") {
+      return "stuck";
+    }
+    movedAny = true;
+    return "moved";
+  };
+  // The loop counts swipes: a round that reads again for the library sends none.
+  for (let i = 0; i < MAX_SCROLL_ITERATIONS;) {
     if (env.signal?.aborted) return { aborted: true };
 
-    const tree = await settleTree(env);
-    if (!tree) return { aborted: true }; // settleTree only returns undefined on abort
+    const settled = await settleTree(env);
+    if (!settled) return { aborted: true }; // settleTree only returns undefined on abort
+    const tree = settled.tree;
+    cutRead = settled.truncated === true;
+    noLibrary = settled.hitCheckMissing;
 
     // A target a scroll container cuts along the axis is scrolled inside that
     // scroller, whether or not the tree has a node for it: the gesture is anchored
-    // where the walker found a wheel moves it against a cutting scroller (`clipAnchors`),
+    // where a scroll moves it against a cutting scroller (`clipAnchors`),
     // and its region is the cutting window along the axis. A gesture anchored
     // elsewhere moves another scroller, or what holds this one, carrying the cut
     // along. Any other gesture is anchored inside the
@@ -835,12 +1782,67 @@ async function scrollToVisible(
     // container still cuts is scrolled as an uncut one: the window leaves out boxes
     // inside its scroller that clip without scrolling natively (one moved by its own
     // wheel listener), and a wheel at the anchor carries such a box along.
-    const container = within ? flowSelectorToNode(tree, within) : undefined;
+    const containerPick = within ? flowSelectorPick(tree, within) : undefined;
+    const container = containerPick?.node;
+    if (within) env.onResolve?.({ selector: within, data: settled, node: container });
     if (within && !container) {
-      return { reason: `scroll container ${describeSelector(within)} is not visible` };
+      const missedWithin = `scroll container ${describeSelector(within)} is not visible`;
+      // An earlier round may have scrolled a container this read no longer shows.
+      const warned = warnedBy(warning, withinWarning);
+      // On a cut tree, a cover the read found still explains the miss.
+      if (!cutRead) return { reason: missedWithin, ...warned };
+      const cover = coverReason(env, within, missedWithin, {});
+      return { reason: cover ?? cutMissReason(missedWithin), ...warned };
     }
-    const targetNode = flowSelectorToNode(tree, target);
+    if (within) withinWarning ??= partMatchWarning(env, settled, within, containerPick);
+    // While recording, the swipes go into one container and start at one
+    // `from` (see `waitForFrames`), checked on the first read: `from` is
+    // resolved only when a swipe is due, and a target that shows needs none.
+    if (env.recording && i === 0) {
+      const scopes: [FlowSelector | undefined, SelectorPick | undefined][] = [
+        [within, containerPick],
+        [fromSelector, fromSelector && flowSelectorPick(tree, fromSelector)],
+      ];
+      for (const [selector, pick] of scopes) {
+        if (!selector || !pick) continue;
+        const matches = countedMatches(tree, pick.alt, pick.node, false, pick.passed);
+        if (matches.length > 1) {
+          if (selector === fromSelector) {
+            env.onResolve?.({ selector, data: settled, node: pick.node });
+          }
+          return {
+            reason: ambiguousReason(env, selector, { gesture: "swipe", data: settled, matches }),
+            ...warnedBy(warning, withinWarning),
+          };
+        }
+      }
+    }
+    // Not a key or a banner: one that matches would end the scroll before the
+    // target shows. Nor in view while the keyboard covers it: a tap there
+    // would press a key.
+    const targetPick = flowSelectorPick(withoutBanners(withoutKeyboard(tree)), target);
+    const targetNode = targetPick?.node;
+    env.onResolve?.({ selector: target, data: settled, node: targetNode });
+    partWarning = partMatchWarning(env, settled, target, targetPick);
     const frame = targetNode?.frame;
+    const cover = targetNode && coverOf(settled, targetNode);
+    missingNow = targetNode === undefined;
+    if (targetNode) lastCover = cover;
+    // A sheet, a dialog, or an alert stays where it is while the list scrolls,
+    // and a swipe at the center can land on it and close it.
+    if (cover !== undefined && targetNode?.coverWindow === true) {
+      const stopped = i === 0 ? "no scroll was sent" : "scroll-to stopped";
+      return {
+        reason:
+          cover === KEYBOARD_COVER
+            ? `${describeSelector(target)} is under the on-screen keyboard and a sheet, a ` +
+              `dialog, or an alert that scrolling cannot move, so ${stopped}. Add steps before ` +
+              "this one that close the keyboard and dismiss the window."
+            : `${describeSelector(target)} is covered by ${cover}, which scrolling cannot move, ` +
+              `so ${stopped}. Add a step before this one that dismisses it.`,
+        ...warnedBy(warning, withinWarning, partWarning),
+      };
+    }
     const cut = frame && targetNode.clipBounds;
     const vertical = direction === "up" || direction === "down";
     const withinCut =
@@ -848,101 +1850,758 @@ async function scrollToVisible(
       container &&
       axisFullyInside(frame, direction, cut) &&
       !axisFullyInside(frame, direction, container.clipFrame ?? container.frame);
-    const anchor = cut && !withinCut ? targetNode.clipAnchors?.[vertical ? "y" : "x"] : undefined;
+    const cutAnchor =
+      cut && !withinCut ? targetNode.clipAnchors?.[vertical ? "y" : "x"] : undefined;
+    // A cut whose anchor is on the keyboard is scrolled as an uncut target: a
+    // swipe there would press keys.
+    const anchor = cutAnchor && !keyboardDrawsAt(tree, cutAnchor) ? cutAnchor : undefined;
     const axisCut = anchor ? cut : undefined;
+    // Under an Android app's dialog, a touch reaches the dialog only, and a
+    // swipe that leaves it can close it: the dialog is the region, as with
+    // `within`.
+    const dialog = !within && settled.cover?.system === false ? settled.cover.frame : undefined;
     const region =
       frame && axisCut
         ? vertical
           ? { x: frame.x, y: axisCut.y, width: frame.width, height: axisCut.height }
           : { x: axisCut.x, y: frame.y, width: axisCut.width, height: frame.height }
-        : (container?.frame ?? FULL_SCREEN);
-    if (frame && axisFullyInside(frame, direction, axisCut ?? container?.clipFrame ?? region)) {
-      return { frame, ...warnedBy(warning) };
+        : (container?.frame ?? dialog ?? FULL_SCREEN);
+    // A cut target is judged by the part its window shows. An iOS frame runs on
+    // past the window: one cut at the exit edge would otherwise never pass, and
+    // its leading room would be negative.
+    const judged = frame && axisCut ? shownAlong(frame, axisCut, vertical) : frame;
+    // Where this round's increment goes down. A cut target keeps the anchor
+    // that scrolls it against its window; any other goes down at `from`, else
+    // at the best start point, off scrollers nested in the one to move.
+    const picked = anchor === undefined && !anchorSpent && from === undefined;
+    let ranked: StartCandidate[] | undefined;
+    const pick = (): StartCandidate[] =>
+      (ranked ??= scrollStartCandidates(tree, region, direction, within !== undefined, (p) =>
+        fittedStart(env, direction, region, p)
+      ));
+    const off = (a: number, b: number): boolean => Math.abs(a - b) > EDGE_EPS;
+    // A start point away from `p` and off the keyboard: among the best scores
+    // of `list`, the first that differs on both axes, so it leaves a nested
+    // scroller that spans the row or column of `p`, else the first that
+    // differs on one.
+    const nextFrom = (
+      p: { x: number; y: number },
+      list = pick()
+    ): { x: number; y: number } | undefined => {
+      const free = list.filter((c) => c.score !== Infinity);
+      for (const score of [...new Set(free.map((c) => c.score))].sort((a, b) => a - b)) {
+        const same = free.filter((c) => c.score === score);
+        const next =
+          same.find((c) => off(c.p.x, p.x) && off(c.p.y, p.y)) ??
+          same.find((c) => off(c.p.x, p.x) || off(c.p.y, p.y));
+        if (next) return next.p;
+      }
+      return undefined;
+    };
+    // A scroller the scroll brought under the second start point, or the
+    // keyboard, moves it again: to the best of the points away from `stuckAt`.
+    if (picked && stuckAt && secondStart) {
+      const at = secondStart;
+      const now = pick().find((c) => !off(c.p.x, at.x) && !off(c.p.y, at.y));
+      if (!now || now.blocked) secondStart = nextFrom(stuckAt) ?? secondStart;
+    }
+    if (
+      frame &&
+      axisFullyInside(judged!, direction, axisCut ?? container?.clipFrame ?? region) &&
+      cover === undefined
+    ) {
+      const r = await accept(frame);
+      if (r === "wait") continue;
+      return r;
     }
     // How far the target reaches into its window from the cutting edge changes only
     // when its scroller moves, not when a wheel carries the window along (the page, a
     // scroller holding the cutter). A cut the last increment left in place is one a
     // wheel at the anchor cannot scroll away (its scroller is at its end, or a wheel
-    // taker the walker cannot see holds the anchor, such as a page's wheel listener):
-    // it is accepted where it is, after one more increment at the centre of the
+    // taker the walker cannot see holds the anchor, such as a page's wheel listener).
+    // On Chromium it is accepted where it is, after one more increment at the centre of the
     // `within` container, else of the window that cuts it. A cut that one leaves in
     // place too is accepted, so the page takes at most two wheels. So is a cut whose
     // target lies under that centre on the round its anchor is spent: a wheel there
     // could scroll the target's own content instead of its window. Later increments
     // go there regardless, so a scrollable target the retry carries under it can
     // still take one.
-    const room = frame && axisCut ? leadingRoom(frame, axisCut, direction) : undefined;
-    const shown = room === undefined ? undefined : (vertical ? region.height : region.width) - room;
+    // Elsewhere the anchor is the centre of the cutting window, not a hit-tested
+    // point a hidden wheel taker can hold, so the cut is accepted at once.
+    // With no room left, what shows is the whole window wherever the scroll moved
+    // the target (a covered one that spans it, or runs past its far edge), so it
+    // says nothing: the fingerprint check below ends a scroll that is stuck.
+    const room = judged && axisCut ? leadingRoom(judged, axisCut, direction) : undefined;
+    const shown =
+      room === undefined || room < EDGE_EPS
+        ? undefined
+        : (vertical ? region.height : region.width) - room;
     let spentNow = false;
     if (shown !== undefined && prevShown !== undefined && Math.abs(shown - prevShown) < 1e-4) {
-      if (anchorSpent) return { frame: frame!, ...warnedBy(warning) };
+      if (anchorSpent || env.device.platform !== "chromium") {
+        if (cover) return coveredEnd(cover);
+        const r = await accept(frame!);
+        if (r === "wait") continue;
+        return r;
+      }
       anchorSpent = spentNow = true;
     }
+    // A swipe shorter than MIN_SCROLL_INCREMENT can land as a tap, so an uncovered
+    // target with less room than that left on a touch screen is as far in as it gets.
+    // Room is a difference of frame edges: room equal to the floor can come out a
+    // hair under it.
+    const touch = !isPointerDesktop(env.device);
+    const movable = room !== undefined && room > (touch ? MIN_SCROLL_INCREMENT : EDGE_EPS) - 1e-9;
+    if (room !== undefined && touch && !movable && cover === undefined) {
+      const r = await accept(frame!);
+      // A read again sends no swipe: the next round is not one after a scroll.
+      if (r === "wait") continue;
+      return r;
+    }
     prevShown = shown;
+    // A target that shows needs no swipe, so `from` is resolved only here.
+    if (from && fromPoint === undefined && anchor === undefined && !anchorSpent) {
+      const got = await from();
+      if (!("x" in got)) return { ...got, ...warnedBy(warning, withinWarning, got.warning) };
+      if (container && !frameContains(container.frame, got.x, got.y)) {
+        return {
+          reason:
+            `scroll-to.from (${got.x}, ${got.y}) is outside ${describeSelector(within!)}: ` +
+            "the swipe must start inside the container it scrolls",
+          ...warnedBy(warning, withinWarning),
+        };
+      }
+      fromPoint = got;
+    }
+    let startAt = anchor ?? fromPoint ?? (picked ? (secondStart ?? pick()[0]!.p) : undefined);
+    // Room too small to move by (a covered target that would otherwise pass) does
+    // not limit the increment.
+    const limit = movable ? room : Infinity;
 
     // Fingerprint only the scrolled content: a continuously-animating node
     // outside it (a spinner, a ticking clock) would keep a wider fingerprint
     // changing on every read, so a container that stopped moving would never
     // read as "end of scroll" and the loop would burn all its iterations. The
     // scope is \`region\` when \`within\` is named, otherwise the union of the
-    // visible scroll containers under region's centre (not the innermost; see
-    // anchorScrollFrames). Only when the tree surfaces none there does the scope
+    // visible scroll containers under the point where the increment goes down
+    // (not the innermost; see anchorScrollFrames). Only when the tree surfaces none there does the scope
     // stay the whole screen, where a screen-level animator can still mask
     // end-of-scroll and the loop falls back to the iteration cap. Text stays in
     // the fingerprint — a snapping list recycles identical frames with new
     // content, so structure alone would misread real progress as a stuck scroll
     // — which leaves an animating node INSIDE the scrolled content a known
     // limitation.
-    const scope = within ? [region] : anchorScrollFrames(tree, getDescribeTapPoint(region));
+    // The scope is that of the point where the next increment goes down, and
+    // the last round's tree is compared in this round's scope.
+    // Where this round's increment goes down: a cut target's anchor as it is,
+    // any other start fitted to its region (see fittedStart).
+    const swipeAt = (): { x: number; y: number } =>
+      anchorSpent
+        ? scrollAnchor(container?.frame ?? region)
+        : anchor !== undefined
+          ? scrollAnchor(region, anchor)
+          : fittedStart(env, direction, region, startAt!);
+    const scopeAt = picked || fromPoint ? swipeAt() : getDescribeTapPoint(region);
+    const scope = within ? [region] : anchorScrollFrames(tree, scopeAt);
     if (scope.length === 0) scope.push(FULL_SCREEN);
-    const fp = treeFingerprint(tree, (node) => scope.some((r) => framesOverlap(node.frame, r)));
+    const inScope = (node: DescribeNode): boolean =>
+      scope.some((r) => framesOverlap(node.frame, r));
+    // A scroller's own offset counts where the swipe goes down on it, and only
+    // along the axis (`left,top`): a carousel that scrolls by itself elsewhere,
+    // or across the axis, does not hide the end.
+    const downAt = swipeAt();
+    const alongSwipe: PositionPart = (value, f) =>
+      !frameContains(f, downAt.x, downAt.y) ? "" : (value.split(",")[vertical ? 1 : 0] ?? value);
+    const fp = treeFingerprint(tree, inScope, alongSwipe);
+    const before = prevTree && treeFingerprint(prevTree, inScope, alongSwipe);
     // A wheel taker the tree cannot see leaves the fingerprint as it was too.
-    if (!spentNow && prevFp !== undefined && fp === prevFp) {
-      // End of the scroll — accept the target wherever it landed (best effort).
-      if (frame) return { frame, ...warnedBy(warning) };
-      return {
-        reason: `reached the end of the scroll without finding ${describeSelector(target)}`,
-        ...warnedBy(warning),
+    const suspected = !spentNow && before !== undefined && fp === before;
+    let moving = false;
+    if (suspected && !endWait) {
+      const scoped: DescribeNode[] = [];
+      const collect = (node: DescribeNode): void => {
+        if (inScope(node)) scoped.push(node);
+        node.children.forEach(collect);
       };
+      collect(tree);
+      const r = await stillMoving(scoped, swipeAt(), scope);
+      if (r === undefined) return { aborted: true };
+      verdict = r;
+      moving = r !== "end" && r !== "stuck";
+      // Before the end, one increment from a second start point: the first
+      // can go to a scroller the tree does not show, or to one at its own end,
+      // as when the scrollers say they go on and the tree stays. The scrollers'
+      // word that they cannot go on needs none, and a point the screen has not
+      // been seen to stop at, or saw move, keeps its swipes.
+      if ((r === "stuck" || r === "offers") && picked && !retried) {
+        retried = true;
+        const next = nextFrom(startAt!);
+        if (next) {
+          stuckAt = startAt;
+          secondStart = startAt = next;
+          moving = true;
+        }
+      }
+    } else if (!suspected) {
+      endPixels = undefined;
+      actionsSaidMore = false;
+      endWait = false;
+      if (before !== undefined && fp !== before) movedAny = true;
     }
-    prevFp = fp;
+    if (suspected && !moving) {
+      // End of the scroll — accept the target wherever it landed (best effort),
+      // unless something still covers it.
+      if (frame) {
+        if (cover) return coveredEnd(cover);
+        const r = await accept(frame);
+        if (r === "wait") {
+          endWait = true;
+          continue;
+        }
+        return r;
+      }
+      // A list that says it is at its end moved there, or never could.
+      const none = stuckAt !== undefined && !movedAny && verdict !== "end";
+      return missed(
+        `reached the end of the scroll without finding ${describeSelector(target)}` +
+          (none ? NO_SWIPE_MOVED : ""),
+        true
+      );
+    }
+    prevTree = tree;
 
     // A cut target moves no further than its visible start is from the
     // window's, or one taller than half the window would be carried past it.
     const retry = container?.frame ?? region;
     const retryAt = getDescribeTapPoint(retry);
     if (spentNow && frame && axisCut && frameContains(frame, retryAt.x, retryAt.y)) {
-      return { frame, ...warnedBy(warning) };
+      return cover ? coveredEnd(cover) : found(frame);
+    }
+    // The finger goes down at the scroll anchor. At the center of a `within`
+    // container that something covers, or near it, it can land on the cover: a
+    // swipe there can drag a sheet closed. A `from` point is the test's own
+    // choice. The keyboard is checked by where it draws below.
+    if (
+      container?.coveredBy !== undefined &&
+      container.coveredBy !== KEYBOARD_COVER &&
+      (anchorSpent ||
+        (anchor === undefined && fromPoint === undefined && region === container.frame))
+    ) {
+      return {
+        reason:
+          `scroll-to swipes at or near the center of ${describeSelector(within!)}, which ` +
+          `${quotedCover(settled, env.device.id, container)} covers, so the swipe could land on the ` +
+          `cover. Add a step before this one that dismisses the cover, set from: to a point ` +
+          `of the container that the cover leaves free, or name in within: a scroll ` +
+          `container whose center is free`,
+        ...warnedBy(warning, withinWarning),
+      };
+    }
+    // On the keyboard the finger would press or slide over the keys, not scroll.
+    const at = swipeAt();
+    if (keyboardDrawsAt(tree, at)) {
+      const fromSet = fromPoint !== undefined && anchor === undefined && !anchorSpent;
+      return {
+        reason:
+          `scroll-to would start its swipe at (${+at.x.toFixed(2)}, ${+at.y.toFixed(2)}) ` +
+          `${fromSet ? "for scroll-to.from" : `in ${within ? describeSelector(within) : "the screen"}`}, ` +
+          `where the on-screen keyboard is, so the swipe would land on the keyboard. Close the ` +
+          `keyboard before this step, or ${fromSet ? "set from: above the keyboard" : "name in within: a scroll container above the keyboard"}`,
+        ...warnedBy(warning, withinWarning),
+      };
     }
     try {
       const sent = anchorSpent
-        ? await scrollIncrement(env, direction, retry, room)
-        : await scrollIncrement(env, direction, region, room, anchor);
+        ? await scrollIncrement(env, direction, retry, limit)
+        : await scrollIncrement(env, direction, region, limit, at);
       warning ??= sent;
+      i++;
+      counter.scrolls++;
     } catch (err) {
       if (!(err instanceof Error && NO_SCROLLABLE_VIEW.test(err.message))) throw err;
-      if (frame) return { frame, ...warnedBy(warning) };
+      // Nothing scrolled there: the second start point first. No increment
+      // went out, so the next round compares no trees.
+      if (picked && !retried) {
+        retried = true;
+        const next = nextFrom(startAt!);
+        if (next) {
+          stuckAt = startAt;
+          secondStart = next;
+          prevTree = undefined;
+          continue;
+        }
+      }
+      if (frame) return cover ? coveredEnd(cover) : found(frame);
+      // An earlier increment scrolled: the scroll ended where it could go on.
+      if (i > 0) {
+        const none = stuckAt !== undefined && !movedAny && verdict !== "end";
+        return missed(
+          `reached the end of the scroll without finding ${describeSelector(target)}` +
+            (none ? NO_SWIPE_MOVED : ""),
+          true
+        );
+      }
+      const where =
+        fromPoint !== undefined && anchor === undefined && !anchorSpent
+          ? `at scroll-to.from (${+fromPoint.x.toFixed(2)}, ${+fromPoint.y.toFixed(2)})`
+          : `where scroll-to swiped in ${within ? describeSelector(within) : "the screen"}` +
+            (stuckAt ? " (2 start points)" : "");
       return {
         reason:
-          `nothing scrolls at the centre of ${within ? describeSelector(within) : "the screen"}, ` +
-          `so ${describeSelector(target)} cannot be scrolled into view; name its scroll ` +
-          "container in within:",
-        ...warnedBy(warning),
+          `nothing scrolls ${where}, so ${describeSelector(target)} cannot be scrolled into ` +
+          "view; name its scroll container in within:, or set from: to a point on it",
+        ...warnedBy(warning, withinWarning),
       };
     }
   }
-  return {
-    reason: `${describeSelector(target)} not found after ${MAX_SCROLL_ITERATIONS} scroll attempts`,
-    ...warnedBy(warning),
-  };
+  return missed(
+    `${describeSelector(target)} not found after ${MAX_SCROLL_ITERATIONS} scroll attempts`
+  );
 }
 
 // `tap`/`type` auto-wait but deliberately do NOT auto-scroll: an implicit
 // scroll would widen a loose selector's match scope from the viewport to the
 // whole page, mutate scroll state even when the step fails, and stretch a
 // failure to the scroll search's worst case.
-export function offscreenHint(sel: FlowSelector): string {
+function offscreenHint(sel: FlowSelector): string {
   return `no visible element matched selector ${describeSelector(sel)} — if it is off-screen, add a scroll-to step before this one`;
+}
+
+const OLDER_FLOW =
+  "an e2e test recorded on an iOS simulator by an older Argent can carry an id or role from the " +
+  "view hierarchy, such as an SF Symbol name on an icon inside a button";
+
+const RE_RECORD = "re-record the step, or target the control `e2e-tree` shows there.";
+
+function isIosSimulatorEnv(env: ActionEnv): boolean {
+  const { platform, kind } = env.device;
+  return platform === "ios-remote" || (platform === "ios" && kind !== "device");
+}
+
+/** A role anywhere in the selector that passes `test` (given it lowercased). */
+function selectorRole(
+  sel: FlowSelector | undefined,
+  test: (role: string) => boolean
+): string | undefined {
+  if (sel === undefined) return undefined;
+  if (sel.role !== undefined && test(sel.role.toLowerCase())) return sel.role;
+  for (const relation of SELECTOR_RELATIONS) {
+    const role = selectorRole(sel[relation], test);
+    if (role !== undefined) return role;
+  }
+  return undefined;
+}
+
+/** A role anywhere in the selector that the iOS simulator tree never gives a node. */
+function unknownIosRole(sel: FlowSelector): string | undefined {
+  return selectorRole(
+    sel,
+    (role) => !NATIVE_DESCRIBE_ROLES.some((r) => r.toLowerCase().includes(role))
+  );
+}
+
+/**
+ * An older Argent gave a switch the role AXAdjustable from its view class; the
+ * simulator tree calls it AXSwitch. Sliders keep AXAdjustable, so this only
+ * words a miss.
+ */
+function switchRoleReason(sel: FlowSelector, missed: string): string | undefined {
+  const role = selectorRole(sel, (r) => r === "axadjustable");
+  if (role === undefined) return undefined;
+  return `${missed}, and a switch has the role "AXSwitch" on an iOS simulator, not "${role}": ${OLDER_FLOW}; ${RE_RECORD}`;
+}
+
+const IOS_ROLES = `${NATIVE_DESCRIBE_ROLES.slice(0, -1).join(", ")} and ${NATIVE_DESCRIBE_ROLES.at(-1)}`;
+
+/**
+ * On an iOS simulator, why a selector naming a role no element has can never
+ * match. It does not name one cause: a role written by hand can be a guess or a
+ * typo, so the reason lists the roles there are.
+ */
+function unknownRoleReason(
+  env: ActionEnv,
+  sel: FlowSelector,
+  missed = `no visible element matched selector ${describeSelector(sel)}`
+): string | undefined {
+  const role = isIosSimulatorEnv(env) ? unknownIosRole(sel) : undefined;
+  if (role === undefined) return undefined;
+  return (
+    `${missed}, and no element on an iOS simulator has the role "${role}". Its roles are ` +
+    `${IOS_ROLES}. A role from another tree (the view hierarchy that an older Argent recorded ` +
+    `on, a physical iPhone, or another platform) never matches here; ${RE_RECORD}`
+  );
+}
+
+const COVERED_REMEDY = "Dismiss it first, or add an await step for it to close.";
+
+// An `await` already waited for the cover to close.
+const COVERED_WAITED_REMEDY =
+  "Dismiss it first, or raise this step's `timeout:` if it closes by itself.";
+
+const PERMISSION_REMEDY =
+  "or grant the permission before the e2e test with the `settings-permissions` tool.";
+
+// The Android packages whose dialog asks for a runtime permission: the
+// package installer drew that dialog before API 29.
+const PERMISSION_PACKAGES = new Set([
+  "com.android.packageinstaller",
+  "com.google.android.packageinstaller",
+  "com.android.permissioncontroller",
+  "com.google.android.permissioncontroller",
+]);
+
+/** How a miss came about, for the wording of {@link staleSelectorReason}. */
+interface MissContext {
+  /** The miss is a verdict that does not see the on-screen keyboard (a condition, `scroll-to`'s target). */
+  ignoresKeys?: boolean;
+  /**
+   * The miss ends a `scroll-to` step; `within` says whether the step names its
+   * scroll container, `end` whether the scroll stopped moving (else it ran out
+   * of attempts).
+   */
+  scrollTo?: { within: boolean; end: boolean };
+  /** The miss ends an `await` step, which already waited for the screen to change. */
+  waited?: boolean;
+  /**
+   * The miss was judged on a read without an answer from the app's library:
+   * an id the accessibility tree does not have can be a control only the
+   * library finds, so it is not called stale.
+   */
+  noLibrary?: HitCheckMissing;
+  /** The tree the miss was judged on was cut at a size limit; else the last read says. */
+  cut?: boolean;
+}
+
+/**
+ * Why a selector misses when what it targets is under a cover, judged on the
+ * run's last read ({@link ActionEnv.lastRead}) with no new read; undefined when
+ * that read found no cover or the selector misses there for another reason.
+ *
+ * Android only: the elements below a dialog are not in the tree at all, so any
+ * miss while one is on top gets the text. A full-screen in-app sheet looks
+ * like a screen, and gets none. A dialog of the app that scrolls may hold the
+ * target further down, so the text gives the scroll remedy too: a `scroll-to`
+ * step before this one, or on a `scroll-to` step, its `within:`, since a swipe
+ * of half the screen passes a short list. A `scroll-to` step that names its
+ * `within:` has scrolled that list to its end, and gets the dialog text alone.
+ * A system sheet gets no scroll remedy: `scroll-to` swipes at or near the
+ * center of the screen, above the share sheet, and closes it. Only a permission dialog
+ * gets the permission remedy.
+ */
+function coverReason(
+  env: ActionEnv,
+  sel: FlowSelector,
+  missed: string,
+  { scrollTo, waited }: MissContext
+): string | undefined {
+  const remedy = waited ? COVERED_WAITED_REMEDY : COVERED_REMEDY;
+  const tree = env.lastRead?.tree;
+  const cover = env.lastRead?.cover;
+  if (!tree || !cover) return undefined;
+  if (flowFindAll(tree, sel).some(isVisible)) return undefined;
+  const below = "is on top of the app, and Android leaves the elements below it out of the tree";
+  if (cover.system) {
+    const tap = `${missed}: a system dialog or sheet of ${cover.package} ${below}. Add a step before this one that taps a button of it`;
+    return PERMISSION_PACKAGES.has(cover.package) ? `${tap}, ${PERMISSION_REMEDY}` : `${tap}.`;
+  }
+  if (!cover.scrolls || scrollTo?.within) return `${missed}: a dialog ${below}. ${remedy}`;
+  const scroll = scrollTo
+    ? "add within: with the dialog's scroll container to this step"
+    : "add a scroll-to step before this one";
+  const dismiss = waited
+    ? "dismiss the dialog first, or raise this step's `timeout:` if it closes by itself."
+    : "dismiss the dialog first, or add an await step for it to close.";
+  return `${missed}: a dialog ${below}. If the element is in the dialog, ${scroll}. Else ${dismiss}`;
+}
+
+/**
+ * The causes of an id that is in no tree, with a remedy that the step has not
+ * done already: an `await` waited, and a `scroll-to` scrolled.
+ */
+function notThereRemedy({ scrollTo, waited }: MissContext): string {
+  if (scrollTo?.end) {
+    return (
+      "(the list had not loaded its rows, or the element is in the other direction): add an " +
+      "await step before this one for an element of the loaded list, or change `direction:`"
+    );
+  }
+  if (scrollTo) {
+    return (
+      `(the list had not loaded its rows, the element is in the other direction, or it is more ` +
+      `than ${MAX_SCROLL_ITERATIONS} swipes away): add an await step before this one for an ` +
+      "element of the loaded list, change `direction:`, or add a scroll-to step for an element " +
+      "on the way"
+    );
+  }
+  if (waited) {
+    return (
+      "(a banner or sheet that already closed, a list row further down): for a list row, add a " +
+      "scroll-to step before this one; for a slow load, raise this step's `timeout:`"
+    );
+  }
+  return (
+    "(a banner or sheet that already closed, a list row not loaded yet): add an await or " +
+    "scroll-to step before this one"
+  );
+}
+
+/**
+ * Why a selector that matched nothing may be stale or covered; undefined when
+ * nothing shows it. Off an iOS simulator only a cover the last read found
+ * ({@link coverReason}) is looked for. A role the simulator tree never gives needs
+ * no read. A miss on an `id` pays one more read of the accessibility tree,
+ * hidden nodes included: the flow tree drops off-screen nodes, so only this
+ * read can tell an id that is off the screen from one that is nowhere right
+ * now. That still has two causes the read cannot tell apart, a transient
+ * element that already left and a flow recorded on the injected view
+ * hierarchy, so the reason names both. The read only words the reason, never
+ * decides a match, and any failure of it gives undefined.
+ *
+ * With `ignoresKeys` (see {@link MissContext}) a key that carries the id
+ * is not cited. A key that alone carries it gives undefined: the id is not
+ * nowhere, and it is not stale either.
+ */
+async function staleSelectorReason(
+  env: ActionEnv,
+  sel: FlowSelector,
+  missed = `no visible element matched selector ${describeSelector(sel)}`,
+  context: MissContext = {}
+): Promise<string | "aborted" | undefined> {
+  const { ignoresKeys = false, scrollTo } = context;
+  // The element shows in another state: no cover or stale id explains that. On a
+  // cut tree the element in the wanted state can be past the cut.
+  if (!(context.cut ?? env.lastRead?.truncated === true)) {
+    const state = stateMissReason(env, sel, missed);
+    if (state !== undefined) return withNoLibraryControls(state, context.noLibrary);
+  }
+  // A `scroll-to` whose target is covered did not reach the end of a scroll:
+  // its swipe met the cover. Its cover texts lead with what failed instead.
+  const coveredMissed = scrollTo ? `could not scroll to ${describeSelector(sel)}` : missed;
+  if (!isIosSimulatorEnv(env)) return coverReason(env, sel, coveredMissed, context);
+  const role = unknownRoleReason(env, sel, missed);
+  if (role !== undefined) return role;
+  const field = fieldTextReason(env, sel, missed);
+  if (field !== undefined) return field;
+  // Every alternative must be an id: a bare string also tries its text, which
+  // the read below does not look for.
+  const ids = selectorAlternatives(sel).map((alt) => alt.identifier);
+  if (!ids.every((id): id is string => id !== undefined)) return switchRoleReason(sel, missed);
+  const read = await settleWithin(
+    readIosSimulatorUiTree(env.registry, env.device),
+    undefined,
+    env.signal
+  );
+  // Cancelled while this read was in flight.
+  if (read.type === "aborted") return "aborted";
+  // A cut-short walk cannot show the id is nowhere.
+  if (read.type !== "value" || read.value.truncated) return undefined;
+  const carriers: UiTreeNode[] = [];
+  let keyCarrier = false;
+  const collect = (nodes: UiTreeNode[], keyboard: boolean): void => {
+    for (const n of nodes) {
+      if (ids.some((id) => identifierMatches(n.identifier, id))) {
+        if (ignoresKeys && keyboard) keyCarrier = true;
+        else carriers.push(n);
+      }
+      collect(n.children, keyboard);
+    }
+  };
+  for (const root of read.value.roots) {
+    collect([{ ...root, children: [] }], false);
+    for (const window of root.children) collect([window], holdsKeyboard(window));
+  }
+  if (carriers.length === 0 && (keyCarrier || context.noLibrary)) return undefined;
+  if (carriers.length === 0) {
+    return (
+      `${missed}, and no element with this id is in the accessibility tree right now, on ` +
+      `screen or off. Either the element is not there at this moment ${notThereRemedy(context)}. ` +
+      `Or ${OLDER_FLOW}; ${RE_RECORD}`
+    );
+  }
+  const wanted = sel.role?.toLowerCase();
+  if (wanted !== undefined && carriers.every((n) => !n.role?.toLowerCase().includes(wanted))) {
+    const roles = [...new Set(carriers.map((n) => `"${n.role}"`))].join(" or ");
+    return `${missed}: the element with this id has the role ${roles}, not "${sel.role}"; ${OLDER_FLOW}; ${RE_RECORD}`;
+  }
+  return switchRoleReason(sel, missed);
+}
+
+/**
+ * Why a selector misses when only a text field holds its text, which
+ * `describe` prints as the field's value (see `resolveSelector`). Judged on the
+ * tree of the run's last read, with no new read; undefined when there is none
+ * or the selector misses for another reason.
+ */
+function fieldTextReason(env: ActionEnv, sel: FlowSelector, missed: string): string | undefined {
+  // A cut tree cannot show that only a field holds the text.
+  if (env.lastRead?.truncated) return undefined;
+  const tree = env.lastRead?.tree;
+  if (!tree) return undefined;
+  if (flowFindAll(tree, sel).some(isVisible)) return undefined;
+  if (!flowFindAll(tree, sel, true).some(isVisible)) return undefined;
+  return (
+    `${missed}: only a text field holds this text, and a selector does not match a text field ` +
+    `by the text in it. To check the text in the field, use a \`text\` condition on the field. ` +
+    `To act on the field, select it by its id, label or role`
+  );
+}
+
+/**
+ * Why a selector step found no element: on a whole tree, that the element
+ * shows in another state when it does, else the stale reason when one shows (a
+ * cover the last read found among them), else, when the tree the miss was
+ * judged on was cut at a size limit (`cut`), that the element can be past the
+ * cut, else the scroll-to hint. When that tree was read without the app's
+ * library (`missing`), the reason adds that the element can be a control only
+ * the library finds. `cut` and `missing` come from the judged tree, not the
+ * run's last read: when a settle runs out of time, the last read can be a
+ * failed one after it. An action targets keys, so a key that carries the id
+ * counts here.
+ */
+async function selectorMissReason(
+  env: ActionEnv,
+  sel: FlowSelector,
+  cut: boolean | undefined,
+  missing: HitCheckMissing | undefined
+): Promise<DirectiveOutcome> {
+  const stale = await staleSelectorReason(env, sel, undefined, { noLibrary: missing, cut });
+  if (stale === "aborted") return ABORTED_OUTCOME;
+  if (stale !== undefined) return { ok: false, reason: stale };
+  const reason = cut
+    ? cutMissReason(`no visible element matched selector ${describeSelector(sel)}`)
+    : offscreenHint(sel);
+  return { ok: false, reason: withNoLibraryControls(reason, missing) };
+}
+
+/**
+ * A miss on the selector's own state: the element shows, in another state.
+ * Undefined when the selector has no state of its own, or nothing shows without it.
+ */
+function stateMissReason(env: ActionEnv, sel: FlowSelector, missed: string): string | undefined {
+  const { selected, checked, disabled, ...rest } = sel;
+  const states = { selected, checked, disabled };
+  if (Object.values(states).every((v) => v === undefined)) return undefined;
+  const tree = env.lastRead?.tree;
+  // Shown, not only on screen: a covered or hidden element does not show.
+  if (!tree || !flowFindAll(tree, rest).some(isShown)) return undefined;
+  const wanted = Object.entries(states)
+    .filter(([, v]) => v !== undefined)
+    .map(([k, v]) => `${k}=${v}`)
+    .join(" ");
+  return (
+    `${missed}: ${describeSelector(rest)} shows, but not with ${wanted}. ` +
+    "Its marks in e2e-tree show its state"
+  );
+}
+
+/** `reason`, and when the miss was judged without the app's library, {@link noLibraryControls}. */
+function withNoLibraryControls(reason: string, missing: HitCheckMissing | undefined): string {
+  if (!missing) return reason;
+  return `${reason.endsWith(".") ? reason : `${reason}.`} ${noLibraryControls(missing)}`;
+}
+
+/**
+ * Why a miss on a read without the app's library can be the library's: the
+ * runner tree then has none of the controls only the library finds (`flow-ios-hit`).
+ */
+function noLibraryControls(missing: HitCheckMissing): string {
+  const app = missing.bundleId;
+  const [state, fix] =
+    missing.cause === "too-old"
+      ? ["is too old", `update argent, then relaunch the app with \`launch: ${app}\``]
+      : missing.cause === "no-answer"
+        ? ["did not answer in time", "run the e2e test again"]
+        : ["is not connected", `start the e2e test with \`launch: ${app}\``];
+  return (
+    `The Argent library in ${app} ${state}, so the runner tree has none of the controls ` +
+    `that only the library finds. If the target is such a control, ${fix}.`
+  );
+}
+
+/**
+ * Why an action's target did not resolve: it named several elements while
+ * recording, its match was blocked (see {@link waitForFrames}), or
+ * {@link selectorMissReason}.
+ */
+async function targetMissReason(env: ActionEnv, miss: FramesMiss): Promise<DirectiveOutcome> {
+  if (miss.ambiguous)
+    return { ok: false, reason: ambiguousReason(env, miss.unresolved, miss.ambiguous) };
+  if (!miss.blocked) {
+    return await selectorMissReason(env, miss.unresolved, miss.truncated, miss.noLibrary);
+  }
+  const { gesture, block } = miss.blocked;
+  const target = describeSelector(miss.unresolved);
+  const notSent = `no ${gesture} was sent`;
+  if (block.kind === "no-library") {
+    return {
+      ok: false,
+      error: true,
+      reason: missingLibraryReason(
+        block.missing,
+        `so the runner cannot check what covers ${target}, and ${notSent}`,
+        block.state
+      ),
+    };
+  }
+  if (block.kind === "disabled") {
+    return {
+      ok: false,
+      reason:
+        `${target} is disabled, so ${notSent}. Add a step before this one that waits for it ` +
+        `to be enabled, or remove the step.`,
+    };
+  }
+  return {
+    ok: false,
+    reason: `${target} is covered by ${block.name}, so ${notSent}. ${coverRemedy(block.by)}`,
+  };
+}
+
+/** The most matches {@link ambiguousReason} lists. */
+const AMBIGUOUS_LISTED = 10;
+
+/**
+ * Why a recorded action did not run: its selector names several elements.
+ * The matches as `e2e-tree` lines, in reading order, with no selector for
+ * them: the agent writes the scope.
+ */
+function ambiguousReason(
+  env: ActionEnv,
+  selector: FlowSelector,
+  { gesture, data, matches }: NonNullable<FramesMiss["ambiguous"]>
+): string {
+  const listed = matches.slice(0, AMBIGUOUS_LISTED);
+  const more = matches.length - listed.length;
+  const quote = textQuoter(data, env.device.id);
+  return [
+    `${describeSelector(selector)} matches ${matches.length} elements, so no ${gesture} was sent. The matches:`,
+    ...listed.map(
+      (node, k) => `${String(k + 1).padStart(2)}. ${elementLine(data, env.device.id, node, quote)}`
+    ),
+    ...(more > 0 ? [`and ${more} more.`] : []),
+    ...(data.truncated ? [`${TREE_CUT}, so more elements past the cut can match.`] : []),
+    `Send the step again with a selector that matches only the one you mean: ` +
+      (selector.any
+        ? `use a scope that leaves one element, such as next.`
+        : `add within, next, has, or a role.`),
+  ].join("\n");
+}
+
+/** What a step that met `cover` over its target can do before it. */
+function coverRemedy(cover: string): string {
+  if (cover === KEYBOARD_COVER) {
+    return "Close the keyboard before this step, or bring the element above it with a scroll-to step.";
+  }
+  if (cover.startsWith(`${SYSTEM_ALERT_COVER} `)) {
+    return (
+      "Add a step before this one that taps a button of the alert, such as " +
+      `\`tap: { text: Allow }\`, ${PERMISSION_REMEDY}`
+    );
+  }
+  return (
+    "Add a step before this one that dismisses the cover, waits for it to close, or scrolls " +
+    "the target away from it."
+  );
 }
 
 /**
@@ -1047,15 +2706,67 @@ export async function runDirective(env: ActionEnv, step: DirectiveStep): Promise
     case "type":
       return runType(env, step);
     case "await":
-      return waitForCondition(env, step, step.timeout ?? DEFAULT_ACTION_TIMEOUT_MS);
+      return waitForCondition(env, step, step.timeout ?? DEFAULT_ACTION_TIMEOUT_MS, {
+        waited: true,
+      });
     case "assert":
-      return waitForCondition(env, step, DEFAULT_ASSERT_TIMEOUT_MS);
+      return waitForCondition(env, step, DEFAULT_ASSERT_TIMEOUT_MS, {});
     case "idle":
       return waitForIdle(env, step);
     case "scroll-to": {
-      const r = await scrollToVisible(env, step.target, step.direction, step.within);
+      // A role no element has needs no swiping to fail.
+      const role = unknownRoleReason(env, step.target);
+      if (role) return { ok: false, reason: role };
+      // The finger goes down on `from` where it is on the read before the first
+      // swipe, and the point stays: the element scrolls away with the list.
+      const fromSpec = step.from;
+      let fromWarning: string | undefined;
+      const missed = (o: DirectiveOutcome): ScrollResolve =>
+        o.aborted ? { aborted: true } : { reason: o.reason, ...(o.error ? { error: true } : {}) };
+      const from =
+        fromSpec &&
+        (async (): Promise<{ x: number; y: number } | ScrollResolve> => {
+          const selector = "selector" in fromSpec ? fromSpec.selector : undefined;
+          // A recording checks `from` for several matches only before the first swipe.
+          const fromEnv = counter.scrolls === 0 ? env : { ...env, recording: false };
+          const frames = await waitForFrames(fromEnv, [selector], false, ["swipe"]);
+          if (frames === "aborted") return { aborted: true };
+          if (!("frames" in frames)) return missed(await targetMissReason(env, frames));
+          fromWarning = frames.warning;
+          const p = targetPointFromFrame(fromSpec, frames.frames[0]);
+          if ("fail" in p) return missed(p.fail);
+          if (!(p.x >= 0 && p.x <= 1 && p.y >= 0 && p.y <= 1)) {
+            return {
+              reason: `scroll-to.from resolved outside the normalized screen: (${p.x}, ${p.y}); both coordinates must be between 0 and 1`,
+            };
+          }
+          return p;
+        });
+      const counter = { scrolls: 0 };
+      const scrolled = () =>
+        `scrolled ${counter.scrolls} ${counter.scrolls === 1 ? "time" : "times"}`;
+      let r: Awaited<ReturnType<typeof scrollToVisible>>;
+      try {
+        r = await scrollToVisible(
+          env,
+          step.target,
+          step.direction,
+          step.within,
+          from,
+          counter,
+          fromSpec && "selector" in fromSpec ? fromSpec.selector : undefined
+        );
+      } catch (err) {
+        throw counter.scrolls > 0 ? markActed(err, scrolled()) : err;
+      }
       if (r.aborted) return ABORTED_OUTCOME;
-      return { ok: Boolean(r.frame), reason: r.reason, ...warnedBy(r.warning) };
+      return {
+        ok: Boolean(r.frame),
+        reason: r.reason,
+        ...(r.error ? { error: true } : {}),
+        ...warnedBy(fromWarning, r.warning),
+        ...(!r.frame && counter.scrolls > 0 ? { acted: scrolled() } : {}),
+      };
     }
     case "pinch":
       return runPinch(env, step);
@@ -1085,6 +2796,10 @@ type GestureSettle = { aborted?: true; warning?: string };
  * outage. Only the outage path warns; a window that expired without converging
  * did settle.
  *
+ * `press` is the point the gesture presses (a coordinate tap, where a swipe
+ * puts the finger down): the settle holds it while the app would drop a touch
+ * there (see {@link settleTree}).
+ *
  * It is also the caller `skipProvenOutage` exists for: an app the tree source
  * refuses fails every read (an Apple system app, which flows drive by
  * coordinates for exactly that reason), so every step of such a flow arrives
@@ -1097,11 +2812,17 @@ type GestureSettle = { aborted?: true; warning?: string };
  * which motion it is waiting on, where a gesture waits on motion of unknown
  * origin that can move what sits under the point without touching it.
  */
-async function settleForGesture(env: ActionEnv): Promise<GestureSettle> {
+async function settleForGesture(
+  env: ActionEnv,
+  press?: { x: number; y: number }
+): Promise<GestureSettle> {
   let warning: string | undefined;
   if (supportsFlowTree(env.device.platform)) {
     try {
-      await settleTree(env, { skipProvenOutage: true });
+      await settleTree(env, {
+        skipProvenOutage: true,
+        ...(press ? { presses: () => [press] } : {}),
+      });
     } catch (err) {
       // tree-source outage — this gesture needs no frame from it, so dispatch
       // anyway. Untyped because a settle has nothing else to throw: every read
@@ -1158,19 +2879,17 @@ function unsettledGestureWarning(err: unknown): string {
  */
 async function resolveTargetPoint(
   env: ActionEnv,
-  target: { selector?: FlowSelector; x?: number; y?: number }
+  target: { selector?: FlowSelector; x?: number; y?: number },
+  gesture: "tap" | "long-press"
 ): Promise<{ point: { x: number; y: number }; warning?: string } | { fail: DirectiveOutcome }> {
   if (target.selector) {
-    const frame = await waitForFrame(env, target.selector);
-    if (frame === "aborted") return { fail: ABORTED_OUTCOME };
-    if (!frame) {
-      return { fail: { ok: false, reason: offscreenHint(target.selector) } };
-    }
-    return { point: getDescribeTapPoint(frame) };
+    const resolved = await waitForTouchFrame(env, target.selector, gesture);
+    if ("fail" in resolved) return resolved;
+    return { point: getDescribeTapPoint(resolved.frame), ...warned(resolved) };
   }
   const point = targetPointFromFrame(target, undefined);
   if ("fail" in point) return point;
-  const settle = await settleForGesture(env);
+  const settle = await settleForGesture(env, point);
   if (settle.aborted) return { fail: ABORTED_OUTCOME };
   return { point, ...warned(settle) };
 }
@@ -1202,7 +2921,7 @@ async function runTap(
   env: ActionEnv,
   target: Extract<DirectiveStep, { kind: "tap" }>
 ): Promise<DirectiveOutcome> {
-  const resolved = await resolveTargetPoint(env, target);
+  const resolved = await resolveTargetPoint(env, target, "tap");
   if ("fail" in resolved) return resolved.fail;
   const sent = await invokeOnDevice(env, "gesture-tap", {
     ...resolved.point,
@@ -1234,7 +2953,7 @@ async function runLongPress(
   env: ActionEnv,
   step: { selector?: FlowSelector; x?: number; y?: number; duration?: number }
 ): Promise<DirectiveOutcome> {
-  const resolved = await resolveTargetPoint(env, step);
+  const resolved = await resolveTargetPoint(env, step, "long-press");
   if ("fail" in resolved) return resolved.fail;
   const point = resolved.point;
   const duration = step.duration ?? DEFAULT_LONG_PRESS_MS;
@@ -1282,13 +3001,13 @@ async function runPinch(
 ): Promise<DirectiveOutcome> {
   let center = { x: 0.5, y: 0.5 };
   let frame: DescribeFrame | undefined;
-  let settle: GestureSettle = {};
+  let settle: GestureSettle;
   if (step.selector) {
-    const resolved = await waitForFrame(env, step.selector);
-    if (resolved === "aborted") return ABORTED_OUTCOME;
-    if (!resolved) return { ok: false, reason: offscreenHint(step.selector) };
-    frame = resolved;
-    center = getDescribeTapPoint(resolved);
+    const resolved = await waitForTouchFrame(env, step.selector, "pinch");
+    if ("fail" in resolved) return resolved.fail;
+    frame = resolved.frame;
+    center = getDescribeTapPoint(resolved.frame);
+    settle = warned(resolved);
   } else {
     settle = await settleForGesture(env);
     if (settle.aborted) return ABORTED_OUTCOME;
@@ -1384,13 +3103,13 @@ async function runRotate(
 ): Promise<DirectiveOutcome> {
   let center = { x: 0.5, y: 0.5 };
   let frame: DescribeFrame | undefined;
-  let settle: GestureSettle = {};
+  let settle: GestureSettle;
   if (step.selector) {
-    const resolved = await waitForFrame(env, step.selector);
-    if (resolved === "aborted") return ABORTED_OUTCOME;
-    if (!resolved) return { ok: false, reason: offscreenHint(step.selector) };
-    frame = resolved;
-    center = getDescribeTapPoint(resolved);
+    const resolved = await waitForTouchFrame(env, step.selector, "rotate");
+    if ("fail" in resolved) return resolved.fail;
+    frame = resolved.frame;
+    center = getDescribeTapPoint(resolved.frame);
+    settle = warned(resolved);
   } else {
     settle = await settleForGesture(env);
     if (settle.aborted) return ABORTED_OUTCOME;
@@ -1499,17 +3218,30 @@ async function runSwipe(
   // appears is blamed on the anchor, the element the finger needs first.
   const ends = [step.from, step.to] as const;
   const selectors = ends.map((end) => (end && "selector" in end ? end.selector : undefined));
-  const frames = await waitForFrames(env, selectors);
+  // The finger goes down on `from`, so nothing may cover it there; `to` is
+  // where it lifts, and a swipe that ends over a cover still moves the view
+  // it started in.
+  // Where the finger goes down when no selector names it: an authored point,
+  // or the default start below (before an unanchored `by` slides it).
+  const down =
+    step.from && "x" in step.from
+      ? { x: step.from.x, y: step.from.y }
+      : !step.from
+        ? step.direction
+          ? SWIPE_GEOMETRY[step.direction].start
+          : { x: 0.5, y: 0.5 }
+        : undefined;
+  const frames = await waitForFrames(env, selectors, false, ["swipe", undefined], down);
   if (frames === "aborted") return ABORTED_OUTCOME;
-  if (!Array.isArray(frames)) return { ok: false, reason: offscreenHint(frames.unresolved) };
-  const [fromFrame, toFrame] = frames;
+  if (!("frames" in frames)) return await targetMissReason(env, frames);
+  const [fromFrame, toFrame] = frames.frames;
 
   // A selector end already resolved against a settled tree; with neither end
   // carrying one, `waitForFrames` read no tree, so this is the only wait between
   // the touch-down and whatever motion earlier steps left behind.
-  let settle: GestureSettle = {};
+  let settle: GestureSettle = warned(frames);
   if (selectors.every((selector) => selector === undefined)) {
-    settle = await settleForGesture(env);
+    settle = await settleForGesture(env, down);
     if (settle.aborted) return ABORTED_OUTCOME;
   }
 
@@ -1690,6 +3422,21 @@ async function runSwipe(
   return { ok: true, ...warnedBy(settle.warning, toolWarning(sent)) };
 }
 
+/** What a step changed on the device before it threw, by the error it threw. */
+const actedBeforeThrow = new WeakMap<object, string>();
+
+/** What the step that threw `err` changed on the device before it threw. */
+export function actedOnThrow(err: unknown): string | undefined {
+  return typeof err === "object" && err !== null ? actedBeforeThrow.get(err) : undefined;
+}
+
+function markActed(err: unknown, acted: string): unknown {
+  if (typeof err === "object" && err !== null && !actedBeforeThrow.has(err)) {
+    actedBeforeThrow.set(err, acted);
+  }
+  return err;
+}
+
 /**
  * Resolve `into` → tap to focus → wait for focus to land → type text via the
  * keyboard tool. Unless `submit` is explicitly `false`, a trailing Enter commits
@@ -1700,24 +3447,28 @@ async function runType(
   env: ActionEnv,
   step: { into: FlowSelector; text: string; submit?: boolean }
 ): Promise<DirectiveOutcome> {
-  const frame = await waitForFrame(env, step.into);
-  if (frame === "aborted") return ABORTED_OUTCOME;
-  if (!frame) {
-    return { ok: false, reason: offscreenHint(step.into) };
-  }
+  const resolved = await waitForTouchFrame(env, step.into, "text", true);
+  if ("fail" in resolved) return resolved.fail;
+  const { frame } = resolved;
   const focusTap = await invokeOnDevice(env, "gesture-tap", getDescribeTapPoint(frame));
   // Keys are injected at the HID level and go to whatever holds focus, so the
   // tap→type gap must cover the app's focus round-trip (see the constants).
   if (!(await sleepOrAbort(TYPE_FOCUS_SETTLE_MS, env.signal))) {
     return ABORTED_OUTCOME;
   }
-  await waitForFocus(env, step.into, frame);
-  // waitForFocus returns void on abort as well as on focus/timeout — re-check
-  // before every keyboard dispatch (the keyboard tool has no abort handling of
-  // its own), so a cancelled run can never type into whatever the app has
-  // focused after the caller gave up.
-  if (env.signal?.aborted) return ABORTED_OUTCOME;
-  await invokeOnDevice(env, "keyboard", { text: step.text });
+  let acted = "tapped its field";
+  try {
+    await waitForFocus(env, step.into, frame);
+    // waitForFocus returns void on abort as well as on focus/timeout — re-check
+    // before every keyboard dispatch (the keyboard tool has no abort handling of
+    // its own), so a cancelled run can never type into whatever the app has
+    // focused after the caller gave up.
+    if (env.signal?.aborted) return ABORTED_OUTCOME;
+    acted = "may have typed a part of its text";
+    await invokeOnDevice(env, "keyboard", { text: step.text });
+  } catch (err) {
+    throw markActed(err, acted);
+  }
   if (step.submit !== false) {
     if (env.signal?.aborted) return ABORTED_OUTCOME;
     // Enter goes in its own keyboard call because the tool rejects a combined
@@ -1727,9 +3478,80 @@ async function runType(
     // the TV kind that reaches here at all — an Apple TV stops at the focus tap
     // above, whose `gesture-tap` resolves simulator-server, which rejects a tvOS
     // UDID.)
-    await invokeOnDevice(env, "keyboard", { key: "enter" });
+    try {
+      await invokeOnDevice(env, "keyboard", { key: "enter" });
+    } catch (err) {
+      // An error, as a throw from the step is: the text is in the field.
+      return {
+        ok: false,
+        error: true,
+        reason: err instanceof Error ? err.message : String(err),
+        acted: "typed its text",
+      };
+    }
   }
-  return { ok: true, ...warnedBy(toolWarning(focusTap)) };
+  return { ok: true, ...warnedBy(resolved.warning, toolWarning(focusTap)) };
+}
+
+/**
+ * The warning a condition's result owes a cut tree ({@link DescribeTreeData.truncated})
+ * when the part past the cut could change it; undefined on a tree with no cut.
+ *
+ * No shown element before the cut matched: the absence warning, for a `hidden` that
+ * passes and a `when:` guard that is not met (`absence`). A `text` check: the
+ * container warning, unless it passes on the element's own text. The rest of
+ * the text holds only the elements before the cut, and a `contains` can pass
+ * on two parts the cut was between. On Chromium the walk marks each element
+ * whose text the cut shortened (`cutInside`), so only those warn, with or
+ * without hoisted text; the native walkers have one flag for many cut points,
+ * so there each container (`subtreeText`) warns.
+ */
+function cutConditionWarning(
+  data: DescribeTreeData,
+  step: {
+    condition: WaitCondition;
+    selector: FlowSelector;
+    expectedText?: string;
+    textMatch?: TextMatchMode;
+  },
+  matches: DescribeNode[],
+  passed: boolean,
+  absence: boolean,
+  macos: boolean
+): string | undefined {
+  if (!data.truncated) return undefined;
+  if (!matches.some(isShown)) return absence ? cutAbsenceWarning(step.selector) : undefined;
+  if (step.condition !== "text" || step.expectedText === undefined) return undefined;
+  const node = textCheckTarget(matches, macos);
+  if (node === undefined || macFieldText(node, macos) !== undefined) return undefined;
+  const cut = data.source === "cdp-dom" ? node.cutInside === true : node.subtreeText !== undefined;
+  if (!cut) return undefined;
+  const mode = step.textMatch ?? "contains";
+  if (passed && textMatches(nodeText(node), step.expectedText, mode)) return undefined;
+  return cutContainerWarning(step.selector);
+}
+
+/**
+ * Whether the covers the app's library names could change a condition's
+ * result on a read that has none of them. A cover only takes a match off the
+ * screen, so `visible` that fails and `hidden` that passes stand, as does a
+ * `text` with no match; `exists` ignores covers.
+ */
+function coversCouldChange(
+  condition: WaitCondition,
+  result: boolean,
+  matches: readonly DescribeNode[]
+): boolean {
+  switch (condition) {
+    case "exists":
+      return false;
+    case "visible":
+      return result;
+    case "hidden":
+      return !result;
+    case "text":
+      return matches.length > 0;
+  }
 }
 
 /**
@@ -1751,6 +3573,20 @@ async function runType(
  * when the adapter flagged the read as degraded or the selector had matched on
  * an earlier poll — a transient blank frame mid-navigation must not confirm the
  * element left.
+ *
+ * A read the source cut at a size limit is trusted like any other: the cut
+ * never changes a result. When the part past the cut could change it, the
+ * outcome carries a warning ({@link cutConditionWarning}), and a miss of
+ * `await`/`assert` says that the element can be past the cut.
+ *
+ * A read with no answer from the app's library (`hitCheckMissing`) judges
+ * only a result that covers could not change ({@link coversCouldChange}), and
+ * only with a match: with none, the element may be a control that only the
+ * library adds to the tree. Otherwise the poll goes on, to the connect
+ * budget while the library is not connected or the service not running (with
+ * an old library, to the condition's own deadline: the element can still
+ * go), and the step errors when the last
+ * read is still such a read: the app was not judged.
  */
 async function waitForCondition(
   env: ActionEnv,
@@ -1760,9 +3596,14 @@ async function waitForCondition(
     expectedText?: string;
     textMatch?: TextMatchMode;
   },
-  timeoutMs: number
+  timeoutMs: number,
+  // Word a stale selector's miss (an extra read): `await` and `assert` only,
+  // never a `when:` guard, whose unmet condition is a clean skip.
+  explain?: MissContext
 ): Promise<DirectiveOutcome> {
-  const deadline = Date.now() + timeoutMs;
+  const explainMiss = explain !== undefined;
+  const started = Date.now();
+  const deadline = started + timeoutMs;
 
   // The last TRUSTED read's matches.
   let lastMatches: ReturnType<typeof findAll> = [];
@@ -1781,19 +3622,49 @@ async function waitForCondition(
   // reasons below must not call an empty tree.
   let fallbackHint: string | undefined;
   let finalPoll = false;
+  const macos = env.device.platform === "macos";
+  // The record of the last read that judged nothing for want of the app's
+  // library. Only a judged read clears it: a read that fails or comes back
+  // blind (the app relaunching) says nothing about the library.
+  let unjudged: HitCheckMissing | undefined;
+  let measured = false;
+  let libraryState: string | undefined;
 
   for (;;) {
     if (env.signal?.aborted) return ABORTED_OUTCOME;
     try {
       const data = await readFlowTree(env);
       const matches = flowFindAll(data.tree, step.selector);
-      fetchError = undefined;
       everMatched ||= matches.length > 0;
-      const blind = isBlindRead(data, everMatched, step.condition);
+      fetchError = undefined;
+      let blind = isBlindRead(data, everMatched, step.condition);
+      if (
+        !blind &&
+        data.hitCheckMissing &&
+        // With no match, the element may be a control only the library adds.
+        (matches.length === 0 ||
+          coversCouldChange(
+            step.condition,
+            evaluateCondition(step.condition, step.expectedText, matches, step.textMatch, macos),
+            matches
+          ))
+      ) {
+        unjudged = data.hitCheckMissing;
+        blind = true;
+      } else if (!blind) {
+        unjudged = undefined;
+      }
       if (!blind) {
         lastMatches = matches;
         lastData = data;
         lastTrustedReadAt = Date.now();
+        // The element the condition judges: a `text` check's target, else the
+        // first shown match, else the first match.
+        const node =
+          step.condition === "text"
+            ? textCheckTarget(matches, macos)
+            : (firstInReadingOrder(matches.filter(isShown)) ?? firstInReadingOrder(matches));
+        env.onResolve?.({ selector: step.selector, data, node });
       }
       lastReadTrusted = !blind;
       fallbackHint =
@@ -1802,15 +3673,14 @@ async function waitForCondition(
           : undefined;
       if (
         !blind &&
-        evaluateCondition(
-          step.condition,
-          step.expectedText,
-          matches,
-          step.textMatch,
-          env.device.platform === "macos"
-        )
+        evaluateCondition(step.condition, step.expectedText, matches, step.textMatch, macos)
       ) {
-        return { ok: true };
+        return {
+          ok: true,
+          ...warnedBy(
+            cutConditionWarning(data, step, matches, true, step.condition === "hidden", macos)
+          ),
+        };
       }
     } catch (err) {
       fetchError = err instanceof Error ? err.message : String(err);
@@ -1818,15 +3688,45 @@ async function waitForCondition(
       // previous trusted read, which must not pass for current evidence.
       lastReadTrusted = false;
     }
-    if (Date.now() >= deadline) {
-      if (finalPoll) break;
-      finalPoll = true;
-      continue;
+    // The library dials seconds after the app shows: a short `timeout` or the
+    // assert grace waits for it, and is then judged on the first read it
+    // answers. No wait updates a library; a service can still start.
+    const waitUntil =
+      unjudged !== undefined && unjudged.cause !== "too-old"
+        ? Math.max(deadline, started + NATIVE_DEVTOOLS_CONNECT_BUDGET_MS)
+        : deadline;
+    if (Date.now() >= waitUntil) {
+      if (!finalPoll) {
+        finalPoll = true;
+        continue;
+      }
+      if (unjudged !== undefined && unjudged.cause !== "too-old" && !measured) {
+        measured = true;
+        const m = await measureLibrary(env, unjudged);
+        if (m === undefined) return ABORTED_OUTCOME;
+        if (m === "connected") continue;
+        unjudged = m.missing;
+        libraryState = m.state;
+      }
+      break;
     }
-    const sleepMs = Math.min(POLL_INTERVAL_MS, Math.max(0, deadline - Date.now()));
+    const sleepMs = Math.min(POLL_INTERVAL_MS, Math.max(0, waitUntil - Date.now()));
     if (!(await sleepOrAbort(sleepMs, env.signal))) {
       return ABORTED_OUTCOME;
     }
+  }
+
+  if (unjudged) {
+    return {
+      ok: false,
+      indeterminate: true,
+      error: true,
+      reason: missingLibraryReason(
+        unjudged,
+        `so the runner cannot judge ${step.condition} on ${describeSelector(step.selector)}`,
+        libraryState
+      ),
+    };
   }
 
   // Post-timeout verdict — unknown must not masquerade as false. Three tiers of
@@ -1895,20 +3795,42 @@ async function waitForCondition(
     !lastReadTrusted && fetchError
       ? ` (the final poll could not read the UI tree: ${fetchError})`
       : "";
+  // Nothing matched: say so when the selector looks stale.
+  if (explainMiss && lastMatches.length === 0 && step.condition !== "hidden") {
+    const stale = await staleSelectorReason(env, step.selector, undefined, {
+      ...explain,
+      ignoresKeys: true,
+    });
+    if (stale === "aborted") return ABORTED_OUTCOME;
+    if (stale) return { ok: false, reason: stale + blipNote };
+  }
+  const reason = assertReason(
+    step.condition,
+    step.selector,
+    step.expectedText,
+    step.textMatch,
+    lastMatches,
+    macos,
+    // The text of an element is the only part of a reason that comes off
+    // the screen, where a field shows a typed secret.
+    (node, read) => (lastData ? quotedText(lastData, env.device.id, node, read) : read(node)),
+    (node) => (lastData ? quotedCover(lastData, env.device.id, node) : (node.coveredBy ?? ""))
+  );
+  // An `await`/`assert` miss on a cut tree: the element can be past the cut. A
+  // `when:` guard is not met, and gets the absence warning instead.
+  const cutMiss =
+    explainMiss &&
+    lastData?.truncated === true &&
+    step.condition !== "hidden" &&
+    !lastMatches.some(isShown);
   return {
     ok: false,
-    reason:
-      assertReason(
-        step.condition,
-        step.selector,
-        step.expectedText,
-        step.textMatch,
-        lastMatches,
-        env.device.platform === "macos",
-        // The text of an element is the only part of a reason that comes off
-        // the screen, where a field shows a typed secret.
-        (node, read) => (lastData ? quotedText(lastData, env.device.id, node, read) : read(node))
-      ) + blipNote,
+    reason: (cutMiss ? cutMissReason(reason) : reason) + blipNote,
+    ...warnedBy(
+      lastData && !cutMiss
+        ? cutConditionWarning(lastData, step, lastMatches, false, !explainMiss, macos)
+        : undefined
+    ),
   };
 }
 
@@ -2490,16 +4412,28 @@ function assertReason(
   textMatch: TextMatchMode | undefined,
   matches: ReturnType<typeof findAll>,
   macos: boolean,
-  quoted: (node: DescribeNode, read: (node: DescribeNode) => string) => string
+  quoted: (node: DescribeNode, read: (node: DescribeNode) => string) => string,
+  cover: (node: DescribeNode) => string
 ): string {
   const sel = describeSelector(selector);
   switch (condition) {
     case "exists":
       return `no element matched selector ${sel}`;
-    case "visible":
-      return matches.length > 0
-        ? `element(s) matched ${sel} but none was visible (zero-area frame)`
-        : `no element matched selector ${sel}`;
+    case "visible": {
+      if (matches.length === 0) return `no element matched selector ${sel}`;
+      // No match is shown, so each one with an on-screen frame is covered or
+      // hidden. A cover names what the user sees there instead.
+      const covered = firstInReadingOrder(
+        matches.filter((n) => isVisible(n) && n.coveredBy !== undefined)
+      );
+      if (covered) {
+        return `element(s) matched ${sel} but none was visible: it is covered by ${cover(covered)}`;
+      }
+      return matches.some(isVisible)
+        ? `element(s) matched ${sel} but none was visible: Android reports it as hidden from the ` +
+            `user (transparent, or behind another window)`
+        : `element(s) matched ${sel} but none was visible (zero-area frame)`;
+    }
     case "hidden":
       // Reached only when the final read was trusted (waitForCondition returns
       // indeterminate when it was blind or threw), and a trusted read without a
@@ -2515,6 +4449,14 @@ function assertReason(
       // The check accepts the element's own label/value as well as its hoisted
       // subtree text (see evaluateCondition), so quote both when they differ.
       const shown = quoted(first, (node) => macFieldText(node, macos) ?? assertText(node));
+      // An empty text is no reading of a password field: a typed secret is
+      // dropped from the tree (see evaluateCondition).
+      if (first.password === true && shown === "") {
+        return (
+          `element matched ${sel}, but it is a password field. An e2e test does not read the ` +
+          `text of a password field (wanted to ${wanted}).`
+        );
+      }
       const own = quoted(first, (node) => macFieldText(node, macos) ?? nodeText(node));
       const ownNote = own && own !== shown ? ` (own text "${own}")` : "";
       return `element matched ${sel} but its text was "${shown}"${ownNote} (wanted to ${wanted})`;

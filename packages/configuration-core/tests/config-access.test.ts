@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import * as os from "node:os";
@@ -7,6 +7,7 @@ import { readConfigObject, getAtPath, setAtPath, deleteAtPath } from "../src/con
 import {
   getConfigValue,
   getConfigValueByKey,
+  getConfigValueAtScope,
   setConfigValue,
   unsetConfigValue,
   listConfig,
@@ -14,6 +15,10 @@ import {
   getAdditionalIosDeviceSets,
   getAndroidSdkRoot,
   getAndroidAdbServerPort,
+  getE2eBaselinesDirectory,
+  isAutoUpdateEnabled,
+  clearRememberedAgent,
+  getRememberedAgent,
   UnknownConfigKeyError,
   ConfigScopeError,
   ConfigValidationError,
@@ -181,11 +186,96 @@ describe("unsetConfigValue", () => {
   });
 });
 
+describe("clearRememberedAgent", () => {
+  it("clears a project-scope agent that shadows the global one", () => {
+    setConfigValue("lens.agent", "claude", "global", opts());
+    setConfigValue("lens.agent", "codex", "project", opts());
+    expect(clearRememberedAgent(opts())).toEqual(["global", "project"]);
+    expect(getRememberedAgent(opts())).toBeNull();
+  });
+
+  it("reports only the scopes it changed", () => {
+    setConfigValue("lens.agent", "codex", "project", opts());
+    expect(clearRememberedAgent(opts())).toEqual(["project"]);
+    expect(clearRememberedAgent(opts())).toEqual([]);
+  });
+
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "clears the global agent and names the project file it cannot write",
+    () => {
+      setConfigValue("lens.agent", "claude", "global", opts());
+      setConfigValue("lens.agent", "codex", "project", opts());
+      const projectArgentDir = path.join(projectDir, ".argent");
+      fs.chmodSync(projectArgentDir, 0o555);
+      try {
+        expect(() => clearRememberedAgent(opts())).toThrow(
+          new RegExp(`^Could not write ${configFilePath("project", opts())}: EACCES[^\\n]*$`)
+        );
+      } finally {
+        fs.chmodSync(projectArgentDir, 0o755);
+      }
+      expect(getConfigValueAtScope("lens.agent", "global", opts())).toBeUndefined();
+    }
+  );
+});
+
 describe("setConfigValue — return value", () => {
   it("returns the normalized (stored) value, not the raw input", () => {
     // asString trims, so the stored/returned value is the trimmed form.
     expect(setConfigValue("lens.agent", "  codex  ", "global", opts())).toBe("codex");
     expect(getConfigValueByKey("lens.agent", opts())).toBe("codex");
+  });
+});
+
+describe("autoUpdate.enabled", () => {
+  it("defaults on and accepts a machine-wide opt-out", () => {
+    expect(getConfigValueByKey("autoUpdate.enabled", opts())).toBe(true);
+    setConfigValue("autoUpdate.enabled", false, "global", opts());
+    expect(getConfigValueByKey("autoUpdate.enabled", opts())).toBe(false);
+    expect(() => setConfigValue("autoUpdate.enabled", true, "project", opts())).toThrow(
+      ConfigScopeError
+    );
+  });
+
+  it.each([
+    { userHome: undefined, movedHome: undefined, enabled: true },
+    { userHome: false, movedHome: undefined, enabled: false },
+    { userHome: false, movedHome: true, enabled: false },
+    { userHome: undefined, movedHome: false, enabled: false },
+    { userHome: true, movedHome: false, enabled: false },
+    { userHome: false, movedHome: false, enabled: false },
+  ])(
+    "under ARGENT_HOME_DIR, reads and gates the same (~/.argent $userHome, moved home $movedHome)",
+    ({ userHome, movedHome, enabled }) => {
+      vi.stubEnv("HOME", homeDir);
+      vi.stubEnv("USERPROFILE", homeDir);
+      vi.stubEnv("ARGENT_HOME_DIR", path.join(homeDir, "moved-home"));
+      try {
+        if (userHome !== undefined) {
+          setConfigValue("autoUpdate.enabled", userHome, "global", { homeDir });
+        }
+        if (movedHome !== undefined) setConfigValue("autoUpdate.enabled", movedHome, "global");
+        const cwd = { cwd: projectDir };
+        expect(isAutoUpdateEnabled()).toBe(enabled);
+        expect(getConfigValueByKey("autoUpdate.enabled", cwd)).toBe(enabled);
+        const entry = listConfig(cwd).find((e) => e.key === "autoUpdate.enabled")!;
+        expect(entry.effective).toBe(enabled);
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    }
+  );
+
+  it("ignores ~/.argent under ARGENT_HOME_DIR for keys without userHomeOptOut", () => {
+    vi.stubEnv("HOME", homeDir);
+    vi.stubEnv("USERPROFILE", homeDir);
+    vi.stubEnv("ARGENT_HOME_DIR", path.join(homeDir, "moved-home"));
+    try {
+      setConfigValue("lens.agent", "claude", "global", { homeDir });
+      expect(getConfigValueByKey("lens.agent", { cwd: projectDir })).toBeUndefined();
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 });
 
@@ -231,6 +321,22 @@ describe("telemetry.enabled — opt-out default", () => {
       JSON.stringify({ telemetry: { enabled: false } })
     );
     expect(getConfigValueByKey("telemetry.enabled", opts())).toBe(false);
+  });
+
+  it("reflects a ~/.argent opt-out when ARGENT_HOME_DIR moves the home", () => {
+    fs.mkdirSync(path.join(homeDir, ".argent"), { recursive: true });
+    fs.writeFileSync(
+      path.join(homeDir, ".argent", "config.json"),
+      JSON.stringify({ telemetry: { enabled: false } })
+    );
+    vi.stubEnv("HOME", homeDir);
+    vi.stubEnv("USERPROFILE", homeDir);
+    vi.stubEnv("ARGENT_HOME_DIR", path.join(homeDir, "moved-home"));
+    try {
+      expect(getConfigValueByKey("telemetry.enabled", { cwd: projectDir })).toBe(false);
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 });
 
@@ -280,6 +386,45 @@ describe("android.adbServerPort — project wins, a TCP port only", () => {
   });
 });
 
+describe("e2e.baselinesDirectory, a directory inside the Git repository of the project", () => {
+  const writeProjectConfig = (projectRoot: string, value: string) => {
+    fs.mkdirSync(path.join(projectRoot, ".argent"), { recursive: true });
+    fs.writeFileSync(
+      path.join(projectRoot, ".argent", "config.json"),
+      JSON.stringify({ e2e: { baselinesDirectory: value } })
+    );
+  };
+
+  it("accepts a relative path only", () => {
+    expect(getE2eBaselinesDirectory(projectDir)).toBeNull();
+    for (const bad of ["/abs/shots", "~/shots", "C:\\shots"]) {
+      expect(() => setConfigValue("e2e.baselinesDirectory", bad, "project", opts())).toThrow(
+        ConfigValidationError
+      );
+    }
+    setConfigValue("e2e.baselinesDirectory", "testing/baselines", "project", opts());
+    expect(getE2eBaselinesDirectory(projectDir)).toBe(
+      path.join(projectDir, "testing", "baselines")
+    );
+  });
+
+  it("reaches a submodule beside an app in a subdirectory of the repository", () => {
+    const app = path.join(projectDir, "app");
+    writeProjectConfig(app, "../testing/baselines");
+    expect(getE2eBaselinesDirectory(app)).toBe(path.join(projectDir, "testing", "baselines"));
+  });
+
+  it("refuses a directory whose real path is outside the repository", () => {
+    writeProjectConfig(projectDir, "../outside");
+    expect(() => getE2eBaselinesDirectory(projectDir)).toThrow(/outside/);
+    writeProjectConfig(projectDir, "..shots");
+    expect(getE2eBaselinesDirectory(projectDir)).toBe(path.join(projectDir, "..shots"));
+    fs.symlinkSync(homeDir, path.join(projectDir, "link"));
+    writeProjectConfig(projectDir, "link/shots");
+    expect(() => getE2eBaselinesDirectory(projectDir)).toThrow(/outside/);
+  });
+});
+
 describe("ios.additionalDeviceSets — additive union across scopes", () => {
   it("reads as an empty list when neither scope is set", () => {
     expect(getAdditionalIosDeviceSets(opts())).toEqual([]);
@@ -323,6 +468,16 @@ describe("ios.additionalDeviceSets — additive union across scopes", () => {
       path.join(projectDir, "device-sets/e2e"),
       path.resolve("/abs/set"),
     ]);
+  });
+
+  it("adds Radon IDE's device set when it exists, without duplicating a configured entry", () => {
+    const radonSet = path.join(homeDir, "Library/Caches/com.swmansion.radon-ide/Devices/iOS");
+    fs.mkdirSync(radonSet, { recursive: true });
+    expect(getAdditionalIosDeviceSets(opts())).toEqual([radonSet]);
+    setConfigValue("ios.additionalDeviceSets", ["/abs/set", radonSet], "global", opts());
+    expect(getAdditionalIosDeviceSets(opts())).toEqual([path.resolve("/abs/set"), radonSet]);
+    // The config value itself stays exactly what the user set.
+    expect(getConfigValueByKey("ios.additionalDeviceSets", opts())).toEqual(["/abs/set", radonSet]);
   });
 
   it("drops duplicates that only converge after normalization", () => {

@@ -4,13 +4,15 @@ import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { PNG } from "pngjs";
-import { runSnapshot } from "../../src/tools/flows/flow-visual";
+import { runSnapshot, warmSnapshotCapture } from "../../src/tools/flows/flow-visual";
 import { HostProjectAccess } from "../../src/tools/flows/project-access";
 import { ArtifactStore } from "../../src/artifacts";
 import {
-  diffPngFiles,
-  type DiffPngFilesOptions,
+  compareScreenshots,
+  writeContextDiff,
+  type CompareScreenshotsOptions,
 } from "../../src/tools/screenshot-diff/screenshot-diff";
+import { settleOnPixels, settlesOnPixels } from "../../src/tools/flows/flow-pixels";
 import {
   settleTree,
   invokeOnDevice,
@@ -31,17 +33,19 @@ const h = vi.hoisted(() => ({
   writeContextDiff: false,
   /** Set by the differ mock: the context diff it wrote inside outputDir. */
   contextDiffPath: "",
-  /** Set by the differ mock: the scratch outputDir runSnapshot handed it. */
+  /** Set by the context-diff mock: the scratch dir runSnapshot asked it to write into. */
   outputDir: "",
   /** Set by the differ mock: the currentPath it was asked to compare. */
   diffCurrentPath: "",
   /** Set by the differ mock: that file's bytes, which a pass sweeps from scratch. */
   diffCurrentBytes: Buffer.alloc(0),
   /** Set by the differ mock: the top-mask policy it was passed. */
-  diffTopMask: "" as "" | NonNullable<DiffPngFilesOptions["topMask"]>,
+  diffTopMask: "" as "" | NonNullable<CompareScreenshotsOptions["topMask"]>,
   /** What the waitForFrame mock resolves a cropOn selector to. */
   cropFrame: undefined as
     undefined | "aborted" | { x: number; y: number; width: number; height: number },
+  /** The warning the waitForFrame mock gives with the frame (a part match on a cut tree). */
+  cropWarning: undefined as undefined | string,
   /** When set, the waitForFrame mock rejects with this (a tree-source outage). */
   cropFrameError: null as null | Error,
   dimensionMismatch: null as null | {
@@ -50,43 +54,45 @@ const h = vi.hoisted(() => ({
   },
 }));
 
-vi.mock("../../src/tools/flows/flow-actions", async (importOriginal) => ({
-  // The real offscreenHint: cropOn failures must surface the directives'
-  // standard not-found reason, so the tests assert against the real text.
-  offscreenHint: (await importOriginal<typeof import("../../src/tools/flows/flow-actions")>())
-    .offscreenHint,
+vi.mock("../../src/tools/flows/flow-actions", () => ({
   settleTree: vi.fn(async () => ({})),
   invokeOnDevice: vi.fn(async () => ({ image: { hostPath: h.shotPath } })),
   waitForFrame: vi.fn(async () => {
     if (h.cropFrameError) throw h.cropFrameError;
-    return h.cropFrame;
+    if (h.cropFrame === undefined) return { fail: { ok: false, reason: CROP_MISS } };
+    if (h.cropFrame === "aborted") return { fail: { ok: false, aborted: true } };
+    return { frame: h.cropFrame, ...(h.cropWarning ? { warning: h.cropWarning } : {}) };
   }),
 }));
 
 vi.mock("../../src/tools/screenshot-diff/screenshot-diff", () => ({
-  diffPngFiles: vi.fn(async (options: DiffPngFilesOptions) => {
-    h.outputDir = options.outputDir;
+  compareScreenshots: vi.fn(async (options: CompareScreenshotsOptions) => {
     h.diffCurrentPath = options.currentPath;
     h.diffCurrentBytes = await (await import("node:fs/promises")).readFile(options.currentPath);
     h.diffTopMask = options.topMask ?? "status-bar";
-    // The real differ bails before writing anything on a dimension mismatch.
     if (h.dimensionMismatch) {
       return { mismatchPercentage: 0, dimensionMismatch: h.dimensionMismatch };
     }
-    // Emulate the real differ: the full-res diff always lands in outputDir,
-    // the downscaled context diff only when a test asks for one.
+    return { mismatchPercentage: h.mismatchPercentage };
+  }),
+  writeContextDiff: vi.fn(async (_comparison: unknown, destination: string) => {
     const { writeFile } = await import("node:fs/promises");
-    const { join } = await import("node:path");
-    await writeFile(join(options.outputDir, "shot-diff.png"), Buffer.alloc(4));
-    let contextDiffPath: string | undefined;
-    if (h.writeContextDiff) {
-      contextDiffPath = join(options.outputDir, "shot-context-diff.png");
-      await writeFile(contextDiffPath, Buffer.alloc(4));
-      h.contextDiffPath = contextDiffPath;
-    }
-    return { mismatchPercentage: h.mismatchPercentage, contextDiffPath };
+    const { dirname } = await import("node:path");
+    h.outputDir = dirname(destination);
+    if (!h.writeContextDiff) return false;
+    await writeFile(destination, Buffer.alloc(4));
+    h.contextDiffPath = destination;
+    return true;
   }),
 }));
+
+vi.mock("../../src/tools/flows/flow-pixels", () => ({
+  settlesOnPixels: vi.fn(async () => false),
+  settleOnPixels: vi.fn(async () => "still"),
+}));
+
+/** The reason the waitForFrame mock gives for a cropOn miss. */
+const CROP_MISS = 'no visible element matched selector text="Header"';
 
 const env = {
   device: { platform: "ios", id: "SIM" },
@@ -153,8 +159,7 @@ async function pngPixel(file: string, x: number, y: number): Promise<[number, nu
 
 function opts(overrides: Partial<Parameters<typeof runSnapshot>[1]> = {}) {
   return {
-    flowsDir: tmpDir,
-    flowName: "checkout",
+    baselineDir: path.join(tmpDir, "__baselines__", "checkout"),
     name: "home",
     maxMismatch: 0.5,
     updateBaselines: false,
@@ -205,6 +210,17 @@ describe("runSnapshot baselines", () => {
 
     const plain = await runSnapshot(env, opts());
     expect(plain).not.toHaveProperty("warning");
+  });
+
+  it("captures at full resolution, kept out of the agent context", async () => {
+    // The baseline key carries the capture's WxH, so any other scale misses
+    // every baseline committed at full resolution.
+    vi.mocked(invokeOnDevice).mockClear();
+    await runSnapshot(env, opts());
+    expect(vi.mocked(invokeOnDevice)).toHaveBeenCalledWith(env, "screenshot", {
+      scale: 1.0,
+      includeImageInContext: false,
+    });
   });
 
   it("fails a missing baseline without seeding one", async () => {
@@ -370,13 +386,13 @@ describe("runSnapshot cross-app key collision", () => {
   it("fails before comparing anything in plain compare mode", async () => {
     await fs.mkdir(path.dirname(baselinePath()), { recursive: true });
     await writeFakePng(baselinePath());
-    vi.mocked(diffPngFiles).mockClear();
+    vi.mocked(compareScreenshots).mockClear();
 
     const r = await runSnapshot(env, opts({ seenKeys: seenFromAppB() }));
 
     expect(r.status).toBe("fail");
     expect(r.reason).toContain("already captured in this run from a different app");
-    expect(vi.mocked(diffPngFiles)).not.toHaveBeenCalled();
+    expect(vi.mocked(compareScreenshots)).not.toHaveBeenCalled();
   });
 
   it("allows recapturing a key from the same app", async () => {
@@ -432,6 +448,46 @@ describe("runSnapshot settle", () => {
     expect(vi.mocked(invokeOnDevice)).toHaveBeenCalledWith(env, "screenshot", expect.anything());
   });
 
+  it("settles on captures where they are cheap, without reading the tree", async () => {
+    vi.mocked(settlesOnPixels).mockResolvedValueOnce(true);
+    vi.mocked(settleOnPixels).mockClear();
+    vi.mocked(settleTree).mockClear();
+    await fs.mkdir(path.dirname(baselinePath()), { recursive: true });
+    await writeFakePng(baselinePath());
+
+    const r = await runSnapshot(env, opts());
+
+    expect(r.status).toBe("pass");
+    expect(vi.mocked(settleOnPixels)).toHaveBeenCalledOnce();
+    expect(vi.mocked(settleTree)).not.toHaveBeenCalled();
+  });
+
+  it("captures after a capture settle that never stopped moving, without a tree settle", async () => {
+    vi.mocked(settlesOnPixels).mockResolvedValueOnce(true);
+    vi.mocked(settleOnPixels).mockResolvedValueOnce("moving");
+    vi.mocked(settleTree).mockClear();
+    vi.mocked(invokeOnDevice).mockClear();
+    await fs.mkdir(path.dirname(baselinePath()), { recursive: true });
+    await writeFakePng(baselinePath());
+
+    await runSnapshot(env, opts());
+
+    expect(vi.mocked(settleTree)).not.toHaveBeenCalled();
+    expect(vi.mocked(invokeOnDevice)).toHaveBeenCalledWith(env, "screenshot", expect.anything());
+  });
+
+  it("falls back to the tree settle when no two captures could be compared", async () => {
+    vi.mocked(settlesOnPixels).mockResolvedValueOnce(true);
+    vi.mocked(settleOnPixels).mockResolvedValueOnce("blind");
+    vi.mocked(settleTree).mockClear();
+    await fs.mkdir(path.dirname(baselinePath()), { recursive: true });
+    await writeFakePng(baselinePath());
+
+    await runSnapshot(env, opts());
+
+    expect(vi.mocked(settleTree)).toHaveBeenCalledOnce();
+  });
+
   it("skips the settle on a platform with no flow tree source, and still captures", async () => {
     // Flows have no harmony tree source, so a settle read would always fail.
     vi.mocked(settleTree).mockClear();
@@ -461,15 +517,19 @@ describe("runSnapshot diff-dir cleanup", () => {
     await writeFakePng(baselinePath());
   };
 
-  it("removes the whole scratch dir on a within-tolerance pass", async () => {
+  const leftoverDiffDirs = async () =>
+    (await fs.readdir(osTmpdir)).filter((entry) => entry.startsWith("argent-e2e-diff-"));
+
+  it("writes no diff and removes the whole scratch dir on a within-tolerance pass", async () => {
     await seedBaseline();
-    h.writeContextDiff = true; // the real differ writes both files even on a pass
+    h.mismatchPercentage = 0.2;
+    vi.mocked(writeContextDiff).mockClear();
 
     const r = await runSnapshot(env, opts());
 
     expect(r.status).toBe("pass");
-    expect(h.outputDir).not.toBe("");
-    await expect(fs.access(h.outputDir)).rejects.toThrow();
+    expect(vi.mocked(writeContextDiff)).not.toHaveBeenCalled();
+    await expect(leftoverDiffDirs()).resolves.toEqual([]);
   });
 
   it("keeps only the registered context diff on failure", async () => {
@@ -506,7 +566,7 @@ describe("runSnapshot diff-dir cleanup", () => {
     const r = await runSnapshot(env, opts());
 
     expect(r.status).toBe("fail");
-    await expect(fs.access(h.outputDir)).rejects.toThrow();
+    await expect(leftoverDiffDirs()).resolves.toEqual([]);
   });
 });
 
@@ -526,6 +586,18 @@ describe("runSnapshot cropOn", () => {
   beforeEach(async () => {
     await writeRealPng(h.shotPath, 100, 200);
     h.cropFrame = frame;
+    h.cropWarning = undefined;
+  });
+
+  it("carries the crop element's warning onto the outcome", async () => {
+    h.cropWarning = "The UI tree was cut at a size limit, and ...";
+    await fs.mkdir(path.dirname(cropBaselinePath()), { recursive: true });
+    await writeRealPng(cropBaselinePath(), 50, 50);
+
+    const r = await runSnapshot(env, opts({ cropOn }));
+
+    expect(r.status).toBe("pass");
+    expect(r.warning).toBe(h.cropWarning);
   });
 
   it("stores the cropped region as the baseline, keyed by the full capture", async () => {
@@ -541,6 +613,40 @@ describe("runSnapshot cropOn", () => {
     // selector hash (crop identity). Content: the crop.
     expect(r.snapshotKey).toBe(cropKey);
     await expect(pngSize(cropBaselinePath())).resolves.toEqual({ w: 50, h: 50 });
+  });
+
+  it("keys a crop with a state apart from the same crop without one", async () => {
+    const r = await runSnapshot(
+      env,
+      opts({ updateBaselines: true, cropOn: { ...cropOn, loose: false, checked: true } })
+    );
+    const stateless = await runSnapshot(
+      env,
+      opts({ updateBaselines: true, cropOn: { ...cropOn, loose: false } })
+    );
+    expect(r.snapshotKey).toMatch(/^home__ios-100x200-crop-[0-9a-f]{8}$/);
+    expect(r.snapshotKey).not.toBe(stateless.snapshotKey);
+  });
+
+  it("keeps the key of a scoped crop, and keys a `has` crop apart", async () => {
+    // [own, any, within, after, next]: the format before `has`, recomputed
+    // independently, so committed baselines of scoped crops keep their names.
+    const card = [null, null, "card", null, false];
+    const scopedKey = `home__ios-100x200-crop-${createHash("sha256")
+      .update(JSON.stringify(["Header", null, null, null, false, false, card, null, null]))
+      .digest("hex")
+      .slice(0, 8)}`;
+    const scoped = { text: "Header", within: { identifier: "card" } };
+
+    const r = await runSnapshot(env, opts({ updateBaselines: true, cropOn: scoped }));
+    const withHas = await runSnapshot(
+      env,
+      opts({ updateBaselines: true, cropOn: { ...scoped, has: { text: "Title" } } })
+    );
+
+    expect(r.snapshotKey).toBe(scopedKey);
+    expect(withHas.snapshotKey).toMatch(/^home__ios-100x200-crop-[0-9a-f]{8}$/);
+    expect(withHas.snapshotKey).not.toBe(scopedKey);
   });
 
   it("compares the cropped image and sweeps the crop scratch dir on a pass", async () => {
@@ -632,15 +738,14 @@ describe("runSnapshot cropOn", () => {
     expect(r.artifacts?.baseline).toMatchObject({ filename: `${cropKey}.png` });
   });
 
-  it("fails with the standard not-found reason without capturing when cropOn never resolves", async () => {
+  it("fails with the reason of the miss without capturing when cropOn never resolves", async () => {
     h.cropFrame = undefined;
     vi.mocked(invokeOnDevice).mockClear();
 
     const r = await runSnapshot(env, opts({ cropOn }));
 
     expect(r.status).toBe("fail");
-    expect(r.reason).toContain('no visible element matched selector text="Header"');
-    expect(r.reason).toContain("scroll-to");
+    expect(r.reason).toBe(CROP_MISS);
     expect(vi.mocked(invokeOnDevice)).not.toHaveBeenCalled();
   });
 
@@ -928,5 +1033,56 @@ describe("runSnapshot against a baseline an older Argent took of a landscape iOS
     expect(r.reason).toContain("home__ios-8x4.png");
     expect(r).not.toHaveProperty("warning");
     expect(h.diffCurrentPath).toBe(h.shotPath);
+  });
+});
+
+describe("warmSnapshotCapture", () => {
+  const device = { platform: "ios", kind: "simulator", id: "SIM" } as const;
+
+  it("starts the simulator-server where a snapshot settles on captures", async () => {
+    vi.mocked(settlesOnPixels).mockResolvedValueOnce(true);
+    const resolveService = vi.fn(async () => ({}));
+
+    await warmSnapshotCapture({ resolveService } as never, device);
+
+    expect(resolveService).toHaveBeenCalledWith("SimulatorServer:SIM", { device });
+    expect(resolveService).toHaveBeenCalledTimes(2);
+  });
+
+  it("also starts the accessibility service on an iOS simulator, without reading the orientation", async () => {
+    vi.mocked(settlesOnPixels).mockResolvedValueOnce(true);
+    __resetUiOrientationForTests();
+    const resolveService = vi.fn(async (_urn: string) => ({}));
+    const orientation = vi.fn(async () => ({ interfaceOrientation: "portrait" as const }));
+    setUiOrientationSourceProvider(async () => ({ orientation }));
+
+    try {
+      await warmSnapshotCapture({ resolveService } as never, device);
+      expect(resolveService.mock.calls.map(([urn]) => urn)).toEqual([
+        "SimulatorServer:SIM",
+        expect.stringMatching(/^AXService:/),
+      ]);
+      expect(orientation).not.toHaveBeenCalled();
+    } finally {
+      setUiOrientationSourceProvider(undefined);
+    }
+  });
+
+  it("starts nothing where a snapshot settles on the tree", async () => {
+    vi.mocked(settlesOnPixels).mockResolvedValueOnce(false);
+    const resolveService = vi.fn(async () => ({}));
+
+    await warmSnapshotCapture({ resolveService } as never, device);
+
+    expect(resolveService).not.toHaveBeenCalled();
+  });
+
+  it("swallows a backend that fails to start", async () => {
+    vi.mocked(settlesOnPixels).mockResolvedValueOnce(true);
+    const resolveService = vi.fn(async () => {
+      throw new Error("simulator-server exited");
+    });
+
+    await expect(warmSnapshotCapture({ resolveService } as never, device)).resolves.toBeUndefined();
   });
 });

@@ -5,8 +5,9 @@ import type { SkillsStepResult } from "../src/init-skills.js";
 // skills step's result does to the exit code, the terminal telemetry and the
 // closing note (#614).
 
-const { runSkillsStep, track, log, note } = vi.hoisted(() => ({
+const { runSkillsStep, track, log, note, cloudClient } = vi.hoisted(() => ({
   runSkillsStep: vi.fn(),
+  cloudClient: { ok: true } as { ok: boolean },
   track: vi.fn(),
   log: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), step: vi.fn(), message: vi.fn() },
   note: vi.fn(),
@@ -33,6 +34,10 @@ vi.mock("../src/telemetry-finalize.js", () => ({
 vi.mock("../src/first-run-notice.js", () => ({
   resolveTelemetryConsent: async () => ({ kind: "skipped" }),
   seedWhatsNewVersion: vi.fn(),
+}));
+vi.mock("@argent/configuration-core", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@argent/configuration-core")>()),
+  resolveArgentCloudClient: async () => cloudClient,
 }));
 vi.mock("../src/install-runner.js", () => ({ runInstall: async () => "1.0.0" }));
 vi.mock("../src/init-adapters.js", () => ({
@@ -110,6 +115,21 @@ async function runInit(skills: SkillsStepResult) {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  cloudClient.ok = true;
+});
+
+describe("init summary: Argent Cloud", () => {
+  it("points to `argent cloud login` where the bundled client runs", async () => {
+    const r = await runInit(result({}));
+    expect(r.notes).toContain("Argent Cloud");
+    expect(r.notes).toContain("argent cloud login");
+  });
+
+  it("does not mention Argent Cloud where the client has no build (Windows, Intel Macs)", async () => {
+    cloudClient.ok = false;
+    const r = await runInit(result({}));
+    expect(r.notes).not.toContain("Argent Cloud");
+  });
 });
 
 describe("init exit code and closing note from the skills step (#614)", () => {

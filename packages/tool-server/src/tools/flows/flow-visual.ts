@@ -3,29 +3,27 @@ import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { PNG } from "pngjs";
-import { FailureError, getFailureSignal } from "@argent/registry";
+import { FailureError, getFailureSignal, type DeviceInfo, type Registry } from "@argent/registry";
 import type { DescribeFrame, UiOrientation } from "../describe/contract";
 import { isIosSimulator } from "../../utils/device-info";
 import { readUiOrientation } from "../../utils/ios-ui-orientation";
 import { nativePointToUi } from "../../utils/ui-orientation";
-import {
-  settleTree,
-  invokeOnDevice,
-  waitForFrame,
-  offscreenHint,
-  type ActionEnv,
-} from "./flow-actions";
+import { settleTree, invokeOnDevice, waitForFrame, type ActionEnv } from "./flow-actions";
 import {
   authoringPlatform,
   describeSelector,
   SELECTOR_RELATIONS,
+  SELECTOR_STATES,
   type FlowSelector,
 } from "./flow-utils";
 import { supportsFlowTree } from "./flow-tree";
-import { diffPngFiles } from "../screenshot-diff/screenshot-diff";
+import { compareScreenshots, writeContextDiff } from "../screenshot-diff/screenshot-diff";
+import { settleOnPixels, settlesOnPixels } from "./flow-pixels";
+import { simulatorServerRef } from "../../blueprints/simulator-server";
+import { axServiceRef } from "../../blueprints/ax-service";
 import { foldablePostureHint } from "../../utils/foldable";
 import { requireArtifacts, type ArtifactHandle } from "../../artifacts";
-import { clientBaselinePath, type ProjectAccess } from "./project-access";
+import type { ProjectAccess } from "./project-access";
 
 /** Default visual tolerance (percent of pixels) when a step sets none. */
 export const DEFAULT_MAX_MISMATCH = 0.5;
@@ -79,31 +77,36 @@ async function pngDimensions(file: string): Promise<{ w: number; h: number }> {
  * order, and to describeSelector's format (owned by failure prose). `loose`
  * counts — it changes resolution (identifier-first fallback). A scoped
  * selector appends `any` and its whole relation tree, so two crops differing
- * only by `within`/`after`/`next` select different elements and key apart; a
- * relation-free selector keeps the flat five-field tuple, so baselines
- * committed for unscoped crops keep their filenames.
+ * only by a scope select different elements and key apart; a relation-free
+ * selector keeps the flat five-field tuple, so baselines committed for
+ * unscoped crops keep their filenames. `has` joins the key only when present,
+ * so the names of scoped baselines from before it stay as they were.
  */
 function cropIdentityParts(s: FlowSelector): unknown[] {
-  const own = [
+  const own: unknown[] = [
     s.text ?? null,
     s.textMatches ?? null,
     s.identifier ?? null,
     s.role ?? null,
     s.loose ?? false,
   ];
-  const scopes = SELECTOR_RELATIONS.map((relation) => {
+  // A state joins the key only when present, so the names of baselines from
+  // before selectors had states stay as they were.
+  const states = SELECTOR_STATES.filter((state) => s[state] !== undefined).map((state) => [
+    state,
+    s[state],
+  ]);
+  if (states.length > 0) own.push(states);
+  const scopes = SELECTOR_RELATIONS.filter((relation) => relation !== "has").map((relation) => {
     const nested = s[relation];
     return nested === undefined ? null : cropIdentityParts(nested);
   });
+  if (s.has !== undefined) scopes.push(["has", cropIdentityParts(s.has)]);
   return scopes.every((scope) => scope === null) ? own : [...own, s.any ?? false, ...scopes];
 }
 
 function cropIdentity(s: FlowSelector): string {
   return JSON.stringify(cropIdentityParts(s));
-}
-
-function baselineDir(flowsDir: string, flowName: string): string {
-  return path.join(flowsDir, "__baselines__", flowName);
 }
 
 /**
@@ -167,6 +170,44 @@ async function cropPngFile(
 }
 
 /**
+ * Start the capture backend, and on an iOS simulator the accessibility service
+ * a capture reads the UI orientation from, while the run's first steps execute,
+ * so the first snapshot does not wait for them. Best-effort: a failure here resurfaces at the
+ * capture.
+ */
+export async function warmSnapshotCapture(registry: Registry, device: DeviceInfo): Promise<void> {
+  try {
+    if (!(await settlesOnPixels(device))) return;
+    const refs = isIosSimulator(device)
+      ? [simulatorServerRef(device), axServiceRef(device)]
+      : [simulatorServerRef(device)];
+    await Promise.all(refs.map((ref) => registry.resolveService(ref.urn, ref.options)));
+  } catch {
+    // the snapshot's own capture reports it
+  }
+}
+
+/**
+ * Settle so the capture is stable run-to-run rather than timed by a guess: on
+ * the captures themselves where they are cheap, since a fade or a layer
+ * animation moves no tree node, and on the tree everywhere else.
+ *
+ * Best-effort either way: the capture that follows surfaces a dead device. A
+ * tree-source outage is swallowed, not lost: `settleTree` records it on
+ * `ActionEnv.treeOutage` for a later gesture to spend. Skipped where neither
+ * source exists.
+ */
+async function settleScreen(env: ActionEnv): Promise<void> {
+  if ((await settlesOnPixels(env.device)) && (await settleOnPixels(env)) !== "blind") return;
+  if (!supportsFlowTree(env.device.platform)) return;
+  try {
+    await settleTree(env);
+  } catch {
+    // tree-source outage: capture anyway, see above
+  }
+}
+
+/**
  * Capture the current screen and compare it to a stored baseline keyed by
  * authoring platform + resolution. A missing baseline FAILS the step — adopting
  * one is always an explicit `updateBaselines` gesture. The key is derived from the
@@ -179,35 +220,31 @@ async function cropPngFile(
  * directives), and the CROPPED image is what gets compared, stored as the
  * baseline, and registered as the `current` artifact.
  *
- * The baseline is read and written through `project`: on this host beside the
- * root flow, or, for an upload whose client sent the run's baselines with it,
- * in those files, keyed beside the root flow's real file on the client, and a
- * new one goes back to the client with the result. The capture, the differ
- * and every artifact stay on this host.
+ * The baseline is read and written through `project`: in `baselineDir` on this
+ * host, or, for an upload whose client sent the run's baselines with it, in
+ * those files, keyed by their client paths, and a new one goes back to the
+ * client with the result. The capture, the differ and every artifact stay on
+ * this host.
  */
 export async function runSnapshot(
   env: ActionEnv,
   opts: {
-    /** The root flow's canonical directory on this host; the baselines' anchor in host mode. */
-    flowsDir: string;
     /**
-     * The `__baselines__/<segment>` key, NOT necessarily the name the run
-     * reports under: the ROOT flow's canonical stem (`baselineKeyFor` in
-     * flow-run.ts), so the key and `flowsDir` identify the same file — a
-     * disagreement lets two distinct flows share a store.
+     * The directory of the run's baselines: a path on this host, or on the
+     * client when `project` is the client (flow-run's `ExecState.baselineDir`).
      */
-    flowName: string;
+    baselineDir: string;
     /** Where the baseline is read and written. */
     project: ProjectAccess;
-    /**
-     * The real CLIENT path of the root flow, set exactly when `project` is the
-     * client: the baseline then lives beside it, and `flowsDir` is only the
-     * temp dir the upload landed in.
-     */
-    clientFlowPath?: string;
     name: string;
     maxMismatch: number;
     updateBaselines: boolean;
+    /**
+     * A recording's step line, whose `project` holds writes until the step is
+     * saved: a key that `seenKeys` lacks (no saved step of the recording took
+     * it), or whose baseline is missing, is written, and any other compares.
+     */
+    recording?: boolean;
     cropOn?: FlowSelector;
     /** The app this capture is taken from (flow-run's `snapshotAppIdentity` shape). */
     appIdentity: string;
@@ -215,22 +252,7 @@ export async function runSnapshot(
     seenKeys: Map<string, string>;
   }
 ): Promise<VisualOutcome> {
-  // Settle so the capture is stable run-to-run rather than timed by a guess.
-  // `settleTree` returns undefined only on abort and throws only on a sustained
-  // tree-source outage; the capture reads pixels, not the describe tree, so
-  // proceed best-effort — a dead device still surfaces via the screenshot
-  // invoke below. The throw is swallowed, not lost: the settle records the
-  // outage on `ActionEnv.treeOutage` for a later gesture to spend. A gesture
-  // that swallows one warns; a capture has no `warning` channel, which makes
-  // this the one settle that passes silently.
-  // Skipped where no flow tree source exists: every read would fail.
-  if (opts.cropOn === undefined && supportsFlowTree(env.device.platform)) {
-    try {
-      await settleTree(env);
-    } catch {
-      // tree-source outage — capture anyway, see above
-    }
-  }
+  if (opts.cropOn === undefined) await settleScreen(env);
   if (env.signal?.aborted) {
     return { status: "skip", reason: "run aborted during snapshot settle" };
   }
@@ -243,15 +265,18 @@ export async function runSnapshot(
   // tree there is no frame, and degrading to a full-screen capture would
   // "compare" the whole screen against a cropped baseline.
   let cropFrame: DescribeFrame | undefined;
+  // On a cut tree, the crop element matched only a part of its text.
+  let cropWarning: string | undefined;
   if (opts.cropOn !== undefined) {
     const frame = await waitForFrame(env, opts.cropOn);
-    if (frame === "aborted") {
-      return { status: "skip", reason: "run aborted while resolving cropOn" };
+    if ("fail" in frame) {
+      if (frame.fail.aborted) {
+        return { status: "skip", reason: "run aborted while resolving cropOn" };
+      }
+      return { status: "fail", reason: frame.fail.reason };
     }
-    if (frame === undefined) {
-      return { status: "fail", reason: offscreenHint(opts.cropOn) };
-    }
-    cropFrame = frame;
+    cropFrame = frame.frame;
+    cropWarning = frame.warning;
   }
 
   const store = requireArtifacts(env.ctx);
@@ -263,10 +288,11 @@ export async function runSnapshot(
     scale: 1.0,
     includeImageInContext: false,
   })) as { image: ArtifactHandle; warning?: string };
-  // The screenshot tool's warning (a foldable whose panel could not be
-  // resolved) rides every outcome built on this capture.
-  let captureWarned: { warning?: string } =
-    shot.warning !== undefined ? { warning: shot.warning } : {};
+  // The crop's warning (a part match on a cut tree) and the screenshot tool's
+  // (a foldable whose panel could not be resolved) ride every outcome built on
+  // this capture.
+  const captureWarnings = [cropWarning, shot.warning].filter((w) => w !== undefined).join(" ");
+  let captureWarned: { warning?: string } = captureWarnings ? { warning: captureWarnings } : {};
 
   // The key stays on the FULL capture's dimensions even under cropOn: its job
   // is device-class identity (wrong-simulator/rotation detection), which
@@ -285,10 +311,9 @@ export async function runSnapshot(
   // different device classes, which is the check the key exists for.
   const keyFor = (width: number, height: number) =>
     `${opts.name}__${authoringPlatform(env.device.platform)}-${width}x${height}${cropSuffix}`;
+  const onClient = opts.project.mode === "client";
   const baselineFor = (file: string) =>
-    opts.clientFlowPath === undefined
-      ? path.join(baselineDir(opts.flowsDir, opts.flowName), file)
-      : clientBaselinePath(opts.clientFlowPath, opts.flowName, file);
+    onClient ? path.posix.join(opts.baselineDir, file) : path.join(opts.baselineDir, file);
   const snapshotKey = keyFor(w, h);
   let key = `${snapshotKey}.png`;
   let baselinePath = baselineFor(key);
@@ -342,7 +367,8 @@ export async function runSnapshot(
   let baselineCopyDir: string | undefined;
   let keepBaselineCopy = false;
   const hostBaseline = async (bytes: Buffer): Promise<string> => {
-    if (opts.clientFlowPath === undefined) return baselinePath;
+    // A recording may compare with held bytes that are not on disk.
+    if (!onClient && !opts.recording) return baselinePath;
     baselineCopyDir = await fs.mkdtemp(path.join(os.tmpdir(), "argent-e2e-baseline-"));
     const copy = path.join(baselineCopyDir, key);
     await fs.writeFile(copy, bytes);
@@ -373,7 +399,22 @@ export async function runSnapshot(
       currentPath = croppedPath;
     }
 
-    if (opts.updateBaselines) {
+    // A read error from this host's disk does not always say which file it hit
+    // (a directory at the baseline path fails the read with a bare EISDIR), so
+    // it names the baseline as the differ names a file it cannot decode. A
+    // client's refusal names its file already.
+    const readBaseline = (file: string) =>
+      opts.project.readFile(file).catch((err: unknown) => {
+        if (opts.project.mode !== "host" || !(err instanceof Error) || err.message.includes(file)) {
+          throw err;
+        }
+        throw new Error(`Could not read PNG at ${file}: ${err.message}`, { cause: err });
+      });
+    // A recording compares with a capture an earlier step of it took. A write
+    // of that capture that failed left no file, so this one writes it.
+    let stored: Buffer | null | undefined;
+    if (opts.recording && priorApp !== undefined) stored = await readBaseline(baselinePath);
+    if (opts.updateBaselines || (opts.recording && (priorApp === undefined || stored === null))) {
       const { replaced } = await opts.project.writeBaseline(
         baselinePath,
         await fs.readFile(currentPath)
@@ -387,7 +428,7 @@ export async function runSnapshot(
       // names the client path instead, and a crop file is swept like any
       // other scratch file. The client writes the file only once the result
       // reaches it, so the reason does not say it is written yet.
-      if (opts.clientFlowPath !== undefined) {
+      if (onClient) {
         const write = replaced ? "updates" : "writes";
         return {
           ...captureWarned,
@@ -397,6 +438,10 @@ export async function runSnapshot(
         };
       }
       const written = replaced ? `baseline updated${source}` : `baseline written${source}`;
+      // A recording writes the file only once the step is saved.
+      if (opts.recording) {
+        return { ...captureWarned, status: "pass", reason: `${written} (${key})`, snapshotKey };
+      }
       const baseline = await store.register({
         hostPath: baselinePath,
         kind: "screenshot",
@@ -412,18 +457,12 @@ export async function runSnapshot(
       };
     }
 
-    // A read error from this host's disk does not always say which file it hit
-    // (a directory at the baseline path fails the read with a bare EISDIR), so
-    // it names the baseline as the differ names a file it cannot decode. A
-    // client's refusal names its file already.
-    const readBaseline = (file: string) =>
-      opts.project.readFile(file).catch((err: unknown) => {
-        if (opts.project.mode !== "host" || !(err instanceof Error) || err.message.includes(file)) {
-          throw err;
-        }
-        throw new Error(`Could not read PNG at ${file}: ${err.message}`, { cause: err });
-      });
-    let stored = await readBaseline(baselinePath);
+    // A recording compares only with a capture an earlier step of it took.
+    const again = opts.recording
+      ? ". An earlier step of this recording took this snapshot, so this one compares with " +
+        "that image. To keep both images, give this snapshot another name"
+      : "";
+    stored ??= await readBaseline(baselinePath);
     // A baseline an older Argent took of a landscape UI on an iOS simulator is
     // in the screen's portrait-native space: sideways, and keyed by the
     // transposed size. Compared against the capture turned back the same way,
@@ -466,19 +505,18 @@ export async function runSnapshot(
       };
     }
 
-    // Scratch dir for the differ's full-res diff and downscaled context diff.
-    // Nothing in it may outlive this call except a file registered as an
-    // artifact below (its host path is materialized later) — the finally sweeps
-    // the rest, or a long-lived tool-server running snapshot flows would
-    // accrete argent-e2e-diff-* directories forever.
+    // Scratch dir for the context diff of a failing compare. Nothing in it may
+    // outlive this call except a file registered as an artifact below (its
+    // host path is materialized later). The finally sweeps the rest, or a
+    // long-lived tool-server running snapshot flows would accrete
+    // argent-e2e-diff-* directories forever.
     const localBaseline = await hostBaseline(stored);
-    const outputDir = await fs.mkdtemp(path.join(os.tmpdir(), "argent-e2e-diff-"));
+    let outputDir: string | undefined;
     let keepInOutputDir: string | undefined;
     try {
-      const result = await diffPngFiles({
+      const result = await compareScreenshots({
         baselinePath: localBaseline,
         currentPath,
-        outputDir,
         // A crop compares EVERY pixel of the element's region, wherever it
         // sits. Masking a crop's overlap with the screen's top status-bar band
         // would degenerate into comparing nothing for an element inside the
@@ -489,9 +527,7 @@ export async function runSnapshot(
       }).catch((err: unknown) => {
         // A client baseline that is not a PNG (empty, truncated, a Git LFS
         // pointer): name the client's file, not the copy the finally deletes.
-        throw opts.clientFlowPath === undefined
-          ? err
-          : namingClientBaseline(err, localBaseline, baselinePath);
+        throw onClient ? namingClientBaseline(err, localBaseline, baselinePath) : err;
       });
 
       // The differ reports a dimension bail as mismatchPercentage 0, which the
@@ -515,7 +551,8 @@ export async function runSnapshot(
               ? `. The element's size drifted — crop a fixed-size container, or re-adopt ` +
                 `with updateBaselines`
               : "") +
-            (posture ? `. ${posture}` : ""),
+            (posture ? `. ${posture}` : "") +
+            again,
           snapshotKey,
           artifacts: {
             baseline: await baselineArtifact(localBaseline),
@@ -537,19 +574,21 @@ export async function runSnapshot(
         current: await currentArtifact(),
       };
       // The annotated context diff — the image a client renders inline so the
-      // agent can see WHAT differed. Absent when the diff bailed early.
-      if (result.contextDiffPath) {
+      // agent can see WHAT differed.
+      outputDir = await fs.mkdtemp(path.join(os.tmpdir(), "argent-e2e-diff-"));
+      const contextDiffPath = path.join(outputDir, `${snapshotKey}-diff.png`);
+      if (await writeContextDiff(result, contextDiffPath)) {
         artifacts.diff = await store.register({
-          hostPath: result.contextDiffPath,
+          hostPath: contextDiffPath,
           kind: "screenshot-diff-context",
           mimeType: "image/png",
           filename: `${snapshotKey}-diff.png`,
         });
-        keepInOutputDir = result.contextDiffPath;
+        keepInOutputDir = contextDiffPath;
       }
-      return { ...captureWarned, status: "fail", reason, snapshotKey, artifacts };
+      return { ...captureWarned, status: "fail", reason: reason + again, snapshotKey, artifacts };
     } finally {
-      await cleanupDiffDir(outputDir, keepInOutputDir);
+      if (outputDir !== undefined) await cleanupDiffDir(outputDir, keepInOutputDir);
     }
   } finally {
     if (cropDir !== undefined) {

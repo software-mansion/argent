@@ -1,4 +1,7 @@
 name: Publish npm package
+# sync-next-tag.yml reads this title to skip dry runs: `inputs` never reach a
+# workflow_run listener. Blank falls back to the default title.
+run-name: ${{ inputs.dry_run && 'Publish npm package (dry run)' || '' }}
 
 # One file, because npm trusted publishing registers a single workflow filename
 # as the package's trusted publisher.
@@ -186,6 +189,7 @@ jobs:
           # stay inert. An unset secret bakes in an empty token, which disables
           # telemetry rather than failing the build.
           ARGENT_OTEL_INGEST_TOKEN: ${{ secrets.ARGENT_OTEL_INGEST_TOKEN }}
+          ARGENT_RELEASE_BUILD: "1"
 
       # darwin is always required; the Linux keys (x86_64 "linux", arm64
       # "linux-arm64") and win32 stay gated until radon's artifacts for them are

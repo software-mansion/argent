@@ -1,5 +1,5 @@
 import type { DescribeNode, DescribeTreeData } from "../tools/describe/contract";
-import { SECRET_PLACEHOLDER_MARKER } from "./secrets";
+import { MIN_FRAGMENT, SECRET_PLACEHOLDER_MARKER } from "./secrets";
 
 /**
  * The `{{secret:NAME}}` values typed on each device, so that screen text quoted
@@ -28,6 +28,7 @@ const MAX_VALUES = 256;
  * secret was typed on it is never forgotten.
  */
 const devices = new Map<string, Map<string, string>>();
+let version = 0;
 
 /** A UDID can arrive in either case; no two devices differ by case alone. */
 function deviceKey(deviceId: string): string {
@@ -48,12 +49,33 @@ export function noteTypedSecrets(
   const key = deviceKey(deviceId);
   const values = devices.get(key) ?? new Map<string, string>();
   devices.set(key, values);
+  let changed = false;
   for (const { name, value } of secrets) {
     if (value.length === 0) continue;
     values.delete(value);
     values.set(value, `${SECRET_PLACEHOLDER_MARKER}${name}}}`);
     if (values.size > MAX_VALUES) values.delete(values.keys().next().value as string);
+    changed = true;
   }
+  if (changed) version++;
+}
+
+/** Monotonic counter bumped whenever the typed-secrets set changes. */
+export function typedSecretsVersion(): number {
+  return version;
+}
+
+/**
+ * Every secret value kept for any device, by name. A value typed under a name
+ * that now resolves to another value is still here.
+ */
+export function typedSecrets(): Array<{ name: string; value: string }> {
+  return [...devices.values()].flatMap((values) =>
+    [...values].map(([value, placeholder]) => ({
+      name: placeholder.slice(SECRET_PLACEHOLDER_MARKER.length, -2),
+      value,
+    }))
+  );
 }
 
 /** Whether a secret was ever typed on the device, for the life of the tool-server. */
@@ -81,14 +103,56 @@ export const WITHHELD_INPUT_TEXT = "[text withheld: a secret was typed on this d
 export function redactTypedSecrets(deviceId: string, text: string): string {
   const values = devices.get(deviceKey(deviceId));
   if (!values || values.size === 0) return text;
+  return replaceValues(values, text, (placeholder) => placeholder);
+}
+
+/** `text` with each typed value, longest first, replaced by `put(placeholder)`. */
+function replaceValues(
+  values: Map<string, string>,
+  text: string,
+  put: (placeholder: string) => string
+): string {
   const longestFirst = [...values].sort((a, b) => b[0].length - a[0].length);
   let out = "";
   for (let at = 0; at < text.length;) {
     const hit = longestFirst.find(([value]) => text.startsWith(value, at));
-    out += hit ? hit[1] : text[at];
+    out += hit ? put(hit[1]) : text[at];
     at += hit ? hit[0].length : 1;
   }
   return out;
+}
+
+/**
+ * A cover's name (`coverName` in `ui-tree-match.ts`) read from a device, fit
+ * to quote, as {@link redactTypedSecrets} gives it. A label in a cover's name
+ * can be cut (by `coverName`, or before it by a platform's own limit) and has
+ * its runs of white space joined, so a typed value in it may no longer match.
+ * On a device a secret was typed on, such a name is withheld whole: one that
+ * holds a typed value with its white space joined, one that, with its whole
+ * values redacted, still shows a piece of one {@link MIN_FRAGMENT} characters
+ * or longer, and one cut (`..."` or `…"`) right after the first
+ * {@link MIN_FRAGMENT} or more characters of one. A label that only ends in an
+ * ellipsis, such as `"Loading…"`, is not withheld.
+ */
+export function redactCoverName(deviceId: string, name: string): string {
+  const values = devices.get(deviceKey(deviceId));
+  if (!values || values.size === 0) return name;
+  const redacted = replaceValues(values, name, (placeholder) => placeholder);
+  const cuts = [...name.matchAll(/(?:\.\.\.|…)"/g)].map((mark) => name.slice(0, mark.index));
+  const holdsPiece = (value: string) => {
+    const joined = value.replace(/\s+/g, " ").trim();
+    if (joined !== value && joined.length > 0 && name.includes(joined)) return true;
+    return [value, joined].some((form) => {
+      for (let i = 0; i + MIN_FRAGMENT <= form.length; i++) {
+        if (redacted.includes(form.slice(i, i + MIN_FRAGMENT))) return true;
+      }
+      for (let n = MIN_FRAGMENT; n < form.length; n++) {
+        if (cuts.some((before) => before.endsWith(form.slice(0, n)))) return true;
+      }
+      return false;
+    });
+  };
+  return [...values.keys()].some(holdsPiece) ? WITHHELD_INPUT_TEXT : redacted;
 }
 
 /** The node of `quotable` at the place `node` has in `tree`: the two have one shape. */
@@ -128,7 +192,34 @@ export function quotedText(
   return twin ? read(twin) : WITHHELD_INPUT_TEXT;
 }
 
+/**
+ * {@link quotedText} for many nodes of one tree. Each node is paired with its
+ * quotable twin once, where `quotedText` walks the tree for every node.
+ */
+export function textQuoter(
+  data: DescribeTreeData,
+  deviceId: string
+): (node: DescribeNode, read: (node: DescribeNode) => string) => string {
+  const quotable = data.quotableTree;
+  if (!quotable) return (node, read) => redactTypedSecrets(deviceId, read(node));
+  const twins = new Map<DescribeNode, DescribeNode>();
+  // In the order `twinOf` walks, so a node that shows up twice keeps its first twin.
+  const pair = (node: DescribeNode, twin: DescribeNode): void => {
+    if (!twins.has(node)) twins.set(node, twin);
+    node.children.forEach((child, i) => {
+      const childTwin = twin.children[i];
+      if (childTwin) pair(child, childTwin);
+    });
+  };
+  pair(data.tree, quotable);
+  return (node, read) => {
+    const twin = twins.get(node);
+    return twin ? read(twin) : WITHHELD_INPUT_TEXT;
+  };
+}
+
 /** @internal The values outlive a run on purpose, so tests clear them. */
 export function __resetTypedSecretsForTesting(): void {
   devices.clear();
+  version++;
 }

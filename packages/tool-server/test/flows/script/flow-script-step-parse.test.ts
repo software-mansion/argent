@@ -68,12 +68,6 @@ describe("script step rejections", () => {
     );
   });
 
-  it("refuses `env`, whose release has not landed", () => {
-    expect(() => step("{ path: seed.mjs, env: { TOKEN: abc } }")).toThrow(
-      /script has unknown key `env`/
-    );
-  });
-
   it("refuses a missing, empty or non-string path", () => {
     for (const body of [
       "{ timeout: 1000 }",
@@ -142,7 +136,9 @@ describe("script step rejections", () => {
 
   it("refuses a body that is not a map", () => {
     for (const body of ["", "[seed.mjs]", "42"]) {
-      expect(() => step(body), body).toThrow(/script needs \{ path, timeout\? \}|takes a map/);
+      expect(() => step(body), body).toThrow(
+        /script needs \{ path, timeout\?, env\? \}|takes a map/
+      );
     }
   });
 });
@@ -254,7 +250,10 @@ afterEach(async () => {
 describe("a hand-written script step under the recorder", () => {
   it("survives a flow-add-step append and the finish that re-reads the file", async () => {
     const flowFile = path.join(root, ".argent", "e2e", "seeded.yaml");
-    await flowStartRecordingTool.execute({}, { name: "seeded", project_root: root });
+    await flowStartRecordingTool.execute(
+      {},
+      { udid: "device-1", name: "seeded", project_root: root }
+    );
     await fs.writeFile(
       flowFile,
       "steps:\n  - script: { path: scripts/seed.mjs, timeout: 5000 }\n",
@@ -266,8 +265,8 @@ describe("a hand-written script step under the recorder", () => {
       {
         name: "seeded",
         project_root: root,
-        command: "keyboard",
-        args: JSON.stringify({ text: "after" }),
+        udid: "device-1",
+        step: "{ tool: keyboard, args: { text: after } }",
       }
     );
 

@@ -1,5 +1,11 @@
 import { z } from "zod";
-import { LAUNCH_PLATFORMS, type FileInputSpec, type ToolDefinition } from "@argent/registry";
+import * as fs from "node:fs/promises";
+import {
+  FAILURE_CODES,
+  LAUNCH_PLATFORMS,
+  type FileInputSpec,
+  type ToolDefinition,
+} from "@argent/registry";
 import {
   countStepsOnDisk,
   getFlowPath,
@@ -9,14 +15,23 @@ import {
   withFlowFileLock,
   writeNewFlowFile,
   clientFileDirective,
+  flowVarsProblem,
+  nameRecordSchema,
   parseRequires,
   RUNTIME_KINDS,
   serializeFlow,
   validateFlow,
   type FlowFile,
   type FlowSavedTo,
+  fragmentShutdownNote,
+  runDeferredShutdown,
+  type FragmentShutdownReport,
 } from "./flow-utils";
-import { MACOS_APPS_FLAG } from "../../utils/capability";
+import { InvalidToolInputError, MACOS_APPS_FLAG } from "../../utils/capability";
+import { resolveScriptEnv } from "./flow-script-step";
+import { assertDeviceMeetsRequires, resolveNamedFlowDevice } from "./flow-device";
+import { newRecordingRunState } from "./flow-run";
+import { cancelReservation, holdRecordingDevice, reserveRecordingDevice } from "./recording-device";
 import { FLAG_ENUM_META_KEY } from "../../utils/flag-gated-text";
 
 const MACOS_PLATFORM_FLAG = { [FLAG_ENUM_META_KEY]: { macos: MACOS_APPS_FLAG } };
@@ -33,27 +48,42 @@ const fileInputs: FileInputSpec[] = [
   { target: "project_root", path: "${project_root}", kind: "probe" },
 ];
 
+/**
+ * Steps of the saved test at `filePath`: 0 when there is no regular file or it
+ * holds none, undefined when it does not parse or cannot be checked.
+ * The type is checked first: reading a named pipe would block under the lock.
+ */
+async function savedTestSteps(filePath: string): Promise<number | undefined> {
+  let stat;
+  try {
+    stat = await fs.stat(filePath);
+  } catch (err) {
+    // Only a confirmed missing file is absent: ENOENT, or ENOTDIR when a parent
+    // is a file. Any other error (ELOOP on a long symlink chain the writer
+    // still resolves) may hide a saved test.
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === "ENOENT" || code === "ENOTDIR") return 0;
+    return undefined;
+  }
+  // Not a saved test. The write replaces it by rename without reading it, or
+  // fails with the real error (a directory).
+  if (!stat.isFile()) return 0;
+  return countStepsOnDisk(filePath, "both");
+}
+
 const zodSchema = z.object({
-  name: z
+  name: z.string().describe("E2E test name (letters, digits, `_`, `-`)."),
+  project_root: z.string().describe("Absolute path to the project root containing `.argent/e2e/`."),
+  udid: z
     .string()
+    .min(1)
     .describe(
-      'Name for this e2e test (e.g. "settings-explore"): letters, digits, underscore and hyphen only.'
-    ),
-  project_root: z
-    .string()
-    .describe(
-      "Absolute path to the project root directory (the directory that contains or should contain `.argent/e2e/`)."
+      "Target device id from `list-devices`: the device the steps run on. One live recording per device."
     ),
   executionPrerequisite: z
     .string()
     .optional()
-    .describe(
-      'Fragments only: the app/device state assumed on entry (e.g. "Settings app open on General page"). ' +
-        "Omit it for a standalone e2e test. restart-app has no chromium support, so a chromium " +
-        "e2e test records as a fragment; add the `launch: { chromium: <app path> }` line to the YAML " +
-        "afterward, deleting the executionPrerequisite line if you passed one, since an e2e test that starts " +
-        "with a launch must not declare it."
-    ),
+    .describe("Fragments only: entry state assumed. Omit for standalone tests."),
   requires: z
     .object({
       platform: z
@@ -64,11 +94,19 @@ const zodSchema = z.object({
         .optional(),
       runtimeKind: z.enum(RUNTIME_KINDS).optional(),
     })
+    .strict()
+    .optional()
+    .describe("Supported target filter (`platform` and/or `runtimeKind`, ANDed). Omit for any."),
+  overwrite: z
+    .boolean()
     .optional()
     .describe(
-      "The e2e test's `requires:` block: the targets it supports, ANDed. `platform` is one platform or a list " +
-        "(`ios` also covers a remote simulator); `runtimeKind` is `tv` or `mobile`. Omit it for a test that runs " +
-        "on any target."
+      "Replace a saved test at this name that holds steps. Without it, the call refuses such a file and changes nothing. Not needed to restart a live recording. Checked only when the tool-server writes the file itself; a recording your client keeps (over a link) is not checked."
+    ),
+  vars: nameRecordSchema(z.string(), "vars")
+    .optional()
+    .describe(
+      "Test inputs to save under `vars:` and read with `{{var:NAME}}`. Use `{{secret:NAME}}` for credentials."
     ),
 });
 
@@ -78,6 +116,8 @@ export const flowStartRecordingTool: ToolDefinition<
     message: string;
     restarted?: true;
     discardedSteps?: number;
+    /** A restart: the kept shutdown of the discarded take's `run:` fragments, which it ran. */
+    fragmentShutdown?: FragmentShutdownReport;
     e2eTestFile: string;
     /** @deprecated Same value as `e2eTestFile`, kept for clients that predate it. */
     flowFile: string;
@@ -85,33 +125,14 @@ export const flowStartRecordingTool: ToolDefinition<
   }
 > = {
   id: "e2e-start-recording",
-  description: `Start recording a new e2e test, resetting .argent/e2e/<name>.yaml to an empty e2e test and replacing any existing one.
-Use when you want to capture a reusable sequence of device interactions for later replay. Load the argent-create-e2e skill first: it holds the polish, audit and replay steps. Not for Apple TV or Android TV.
-Returns { message, e2eTestFile, savedTo } and optionally { restarted, discardedSteps } if a live recording of the same e2e test was discarded.
-Without a link, it creates that file and fails if the .argent/e2e/ directory cannot be created or the file cannot be written. Over a link (argent link or ARGENT_TOOLS_URL, also to 127.0.0.1), your client writes the file, and \`savedTo\` is its path on your computer, or null when that write failed.
-
-Several e2e tests can be recorded at once, each keyed by the \`name\` + \`project_root\`
-that every subsequent recording tool repeats, and one recording's steps never
-land in another's file.
-
-After starting, use e2e-add-step to append tool calls. Each step runs LIVE, so
-give each concurrent recording its own device and pick a name unique to your
-task. Read each step's \`message\`: it warns when a recorded await-ui-element did
-not hold, or may fail once converted to \`await:\`/\`assert:\`. A wait nested in a
-recorded run-sequence gets no such warning, so read its \`toolResult\`. For a
-standalone e2e test, record a restart-app of the app under test as the FIRST step
-(captured as the e2e test's \`launch\` step); for a reusable fragment, skip that and
-pass executionPrerequisite instead. Starting over an existing e2e test replaces the
-whole file, including its \`requires:\` block; pass \`requires\` to keep it.
-Use e2e-add-echo to add labels, and
-e2e-add-script to run a local .mjs, .mts, .js or .ts file and record it as a \`script:\` step.
-Call e2e-finish-recording when done.
-
-To remove or reorder steps, edit the .yaml file after e2e-finish-recording, not
-during the recording: over a link, the next recorded step writes over your edit,
-and without a link, an edit that renumbers the steps drops their warnings.`,
+  description: `Start a recording in \`.argent/e2e/<name>.yaml\`. Use when authoring a reusable e2e test, before the first action. Load \`argent-create-e2e\` (or call \`get-skill\`) for the workflow. Vega supports TV e2e tests. Apple TV and Android TV are unsupported.
+Starting replaces the named file; a saved test with steps on the tool-server's host only with \`overwrite: true\`. Restarting an open recording can run pending fragment cleanup. The recording holds the device and pins supported status bars until finish or 30 minutes of inactivity.
+Returns the initial \`e2eTestFile\` and \`savedTo\`, with restart and cleanup details when applicable. Fails if a saved test with steps exists and \`overwrite\` is not true, another recording holds the device, the target fails \`requires\`, or the server cannot write the file.`,
   zodSchema,
   aliases: ["flow-start-recording"],
+  // A restart runs the discarded take's fragment shutdown steps, which can call any tool or script.
+  destructive: true,
+  openWorld: true,
   interaction: {
     // Name the flow: concurrent recordings interleave in one log, and "flow
     // recording" would not say which.
@@ -131,18 +152,28 @@ and without a link, an edit that renumbers the steps drops their warnings.`,
       `Failed to start recording of e2e test ${params.name}: ${failureSignal.error_code}`,
   },
   fileInputs,
+  // A restart may run the discarded take's fragment shutdown, on the device.
+  longRunning: true,
   services: () => ({}),
   async execute(_services, params, ctx) {
-    // The type emerges from the steps: a first `restart-app` becomes a leading
-    // `launch` (flow-add-step) and makes it e2e; an executionPrerequisite
-    // documents a fragment.
+    // The type emerges from the steps: a leading `launch` makes it e2e; an
+    // executionPrerequisite documents a fragment.
+    if (params.vars) {
+      const problem = flowVarsProblem(params.vars);
+      if (problem) throw new InvalidToolInputError(`vars ${problem}`);
+    }
     const flow: FlowFile = {
       executionPrerequisite: params.executionPrerequisite ?? "",
       ...(params.requires ? { requires: parseRequires(params.requires) } : {}),
+      ...(params.vars && Object.keys(params.vars).length > 0 ? { vars: params.vars } : {}),
       steps: [],
     };
     validateFlow(flow);
     const flowFile = serializeFlow(flow);
+    // Before the file changes: a Mac app id with the flag off, or a device the
+    // e2e test's `requires` excludes, can never run its steps.
+    const device = resolveNamedFlowDevice(params.udid);
+    await assertDeviceMeetsRequires(device, flow.requires);
 
     // A call over a link keeps the flow on the client, also when this host has
     // a directory at the same path: a replay over that link reads the client
@@ -158,12 +189,15 @@ and without a link, an edit that renumbers the steps drops their warnings.`,
       persist === "client" && ctx?.legacyE2eDir
         ? getLegacyFlowPath(params.project_root, params.name)
         : getFlowPath(params.project_root, params.name);
+    // After the path checks, which refuse a project_root the secret lookup
+    // must not search from; before the existing file is replaced.
+    if (params.vars) resolveScriptEnv(params.vars, params.project_root, ctx?.clientSecrets);
 
     // Truncate-and-register is one critical section: under the flow-file lock a
     // step from the take being discarded can neither slip in between the reset
     // and the swap nor land after both - it finds its session superseded and
     // fails.
-    const { savedTo, replaced, discardedSteps } = await withFlowFileLock(
+    const { savedTo, replaced, discardedSteps, session } = await withFlowFileLock(
       params.project_root,
       params.name,
       async () => {
@@ -180,30 +214,82 @@ and without a link, an edit that renumbers the steps drops their warnings.`,
         // would then report an already-truncated restart as a fresh start and
         // lose the count. This read is inside our own key's lock.
         const replaced = (await getRecordingSession(params.project_root, params.name)) ?? null;
-        const discardedSteps =
-          replaced === null
-            ? undefined
-            : replaced.persist === "host"
-              ? await countStepsOnDisk(replaced.filePath)
-              : replaced.flow.steps.length;
+        // One synchronous check-and-take before the file is reset: of two
+        // starts on one device, the second is refused.
+        const binding = reserveRecordingDevice(params.name, device, replaced);
+        try {
+          const discardedSteps =
+            replaced === null
+              ? undefined
+              : replaced.persist === "host"
+                ? await countStepsOnDisk(replaced.filePath, "both")
+                : replaced.flow.steps.length + (replaced.flow.shutdown?.length ?? 0);
 
-        let savedTo: FlowSavedTo;
-        if (persist === "host") {
-          await writeNewFlowFile(filePath, flowFile);
-          savedTo = filePath;
-        } else {
-          savedTo = clientFileDirective(filePath, flowFile);
+          // A saved test is not a live take: replacing it would silently destroy
+          // a finished, possibly committed test. Only a live take that owns this
+          // host file is exempt; a client-backed one never wrote it. Only the
+          // host can read the file; in client mode it lives on the client.
+          const ownsHostFile = replaced?.persist === "host";
+          if (!ownsHostFile && persist === "host" && params.overwrite !== true) {
+            const savedSteps = await savedTestSteps(filePath);
+            if (savedSteps !== 0) {
+              const holds =
+                savedSteps === undefined
+                  ? "content this host cannot parse"
+                  : `${savedSteps} step${savedSteps === 1 ? "" : "s"}`;
+              throw new InvalidToolInputError(
+                `${filePath} already holds a saved e2e test (${holds}); nothing was changed. ` +
+                  `Record under a new name, or pass \`overwrite: true\` to replace it.`,
+                { error_code: FAILURE_CODES.FLOW_FILE_EXISTS }
+              );
+            }
+          }
+
+          let savedTo: FlowSavedTo;
+          if (persist === "host") {
+            await writeNewFlowFile(filePath, flowFile);
+            savedTo = filePath;
+          } else {
+            savedTo = clientFileDirective(filePath, flowFile);
+          }
+          const session = await startRecordingSession({
+            name: params.name,
+            projectRoot: params.project_root,
+            persist,
+            filePath,
+            flow,
+            runner: { state: newRecordingRunState(device, flow), ranSeq: 0 },
+            binding,
+          });
+          return { savedTo, replaced, discardedSteps, session };
+        } catch (error) {
+          cancelReservation(binding);
+          throw error;
         }
-        await startRecordingSession({
-          name: params.name,
-          projectRoot: params.project_root,
-          persist,
-          filePath,
-          flow,
-        });
-        return { savedTo, replaced, discardedSteps };
       }
     );
+    // The status bar shows fixed values until the finish, as in a replay, so a
+    // recorded snapshot sees what the replay sees. A restart first releases
+    // the device of the discarded take, also when its shutdown below fails.
+    const hold = () =>
+      holdRecordingDevice(session, { replaced, session: ctx?.session, signal: ctx?.signal });
+    let fragmentShutdown: FragmentShutdownReport | undefined;
+    try {
+      // The discarded take's recorded fragments ran, so their kept shutdown
+      // runs now, as it would have at its finish, on the device the take holds.
+      fragmentShutdown = replaced ? await runDeferredShutdown(replaced, ctx) : undefined;
+    } catch (error) {
+      await hold();
+      throw error;
+    }
+    const statusBar = await hold();
+    const pin =
+      statusBar === "pinned"
+        ? " The status bar is pinned until e2e-finish-recording."
+        : statusBar === "failed"
+          ? " The status bar could not be pinned, so a recorded snapshot sees the live clock. " +
+            "The next e2e-add-step `step` tries again."
+          : "";
 
     // Recordings are keyed per flow file, so only a same-key restart replaces
     // anything; starting a *different* flow abandons nothing to report.
@@ -223,8 +309,13 @@ and without a link, an edit that renumbers the steps drops their warnings.`,
           ? "the previous take"
           : `the previous take (${discardedSteps} step${discardedSteps === 1 ? "" : "s"})`;
       return {
-        message: `Restarted recording "${params.name}" — ${lost} was discarded and ` + reset,
+        message:
+          `Restarted recording "${params.name}" — ${lost} was discarded and ` +
+          reset +
+          (fragmentShutdown ? ` ${fragmentShutdownNote(fragmentShutdown)}` : "") +
+          ` It records on ${device.id}.${pin}`,
         restarted: true,
+        ...(fragmentShutdown ? { fragmentShutdown } : {}),
         ...(discardedSteps === undefined ? {} : { discardedSteps }),
         e2eTestFile: flowFile,
         flowFile,
@@ -233,7 +324,7 @@ and without a link, an edit that renumbers the steps drops their warnings.`,
     }
 
     return {
-      message: `Started recording "${params.name}" e2e test`,
+      message: `Started recording "${params.name}" e2e test on ${device.id}.${pin}`,
       e2eTestFile: flowFile,
       flowFile,
       savedTo,

@@ -13,15 +13,17 @@ import {
 } from "./debugger-service-ref";
 import { guardModuleLoadErrors } from "../../utils/debugger/scripts/guard-module-errors";
 import { metroPortField } from "../../utils/debugger/metro-port";
+import { appRedactorOf, appSecrets, redactAppResult } from "../../utils/app-secrets";
+import { formatErrorForAgent } from "../../utils/format-error";
 
 const zodSchema = z.object({
   port: metroPortField,
   device_id: z
     .string()
     .describe(
-      "Device id used with debugger-connect<flag:macos-apps>. For macOS, use the Mac app id</flag:macos-apps>."
+      "Device id from `debugger-connect`<flag:macos-apps> (macOS: Mac app id)</flag:macos-apps>."
     ),
-  expression: z.string().describe("JavaScript expression to evaluate in the app runtime"),
+  expression: z.string().describe("JavaScript expression to evaluate."),
 });
 
 export const debuggerEvaluateTool: ToolDefinition<
@@ -29,11 +31,14 @@ export const debuggerEvaluateTool: ToolDefinition<
   { result: unknown; deviceName: string; appName: string; logicalDeviceId: string | undefined }
 > = {
   id: "debugger-evaluate",
-  description: `Run JavaScript in the app's runtime. React Native uses Hermes, including on Vega<flag:macos-apps> and Mac apps</flag:macos-apps>. Chromium uses V8.
-Returns the result serialized by value as JSON, with deviceName, appName, and logicalDeviceId. A returned Promise is awaited and its resolved value returned. Use when you need to read app state, including localStorage and sessionStorage on Chromium, call app functions, or test logic at runtime. Cyclic objects, which many RN runtime values are (fiber nodes, navigation refs, global), fail with a serialization error. Fails if the expression throws or the runtime is not connected. On React Native, a module that fails to load while the expression runs (e.g. a lazy react-native export whose native module the app lacks) fails the call with that module's error instead of opening the app's red box.`,
+  description: `Run JavaScript in the app runtime (Hermes on React Native/Vega<flag:macos-apps>/Mac apps</flag:macos-apps>; V8 on Chromium; awaits Promises). Secret values exposed to Argent show as {{secret:NAME}} placeholders in string results and thrown exceptions.
+Use when inspecting runtime state (e.g. localStorage/sessionStorage on Chromium) or calling app functions.
+Returns \`{ result, deviceName, appName, logicalDeviceId }\` (JSON-serialized; cyclic objects fail). Fails if disconnected or the expression throws.`,
   zodSchema,
   searchHint:
     "javascript js eval expression runtime app state localstorage sessionstorage web storage",
+  destructive: true,
+  openWorld: true,
   interaction: {
     startedMsg: () => "Running JavaScript in the app",
     completedMsg: () => "Ran JavaScript in the app",
@@ -44,8 +49,10 @@ Returns the result serialized by value as JSON, with deviceName, appName, and lo
   services: (params) => ({
     debugger: debuggerServiceRef(params),
   }),
-  async execute(services, params) {
+  async execute(services, params, ctx) {
     const api = services.debugger as JsRuntimeDebuggerApi;
+    const atStart = appSecrets(ctx);
+    const currentRedactor = () => appRedactorOf([...appSecrets(ctx), ...atStart]);
     let result: unknown;
     try {
       // Chromium has no Metro module loader, and a page's CSP may forbid eval.
@@ -61,21 +68,27 @@ Returns the result serialized by value as JSON, with deviceName, appName, and lo
         err instanceof Error &&
         getFailureSignal(err)?.error_code === FAILURE_CODES.DEBUGGER_CDP_RUNTIME_EXCEPTION
       ) {
+        const redact = currentRedactor();
+        const redactedMessage = redact(err.message);
+        const fullChain = formatErrorForAgent(err);
         throw new FailureError(
-          err.message,
+          redactedMessage,
           {
             error_code: FAILURE_CODES.DEBUGGER_EVALUATE_EXPRESSION_THREW,
             failure_stage: "debugger_evaluate_expression",
             failure_area: "tool_server",
             error_kind: "unknown",
           },
-          { cause: err }
+          // Keep the original cause only when neither the error nor its cause
+          // chain carried a secret, so `formatErrorForAgent` cannot pull raw text back out.
+          redact(fullChain) === fullChain ? { cause: err } : undefined
         );
       }
       throw err;
     }
+    const redact = currentRedactor();
     return {
-      result,
+      result: redactAppResult(result, redact),
       deviceName: api.deviceName,
       appName: api.appName,
       logicalDeviceId: api.logicalDeviceId,

@@ -1,15 +1,27 @@
 ---
 sidebar_position: 2
 sidebar_label: Debugging
-title: Debug mobile, web and desktop apps with an AI agent
-description: Argent connects the AI coding agent to the running app. The agent reads console logs, runs JavaScript, and reads the React component tree and the native view tree.
+title: Debug mobile, web, and desktop apps with an AI agent
+description: Your agent reads the logs, the network requests, and the screen of the running app, runs JavaScript in it, and reproduces the bug.
 sidebar_custom_props:
   icon: bug
 ---
 
 # Debugging
 
-Argent connects the agent to the JavaScript runtime of the running app. The agent reads the console logs, runs JavaScript in the app, and reads the component tree of the current screen. With this data the agent finds the cause of a bug without your help at the keyboard.
+Argent lets your agent look inside the running app while it finds the cause of a bug. Your agent can:
+
+- [Read the console logs](#what-did-the-app-log) of React Native, Chromium, and Electron apps.
+- [Read the native crash reports](#why-did-it-crash) of iOS simulators and Android, and the app logs from before a crash.
+- [Inspect the network requests](#what-did-the-network-do) and their responses.
+- [Run JavaScript in the app](#what-is-in-the-app-state) to read a store or call a function.
+- [Find the React component](#what-is-on-screen) that renders an element, with its source file and line.
+- [Inspect the native view tree](#what-is-on-screen) of apps on iOS simulators and Mac apps.
+- [Read the cookies and the storage](#what-is-in-the-browser) of Chromium and Electron apps.
+- [Reproduce the bug](#reproduce-the-bug) with a restart, a reload, a permission change, or a link.
+- [Record the screen](/docs/features/screen-recording) to show the bug in a video.
+- [Measure the launch time](/docs/features/profiling#profiling-app-launches) of an iOS app.
+- [Find out why the app is slow](#why-is-it-slow) with the profilers.
 
 <Video
   src="/video/debugger.mp4"
@@ -18,48 +30,74 @@ Argent connects the agent to the JavaScript runtime of the running app. The agen
   caption="The agent reads the network log of a running app, then reports the request details"
 />
 
-## Console logs
+## What did the app log?
 
-Argent collects the console output of the app. The agent reads a summary of the logs. The agent sees the warnings and the errors, their count, and their source. Thus the agent knows about a crash or a failed render before you describe it. The summary also contains the newest log lines. Thus the agent can read them without access to the log file.
+Argent collects the console output of the app. The agent gets a short summary: the warnings and the errors, how often each one occurs, and where it comes from. The summary also contains the newest log lines. Thus the agent often finds a failed render or an error before you describe it.
 
-When the app crashes, Argent keeps the log file of the session for at least 24 hours. The agent reads the logs from before the crash.
+This works in React Native apps on iOS, Android, Mac, and Vega (Fire TV), and in Chromium and Electron apps.
 
-## Code evaluation
+In a React Native app that uses React Native DevTools, the agent also sees up to 1000 logs from the start of the app. In other apps, the agent sees the logs from the moment it connects. Do the action again after the agent connects.
 
-The agent runs JavaScript in the app to read a store, call a function, or change a value while the app stays open.
-React Native apps, including supported [Mac apps](/docs/features/mac-apps#debug-a-react-native-app), use Hermes. Chromium and Electron apps use V8.
+## Why did it crash?
 
-## Component trees
+Argent keeps the console logs of each session for 24 hours. When the app crashes, the agent reads the last logs before the crash.
 
-The agent reads the current screen as a text tree of React components. The agent also inspects the component at one point of the screen. Thus the agent sees which component renders an element, and which props the component receives.
+For a crash in native code, the agent reads the crash reports that your Mac saves for iOS simulators, and the Android system log.
 
-The agent can inspect the native view tree on iOS and in AppKit-based [Mac apps](/docs/features/mac-apps). It can search by class or accessibility identifier and identify which view receives a tap or click. For Mac Catalyst apps, the agent reads UIKit controls through the accessibility tree.
+## What did the network do?
 
-## Network traffic
+The agent finds a failed request and reads its headers, its payload, and its response. Argent records the requests from JavaScript and from native code. The agent can also make the network slow or turn it off to test how the app reacts. See [Network inspection](/docs/features/network) for the supported platforms.
 
-Argent records the HTTP requests of the app. The agent reads the list of requests and the details of one request. The [Network inspection](/docs/features/network) page describes this feature.
+## What is in the app state?
 
-## Chromium and Electron
+The agent runs JavaScript in the running app. It reads a store, calls a function, or changes a value while the app stays open. This works in the same apps as the console logs.
 
-For Chromium and Electron apps, Argent uses the Chrome DevTools Protocol. The agent lists the tabs, reads and writes cookies, and reads and writes the storage of the active page. The agent debugs the renderer of an Electron app in the same way as a web page.
+## What is on screen?
 
-## Reproduction
+In a React Native app, the agent reads the screen as a tree of React components. The agent can also point at one element and see the components that render it, with their source files and lines. This works on iOS, Android, and Mac.
 
-The agent reproduces a failed state. The agent restarts the app, reloads the Metro bundle, grants or resets a permission, or opens a URL. Then the agent does the steps again, and reads the logs and the component tree after each step.
+On iOS simulators and in [Mac apps](/docs/features/mac-apps), the agent also inspects the native view tree. It finds views by class or by accessibility identifier, and it finds the view that receives a tap or a click.
+
+On every platform, the agent can [take a screenshot and read the elements on screen](/docs/features/interacting-with-apps).
+
+## What is in the browser?
+
+In Chromium and Electron apps, the agent lists the open tabs. It reads and changes the cookies, the local storage, and the session storage of the page. The agent debugs the window of an Electron app in the same way as a web page.
+
+## Reproduce the bug
+
+The agent brings the app back to the state where the bug occurs. It can:
+
+- Restart the app, or reload the JavaScript of a React Native app.
+- Reinstall the app to start from a clean state.
+- Grant or reset a permission.
+- Open a deep link or a URL.
+
+Then the agent does the steps again. After each step, it reads the logs and the screen.
+
+## Why is it slow?
+
+For a slow screen, a UI hang, or a slow launch, see [Profiling](/docs/features/profiling).
 
 ## Example instructions
 
-- "The profile screen shows an empty list. Find the cause."
-- "Read the console errors after I tap the submit button."
-- "Which component renders the red banner at the top of the screen?"
-- "Print the content of the user store after the login."
-- "This button does not react to a tap. Find the view that gets the touch."
+- “The profile screen shows an empty list. Find the cause.”
+- “Read the console errors after I tap the submit button.”
+- “The app crashed when I opened the settings. Find out why.”
+- “Which component renders the red banner at the top of the screen?”
+- “Print the content of the user store after the login.”
+- “This button does not react to a tap. Find the view that gets the touch.”
 
 ## Limits
 
-- In React Native apps that use React Native DevTools, Hermes sends its most recent logs to Argent when the debugger connects. The agent sees the logs from the start of the app, for example the warnings at launch.
-- Hermes keeps 1000 logs at most. If the app writes more logs before the debugger connects, the agent does not see the oldest logs.
-- In other apps, for example Chromium, Electron and Vega apps, Argent collects the logs from the moment the debugger connects. The agent does not see the earlier logs. Do the operation again after the agent connects.
-- The agent connects to one app at a time.
+- The React component tree and the JavaScript reload are not available in Vega, Chromium, and Electron apps.
+- The native view tree is available on iOS simulators and in Mac apps that are not Mac Catalyst apps. In a Mac Catalyst app, the agent reads the elements on screen instead.
+- A React Native app keeps 1000 logs at most before the agent connects. If the app writes more logs, the agent does not see the oldest logs.
 
-Argent does this with the `debugger-*`, `native-*` and `chromium-*` tools. The [tools reference](/docs/reference/tools) contains all tools.
+## Learn more
+
+- [Tools reference](/docs/reference/tools) for every debugging tool and its options.
+- [Network inspection](/docs/features/network) for requests, responses, and slow network tests.
+- [Profiling](/docs/features/profiling) for slow screens, UI hangs, memory leaks, and launch time.
+- [Screen recording](/docs/features/screen-recording) for a video of the bug.
+- [Mac apps](/docs/features/mac-apps#debug-a-react-native-app) and [physical devices](/docs/features/physical-devices) for what works on these targets.

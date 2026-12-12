@@ -2,6 +2,8 @@ import { z } from "zod";
 import type { Registry, ToolDefinition } from "@argent/registry";
 import { variantProposalStore } from "../../utils/variant-proposals";
 import { captureElementFrame } from "../../utils/match-element-frame";
+import { InvalidToolInputError } from "../../utils/capability";
+import { isCloudAndroidSerial } from "../../utils/cloud-android/leases";
 
 const zodSchema = z.object({
   element: z
@@ -35,6 +37,7 @@ const zodSchema = z.object({
         ),
       value: z.string().min(1).describe("Value to match against, per `by`."),
     })
+    .strict()
     .optional()
     .describe(
       "Optional precise matcher so the floating variant bubble anchors to the right element on " +
@@ -79,15 +82,17 @@ const zodSchema = z.object({
           width: z.number(),
           height: z.number(),
         })
+        .strict()
         .optional()
         .describe(
           "Normalized [0..1] bounds (fractions of screen width/height) of the target element AS IT " +
-            "APPEARS IN THIS VARIANT. Read the matched node's `frame` from `describe` AFTER applying " +
+            "APPEARS IN THIS VARIANT. Read the matched node's `frame` from `describe({ raw: true })` AFTER applying " +
             "this variant. The preview window crops the screenshot to these bounds, so each variant " +
             "shows its own re-laid-out element instead of every variant sharing one stale frame. The " +
             "element moves/resizes between variants, so capture it per variant. Omit if unknown."
         ),
     })
+    .strict()
     .describe("The variant being proposed for `element`."),
 });
 
@@ -98,7 +103,7 @@ export function createProposeVariantTool(registry: Registry): ToolDefinition<Par
     id: "propose_variant",
     description: `Stage ONE design variant for ONE on-screen element, then return immediately (non-blocking).
 
-Use when you have produced multiple alternative designs for an element and want the human to pick.
+Use when you have produced multiple alternative designs for an element and want the human to pick; load skill \`argent-lens\` (or call \`get-skill\`) first.
 Call this once per variant: e.g. propose_variant("Foo", v1), propose_variant("Foo", v2),
 propose_variant("Bar", v1)…  Variants accumulate per element and across elements. The agent is NOT
 blocked: keep proposing and keep working. Each element appears live in the Argent Lens window (a
@@ -124,6 +129,11 @@ it does not wait for the user.`,
     },
     services: () => ({}),
     async execute(_services, params) {
+      if (params.udid && isCloudAndroidSerial(params.udid)) {
+        throw new InvalidToolInputError(
+          `The Lens preview does not show Argent Cloud emulators such as ${params.udid}. Propose the variants on a local device.`
+        );
+      }
       // Describe NOW — the variant is on screen at propose time — so each variant
       // crops to its own layout instead of inheriting the first variant's frame.
       // Best-effort: failure leaves the frame undefined and the preview UI falls back.

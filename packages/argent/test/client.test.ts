@@ -4,6 +4,7 @@ const callTool = vi.fn();
 const materializeArtifacts = vi.fn();
 const createToolsClient = vi.fn();
 const killToolServer = vi.fn();
+const fetchDeviceUsage = vi.fn();
 
 vi.mock("@argent/tools-client", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@argent/tools-client")>();
@@ -12,6 +13,7 @@ vi.mock("@argent/tools-client", async (importOriginal) => {
     createToolsClient,
     materializeArtifacts,
     killToolServer,
+    fetchDeviceUsage,
   };
 });
 
@@ -28,7 +30,8 @@ vi.mock("@argent/configuration-core", async (importOriginal) => {
 });
 
 const { ToolInvocationError } = await import("@argent/tools-client");
-const { createArgentClient, ArgentToolError, listFlags } = await import("../src/client.js");
+const { createArgentClient, ArgentToolError, getDeviceUsage, listFlags } =
+  await import("../src/client.js");
 
 beforeEach(() => {
   callTool.mockReset();
@@ -108,6 +111,35 @@ describe("createArgentClient", () => {
     expect(error).toMatchObject({ message: "bad", code: "C", kind: "validation", issues: [1] });
   });
 
+  it("rejects both names of one param as ArgentToolError with issues, sending nothing", async () => {
+    // The real tools client, which refuses the call before it is sent (#1794).
+    const actual =
+      await vi.importActual<typeof import("@argent/tools-client")>("@argent/tools-client");
+    const fetchImpl = vi.fn(async () => Response.json({ tools: [] }));
+    const baseUrl = vi.fn(async () => ({ url: "http://stub", token: "t", remote: false }));
+    createToolsClient.mockImplementation(() => actual.createToolsClient({ baseUrl, fetchImpl }));
+
+    const error = await createArgentClient()
+      .callTool("e2e-execute", {
+        project_root: "/p",
+        device: "d",
+        flow_path: "/p/.argent/e2e/a.yaml",
+        e2e_test_path: "/p/.argent/e2e/a.yaml",
+      })
+      .catch((e: unknown) => e);
+
+    const message = "Pass e2e_test_path or its former name flow_path, not both.";
+    expect(error).toBeInstanceOf(ArgentToolError);
+    expect(error).toMatchObject({
+      message,
+      kind: "validation",
+      issues: [{ code: "custom", path: [], message }],
+    });
+    // Neither a tool-server is looked up (or started) nor a request sent.
+    expect(baseUrl).not.toHaveBeenCalled();
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
   it("forwards the abort signal of listTools", async () => {
     const fetchTools = vi.fn(async () => []);
     createToolsClient.mockImplementation(() => ({ fetchTools, callTool }));
@@ -142,12 +174,26 @@ describe("createArgentClient", () => {
     const fetchTools = vi.fn(async () => []);
     createToolsClient.mockReturnValue({ fetchTools });
     expect(await argent.stopServer()).toBe(true);
-    expect(killToolServer).toHaveBeenCalledWith(expect.stringMatching(/tool-server\.cjs$/));
+    // The shared server: this process has no Argent Cloud credential.
+    expect(killToolServer).toHaveBeenCalledWith(
+      expect.stringMatching(/tool-server\.cjs$/),
+      undefined
+    );
     await argent.listTools();
     expect(fetchTools).toHaveBeenCalledOnce();
 
     killToolServer.mockResolvedValue(false);
     expect(await argent.stopServer()).toBe(false);
+  });
+});
+
+describe("getDeviceUsage", () => {
+  it("returns the usage the tool-servers report and passes on a failure to read one", async () => {
+    const usage = [{ id: "U1", lastUsedAt: 5, busy: true }];
+    fetchDeviceUsage.mockResolvedValueOnce(usage).mockRejectedValueOnce(new Error("unknown"));
+
+    expect(await getDeviceUsage()).toEqual(usage);
+    await expect(getDeviceUsage()).rejects.toThrow("unknown");
   });
 });
 

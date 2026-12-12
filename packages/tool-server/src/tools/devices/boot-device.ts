@@ -67,7 +67,7 @@ import {
 } from "../../utils/emulator-process";
 import { linuxBootDiagnostics } from "../../utils/linux-preflight";
 import { scanIosSimulators, simctlListTimeoutAdvice } from "../../utils/ios-devices";
-import { launchSimulatorApp } from "../../utils/simulator-app-launch";
+import { launchSimulatorApp, verdictFilePath } from "../../utils/simulator-app-launch";
 import { deviceSetForUdid, simctlPrefix } from "../../utils/ios-device-sets";
 import { SIMCTL_KILL_SIGNAL } from "../../utils/simctl-config";
 import {
@@ -84,6 +84,7 @@ import {
   harmonyDeviceId,
   harmonyEmulatorId,
 } from "../../utils/device-info";
+import { claimPickedDevice, heldByAnotherSession } from "../../utils/device-claims";
 import {
   externalClaimForNativeId,
   isExternalId,
@@ -118,6 +119,14 @@ import { resolveHdc } from "../../utils/harmony-hdc";
 import { HARMONY_FLAG } from "../../utils/harmony-flag";
 import { FLAG_META_KEY, renderFlagGated } from "../../utils/flag-gated-text";
 import { UITEST_TIMEOUT_MS, harmonyDisplay, harmonyDumpLayout } from "../../utils/harmony-uitest";
+import {
+  CLOUD_ANDROID_LIFETIME_NOTE,
+  CLOUD_ANDROID_SHELL_HINT,
+  leaseCloudAndroidEmulator,
+  parseCloudAndroidDeviceId,
+  type AndroidConfig,
+  type AndroidConfigRequest,
+} from "../../utils/cloud-android/leases";
 import { bootElectronApp, type ElectronBootResult } from "./boot-electron";
 import { bootMacosApp, type MacosBootResult } from "./boot-macos";
 
@@ -131,15 +140,60 @@ type AndroidBootResult = {
   note?: string;
 };
 
-type BootDeviceResult =
+/** An Argent Cloud emulator, driven over adb at a loopback serial. */
+type CloudAndroidBootResult = {
+  platform: "android";
+  serial: string;
+  booted: true;
+  cloud: { instanceId: string; config?: AndroidConfig };
+  note: string;
+};
+
+type IosBootResult =
   | { platform: "ios"; udid: string; booted: true; note?: string }
+  | { platform: "ios"; udid: string; booted: false; prepared: true };
+
+type BootDeviceResult =
+  | IosBootResult
   | { platform: "ios-remote"; udid: string; booted: true }
   | AndroidBootResult
+  | CloudAndroidBootResult
   | VegaBootResult
   | HarmonyBootResult
   | ElectronBootResult
   | MacosBootResult
   | NativeDevtoolsInitFailedResult;
+
+function bootedDeviceId(result: BootDeviceResult): string | undefined {
+  if ("serial" in result) return result.serial;
+  if ("udid" in result) return result.udid;
+  if ("id" in result) return result.id;
+  return undefined;
+}
+
+/** A boot that names no device id still hands what it booted to the caller's session. */
+async function claimBooted<T extends BootDeviceResult>(
+  session: string | undefined,
+  result: T
+): Promise<T> {
+  const id = bootedDeviceId(result);
+  if (id) (await claimPickedDevice(session, id))();
+  return result;
+}
+
+/** Claims the running emulator a boot reuses or replaces for the caller's session, until `end`. */
+function runningEmulatorHold(session: string | undefined): {
+  hold: (serial: string) => Promise<void>;
+  end: () => void;
+} {
+  let end = () => {};
+  return {
+    hold: async (serial) => {
+      end = await claimPickedDevice(session, serial);
+    },
+    end: () => end(),
+  };
+}
 
 function bootTarget(params: BootDeviceParams): string {
   return (
@@ -350,11 +404,12 @@ function killDetachedEmulator(child: import("node:child_process").ChildProcess):
  * drawn.
  *
  * Polls rather than probing once, because a restore can read blank for a while
- * before the composite hydrates. On `budgetMs` expiry the emulator is killed so
- * the caller falls through to a cold boot.
+ * before the composite hydrates. Only stop an unusable emulator if the caller
+ * can replace it.
  */
 async function assertScreencapAlive(
   serial: string,
+  onFailure: "replace" | "preserve",
   budgetMs: number = STAGE_BUDGET.firstRealFrameHot
 ): Promise<void> {
   const deadline = Date.now() + budgetMs;
@@ -372,10 +427,13 @@ async function assertScreencapAlive(
     if (Date.now() >= deadline) break;
     await new Promise((r) => setTimeout(r, 1_500));
   }
-  await killEmulatorQuietly(serial);
+  if (onFailure === "replace") await killEmulatorQuietly(serial);
   throw new FailureError(
     `hot-boot composite did not restore within ${budgetMs / 1000}s — \`screencap\` last returned ` +
-      `${JSON.stringify(lastReading ?? "no probe response")}. Falling back to cold boot so screenshots are usable.`,
+      `${JSON.stringify(lastReading ?? "no probe response")}. ` +
+      (onFailure === "replace"
+        ? "Falling back to cold boot so screenshots are usable."
+        : `Left ${serial} running. Pass \`force: true\` to replace it.`),
     {
       error_code: FAILURE_CODES.BOOT_ANDROID_HOT_BOOT_FRAME_UNUSABLE,
       failure_stage: "boot_android_hot_boot_frame",
@@ -640,10 +698,9 @@ async function bootIos(
   udid: string,
   registry: Registry,
   force?: boolean,
-  headless?: boolean
-): Promise<
-  { platform: "ios"; udid: string; booted: true; note?: string } | NativeDevtoolsInitFailedResult
-> {
+  headless?: boolean,
+  prepareOnly?: boolean
+): Promise<IosBootResult | NativeDevtoolsInitFailedResult> {
   // Catch the non-darwin case before `ensureDep("xcrun")` so a Linux user
   // gets "iOS requires macOS" rather than a misleading "install xcode-select".
   if (process.platform !== "darwin") {
@@ -677,6 +734,15 @@ async function bootIos(
   }
   const simState = simMatch?.state;
   const isTvOs = simMatch?.runtimeKind === "tv";
+  if (prepareOnly) {
+    if (simState !== "Shutdown") {
+      throw new InvalidToolInputError(
+        `prepareOnly requires a Shutdown simulator. State of ${udid}: ${simState ?? "unknown"}.`
+      );
+    }
+    await setAccessibilityPrefsPreBoot(udid, { isTvOs });
+    return { platform: "ios", udid, booted: false, prepared: true };
+  }
   // The scan above already learned which device set owns this UDID,
   // so this resolves from cache; every simctl below targets that set.
   const deviceSet = await deviceSetForUdid(udid);
@@ -753,12 +819,13 @@ async function bootIos(
   const ndApi = await registry.resolveService<NativeDevtoolsApi>(ndRef.urn, ndRef.options);
   // The (re)boot wiped DYLD_INSERT_LIBRARIES from launchd. A service cached from
   // before the boot has its one-shot env latch set, so `ensureEnvReady` would
-  // skip re-applying and the next launch would be uninjected. Failures surface
-  // via getInitFailure below.
-  await ndApi.reverifyEnv().catch(() => {});
+  // skip re-applying and the next launch would be uninjected. init_failed tells
+  // the agent to re-boot, so this attempt runs even during a given-up service's
+  // retry cooldown and is awaited. Failures surface via getInitFailure below.
+  await ndApi.retryEnvNow().catch(() => {});
   const initFailure = ndApi.getInitFailure();
   if (initFailure?.givenUp) {
-    return buildInitFailedResult(udid, initFailure);
+    return buildInitFailedResult(udid, initFailure, { afterBoot: true });
   }
   // A Simulator.app instance displays ONE device set (the default, unless
   // launched with -DeviceSetPath), so a device from an additional set can only
@@ -802,16 +869,16 @@ async function openSimulatorWindow(udid: string): Promise<string | undefined> {
   const simulatorApp = join(developerDir, "Applications", "Simulator.app");
   if (existsSync(simulatorApp)) {
     const launched = await launchSimulatorApp(simulatorApp, () =>
-      execFileAsync("open", ["-a", simulatorApp], { timeout })
+      execFileAsync("open", ["-g", "-a", simulatorApp], { timeout })
     );
     return launched
       ? undefined
-      : `${simulatorApp} exits right after launch on this host, so Argent no longer opens it and the device runs without a window. Delete ~/.argent/simulator-app-launch.json to try opening it again.`;
+      : `${simulatorApp} exits right after launch on this host, so Argent no longer opens it and the device runs without a window. Delete ${verdictFilePath()} to try opening it again.`;
   }
   const deviceHubApp = join(developerDir, "..", "Applications", "DeviceHub.app");
   if (existsSync(deviceHubApp)) {
     const url = `devices://device/open?id=${encodeURIComponent(udid)}`;
-    await execFileAsync("open", ["-a", deviceHubApp, url], { timeout });
+    await execFileAsync("open", ["-g", "-a", deviceHubApp, url], { timeout });
   }
 }
 
@@ -821,9 +888,10 @@ async function openSimulatorWindow(udid: string): Promise<string | undefined> {
  * - Uses `sim-remote simctl` for boot/shutdown/bootstatus (no local xcrun).
  * - Pre-warms the native-devtools blueprint so the dylib injection env is set
  *   inside the remote sim before the app launches. Accessibility defaults are
- *   applied lazily by the ax-service blueprint's `bootstrapAx` over the
- *   orchestrator's generic spawn — we have no filesystem access to the remote
- *   sim, so there is no pre-boot plist write.
+ *   applied lazily, by launch-app and restart-app before a launch and by the
+ *   ax-service blueprint's `bootstrapAx`, over the orchestrator's generic spawn
+ *   — we have no filesystem access to the remote sim, so there is no pre-boot
+ *   plist write.
  */
 async function bootIosRemote(
   id: string,
@@ -870,9 +938,12 @@ async function bootIosRemote(
 
   const ndRef = nativeDevtoolsRef({ id, platform: "ios-remote", kind: "simulator" });
   const ndApi = await registry.resolveService<NativeDevtoolsApi>(ndRef.urn, ndRef.options);
+  // Same as the local path: a service that gave up before this boot retries
+  // now rather than after its cooldown.
+  if (ndApi.getInitFailure()?.givenUp) await ndApi.retryEnvNow().catch(() => {});
   const initFailure = ndApi.getInitFailure();
   if (initFailure?.givenUp) {
-    return buildInitFailedResult(id, initFailure);
+    return buildInitFailedResult(id, initFailure, { afterBoot: true });
   }
 
   return { platform: "ios-remote", udid: id, booted: true };
@@ -1253,10 +1324,22 @@ type AndroidBootParams = {
   guestVulkan: boolean;
   readOnly: boolean;
   port?: number;
+  /** Boots of different sessions never share one in-flight boot, since each holds what it reuses. */
+  session?: string;
+  holdRunning?: (serial: string) => Promise<void>;
 };
 
+/** A read-only boot without a port starts its own instance rather than take another session's. */
+async function withoutOthersClaims(
+  devices: AndroidDevice[],
+  session: string | undefined
+): Promise<AndroidDevice[]> {
+  const held = await Promise.all(devices.map((d) => heldByAnotherSession(session, d.serial)));
+  return devices.filter((_, i) => !held[i]);
+}
+
 function inFlightBootKey(params: AndroidBootParams): string {
-  return `${params.avdName}\u0000${params.readOnly ? "ro" : "rw"}\u0000${params.port ?? ""}`;
+  return `${params.avdName}\u0000${params.readOnly ? "ro" : "rw"}\u0000${params.port ?? ""}\u0000${params.session ?? ""}`;
 }
 
 // Read-only emulators argent booted are recorded by serial and pid, also across
@@ -1264,6 +1347,7 @@ function inFlightBootKey(params: AndroidBootParams): string {
 
 /** What argent knows about the running instances of one AVD. */
 type AvdInstances = {
+  processes: EmulatorProcess[] | null;
   /** Serials of the read-only instances. */
   readOnly: Set<string>;
   /**
@@ -1314,7 +1398,7 @@ async function avdInstances(avdName: string, listed?: Set<string>): Promise<AvdI
     readOnly.add(serial);
     if (boot.pinned) pinned.add(serial);
   }
-  return { readOnly, pinned };
+  return { processes, readOnly, pinned };
 }
 
 /**
@@ -1631,7 +1715,7 @@ async function bootAndroidImpl(
     params.avdName,
     listed ? new Set(existingDevices.map((d) => d.serial)) : undefined
   );
-  const candidates = existingDevices.filter(
+  const matching = existingDevices.filter(
     (d) =>
       isRunningAvd(d, params.avdName) &&
       (portSerial !== null
@@ -1639,23 +1723,31 @@ async function bootAndroidImpl(
         : !instances.pinned.has(d.serial) ||
           (!params.readOnly && !instances.readOnly.has(d.serial)))
   );
+  const candidates =
+    params.readOnly && portSerial === null
+      ? await withoutOthersClaims(matching, params.session)
+      : matching;
   // The instances that keep this boot from spawning: for a read-only boot a
   // writable one, for a writable boot any.
   const blocks = (p: EmulatorProcess) => !params.readOnly || !p.readOnly;
   let alreadyRunning = params.readOnly
     ? candidates.find((d) => instances.readOnly.has(d.serial))
     : (candidates.find((d) => !instances.readOnly.has(d.serial)) ?? candidates[0]);
-  if (params.readOnly && portSerial !== null && !alreadyRunning && candidates[0]) {
-    // This AVD runs on the requested port, launched in a way argent does not
-    // recognise as read-only (without `-port`, by someone else). With no
-    // writable instance of the AVD in the process table it is read-only. With
-    // no process of the AVD found at all, the table does not show how it was
-    // launched, so it cannot tell.
-    const processes = await readEmulatorProcessesForAvd(params.avdName);
+  let preserveOnProbeFailure = false;
+  if (params.readOnly && !alreadyRunning && candidates[0]) {
+    // A running instance of this AVD that argent does not recognise as
+    // read-only: launched without `-port` by someone else, on the requested
+    // port or, for a boot without one, anywhere unpinned. With no writable
+    // instance of the AVD in the process table it is read-only. With no
+    // process of the AVD found at all, the table does not show how it was
+    // launched, so it cannot tell. A boot without `port` then goes on below:
+    // refused next to a writable instance, else starting its own.
+    const { processes } = instances;
     const known = processes !== null && processes.length > 0;
     if (known && processes.every((p) => p.readOnly)) {
       alreadyRunning = candidates[0];
-    } else if (!params.force) {
+      preserveOnProbeFailure = portSerial === null;
+    } else if (portSerial !== null && !params.force) {
       throw portInUseError(
         known
           ? `${portSerial} already runs AVD "${params.avdName}" writable. Pass \`force: true\` to ` +
@@ -1664,12 +1756,13 @@ async function bootAndroidImpl(
               `runs read-only: ${processes === null ? "the process list of this host is not available" : "its process is not in the process list"}. ` +
               `Use that emulator as it is, or pick another \`port\`.`
       );
-    } else {
+    } else if (portSerial !== null) {
       alreadyRunning = candidates[0];
     }
   }
   let killedRunning = false;
   if (alreadyRunning) {
+    await params.holdRunning?.(alreadyRunning.serial);
     if (params.force) {
       // Shutting it down only helps when nothing else blocks the boot: another
       // instance would leave the call failing with this emulator gone, though
@@ -1682,11 +1775,13 @@ async function bootAndroidImpl(
     } else {
       // A long-running emulator can drift into the same sticky-blank
       // SurfaceFlinger state `assertScreencapAlive` guards against on hot boot:
-      // readiness probes pass but every screenshot is black, and the fast path
-      // would keep handing back that wedged serial. On failure the helper kills
-      // the emulator and we fall through to the boot pipeline below.
+      // readiness probes pass but every screenshot is black. Reusing an
+      // external unpinned emulator does not authorize replacing it.
       try {
-        await assertScreencapAlive(alreadyRunning.serial);
+        await assertScreencapAlive(
+          alreadyRunning.serial,
+          preserveOnProbeFailure ? "preserve" : "replace"
+        );
         const note = await runningGuestVulkanNote(alreadyRunning.serial, params.guestVulkan);
         return {
           platform: "android",
@@ -1695,7 +1790,8 @@ async function bootAndroidImpl(
           booted: true,
           ...(note ? { note } : {}),
         };
-      } catch (_err) {
+      } catch (err) {
+        if (preserveOnProbeFailure) throw err;
         // assertScreencapAlive already killed the emulator.
         await dropKilledEmulator(alreadyRunning.serial);
       }
@@ -1825,7 +1921,7 @@ async function bootAndroidImpl(
           expectedSerial,
           pinnedElsewhere,
         });
-        await assertScreencapAlive(result.serial);
+        await assertScreencapAlive(result.serial, "replace");
         rememberReadOnly(result.serial, result.pid);
         return {
           platform: "android",
@@ -2011,7 +2107,7 @@ async function bootVegaImpl(params: {
     // resolve the image that is actually running and label the payload with it
     // rather than assuming the request was honored.
     const current = await listVegaDevices();
-    const runningVvd = current.find((d) => d.kind === "vvd" && d.state === "running" && d.serial);
+    const runningVvd = current.find((d) => d.state === "running" && d.serial);
     const runningImage = runningVvd?.vvdImage ?? null;
     // Only report already-satisfied on a POSITIVE match. An unconfirmable running
     // image (`null` — an unresolved profile with 2+ installed images, or 2+
@@ -2736,6 +2832,65 @@ const NON_IOS_UDID_HINT: Record<"android" | "chromium" | "vega", string> = {
   vega: "Boot a Vega (Fire TV) Virtual Device by passing `vvdImage`.",
 };
 
+function buildCloudAndroidConfigRequest(
+  params: BootDeviceParams,
+  udidPreset: string | undefined
+): AndroidConfigRequest | undefined {
+  const apiLevel = params.androidApiLevel;
+  const screen = params.androidScreen
+    ? {
+        width: params.androidScreen.width,
+        height: params.androidScreen.height,
+        ...(params.androidScreen.density !== undefined
+          ? { density: params.androidScreen.density }
+          : {}),
+      }
+    : undefined;
+  if (udidPreset === undefined && apiLevel === undefined && screen === undefined) {
+    return undefined;
+  }
+  return {
+    ...(udidPreset !== undefined ? { device: udidPreset } : {}),
+    ...(apiLevel !== undefined ? { api_level: apiLevel } : {}),
+    ...(screen !== undefined ? { screen } : {}),
+  };
+}
+
+/**
+ * Leases an Argent Cloud Android emulator, or reuses a matching one already held.
+ * `null` when Argent Cloud Android is not granted here.
+ */
+async function bootCloudAndroid(
+  params: BootDeviceParams,
+  udidPreset: string | undefined,
+  signal: AbortSignal | undefined
+): Promise<CloudAndroidBootResult | null> {
+  const androidConfig = buildCloudAndroidConfigRequest(params, udidPreset);
+  const emulator = await leaseCloudAndroidEmulator({
+    force: params.force,
+    timeoutMs: params.bootTimeoutMs ?? 480_000,
+    signal,
+    ...(androidConfig ? { config: androidConfig } : {}),
+  });
+  if (!emulator) return null;
+  return {
+    platform: "android",
+    serial: emulator.serial,
+    booted: true,
+    cloud: {
+      instanceId: emulator.instanceId,
+      ...(emulator.config ? { config: emulator.config } : {}),
+    },
+    note:
+      (emulator.reused
+        ? `Reused the Argent Cloud emulator this tool server already leased. \`force: true\` replaces it with a freshly wiped one, also for other sessions using it. `
+        : "") +
+      `Drive it by serial \`${emulator.serial}\`. Argent connects it as a network adb device, so tools treat it as \`kind: 'device'\`. ` +
+      `Distinct configurations hold separate leases up to your plan limit; at the limit, requesting another configuration waits up to the boot timeout minus 30 s (capped by the server) unless you release an existing lease (with \`argent cloud release --lease <instanceId>\`, or a lease ID from \`argent cloud status\`) or reuse a running configuration. ` +
+      `${CLOUD_ANDROID_LIFETIME_NOTE} ${CLOUD_ANDROID_SHELL_HINT}`,
+  };
+}
+
 /**
  * `classifyDevice` calls every unrecognised id `android`; only an `emulator-`
  * serial is known to be one. Off macOS, `undefined` leaves `bootIos` to say
@@ -2784,25 +2939,23 @@ const zodSchema = z.object({
     .string()
     .optional()
     .describe(
-      "iOS: simulator UDID to boot (from `list-devices`).<flag:macos-apps> A Mac app id (`macos-app-<bundle id>`) starts that app again from its last path.</flag:macos-apps>"
+      "iOS simulator UDID or Argent Cloud Android id (`argent-cloud:android` or `argent-cloud:android:<preset>`) from `list-devices`.<flag:macos-apps> Or Mac app id (`macos-app-<bundle id>`) to relaunch from its last path.</flag:macos-apps>"
     ),
   avdName: z
     .string()
     .optional()
     .describe(
-      "Android: AVD to start, the `avdName` of a `list-devices` entry with kind 'avd'. A running emulator of it is reused when it fits the call: see `readOnly` and `port`."
+      "Android AVD name (`kind: 'avd'` from `list-devices`). Reuses a compatible running emulator."
     ),
   vvdImage: z
     .string()
     .optional()
-    .describe(
-      "Vega (Fire TV): VVD image to boot: the `vvdImage` of a Vega device from `list-devices` (e.g. `tv`)."
-    ),
+    .describe("Vega (Fire TV) VVD image name from `list-devices` (e.g. `tv`)."),
   harmonyInstance: z
     .string()
     .optional()
     .describe(
-      'HarmonyOS: emulator instance to start: the `name` of a `kind: "emulator"` device from `list-devices` (e.g. `Phone_1`); the `harmony-emulator-<name>` id that entry reports as its `udid` is accepted too.'
+      "HarmonyOS emulator instance name or `harmony-emulator-<name>` id from `list-devices`."
     )
     .meta({ [FLAG_META_KEY]: HARMONY_FLAG }),
   bootTimeoutMs: z
@@ -2812,32 +2965,28 @@ const zodSchema = z.object({
     .max(900_000)
     .optional()
     .describe(
-      "Android/Vega<flag:harmonyos>/HarmonyOS</flag:harmonyos>: overall budget for the boot sequence. Default 480000 (8 min) on Android, 120000 (2 min) on Vega<flag:harmonyos>, 180000 (3 min) on HarmonyOS, where with `force` it spans the shutdown as well as the boot</flag:harmonyos>."
+      "Boot timeout in ms (Android default 480000, Vega 120000<flag:harmonyos>, HarmonyOS 180000</flag:harmonyos>)."
     ),
   force: z
     .boolean()
     .optional()
     .describe(
-      "Shut down and re-boot the device even if already running.<flag:harmonyos> On HarmonyOS it is also what ties an already-running instance to its `hdc` connect key: without it the instance is left alone and its key stays unresolved (`list-devices` lists the keys, but not which instance each belongs to).</flag:harmonyos><flag:macos-apps> On a Mac app it quits and restarts the app, also a copy of the same build running without the argent library: that copy loses its unsaved changes. When the app argent runs answers the quit with a save prompt, the call fails and the app keeps running. Force never quits a copy of another build (another .app path).</flag:macos-apps> Ignored for Electron, which always spawns a fresh process."
+      "Reboot even if running.<flag:harmonyos> HarmonyOS: also binds running instance to its `hdc` key.</flag:harmonyos><flag:macos-apps> Mac app: quits and restarts the .app (loses unsaved changes).</flag:macos-apps> Ignored for Electron."
     ),
   sound: z
     .boolean()
     .optional()
-    .describe(
-      "Android only (argent never mutes other platforms): boot the emulator with audio output enabled. Defaults to false, so several agent-driven emulators don't all play sound on the host; pass `true` when the task involves playing, hearing, or testing audio. Takes effect at boot: if the emulator is already running muted, add `force: true`. The first boot after toggling is a slower cold boot (the snapshot was saved in the other audio mode). The `boot-sound` argent flag flips this default to true."
-    ),
+    .describe("Android: enable audio (default false; pair with `force` to toggle)."),
   guestVulkan: z
     .boolean()
     .optional()
     .describe(
-      "Android on a macOS host only: boot the emulator with guest Vulkan. Defaults to false: guest Vulkan crashes Chrome's GPU process, which breaks Chrome and Custom Tab sign-in flows. Without it apps find no Vulkan device, although the guest still lists the Vulkan features, so a Vulkan-only renderer such as WebGPU (react-native-wgpu) draws nothing; pass `true` to test one. Takes effect at boot: an emulator already running in the other mode is reused with a `note`, and `force: true` reboots it. A boot snapshot saved in the other mode can't be reused, so the first boot after toggling is a slower cold boot. The `ARGENT_EMULATOR_GUEST_VULKAN` env var flips this default to true. Ignored on other hosts and platforms."
+      "Android on a macOS host: enable guest Vulkan (default false; needed for WebGPU, may crash Chrome GPU; pair with `force` to toggle)."
     ),
   readOnly: z
     .boolean()
     .optional()
-    .describe(
-      "Android only: boot the emulator with `-read-only`, so that several emulators can run one AVD at once, for example one per agent. Defaults to false. A read-only emulator saves no snapshot and loses its changes when it exits, so the AVD and its quickboot snapshot stay as they were. The emulator runs an AVD either writable once or read-only any number of times, never both, so the boot fails while the AVD runs writable, and a writable boot fails while the AVD runs in any instance it cannot reuse. A read-only boot reuses only a running read-only emulator. Ignored on other platforms."
-    ),
+    .describe("Android: boot `-read-only` for concurrent instances of one AVD (default false)."),
   // The range is checked on the Android path only (`androidPortError`): off
   // Android the key is ignored, so an agent echoing a Chromium `port` such as
   // 9222 must not fail validation.
@@ -2845,49 +2994,55 @@ const zodSchema = z.object({
     .number()
     .int()
     .optional()
+    .describe("Android: even console port 5554–5584 (default: first free)."),
+  androidApiLevel: z
+    .number()
+    .int()
+    .positive()
+    .optional()
+    .describe("Argent Cloud Android: Android API level (e.g. `34`, `35`, `36`)."),
+  androidScreen: z
+    .object({
+      width: z.number().int().positive(),
+      height: z.number().int().positive(),
+      density: z.number().int().positive().optional(),
+    })
+    .strict()
+    .optional()
     .describe(
-      "Android only: the emulator's console port, an even number from 5554 to 5584 (`emulator -port`), the range adb finds emulators in; its serial is `emulator-<port>`. Without it the emulator takes the first free port from 5554 up, as Android Studio does. The gRPC server Argent needs for screenshots and gestures goes on the port plus 3000, which must be free too. Given a port, the tool reuses only the emulator on that port and fails if another emulator holds it, or if this AVD runs there writable on a read-only boot and `force` is not set. A read-only emulator started with `-port` belongs to the calls that give that port: a call without `port` never reuses or shuts it down. Where the process list cannot be read (Windows, or a failed `ps`), Argent knows only the pinned emulators it booted itself, so a writable call without `port` can reuse, or with `force` shut down, one that someone else pinned. A writable one is still reused, or with `force` shut down, by a writable call without `port`, since the AVD runs one writable emulator at a time. `force` shuts nothing down when another emulator of the AVD would still block the boot. Ignored on other platforms."
+      "Argent Cloud Android: custom display size in pixels (`width`, `height`, optional `density` in DPI; even dimensions only; unsupported on foldables)."
+    ),
+  prepareOnly: z
+    .boolean()
+    .optional()
+    .describe(
+      "Local iOS sim: apply accessibility prefs to a Shutdown sim without booting (cannot combine with `force`)."
     ),
   headless: z
     .boolean()
     .optional()
-    .describe(
-      "iOS only: boot the simulator core WITHOUT opening its GUI window (Simulator.app, or Device Hub on Xcode 27+). The device still streams via simulator-server. The `ARGENT_SIMULATOR_NO_WINDOW` env var (1/true/yes) forces this host-wide."
-    ),
+    .describe("iOS: boot without Simulator.app (`ARGENT_SIMULATOR_NO_WINDOW=1` forces host-wide)."),
   electronAppPath: z
     .string()
     .optional()
-    .describe(
-      "Electron: path to the Electron app to launch. Either a packaged .app bundle / executable, or a project directory whose package.json points the Electron binary at the entry script."
-    ),
+    .describe("Electron: path to `.app`, binary, or project dir."),
   electronPort: z
     .number()
     .int()
     .min(1024)
     .max(65535)
     .optional()
-    .describe(
-      "Electron-only: CDP remote-debugging port to expose. Defaults to a free port; the resulting device id is `chromium-cdp-<port>`."
-    ),
-  electronArgs: z
-    .array(z.string())
-    .optional()
-    .describe(
-      "Electron-only: extra CLI arguments forwarded to the Electron binary after the app path."
-    ),
+    .describe("Electron: CDP port (default: free port)."),
+  electronArgs: z.array(z.string()).optional().describe("Electron: extra CLI args."),
   macosAppPath: z
     .string()
     .optional()
-    .describe(
-      "Mac app: path to the .app bundle to start with the argent library; its device id is `macos-app-<bundle id>`. An exported or notarized Release build with the hardened runtime cannot be driven without extra entitlements; a hardened Debug build needs the step the error names."
-    )
+    .describe("Mac app: path to `.app` bundle.")
     .meta({ [FLAG_META_KEY]: MACOS_APPS_FLAG }),
   macosAppArgs: z
     .array(z.string())
     .optional()
-    .describe(
-      "Mac app only: arguments for the app executable. Omitted, the app starts with none, also when an earlier start had some."
-    )
+    .describe("Mac app: launch arguments.")
     .meta({ [FLAG_META_KEY]: MACOS_APPS_FLAG }),
 });
 
@@ -2900,26 +3055,25 @@ export function createBootDeviceTool(
     id: "boot-device",
     // Boots routinely run past the 30s MCP fetch timeout.
     longRunning: true,
-    description: `Start an iOS simulator, launch an Android emulator, start a Vega (Fire TV) Virtual Device, <flag:harmonyos>start a HarmonyOS emulator, </flag:harmonyos><flag:macos-apps>launch a built Mac app, </flag:macos-apps>or spawn an Electron app and wait until it is ready to accept interactions.
-Pass exactly one of 'udid', 'avdName', 'vvdImage', <flag:harmonyos>'harmonyInstance', </flag:harmonyos><flag:macos-apps>'macosAppPath', </flag:macos-apps>or 'electronAppPath'; it picks the platform.
-Use when starting a session, once you have picked a target.
-Returns a tagged payload: { platform: 'ios', udid, booted, note? } or { platform: 'android', serial, avdName, booted, note? } or { platform: 'vega', serial, vvdImage, booted } or <flag:harmonyos>{ platform: 'harmony', udid, instanceName, booted, note? } or </flag:harmonyos>{ platform: 'chromium', id, port, pid, booted } (an Electron app boots as a Chromium/CDP device).<flag:macos-apps>
-Mac apps return platform 'macos' and kind 'catalyst' or 'app'. Pass the returned id as udid to interaction tools. Follow the note when present.</flag:macos-apps>
-On Android the tool hot-boots from the AVD's default_boot snapshot when usable and falls back to a slower cold boot otherwise. Vega starts the single SDK-managed VVD (~10s). If an Android/Electron boot stage fails, the tool terminates the device it spawned so the next retry starts clean.<flag:harmonyos>
-HarmonyOS hands the instance to DevEco Studio's Emulator manager, then waits for it to register with 'hdc' and returns its connect key as 'udid', the id the interaction tools drive. The manager reports no readiness signal and never names a port. When the key could not be resolved, the payload names the instance instead, and a 'note' is present whenever the boot left something unproven: no key and why, or a key that is not yet answering or could not be checked against the instance. Huawei serves the emulator images only within mainland China, so a host outside it usually has no instance to start; one that already has an image is started like any other.</flag:harmonyos>`,
+    description: `Start a target device or app and wait until ready: iOS simulator, Android emulator, Vega VVD, <flag:harmonyos>HarmonyOS emulator, </flag:harmonyos><flag:macos-apps>Mac app, </flag:macos-apps>or Electron app.
+Use when starting a stopped target; pass exactly one target key (\`udid\`, \`avdName\`, \`vvdImage\`, <flag:harmonyos>\`harmonyInstance\`, </flag:harmonyos><flag:macos-apps>\`macosAppPath\`, </flag:macos-apps>or \`electronAppPath\`). For TV, physical iPhone, <flag:macos-apps>Mac, </flag:macos-apps><flag:harmonyos>HarmonyOS, </flag:harmonyos>foldables, or boot/AVD/SDK issues, load skill \`argent-targets\` (or call \`get-skill\`) first.
+Returns a platform-tagged payload with the target id (\`udid\` / \`serial\` / \`id\`), \`booted\`, and optional \`note\`.<flag:harmonyos> HarmonyOS starts the instance via DevEco Studio's Emulator manager and waits for its \`hdc\` connect key as \`udid\` (images are served only in mainland China; \`note\` explains any unproven key/readiness).</flag:harmonyos> Fails if the target is missing or cannot boot (failed Android/Electron spawns are cleaned up automatically).`,
     zodSchema,
     alwaysLoad: true,
     searchHint:
       "boot start launch simulator emulator avd device session ios android vega vvd firetv <flag:harmonyos>harmony harmonyos deveco </flag:harmonyos>cold hot",
+    destructive: true,
     interaction: {
-      startedMsg: ({ params }) => `Starting ${bootTarget(params)}`,
-      completedMsg: ({ params }) => `Started ${bootTarget(params)}`,
+      startedMsg: ({ params }) =>
+        `${params.prepareOnly ? "Preparing" : "Starting"} ${bootTarget(params)}`,
+      completedMsg: ({ params }) =>
+        `${params.prepareOnly ? "Prepared" : "Started"} ${bootTarget(params)}`,
       failedMsg: ({ params, failureSignal }) =>
-        `Failed to start ${bootTarget(params)}: ${failureSignal.error_code}`,
+        `Failed to ${params.prepareOnly ? "prepare" : "start"} ${bootTarget(params)}: ${failureSignal.error_code}`,
     },
     capability,
     services: () => ({}),
-    async execute(_services, params) {
+    async execute(_services, params, ctx) {
       const hasUdid = Boolean(params.udid);
       const hasAvd = Boolean(params.avdName);
       const hasVega = Boolean(params.vvdImage);
@@ -2941,13 +3095,30 @@ HarmonyOS hands the instance to DevEco Studio's Emulator manager, then waits for
           }
         );
       }
+      if (
+        params.prepareOnly &&
+        (!params.udid || classifyDevice(params.udid) !== "ios" || params.force)
+      ) {
+        throw new InvalidToolInputError(
+          "prepareOnly requires a local iOS simulator UDID and cannot be combined with force: true."
+        );
+      }
       if (hasMacos || (hasUdid && classifyDevice(params.udid!) === "macos")) {
-        return bootMacosApp(registry, {
-          appPath: params.macosAppPath,
-          deviceId: hasUdid ? params.udid : undefined,
-          args: params.macosAppArgs,
-          force: params.force,
-        });
+        return claimBooted(
+          ctx?.session,
+          await bootMacosApp(registry, {
+            appPath: params.macosAppPath,
+            deviceId: hasUdid ? params.udid : undefined,
+            args: params.macosAppArgs,
+            force: params.force,
+          })
+        );
+      }
+      const cloudAndroidTarget = hasUdid ? parseCloudAndroidDeviceId(params.udid!) : null;
+      if (cloudAndroidTarget) {
+        // Without an Android grant this id is answered like any other unknown one below.
+        const cloud = await bootCloudAndroid(params, cloudAndroidTarget.preset, ctx?.signal);
+        if (cloud) return cloud;
       }
       if (hasUdid) {
         /**
@@ -2994,11 +3165,14 @@ HarmonyOS hands the instance to DevEco Studio's Emulator manager, then waits for
         }
         // The capability gate admits only HarmonyOS emulator instances here.
         if (platform === "harmony") {
-          return bootHarmony({
-            instanceName: harmonyInstanceName(params.udid!),
-            bootTimeoutMs: params.bootTimeoutMs ?? HARMONY_BOOT_TIMEOUT_MS,
-            force: params.force,
-          });
+          return claimBooted(
+            ctx?.session,
+            await bootHarmony({
+              instanceName: harmonyInstanceName(params.udid!),
+              bootTimeoutMs: params.bootTimeoutMs ?? HARMONY_BOOT_TIMEOUT_MS,
+              force: params.force,
+            })
+          );
         }
         // A Mac app id never gets here: bootMacosApp took it above.
         const hint =
@@ -3015,7 +3189,7 @@ HarmonyOS hands the instance to DevEco Studio's Emulator manager, then waits for
             }
           );
         }
-        return bootIos(params.udid!, registry, params.force, params.headless);
+        return bootIos(params.udid!, registry, params.force, params.headless, params.prepareOnly);
       }
       if (hasAvd) {
         if (params.port !== undefined) {
@@ -3027,38 +3201,57 @@ HarmonyOS hands the instance to DevEco Studio's Emulator manager, then waits for
             });
           }
         }
-        return bootAndroid({
-          avdName: params.avdName!,
-          bootTimeoutMs: params.bootTimeoutMs ?? 480_000,
-          force: params.force,
-          // An explicit argument always wins; the `boot-sound` flag only moves
-          // the default when the caller left `sound` unset. Read live per call
-          // so `argent enable/disable boot-sound` applies without a restart.
-          sound: params.sound ?? isFlagEnabled("boot-sound"),
-          guestVulkan: params.guestVulkan ?? androidGuestVulkanFromEnv(),
-          readOnly: params.readOnly ?? false,
-          port: params.port,
-        });
+        const running = runningEmulatorHold(ctx?.session);
+        try {
+          return await claimBooted(
+            ctx?.session,
+            await bootAndroid({
+              avdName: params.avdName!,
+              bootTimeoutMs: params.bootTimeoutMs ?? 480_000,
+              force: params.force,
+              // An explicit argument always wins; the `boot-sound` flag only moves
+              // the default when the caller left `sound` unset. Read live per call
+              // so `argent enable/disable boot-sound` applies without a restart.
+              sound: params.sound ?? isFlagEnabled("boot-sound"),
+              guestVulkan: params.guestVulkan ?? androidGuestVulkanFromEnv(),
+              readOnly: params.readOnly ?? false,
+              port: params.port,
+              session: ctx?.session,
+              holdRunning: running.hold,
+            })
+          );
+        } finally {
+          running.end();
+        }
       }
       if (hasVega) {
-        return bootVega({
-          vvdImage: params.vvdImage!,
-          bootTimeoutMs: params.bootTimeoutMs ?? 120_000,
-          force: params.force,
-        });
+        return claimBooted(
+          ctx?.session,
+          await bootVega({
+            vvdImage: params.vvdImage!,
+            bootTimeoutMs: params.bootTimeoutMs ?? 120_000,
+            force: params.force,
+          })
+        );
       }
       if (hasHarmony) {
-        return bootHarmony({
-          instanceName: harmonyInstanceName(params.harmonyInstance!),
-          bootTimeoutMs: params.bootTimeoutMs ?? HARMONY_BOOT_TIMEOUT_MS,
-          force: params.force,
-        });
+        return claimBooted(
+          ctx?.session,
+          await bootHarmony({
+            instanceName: harmonyInstanceName(params.harmonyInstance!),
+            bootTimeoutMs: params.bootTimeoutMs ?? HARMONY_BOOT_TIMEOUT_MS,
+            force: params.force,
+          })
+        );
       }
-      return bootElectronApp({
-        appPath: params.electronAppPath!,
-        port: params.electronPort,
-        extraArgs: params.electronArgs,
-      });
+      return claimBooted(
+        ctx?.session,
+        await bootElectronApp({
+          appPath: params.electronAppPath!,
+          port: params.electronPort,
+          extraArgs: params.electronArgs,
+        })
+      );
     },
   };
 }

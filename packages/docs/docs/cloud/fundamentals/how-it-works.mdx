@@ -1,23 +1,36 @@
 ---
 sidebar_position: 3
 sidebar_label: How it works
-title: How it works
+title: How Argent Cloud works
+description: "Argent Cloud has three parts: the CLI on your computer, the Argent Cloud server, and a dedicated simulator host with four isolated sessions."
 sidebar_custom_props:
   icon: network
 ---
 
-Argent Cloud has three parts. The `sim-remote` CLI runs on your computer. The Argent Cloud server checks your API key and assigns machines. A hosted Mac runs the iOS simulators. The CLI sends each command to the machine and prints the result. The simulator has no window on your screen. You see it through screenshots, screen recordings or Argent.
+# How it works
 
-## Sessions and machines
+Argent Cloud has three parts:
 
-A session is your authenticated connection to Argent Cloud. A machine is a hosted Mac that Argent Cloud reserves for your session. `sim-remote` manages the two separately. You can keep a machine across shells, hand it to another client, or give it back without a logout. See [Manage machines](/docs/cloud/guides/machines).
+- The Argent Cloud CLI runs on your computer. With Argent, run the CLI as `argent cloud`. Without Argent, install the standalone CLI and run it as `argent-cloud`.
+- The Argent Cloud server checks your sign-in or API key and assigns sessions.
+- A dedicated simulator host runs the iOS simulators. It is a macOS computer that serves one customer only.
+
+The CLI sends each command to your session on the simulator host and prints the result. The simulator has no window on your screen. You see it in [Argent Cloud Viewer](/docs/cloud/guides/watch-simulators), or through screenshots, screen recordings, or Argent.
+
+## Simulator hosts and sessions
+
+A simulator host has four sessions. A session is one isolated part of a simulator host, with its own macOS user, disk volume, and resources. `argent cloud acquire` reserves a session for you. `argent cloud release` releases it. See [Manage sessions](/docs/cloud/guides/sessions).
+
+A simulator host runs at most six booted simulators at the same time, shared by its four sessions. Keep at most two booted simulators in each session, including the pre-booted simulator, so that the session stays responsive. See [Simulators per session](/docs/cloud/reference/sessions#simulators-per-session).
+
+The [glossary](/docs/cloud/reference/glossary) defines these and the other Argent Cloud terms.
 
 ## Simulator control
 
-`sim-remote simctl` is a drop-in replacement for `xcrun simctl`. The command has the same subcommands, the same arguments, the same output and the same exit codes. For commands that need access to files on your computer (such as `install`, `addmedia` or `push`) it uploads them to the machine for you. For commands that produce files (`io screenshot`, `io recordVideo`, `get_app_container`) it handles the download. All other subcommands go to the machine without changes. See [Run your app](/docs/cloud/guides/run-your-app).
+`argent cloud simctl` accepts the same subcommands and arguments as `xcrun simctl`. It returns the same output and exit codes. The CLI uploads the local files that a subcommand reads, such as the app bundle for `install`. The CLI downloads the files that a subcommand writes, such as the screenshot from `io screenshot`. See [Run your app](/docs/cloud/guides/run-your-app).
 
 ## Networking
 
-Your computer and the hosted simulator are on different networks. Neither side can reach the `localhost` of the other. A reverse tunnel lets the simulator reach a server on your computer. A forward tunnel lets your computer reach a server on the machine. `sim-remote` keeps the tunnels open between commands. See [Connect to local servers](/docs/cloud/guides/local-servers).
+Your computer and the hosted simulator are on different networks. The simulator cannot reach `localhost` on your computer. Your computer cannot reach `localhost` on the simulator host. A reverse tunnel lets the simulator reach a server on your computer. A forward tunnel lets your computer reach a server on the simulator host. The daemon keeps the tunnels open between commands. See [Connect to local servers](/docs/cloud/guides/local-servers).
 
 The [CLI reference](/docs/cloud/reference/cli) lists all commands.

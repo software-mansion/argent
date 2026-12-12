@@ -107,6 +107,15 @@ button[class*="DocSearch-Button"] {
   word-break: normal;
 }
 
+/* On narrow screens, tab labels wrap to a second row instead of hiding off screen. */
+.markdown .tabs {
+  flex-wrap: wrap;
+}
+
+.markdown .tabs__item {
+  white-space: nowrap;
+}
+
 /* Tabs nested inside details: bump label contrast against the details background. */
 details .tabs__item {
   color: var(--swm-details-color) !important;
@@ -122,6 +131,24 @@ details .tabs__item--active {
   border-bottom-color: var(--swm-details-color) !important;
 }
 
+/* Touch screens keep :hover on the last tapped element, so the hover pill would outlast the tap. */
+@media (hover: none) {
+  .tabs__item:hover {
+    background-color: transparent;
+  }
+
+  details .tabs__item:not(.tabs__item--active):hover {
+    opacity: 0.7;
+  }
+}
+
+/* The logo image holds the wordmark too, so on phones it shrinks instead of filling the navbar. */
+@media (max-width: 996px) {
+  :root {
+    --swm-logo-height: 24px;
+  }
+}
+
 /*
  * Shape - every surface that reads as a card, pill or panel shares the 24px
  * radius; small inline chips keep the smaller one so they stay readable.
@@ -130,14 +157,12 @@ details .tabs__item--active {
 [class*="admonition"],
 [class*="codeBlockContainer"],
 [class*="codeBlockContent"],
-[class*="llmDropdown"],
 [class*="tocCollapsible"],
 [class*="pagination"],
 [class*="searchQueryInput"],
 [class*="searchVersionInput"],
 [class*="navbarSearch"] button,
 [class*="buttonGroup"] button,
-[class*="llmButton"],
 [class*="toggleButton"],
 .button,
 .card,
@@ -199,6 +224,18 @@ td code {
   color: var(--swm-navy-light-100);
 }
 
+:root[data-theme="dark"] .button--secondary {
+  --ifm-button-background-color: var(--swm-navy-dark-80);
+  --ifm-button-border-color: var(--swm-navy-dark-80);
+  color: var(--swm-off-white);
+}
+
+:root[data-theme="dark"] .button--secondary:hover {
+  --ifm-button-background-color: var(--swm-navy-dark-70);
+  --ifm-button-border-color: var(--swm-navy-dark-70);
+  color: var(--swm-off-white);
+}
+
 /* Code blocks read as flat surfaces - no drop shadow, no border. */
 [class*="codeBlockContainer"],
 [class*="codeBlockContent"],
@@ -236,17 +273,6 @@ td code {
   .theme-doc-sidebar-container nav.menu > ul.menu__list {
     background-color: transparent;
   }
-
-  /*
-   * The shared theme paints every class containing "sidebar" with the off
-   * background, which catches the logo the desktop sidebar shows once the
-   * hideOnScroll navbar slides away. It sits above the inset panel, on the
-   * page itself, so it takes the page background.
-   */
-  .theme-doc-sidebar-container [class*="sidebarLogo"],
-  .theme-doc-sidebar-container [class*="logoWrapper"] {
-    background-color: var(--swm-background);
-  }
 }
 
 /* The sidebar menu keeps the ink color so it matches body copy. */
@@ -268,68 +294,36 @@ table tr:nth-child(2n + 1) td code {
   background-color: var(--swm-off-background);
 }
 
-/*
- * "Copy page" button - the LLMButton from the shared theme ships with square
- * corners, a hard ink outline, a browser-default font and a shadowed dropdown.
- * It sits next to the page title, so it takes the same shape language as the
- * rest of the site: a pill on the page background, the secondary surface on
- * hover, and a flat rounded panel for the menu. The `article` prefix wins over
- * the theme's own class rules, which load after this file.
- */
-article [class*="llmButtonBar"] {
-  margin-top: 4px;
+/* Tables in admonitions take their stripes, borders, and code chips from the admonition color. */
+.theme-admonition {
+  --ifm-table-head-background: color-mix(in srgb, currentColor 8%, transparent);
+  --ifm-table-stripe-background: color-mix(in srgb, currentColor 5%, transparent);
+  --ifm-table-border-color: color-mix(in srgb, currentColor 20%, transparent);
 }
 
-article button[class*="llmButton_"] {
-  gap: 8px;
-  padding: 8px 14px;
-  font-family: var(--swm-body-font);
-  font-size: 14px;
-  font-weight: 500;
-  line-height: 1;
-  color: var(--ifm-font-color-base);
-  background-color: var(--swm-background);
-  border: 1px solid var(--swm-border);
-  border-radius: var(--swm-radius);
-  transition:
-    background-color 0.15s,
-    border-color 0.15s;
+.theme-admonition.alert--secondary {
+  --admonition-code-background: var(--swm-background-quote-secondary);
 }
 
-article button[class*="llmButton_"]:hover,
-article button[class*="llmButton_"][class*="active"] {
-  background-color: var(--swm-off-background);
-  border-color: var(--swm-border);
+.theme-admonition.alert--success {
+  --admonition-code-background: var(--swm-background-quote-green);
 }
 
-article button[class*="llmButton_"] svg {
-  flex-shrink: 0;
+.theme-admonition.alert--danger,
+.theme-admonition.alert--warning {
+  --admonition-code-background: var(--swm-background-quote-red);
 }
 
-article [class*="llmDropdown_"] {
-  top: calc(100% + 8px);
-  min-width: 200px;
-  padding: 8px;
-  background-color: var(--swm-background);
-  border: 1px solid var(--swm-border);
-  border-radius: var(--swm-radius);
-  box-shadow: none;
+.theme-admonition.alert--info {
+  --admonition-code-background: var(--swm-background-quote-blue);
 }
 
-article [class*="llmDropdownItem"] {
-  gap: 10px;
-  padding: 10px 12px;
-  font-family: var(--swm-body-font);
-  font-size: 14px;
-  font-weight: 500;
-  color: var(--ifm-font-color-base);
-  background-color: transparent;
-  border-radius: var(--swm-radius-small);
+.theme-admonition.alert--caution {
+  --admonition-code-background: var(--swm-background-quote-yellow);
 }
 
-article [class*="llmDropdownItem"]:hover {
-  color: var(--ifm-font-color-base);
-  background-color: var(--swm-off-background);
+.theme-admonition table tr :is(th, td) code {
+  background-color: var(--admonition-code-background, var(--swm-off-background));
 }
 
 /*
@@ -490,6 +484,11 @@ article [class*="llmDropdownItem"]:hover {
   background-color: var(--swm-off-background);
 }
 
+:root[data-theme="dark"] .product-switcher__menu > ul a:not([aria-current]):hover {
+  color: var(--swm-dropdown-versions-item);
+  background-color: var(--swm-light-off-navy);
+}
+
 .product-switcher .product-switcher__menu > ul a[aria-current] {
   color: var(--swm-dropdown-versions-item-active);
   background-color: var(--swm-dropdown-versions-item-background-active);
@@ -497,4 +496,27 @@ article [class*="llmDropdownItem"]:hover {
 
 .product-switcher .product-switcher__menu > ul a[aria-current]:hover {
   color: var(--swm-dropdown-versions-item-active);
+}
+
+.recommended-badge {
+  display: inline-block;
+  margin-left: 12px;
+  padding: 2px 10px;
+  font-family: var(--swm-body-font);
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 1.6;
+  vertical-align: middle;
+  color: var(--swm-purple-light-100);
+  background-color: var(--swm-purple-light-20);
+  border-radius: 999px;
+}
+
+:root[data-theme="dark"] .recommended-badge {
+  color: var(--swm-purple-dark-80);
+  background-color: var(--swm-purple-dark-120);
+}
+
+.table-of-contents .recommended-badge {
+  display: none;
 }

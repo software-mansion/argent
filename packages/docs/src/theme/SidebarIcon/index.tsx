@@ -2,6 +2,7 @@ import React from "react";
 import {
   ArrowLeftRight,
   AudioLines,
+  BookA,
   Bot,
   Bug,
   Download,
@@ -18,6 +19,7 @@ import {
   Plug,
   Repeat2,
   Rocket,
+  Route,
   ScrollText,
   Server,
   Settings2,
@@ -46,6 +48,7 @@ import styles from "./styles.module.css";
 export const ICONS: Record<string, LucideIcon | BrandIcon> = {
   "arrow-left-right": ArrowLeftRight,
   "audio-lines": AudioLines,
+  "book-a": BookA,
   "bot": Bot,
   "bug": Bug,
   "download": Download,
@@ -62,6 +65,7 @@ export const ICONS: Record<string, LucideIcon | BrandIcon> = {
   "plug": Plug,
   "repeat-2": Repeat2,
   "rocket": Rocket,
+  "route": Route,
   "scroll-text": ScrollText,
   "server": Server,
   "settings-2": Settings2,

@@ -1,6 +1,14 @@
-import { SIMULATOR_SERVER_NAMESPACE } from "../../blueprints/simulator-server";
+import { ServiceState } from "@argent/registry";
+import type { Registry, ServiceSnapshot } from "@argent/registry";
+import {
+  SIMULATOR_SERVER_NAMESPACE,
+  type SimulatorServerApi,
+} from "../../blueprints/simulator-server";
 import { IOS_DEVICE_RUNNER_NAMESPACE } from "../../blueprints/ios-device-runner";
-import { NATIVE_DEVTOOLS_NAMESPACE } from "../../blueprints/native-devtools";
+import {
+  NATIVE_DEVTOOLS_NAMESPACE,
+  type NativeDevtoolsApi,
+} from "../../blueprints/native-devtools";
 import { ANDROID_DEVTOOLS_NAMESPACE } from "../../blueprints/android-devtools";
 import { ANDROID_NETWORK_SHAPER_NAMESPACE } from "../../blueprints/android-network-shaper";
 import { ANDROID_CHROME_CDP_NAMESPACE } from "../../blueprints/android-chrome-cdp";
@@ -11,6 +19,7 @@ import { ANDROID_TV_CONTROL_NAMESPACE } from "../../blueprints/android-tv-contro
 import { AX_SERVICE_NAMESPACE } from "../../blueprints/ax-service";
 import { SCREEN_RECORDING_SESSION_NAMESPACE } from "../../blueprints/screen-recording-session";
 import { IOS_AUDIO_SESSION_NAMESPACE } from "../../blueprints/ios-audio-session";
+import { IOS_REMOTE_AUDIO_SESSION_NAMESPACE } from "../../blueprints/ios-remote-audio-session";
 import { NATIVE_PROFILER_SESSION_NAMESPACE } from "../../blueprints/native-profiler-session";
 import { JS_RUNTIME_DEBUGGER_NAMESPACE } from "../../blueprints/js-runtime-debugger";
 import { NETWORK_INSPECTOR_NAMESPACE } from "../../blueprints/network-inspector";
@@ -18,11 +27,8 @@ import { REACT_PROFILER_SESSION_NAMESPACE } from "../../blueprints/react-profile
 import { MACOS_APP_NAMESPACE } from "../../blueprints/macos-app";
 import { ANDROID_NETWORK_INSPECTOR_NAMESPACE } from "../../blueprints/android-network-inspector";
 import { isLogicalKeyedDevice } from "../../utils/debugger/device-alias";
-import {
-  externalClaimForNativeId,
-  externalNativeId,
-  isExternalDeviceUrn,
-} from "../../utils/external-devices";
+import { claimKey } from "../../utils/device-claims";
+import { externalNativeId, isExternalDeviceUrn, isExternalId } from "../../utils/external-devices";
 
 /**
  * The one URN matcher both `stop-simulator-server` and
@@ -70,20 +76,9 @@ export const PORT_KEYED_NAMESPACES: readonly string[] = [
  * `<Namespace>:<deviceId>:<package>`. The LAST colon separates them: an
  * Android package name cannot contain one, while a wireless adb serial
  * (`AndroidNetworkInspector:192.168.1.5:5555:com.example`) can. Their device
- * id is the adb serial even when the service was asked for with an `ext:` id,
- * so either spelling of the device matches.
+ * id is the adb serial even when the service was asked for with an `ext:` id.
  */
 const APP_KEYED_NAMESPACES: readonly string[] = [ANDROID_NETWORK_INSPECTOR_NAMESPACE];
-
-/**
- * Namespaces whose URN holds the device's native id (udid or adb serial) also
- * when the service was asked for with its `ext:` id, so either spelling of the
- * device matches.
- */
-const NATIVE_ID_KEYED_NAMESPACES: readonly string[] = [
-  ...APP_KEYED_NAMESPACES,
-  NATIVE_DEVTOOLS_NAMESPACE,
-];
 
 /**
  * Every namespace whose service belongs to exactly one device. Membership is
@@ -117,6 +112,7 @@ export const DEVICE_OWNED_NAMESPACES: readonly string[] = [
   AX_SERVICE_NAMESPACE,
   SCREEN_RECORDING_SESSION_NAMESPACE,
   IOS_AUDIO_SESSION_NAMESPACE,
+  IOS_REMOTE_AUDIO_SESSION_NAMESPACE,
   NATIVE_PROFILER_SESSION_NAMESPACE,
   MACOS_APP_NAMESPACE,
   ...PORT_KEYED_NAMESPACES,
@@ -169,7 +165,8 @@ function deviceIdPortion(urn: string, namespace: string): string | undefined {
  * Which entry of `deviceIds` owns `urn` within `namespaces`, if any, in the
  * caller's own spelling — so a tool can report which of the ids it was given
  * matched nothing. The device id is compared whole (never split on ":", see
- * {@link URN_SUFFIXES}).
+ * {@link URN_SUFFIXES}). An `ext:` id also owns the URNs keyed by its raw udid /
+ * serial: a caller handed that spelling opens services under it.
  *
  * Matching is case-insensitive: iOS UDIDs are conventionally upper-case but
  * agents pass through whatever they were given, and a case mismatch must not
@@ -188,10 +185,7 @@ export function deviceIdOwningUrn(
     if (portion === undefined) continue;
     const tail = portion.toLowerCase();
     const owner = deviceIds.find((id) => {
-      const spellings = NATIVE_ID_KEYED_NAMESPACES.includes(namespace)
-        ? [id, externalNativeId(id)]
-        : [id];
-      return spellings.some((spelling) => {
+      return [id, externalNativeId(id)].some((spelling) => {
         const lower = spelling.toLowerCase();
         return URN_SUFFIXES.some((suffix) => tail === `${lower}${suffix}`);
       });
@@ -208,6 +202,12 @@ export function isDeviceServiceUrn(urn: string, namespaces: readonly string[]): 
   return namespaces.some((ns) => urn.startsWith(`${ns}:`));
 }
 
+/** `portion`, the device id part of a URN, without its {@link URN_SUFFIXES} entry. */
+function withoutUrnSuffix(portion: string): string {
+  const suffix = URN_SUFFIXES.find((s) => s !== "" && portion.endsWith(s)) ?? "";
+  return portion.slice(0, portion.length - suffix.length);
+}
+
 /**
  * The device-id portion of `urn` under whichever of `namespaces` owns it, in
  * that namespace's own URN shape — {@link deviceIdOwningUrn}'s reading minus
@@ -222,17 +222,31 @@ function deviceIdOfUrn(urn: string, namespaces: readonly string[]): string | und
 }
 
 /**
- * Whether `urn` is a device provider's service, which a teardown drops without
- * shutting anything down. An `ext:`-keyed URN is one. A native devtools URN holds
- * the udid under both of the device's names, and on a device a provider claims,
- * that service only attaches to the agent the provider lends.
+ * Whether `urn` is a native devtools service that attaches to the agent a
+ * provider lends rather than running Argent's own. Its `dispose()` only hangs
+ * up Argent's connection: the agent, with any network capture in it, keeps
+ * running. So a teardown drops it without listing it as stopped. Every other
+ * service of such a device (its accessibility service, TV-control daemons, ...)
+ * is Argent's own and a teardown lists it like any other. Its borrowed
+ * simulator-server is left out by {@linkcode isBorrowedSimulatorServer}.
+ *
+ * Read from the running instance (`api.armsEnv`) for the same reasons and under
+ * the same rules as {@linkcode isBorrowedSimulatorServer}: the factory chose
+ * between attaching and running Argent's own when it built it, and the
+ * provider's claim can change in between.
  */
-export function isProviderOwnedUrn(urn: string): boolean {
-  if (isExternalDeviceUrn(urn)) return true;
+async function isLentNativeDevtools(registry: Registry, urn: string): Promise<boolean> {
   const portion = deviceIdOfUrn(urn, [NATIVE_DEVTOOLS_NAMESPACE]);
   if (portion === undefined) return false;
-  const suffix = URN_SUFFIXES.find((s) => s !== "" && portion.endsWith(s)) ?? "";
-  return externalClaimForNativeId(portion.slice(0, portion.length - suffix.length)) !== undefined;
+  if (isExternalId(withoutUrnSuffix(portion))) return true;
+
+  try {
+    if (registry.getServiceState(urn) !== ServiceState.RUNNING) return false;
+    const api = await registry.resolveService<NativeDevtoolsApi>(urn);
+    return api.armsEnv === false;
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -243,10 +257,9 @@ export function isProviderOwnedUrn(urn: string): boolean {
  * serial it cannot match to one Metro device by name, and makes the caller
  * re-target with the `logicalDeviceId` Metro echoed — an opaque per-connection handle
  * `list-devices` never mints, which the debugger URN then embeds. A teardown
- * scoped to real device ids leaves that session holding its CDP socket, a bound
- * loopback server and a log file handle, while the caller's serial still
- * matches the device's OTHER services and so is not reported `unmatched`
- * either.
+ * scoped to real device ids leaves that session holding its CDP socket and a log
+ * file handle, while the caller's serial still matches the device's OTHER
+ * services and so is not reported `unmatched` either.
  *
  * Which ids those are is recorded by the connect that minted the URN, not
  * inferred from it (see {@link isLogicalKeyedDevice}). A session another agent
@@ -254,4 +267,139 @@ export function isProviderOwnedUrn(urn: string): boolean {
  */
 export function unnameableSessionUrns(urns: readonly string[]): string[] {
   return urns.filter((urn) => isLogicalKeyedDevice(deviceIdOfUrn(urn, PORT_KEYED_NAMESPACES)));
+}
+
+/**
+ * Whether `urn` is a simulator-server Argent borrowed from an external provider
+ * rather than spawned itself. Its `dispose()` is a no-op by design, so both
+ * stop tools drop the cached handle but never report it as stopped. The
+ * device's lent native devtools is left out too (see
+ * {@linkcode isLentNativeDevtools}); every other service of it is Argent's own
+ * and is reported like any other.
+ *
+ * Read from the running instance (`api.external`), which the factory set when
+ * it built it, rather than from the provider's claim at stop time. The claim
+ * can change in between (a provider claims a simulator Argent already drives or
+ * withdraws one Argent attached to) and the instance is what `dispose()` will
+ * act on. Reading it also makes the answer independent of how the caller
+ * spelled the id.
+ *
+ * An `ext:` URN counts as borrowed by its spelling alone, also while it is
+ * still STARTING: Argent reaches an `ext:` device only through its provider.
+ * Any other URN is borrowed only when its RUNNING instance says so. A node that
+ * is not RUNNING has no instance to read, and this never starts one. Call it
+ * BEFORE disposing the URN.
+ */
+export async function isBorrowedSimulatorServer(registry: Registry, urn: string): Promise<boolean> {
+  if (!urn.startsWith(`${SIMULATOR_SERVER_NAMESPACE}:`)) return false;
+  if (isExternalDeviceUrn(urn)) return true;
+
+  try {
+    if (registry.getServiceState(urn) !== ServiceState.RUNNING) return false;
+    const api = await registry.resolveService<SimulatorServerApi>(urn);
+    return api.external === true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Of `urns`, the ones a stop disposes without listing as stopped, because what
+ * they run belongs to a device provider and keeps running: borrowed
+ * simulator-servers (see {@linkcode isBorrowedSimulatorServer}) and the native
+ * devtools connections a provider lends (see {@linkcode isLentNativeDevtools}).
+ * Call it right after taking the snapshot the URNs come from, before awaiting
+ * any disposal: tool calls are not serialized, so another call can dispose a
+ * borrowed server while this one waits. Its node is then IDLE and a later check
+ * would count it as Argent's own and report it stopped although it keeps
+ * running. A RUNNING node resolves without yielding to another request, so this
+ * reads the same moment as the snapshot.
+ */
+export async function providerOwnedUrns(
+  registry: Registry,
+  urns: Iterable<string>
+): Promise<Set<string>> {
+  const owned = new Set<string>();
+
+  for (const urn of urns) {
+    if (
+      (await isLentNativeDevtools(registry, urn)) ||
+      (await isBorrowedSimulatorServer(registry, urn))
+    ) {
+      owned.add(urn);
+    }
+  }
+
+  return owned;
+}
+
+/**
+ * Device-owned services whose use marks the device. The excluded ones stay
+ * RUNNING after their device goes away, so their stamp would carry over to the
+ * next device that gets the same serial.
+ */
+const DEVICE_USE_NAMESPACES = DEVICE_OWNED_NAMESPACES.filter(
+  (namespace) =>
+    namespace !== SCREEN_RECORDING_SESSION_NAMESPACE &&
+    namespace !== NATIVE_PROFILER_SESSION_NAMESPACE &&
+    namespace !== ANDROID_TV_CONTROL_NAMESPACE &&
+    namespace !== ANDROID_NETWORK_INSPECTOR_NAMESPACE &&
+    namespace !== ANDROID_NETWORK_SHAPER_NAMESPACE &&
+    namespace !== ANDROID_CHROME_CDP_NAMESPACE
+);
+
+/**
+ * When a tool last used each of `deviceIds` through a service that is still live
+ * or that a call is using now, keyed in the caller's spelling. The simulator
+ * watcher's own attach is not use.
+ */
+export function lastDeviceUse(
+  services: ReadonlyMap<string, ServiceSnapshot>,
+  deviceIds: readonly string[]
+): Map<string, number> {
+  const lastUse = new Map<string, number>();
+  for (const [urn, { lastUsedAt }] of services) {
+    if (lastUsedAt === undefined) continue;
+    const owner = deviceIdOwningUrn(urn, DEVICE_USE_NAMESPACES, deviceIds);
+    if (owner === undefined) continue;
+    lastUse.set(owner, Math.max(lastUse.get(owner) ?? 0, lastUsedAt));
+  }
+  return lastUse;
+}
+
+/** A device that a tool call used, as {@link deviceUsage} reports it. */
+export interface DeviceUsage {
+  /** The id `list-devices` shows; for a provider's `ext:` id, the raw udid / serial. A UDID is upper case. */
+  id: string;
+  /** Epoch ms of the last use; now while `busy`. */
+  lastUsedAt: number;
+  busy: boolean;
+}
+
+/**
+ * {@link lastDeviceUse} for every device that has a stamp, with no device list
+ * to match against. A provider's `ext:` id and its raw udid / serial are one
+ * device, and so are ids that differ only in case. A UDID is upper case, as
+ * simctl and devicectl list it; any other id keeps the spelling of the latest
+ * use.
+ */
+export function deviceUsage(services: ReadonlyMap<string, ServiceSnapshot>): DeviceUsage[] {
+  const byId = new Map<string, DeviceUsage>();
+  for (const [urn, { lastUsedAt, busy }] of services) {
+    if (lastUsedAt === undefined) continue;
+    const portion = deviceIdOfUrn(urn, DEVICE_USE_NAMESPACES);
+    if (portion === undefined) continue;
+    const deviceId = withoutUrnSuffix(portion);
+    // A Metro logicalDeviceId, which names no device.
+    if (isLogicalKeyedDevice(deviceId)) continue;
+    const id = claimKey(deviceId);
+    const key = id.toLowerCase();
+    const seen = byId.get(key);
+    byId.set(key, {
+      id: seen && seen.lastUsedAt > lastUsedAt ? seen.id : id,
+      lastUsedAt: Math.max(seen?.lastUsedAt ?? 0, lastUsedAt),
+      busy: (seen?.busy ?? false) || busy === true,
+    });
+  }
+  return [...byId.values()];
 }

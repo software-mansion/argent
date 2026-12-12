@@ -10,10 +10,11 @@ import type {
 import { chromiumCdpRef, type ChromiumCdpApi } from "../../blueprints/chromium-cdp";
 import { resolveDevice, harmonyConnectKey } from "../../utils/device-info";
 import { isTvOsSimulator } from "../../utils/ios-devices";
-import { isAndroidTv } from "../../utils/adb";
+import { adbShell, isAndroidTv } from "../../utils/adb";
 import { assertSupported } from "../../utils/capability";
 import { ensureDeps } from "../../utils/check-deps";
 import { pollDescribeTree } from "../../utils/poll-describe-tree";
+import { currentMutationToken, recordSettledTree } from "../../utils/settled-tree-cache";
 import type { DescribeNode, DescribeTreeData } from "../describe/contract";
 import { describeIos, iosRequires } from "../describe/platforms/ios";
 import { describeIosDevice } from "../describe/platforms/ios-device";
@@ -29,27 +30,41 @@ import { describeMacosForJudging } from "../flows/flow-macos-tree";
 const AWAIT_SCREEN_IDLE_TOOL_ID = "await-screen-idle";
 
 const DEFAULT_TIMEOUT_MS = 3000;
-const DEFAULT_POLL_INTERVAL_MS = 200;
+const DEFAULT_POLL_INTERVAL_MS = 50;
+// The Apple TV focus reads and the windows below are timed at this poll.
+const TV_POLL_INTERVAL_MS = 200;
 const DEFAULT_MIN_STABLE_MS = 250;
 /**
  * How long an Apple TV screen with no cursor must hold before it counts as
  * settled. After a push or pop in Settings the list appears at 130-260 ms and the
  * cursor at 820-950 ms, up to 720 ms later (20 presses), and a remote press sent
- * in that gap is lost. A screen with nothing focusable never gets a cursor, so
- * this can only be a bound.
+ * in that gap is lost. When the keyboard opens or closes, the old element keeps
+ * focus outside the new focusable list for about 550 ms. A screen with nothing
+ * focusable never gets a cursor, so this can only be a bound.
  */
 const TV_NO_CURSOR_STABLE_MS = 1200;
 /**
  * How far behind the deadline the last read that came back may lie before the
- * reader counts as hung: two polls, as `await-ui-element` allows, within 2 s.
+ * reader counts as hung: two polls, as `await-ui-element` allows, or one poll
+ * and two of the slowest reads so far, within 2 s.
  */
 const DARK_TAIL_POLLS = 2;
+const DARK_TAIL_READS = 2;
 const DARK_TAIL_MAX_MS = 2000;
 const TV_NO_CURSOR_NOTE = "no element holds focus on this screen, so a remote press may be lost";
+const LAUNCHING_NOTE = "an app is still launching: its splash screen is on screen";
+
+function darkTailLimitMs(pollIntervalMs: number, slowestReadMs: number): number {
+  const pollsMs = DARK_TAIL_POLLS * pollIntervalMs;
+  const readsMs = pollIntervalMs + DARK_TAIL_READS * slowestReadMs;
+  return Math.min(Math.max(pollsMs, readsMs), DARK_TAIL_MAX_MS);
+}
 
 interface IdleResult {
   /** Screen rendered content and held it for minStableMs (0: content alone) before the timeout. */
   settled: boolean;
+  /** Android: an app's splash screen was still on screen when the wait ended. */
+  launching?: boolean;
   waitedMs: number;
   polls: number;
   /**
@@ -112,6 +127,18 @@ function unsettledNote(
   return parts.join("; ");
 }
 
+// The window manager lists an app's starting window as "Splash Screen <package>"
+// from the tap until the app draws its first frame. It holds no accessibility
+// nodes, so the tree under it can look settled: the launcher, or nothing.
+async function splashScreenShowing(serial: string): Promise<boolean> {
+  try {
+    const windows = await adbShell(serial, "dumpsys window visible", { timeoutMs: 2000 });
+    return windows.includes("Splash Screen ");
+  } catch {
+    return false;
+  }
+}
+
 const zodSchema = z
   .object({
     udid: z
@@ -135,7 +162,9 @@ const zodSchema = z
       .min(50)
       .max(5000)
       .optional()
-      .describe(`How often to re-read the tree (default ${DEFAULT_POLL_INTERVAL_MS}).`),
+      .describe(
+        `How often to re-read the tree (default ${DEFAULT_POLL_INTERVAL_MS}; ${TV_POLL_INTERVAL_MS} on Apple TV).`
+      ),
     minStableMs: z
       .number()
       .int()
@@ -192,7 +221,7 @@ export function createAwaitScreenIdleTool(registry: Registry): ToolDefinition<Pa
     id: AWAIT_SCREEN_IDLE_TOOL_ID,
     description: `Block until the screen has rendered content and held it for minStableMs, or the timeout elapses. It polls the same element tree as \`describe\`.
 Use when a launch or navigation must finish rendering before a screenshot or tap.
-Returns { settled, waitedMs, polls, note? }. If that is not seen before timeoutMs, it returns settled=false instead of failing.<flag:harmonyos> A note on settled=true means the screen it settled on is not live: a suspended HarmonyOS panel settles instantly on its last frame, and taps land nowhere until it is woken.</flag:harmonyos>`,
+Returns { settled, waitedMs, polls, launching?, note? }. If that is not seen before timeoutMs, it returns settled=false instead of failing. On Android, launching=true (and settled=false) means an app's splash screen was still showing.<flag:harmonyos> A note on settled=true means the screen it settled on is not live: a suspended HarmonyOS panel settles instantly on its last frame, and taps land nowhere until it is woken.</flag:harmonyos>`,
     zodSchema,
     searchHint:
       "wait until screen settles idle stable stops changing animation transition rendered ready before screenshot",
@@ -232,14 +261,38 @@ Returns { settled, waitedMs, polls, note? }. If that is not seen before timeoutM
       const androidIsTv = device.platform === "android" && (await isAndroidTv(device.id));
       const minStableMs = params.minStableMs ?? DEFAULT_MIN_STABLE_MS;
 
-      const pollIntervalMs = params.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS;
+      const pollIntervalMs =
+        params.pollIntervalMs ?? (tvApi ? TV_POLL_INTERVAL_MS : DEFAULT_POLL_INTERVAL_MS);
 
       let stableSignature: string | undefined;
       let stableSince = 0;
       let lastReadAt = 0;
+      let slowestReadMs = 0;
+
+      // A showing splash reads as an empty tree, so the poll waits it out. A read
+      // that can settle the wait is checked for one, and once a splash showed,
+      // every read is until one comes back without it.
+      let splashSeen = false;
+      let lastToken = currentMutationToken(device.id);
+      const readScreen = async (budgetMs: number): Promise<DescribeTreeData> => {
+        const token = currentMutationToken(device.id);
+        const data = await fetchTree(device, services, tvApi, androidIsTv, budgetMs);
+        lastToken = token;
+        if (device.platform !== "android" || data.tree.children.length === 0) return data;
+        const canSettle = minStableMs === 0 || treeSignature(data.tree) === stableSignature;
+        if (!splashSeen && !canSettle) return data;
+        splashSeen = await splashScreenShowing(device.id);
+        return splashSeen ? { ...data, tree: { ...data.tree, children: [] } } : data;
+      };
+      const timedReadScreen = async (budgetMs: number): Promise<DescribeTreeData> => {
+        const startedAt = Date.now();
+        const data = await readScreen(budgetMs);
+        slowestReadMs = Math.max(slowestReadMs, Date.now() - startedAt);
+        return data;
+      };
 
       const poll = await pollDescribeTree<true>({
-        fetchTree: (budgetMs) => fetchTree(device, services, tvApi, androidIsTv, budgetMs),
+        fetchTree: timedReadScreen,
         timeoutMs: params.timeoutMs ?? DEFAULT_TIMEOUT_MS,
         pollIntervalMs,
         signal: ctx?.signal,
@@ -251,42 +304,72 @@ Returns { settled, waitedMs, polls, note? }. If that is not seen before timeoutM
             stableSince = 0;
             return { done: false };
           }
+          // The window starts when the read that showed the tree came back: a
+          // slow read may show a screen that appeared at its end.
           const signature = treeSignature(data.tree);
-          if (signature === stableSignature) {
-            const requiredMs =
-              tvApi && !hasTvCursor(data.tree)
-                ? Math.max(minStableMs, TV_NO_CURSOR_STABLE_MS)
-                : minStableMs;
-            if (nowMs - stableSince >= requiredMs) return { done: true, result: true };
-          } else {
+          if (signature !== stableSignature) {
             stableSignature = signature;
             stableSince = nowMs;
             if (minStableMs === 0) return { done: true, result: true };
           }
-          return { done: false };
+          const requiredMs =
+            tvApi && !hasTvCursor(data)
+              ? Math.max(minStableMs, TV_NO_CURSOR_STABLE_MS)
+              : minStableMs;
+          if (nowMs - stableSince >= requiredMs) return { done: true, result: true };
+          // Read again after the poll interval, or when the window ends if that
+          // is sooner. A read sent when the window ends comes back after it, so
+          // it confirms a static screen, and reads inside the window are never
+          // more than one poll interval apart.
+          return {
+            done: false,
+            waitMs: Math.min(stableSince + requiredMs - nowMs, pollIntervalMs),
+          };
         },
       });
 
       const settled = poll.result === true;
+      // Hand off the freshly settled tree so an immediate `describe` (such as
+      // the post-action auto-describe) skips a duplicate tree dump. TV and
+      // macOS format/judge their trees through separate helpers, so they stay
+      // live reads.
+      if (
+        settled &&
+        poll.lastData &&
+        lastReadAt > 0 &&
+        !tvApi &&
+        !androidIsTv &&
+        device.platform !== "macos"
+      ) {
+        recordSettledTree(device.id, poll.lastData, lastToken, lastReadAt);
+      }
       // The last read abandoned at the deadline is routine: the loop straddles it
       // on most timeouts. Only a gap wider than the polls explain is a hung
       // reader; without this it reads like a screen that kept moving.
       const darkTailMs = Date.now() - lastReadAt;
-      const hung =
-        lastReadAt > 0 && darkTailMs > Math.min(DARK_TAIL_POLLS * pollIntervalMs, DARK_TAIL_MAX_MS);
+      const hung = lastReadAt > 0 && darkTailMs > darkTailLimitMs(pollIntervalMs, slowestReadMs);
+      // The splash can appear after the last read that came back.
+      const launching =
+        !settled &&
+        !poll.aborted &&
+        device.platform === "android" &&
+        (await splashScreenShowing(device.id));
       // On settled, only a stale read needs a caveat. On unsettled, only an empty
       // or failed read has a diagnosis: a populated tree that kept changing has
       // none, and some hints (Android TV's) are standing advice, not a reason.
-      const note = settled
-        ? poll.lastData?.stale
-          ? poll.lastData.hint
-          : undefined
-        : unsettledNote(poll.lastData, poll.lastError, hung ? darkTailMs : undefined);
+      const note = launching
+        ? LAUNCHING_NOTE
+        : settled
+          ? poll.lastData?.stale
+            ? poll.lastData.hint
+            : undefined
+          : unsettledNote(poll.lastData, poll.lastError, hung ? darkTailMs : undefined);
       const populatedNoCursor =
-        tvApi && poll.lastData?.tree.children.length && !hasTvCursor(poll.lastData.tree);
+        tvApi && poll.lastData?.tree.children.length && !hasTvCursor(poll.lastData);
       const cursorNote = populatedNoCursor ? TV_NO_CURSOR_NOTE : undefined;
       return {
         settled,
+        ...(launching ? { launching } : {}),
         waitedMs: poll.elapsedMs,
         polls: poll.polls,
         ...(note || cursorNote ? { note: note ?? cursorNote } : {}),

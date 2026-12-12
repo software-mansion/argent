@@ -2,22 +2,18 @@ import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import * as http from "node:http";
 import { run, type RunCommandOptions } from "../src/run.js";
 
-// End-to-end regression guard for issue #452 at the `run()` layer.
-//
-// The documented per-flag form
-//   argent run flow-add-step --name t --project_root /p --command gesture-tap \
-//     --args '{"udid":...}'
-// must reach the tool-server with the recording identity (`name` +
-// `project_root`), the `command`, AND the tool's own `args` field in the
-// payload. The bug shadowed the `args` field with the whole-payload escape
-// hatch, so `args` was consumed as the entire payload and the field arrived
-// `undefined` (with udid/x/y hoisted to the top level).
+// The payload `argent run` sends, through the whole `run()` path to the wire.
 //
 // `parseFlags` is unit-tested directly, and `--help` suppression is covered in
 // run-help.test.ts. Neither drives the whole `run()` path through to the wire.
 // This does: a real in-process tool-server captures the exact POST body the
 // CLI sends, so a future change that reconnected flag parsing to the payload
 // builder incorrectly would fail here even with the parser unit tests green.
+//
+// Two tools: e2e-add-step, by its old name, and a tool that owns its `args`
+// field (issue #452: the whole-payload escape hatch shadowed such a field, so
+// `args` was consumed as the entire payload and its keys were hoisted to the
+// top level).
 
 interface Captured {
   path: string | null;
@@ -36,24 +32,16 @@ function startServer(cap: Captured): Promise<{ url: string; close: () => Promise
               name: "flow-add-step",
               // Leading sentence of the real tool description, verbatim.
               description:
-                "Execute a tool call and record it as a step in the flow named by `name` + `project_root` (the recording must already be open — see flow-start-recording).",
+                "Run one step on `udid` and record it in the open e2e test named by `name` + `project_root`.",
               // Mirrors what the registry advertises for the real tool —
               // zodObjectToJsonSchema over the zod schema in
               // packages/tool-server/src/tools/flows/flow-add-step.ts. `name`
               // and `project_root` identify which open recording the step
-              // belongs to and are required alongside `command`.
-              //
-              // Only `properties` is load-bearing here: `parseFlags` reads it
-              // to decide whether `args` belongs to the tool, and reads
-              // `required` nowhere (its one consumer is `formatSchemaUsage`,
-              // the help renderer, which this file never invokes — that is
-              // covered by run-help.test.ts). The array is kept faithful so the
-              // fixture stays readable as the real schema, not because dropping
-              // an entry would fail here.
+              // belongs to; `step` runs on `udid`. All four are required.
               //
               // Hand-copied because `@argent/cli` does not depend on the
               // tool-server. The guard that catches drift lives where the schema
-              // does — flow-tools.test.ts's "the flow-add-step schema the CLI
+              // does — flow-tools.test.ts's "the e2e-add-step schema the CLI
               // tests hand-copy"; if that fails, this is one of the fixtures it
               // is telling you to update.
               inputSchema: {
@@ -61,11 +49,28 @@ function startServer(cap: Captured): Promise<{ url: string; close: () => Promise
                 properties: {
                   name: { type: "string" },
                   project_root: { type: "string" },
+                  step: { type: "string" },
+                  udid: { type: "string" },
+                  tree: { type: "boolean" },
+                  shutdown: { type: "boolean" },
+                  when: { type: "string" },
+                  command: { not: {}, description: "Retired: The `command` form is removed." },
+                  args: { not: {}, description: "Retired: Removed with `command`." },
+                  delayMs: { not: {}, description: "Retired: Removed." },
+                },
+                required: ["name", "project_root", "step", "udid"],
+              },
+            },
+            {
+              name: "own-args-tool",
+              description: "A tool with its own args field",
+              inputSchema: {
+                type: "object",
+                properties: {
                   command: { type: "string" },
                   args: { type: "string" },
                   delayMs: { type: "integer", minimum: 0, maximum: 9007199254740991 },
                 },
-                required: ["name", "project_root", "command"],
               },
             },
           ],
@@ -73,7 +78,7 @@ function startServer(cap: Captured): Promise<{ url: string; close: () => Promise
       );
       return;
     }
-    if (url.startsWith("/tools/flow-add-step") && req.method === "POST") {
+    if (url.startsWith("/tools/") && req.method === "POST") {
       let data = "";
       req.on("data", (c) => (data += c));
       req.on("end", () => {
@@ -103,7 +108,7 @@ function startServer(cap: Captured): Promise<{ url: string; close: () => Promise
   });
 }
 
-describe("CLI run — flow-add-step --args reaches the payload (issue #452)", () => {
+describe("CLI run — the payload reaches the server verbatim", () => {
   let server: { url: string; close: () => Promise<void> };
   let cap: Captured;
   let errs: string[];
@@ -139,92 +144,75 @@ describe("CLI run — flow-add-step --args reaches the payload (issue #452)", ()
     await server.close();
   });
 
-  it("per-flag form: every required field plus --args '<json>' reaches the server verbatim", async () => {
-    const stepArgs = '{"udid":"SIM-1","x":0.5,"y":0.35}';
+  it("e2e-add-step: every flag reaches the server verbatim, the booleans as booleans", async () => {
+    const step = "tap: { id: save-button }";
 
     await run(
       [
         "flow-add-step",
         "--name",
         FLOW,
-        "--project_root",
-        ROOT,
-        "--command",
-        "gesture-tap",
-        "--args",
-        stepArgs,
+        `--project_root=${ROOT}`,
+        "--udid",
+        "SIM-1",
+        "--step",
+        step,
+        "--no-tree",
+        "--shutdown",
       ],
       opts
     );
 
     expect(cap.path).toMatch(/^\/tools\/flow-add-step/);
-    expect(cap.body).not.toBeNull();
-    const payload = JSON.parse(cap.body!) as Record<string, unknown>;
-    // The exact regression from #452: `args` survives as the tool's own string
-    // field (the raw JSON passed through untouched), and its keys are NOT
-    // hoisted to the top level as they were when `--args` was swallowed whole.
-    // The recording identity rides alongside it — without both `name` and
-    // `project_root` the server cannot find the open recording, so a payload
-    // missing either is a failed step, not a mislabelled one.
-    expect(payload).toEqual({
+    expect(JSON.parse(cap.body!)).toEqual({
       name: FLOW,
       project_root: ROOT,
-      command: "gesture-tap",
-      args: stepArgs,
+      udid: "SIM-1",
+      step,
+      tree: false,
+      shutdown: true,
     });
+  });
+
+  it("e2e-add-step: the removed command form is refused before anything is sent", async () => {
+    const tap = '{"udid":"SIM-1","x":0.5,"y":0.35}';
+
+    await expect(
+      run(["flow-add-step", "--name", FLOW, "--command", "gesture-tap", "--args", tap], opts)
+    ).rejects.toThrow("process.exit(2)");
+
+    expect(errs.join("\n")).toContain("--command is retired: The `command` form is removed.");
+    expect(cap.body).toBeNull();
+  });
+
+  it("per-flag form: a tool's own --args field reaches the server verbatim (issue #452)", async () => {
+    const stepArgs = '{"udid":"SIM-1","x":0.5,"y":0.35}';
+
+    await run(["own-args-tool", "--command", "gesture-tap", "--args", stepArgs], opts);
+
+    expect(cap.path).toMatch(/^\/tools\/own-args-tool/);
+    // `args` survives as the tool's own string field (the raw JSON passed
+    // through untouched), and its keys are NOT hoisted to the top level as
+    // they were when `--args` was swallowed whole.
+    expect(JSON.parse(cap.body!)).toEqual({ command: "gesture-tap", args: stepArgs });
   });
 
   it("inline --field=<value> form sends the same payload", async () => {
     const stepArgs = '{"udid":"SIM-1","x":0.5,"y":0.35}';
 
-    await run(
-      [
-        "flow-add-step",
-        `--name=${FLOW}`,
-        `--project_root=${ROOT}`,
-        "--command",
-        "gesture-tap",
-        `--args=${stepArgs}`,
-      ],
-      opts
-    );
+    await run(["own-args-tool", "--command", "gesture-tap", `--args=${stepArgs}`], opts);
 
-    const payload = JSON.parse(cap.body!) as Record<string, unknown>;
-    expect(payload).toEqual({
-      name: FLOW,
-      project_root: ROOT,
-      command: "gesture-tap",
-      args: stepArgs,
-    });
+    expect(JSON.parse(cap.body!)).toEqual({ command: "gesture-tap", args: stepArgs });
   });
 
   it("coerces --delayMs by its declared integer type and omits absent optionals", async () => {
-    // `delayMs` is the only non-string field in the schema, so it is the one
-    // place the payload can arrive with the wrong JSON type: a string "250"
-    // fails the server's zod validation. `args` is optional — omitting the flag
-    // must leave the key out rather than sending null/"".
-    await run(
-      [
-        "flow-add-step",
-        "--name",
-        FLOW,
-        "--project_root",
-        ROOT,
-        "--command",
-        "screenshot",
-        "--delayMs",
-        "250",
-      ],
-      opts
-    );
+    // A string "250" would fail the server's zod validation. `args` is
+    // optional — omitting the flag must leave the key out rather than sending
+    // null/"".
+    await run(["own-args-tool", "--command", "screenshot", "--delayMs", "250"], opts);
 
     const payload = JSON.parse(cap.body!) as Record<string, unknown>;
-    expect(payload).toEqual({
-      name: FLOW,
-      project_root: ROOT,
-      command: "screenshot",
-      delayMs: 250,
-    });
+    expect(payload).toEqual({ command: "screenshot", delayMs: 250 });
     expect(payload).not.toHaveProperty("args");
   });
 });

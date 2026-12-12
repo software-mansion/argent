@@ -1,21 +1,24 @@
-import type { Stats } from "node:fs";
-import { stat } from "node:fs/promises";
 import * as path from "node:path";
 import {
   canonicalToolId,
   FILE_INPUT_MARKER,
   isClientFileArgument,
-  isUnexpandedPath,
   nestedFlowTarget,
   toolStepFiles,
+  TOOL_FILE_EXTENSIONS,
   type FileInputWire,
   type Registry,
   type ResolvedFileInput,
   type ToolStepFile,
 } from "@argent/registry";
 import { FileInputError, resolveFileInputs } from "../../file-inputs";
-import { escapeInline, flowNameCasingError } from "./flow-utils";
-import { ClientProjectAccess, resolveSavedTest, type ProjectAccess } from "./project-access";
+import { escapeInline, flowNameCasingError, hostFileArgumentStat } from "./flow-utils";
+import {
+  ClientProjectAccess,
+  resolveSavedTest,
+  StagedBaselines,
+  type ProjectAccess,
+} from "./project-access";
 
 /** The stage each step kind an upload cannot carry is refused under. */
 export const UPLOAD_STAGE_BY_KIND = {
@@ -130,7 +133,9 @@ export function toolFilePathHints(fixes: Iterable<ToolFileFix>): string {
       ? [" Over a link, a tool: step must name a file by an absolute path."]
       : []),
     ...(all.has("extension")
-      ? [" Over a link, a tool: step can name only a .png or .yaml file."]
+      ? [
+          ` Over a link, a tool: step can name only a file ending in one of ${TOOL_FILE_EXTENSIONS.join(", ")}.`,
+        ]
       : []),
   ].join("");
 }
@@ -186,8 +191,11 @@ export async function prepareToolStepInputs(
   toolId: string,
   args: Record<string, unknown>
 ): Promise<PreparedToolStep> {
-  if (project instanceof ClientProjectAccess && canonicalToolId(toolId) === "e2e-execute") {
-    return prepareNestedFlow(registry, project, toolId, args);
+  // A step line stages only its own snapshots: a nested run writes into the
+  // files of the call, which return to the client once the step is saved.
+  const sent = project instanceof StagedBaselines ? project.inner : project;
+  if (sent instanceof ClientProjectAccess && canonicalToolId(toolId) === "e2e-execute") {
+    return prepareNestedFlow(registry, sent, toolId, args);
   }
   const files = toolStepFilePaths(registry, toolId, args).filter(
     ({ spec }) => spec.unwrapWhenSet === undefined || args[spec.unwrapWhenSet] === undefined
@@ -240,24 +248,9 @@ async function prepareHostFileArguments(
   if (fileArgs.length === 0) return { args, cleanup: async () => {} };
   const wrapped: Record<string, unknown> = { ...args };
   for (const file of fileArgs) {
-    const where = `"${escapeInline(file.path)}" (argument ${file.spec.target} of ${toolId})`;
-    let st: Stats;
-    try {
-      st = await stat(file.path);
-    } catch (err) {
-      const code = (err as NodeJS.ErrnoException).code;
-      if (code !== "ENOENT" && code !== "ENOTDIR") {
-        throw new FileInputError(`cannot read ${where}: ${escapeInline(String(code ?? err))}`);
-      }
-      const relative =
-        path.isAbsolute(file.path) || path.win32.isAbsolute(file.path)
-          ? ""
-          : isUnexpandedPath(file.path)
-            ? `; nothing expands "~", variables, commands or URLs in a file argument, so pass the file's absolute path`
-            : `; a relative path is looked up in the tool server's working directory, not the e2e test's, so pass the file's absolute path`;
-      throw new FileInputError(`there is no file at ${where}${relative}`);
-    }
-    if (!st.isFile()) throw new FileInputError(`${where} is not a file`);
+    const checked = await hostFileArgumentStat(toolId, file.spec.target, file.path);
+    if ("refusal" in checked) throw new FileInputError(checked.refusal);
+    const st = checked.stats;
     const wire: FileInputWire = {
       [FILE_INPUT_MARKER]: true,
       path: file.path,
@@ -320,6 +313,8 @@ async function prepareNestedFlow(
     input.canonical = hop.canonical;
     input.spelling = hop.spelling;
     input.members = project.members;
+    const baselineDir = project.savedTestMember(target.paths)?.baselineDir;
+    if (baselineDir !== undefined) input.baselineDir = baselineDir;
   }
   return {
     args: resolved.args,

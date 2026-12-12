@@ -1,5 +1,15 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { DESCRIBE_DOM_SCRIPT } from "../src/tools/describe/platforms/chromium";
+import { FAILURE_CODES, FailureError } from "@argent/registry";
+import {
+  type ChromiumWalkLimits,
+  DESCRIBE_DOM_SCRIPT,
+  buildDescribeDomScript,
+  describeChromium,
+  evaluateDescribeDom,
+} from "../src/tools/describe/platforms/chromium";
+import type { DescribeNode } from "../src/tools/describe/contract";
+import { adaptChromiumTreeForFlows } from "../src/tools/flows/flow-chromium-tree";
+import { findAll, type Selector } from "../src/utils/ui-tree-match";
 
 /**
  * `DESCRIBE_DOM_SCRIPT` is an IIFE injected via Runtime.evaluate that walks the live
@@ -184,6 +194,9 @@ class MockDocument {
   elementsFromPoint(this: { documentElement: unknown }, x: number, y: number): unknown[] {
     return paintedAt([this.documentElement], x, y);
   }
+  elementFromPoint(this: { documentElement: unknown }, x: number, y: number): unknown {
+    return paintedAt([this.documentElement], x, y)[0] ?? null;
+  }
 }
 // The browser's globals of those names, which a page's own can replace.
 const builtins = {
@@ -204,12 +217,24 @@ nodeProto.getRootNode = function (this: Record<string, unknown>) {
 // Matches only the fixture's top-layer pseudo-class and throws on any other, as a
 // Chromium does on a pseudo-class it lacks.
 elementProto.matches = function (this: Record<string, unknown>, sel: string) {
+  if (sel === ":disabled") return this.__disabledState === true;
   if (sel !== this.__topLayer) throw new SyntaxError(`unsupported selector ${sel}`);
   return true;
 };
+const domRect = (r: Rect) => ({
+  left: r.x,
+  top: r.y,
+  right: r.x + r.w,
+  bottom: r.y + r.h,
+  width: r.w,
+  height: r.h,
+});
 elementProto.getBoundingClientRect = function (this: Record<string, unknown>) {
-  const r = this.__rect as Rect;
-  return { left: r.x, top: r.y, right: r.x + r.w, bottom: r.y + r.h, width: r.w, height: r.h };
+  return domRect(this.__rect as Rect);
+};
+// One box per line of a wrapped inline element (the fixture's lines), else the border box.
+elementProto.getClientRects = function (this: Record<string, unknown>) {
+  return ((this.__lines as Rect[] | undefined) ?? [this.__rect as Rect]).map(domRect);
 };
 
 type Rect = { x: number; y: number; w: number; h: number };
@@ -230,8 +255,10 @@ type Opts = {
   // screen CTM [a, b, c, d, e, f].
   nestedSvg?: { viewport: Rect; ctm: number[] };
   topLayer?: string; // the pseudo-class (":modal", ...) that puts it in the top layer
+  disabledState?: boolean; // matches :disabled (a disabled control, or one in a disabled fieldset)
   painted?: Rect; // where document.elementsFromPoint hits it
   content?: Rect | null; // painted extent of own inline content (Range)
+  lines?: Rect[]; // getClientRects: the line boxes of a wrapped inline element
   style?: Record<string, string>;
   attrs?: Record<string, string>;
   children?: MockElement[];
@@ -270,7 +297,9 @@ function el(opts: Opts = {}): MockElement {
   node.__attrs = opts.attrs ?? {};
   node.__rect = rect;
   node.__topLayer = opts.topLayer;
+  node.__disabledState = opts.disabledState;
   node.__painted = opts.painted;
+  node.__lines = opts.lines;
   if (opts.client) {
     node.__clientLeft = opts.client.left;
     node.__clientTop = opts.client.top;
@@ -281,10 +310,9 @@ function el(opts: Opts = {}): MockElement {
   node.__offsetHeight = opts.offset?.height ?? rect.h;
   node.__offsetLeft = opts.offset?.left;
   node.__offsetTop = opts.offset?.top;
-  if (opts.scrollSize) {
-    node.__scrollWidth = opts.scrollSize.width;
-    node.__scrollHeight = opts.scrollSize.height;
-  }
+  // Like a real element's, its scroll size is at least its box when nothing overflows.
+  node.__scrollWidth = opts.scrollSize?.width ?? rect.w;
+  node.__scrollHeight = opts.scrollSize?.height ?? rect.h;
   node.__scrollLeft = opts.scrolled?.left ?? 0;
   node.__scrollTop = opts.scrolled?.top ?? 0;
   node.children = opts.children ?? [];
@@ -320,6 +348,8 @@ function el(opts: Opts = {}): MockElement {
         if (++hitTests > 10_000) throw new Error("hit-tested a shadow root without end");
         return [...paintedAt(opts.shadow!, x, y), ...outerHits(x, y)];
       },
+      elementFromPoint: (x: number, y: number) =>
+        paintedAt(opts.shadow!, x, y)[0] ?? outerHits(x, y)[0] ?? null,
     };
     const own = (n: Record<string, unknown>, parent: unknown) => {
       n.__root = shadowRoot;
@@ -368,6 +398,8 @@ function el(opts: Opts = {}): MockElement {
     position: "static",
     cssFloat: "none",
     writingMode: "horizontal-tb",
+    columnCount: "auto",
+    columnWidth: "auto",
   };
   const s = { ...baseStyle, ...(opts.style ?? {}) };
   if (opts.style?.overflow && !opts.style.overflowX) s.overflowX = opts.style.overflow;
@@ -401,6 +433,17 @@ function inputEl(
     );
   }
   return node;
+}
+
+// The walker run() evaluates: describe's unless a test sets other limits (withLimits).
+let scriptUnderTest = DESCRIBE_DOM_SCRIPT;
+function withLimits<T>(limits: ChromiumWalkLimits, fn: () => T): T {
+  scriptUnderTest = buildDescribeDomScript(limits);
+  try {
+    return fn();
+  } finally {
+    scriptUnderTest = DESCRIBE_DOM_SCRIPT;
+  }
 }
 
 // `pageGlobals` are globals a page script defines, in scope while the script evaluates;
@@ -471,6 +514,11 @@ function run(
         selectNodeContents: (e: Record<string, unknown>) => {
           target = e;
         },
+        // Over a text node: its painted text, one box (the fixture's content).
+        getClientRects: () => {
+          const r = target?.__content as Rect | null | undefined;
+          return r ? [domRect(r)] : [];
+        },
         // Model a real Range over selectNodeContents(el): the union of the element's own
         // painted inline content (__content) AND the layout boxes of its descendants that
         // still occupy layout — i.e. everything except display:none (visibility:hidden and
@@ -519,7 +567,7 @@ function run(
   root.parentNode = g.document;
   Object.assign(g, builtins, pageGlobals);
   try {
-    const payload = (0, eval)(DESCRIBE_DOM_SCRIPT) as string;
+    const payload = (0, eval)(scriptUnderTest) as string;
     return JSON.parse(payload);
   } finally {
     for (const [k, v] of Object.entries(saved)) {
@@ -4445,10 +4493,10 @@ describe("DESCRIBE_DOM_SCRIPT overflow clipping", () => {
       for (let i = 0; i < rowCount; i++) expect(pxFrame(tree, `r${i}`).h).toBe(0);
       return n;
     };
-    // Three times per wrapper: its own walk, the clips the rows' hit tests cross, and
-    // whether it escapes them.
-    expect(reads(1)).toBe(60);
-    expect(reads(30)).toBe(60);
+    // Four times per wrapper: its own walk, the clips the rows' hit tests cross, whether
+    // it escapes them, and the selection's seeds (whether a hit is under an overlay).
+    expect(reads(1)).toBe(80);
+    expect(reads(30)).toBe(80);
   });
 
   it("hit-tests each probe point once however many stacked rows probe it", () => {
@@ -4701,8 +4749,10 @@ describe("DESCRIBE_DOM_SCRIPT overflow clipping", () => {
       for (let i = 0; i < rowCount; i++) expect(pxFrame(tree, `r${i}`).h).toBe(0);
       return { styles, parents };
     };
-    expect(reads(1)).toEqual({ styles: 62, parents: 2 });
-    expect(reads(30)).toEqual({ styles: 62, parents: 2 });
+    // The selection's seeds hit the leaf too: one more style read for each box, and one
+    // more climb past the top for the hit's ancestors and for the overlay check.
+    expect(reads(1)).toEqual({ styles: 93, parents: 4 });
+    expect(reads(30)).toEqual({ styles: 93, parents: 4 });
   });
 
   it("walks a hit up through thousands of display:contents boxes", () => {
@@ -6908,5 +6958,1630 @@ describe("DESCRIBE_DOM_SCRIPT clips across shadow trees and ignored overflow", (
     const page = findById(run([row("a", BOX)], body).tree, "page")!;
     expect(page.scrollable).toBe(true);
     expect(page.clipFrame).toBeUndefined();
+  });
+});
+
+// A cut of the walk (the node budget or MAX_DEPTH) leaves elements out. The
+// e2e runner warns on a result the cut can change, so the walk reports both
+// kinds and marks the elements it was inside when a cut came.
+describe("DESCRIBE_DOM_SCRIPT cuts", () => {
+  /** `depth` nested wrappers around `leaf`; with the html and body above, its depth is depth + 2. */
+  function nested(depth: number, leaf: MockElement): MockElement {
+    let node = leaf;
+    for (let i = 0; i < depth; i++) node = el({ rect: BOX, children: [node] });
+    return node;
+  }
+  type Cut = { tree: unknown; truncated: boolean; depthCut?: boolean };
+
+  it("records a depth cut of an element the walk would emit, and walks its siblings on", () => {
+    const { tree, truncated, depthCut } = run([
+      el({ attrs: { id: "before" }, rect: BOX, children: [el({ text: "B1", rect: BOX })] }),
+      el({
+        attrs: { id: "deep" },
+        rect: BOX,
+        children: [nested(70, el({ text: "DEEP", rect: BOX })), el({ text: "SIBLING", rect: BOX })],
+      }),
+      el({ text: "AFTER", rect: BOX }),
+    ]) as Cut;
+    expect(truncated).toBe(false);
+    expect(depthCut).toBe(true);
+    expect(valuesOf(tree)).toEqual(expect.arrayContaining(["B1", "SIBLING", "AFTER"]));
+    expect(valuesOf(tree)).not.toContain("DEEP");
+    // The ancestors of the cut point, not a container walked whole. Not past
+    // #deep either: the flow flatten keeps the text of an element with an id
+    // off its ancestors, so the cut shortened no text of theirs.
+    expect(findById(tree, "deep")!.cutInside).toBe(true);
+    expect((tree as Record<string, unknown>).cutInside).toBeUndefined();
+    expect(findById(tree, "before")!.cutInside).toBeUndefined();
+  });
+
+  it("marks a container whose own text the cut shortened, not one whose cut is in a child with an id", () => {
+    const { tree } = run([
+      el({
+        attrs: { id: "A" },
+        rect: BOX,
+        children: [
+          el({ text: "Hello", rect: BOX }),
+          el({
+            attrs: { id: "B" },
+            rect: BOX,
+            children: [nested(70, el({ text: "X", rect: BOX }))],
+          }),
+        ],
+      }),
+      el({
+        attrs: { id: "C" },
+        rect: BOX,
+        children: [
+          el({ text: "Hello", rect: BOX }),
+          // A wrapper with no id: its text is C's text.
+          el({
+            rect: BOX,
+            children: [nested(70, el({ text: "X", rect: BOX })), el({ text: "Y", rect: BOX })],
+          }),
+        ],
+      }),
+    ]) as Cut;
+    expect(findById(tree, "B")!.cutInside).toBe(true);
+    expect(findById(tree, "A")!.cutInside).toBeUndefined();
+    expect(findById(tree, "C")!.cutInside).toBe(true);
+  });
+
+  it.each([
+    ["hidden", el({ text: "DEEP", rect: BOX, style: { display: "none" } })],
+    ["empty", el({ rect: BOX })],
+  ])("records no depth cut for a %s element past the limit", (_, leaf) => {
+    // The leaf is at depth 61, the first past MAX_DEPTH (60).
+    const { tree, depthCut } = run([
+      el({ attrs: { id: "deep" }, rect: BOX, children: [nested(58, leaf)] }),
+    ]) as Cut;
+    expect(depthCut).toBe(false);
+    expect(findById(tree, "deep")!.cutInside).toBeUndefined();
+  });
+
+  it("records a depth cut for a shown element right past the limit", () => {
+    const { tree, depthCut } = run([
+      el({
+        attrs: { id: "deep" },
+        rect: BOX,
+        children: [nested(58, el({ text: "DEEP", rect: BOX }))],
+      }),
+    ]) as Cut;
+    expect(depthCut).toBe(true);
+    expect(findById(tree, "deep")!.cutInside).toBe(true);
+  });
+
+  it("marks the containers the node budget cut inside", () => {
+    // MAX_NODES is 5000.
+    const rows = Array.from({ length: 5100 }, (_, i) => el({ text: "R" + i, rect: BOX }));
+    const { tree, truncated, depthCut } = run([
+      el({ attrs: { id: "before" }, rect: BOX, children: [el({ text: "B1", rect: BOX })] }),
+      el({ attrs: { id: "list" }, rect: BOX, children: rows }),
+    ]) as Cut;
+    expect(truncated).toBe(true);
+    expect(depthCut).toBe(false);
+    expect(findById(tree, "list")!.cutInside).toBe(true);
+    expect(findById(tree, "before")!.cutInside).toBeUndefined();
+  });
+
+  it("marks a container that lost a later child to the node budget, past a child with an id", () => {
+    // MAX_NODES is 5000: the budget runs out inside #list, and #after is never walked.
+    const rows = Array.from({ length: 5100 }, (_, i) => el({ text: "R" + i, rect: BOX }));
+    const { tree, truncated } = run([
+      el({
+        attrs: { id: "outer" },
+        rect: BOX,
+        children: [
+          el({ attrs: { id: "list" }, rect: BOX, children: rows }),
+          el({ text: "AFTER", rect: BOX }),
+        ],
+      }),
+    ]) as Cut;
+    expect(truncated).toBe(true);
+    expect(valuesOf(tree)).not.toContain("AFTER");
+    expect(findById(tree, "list")!.cutInside).toBe(true);
+    expect(findById(tree, "outer")!.cutInside).toBe(true);
+  });
+});
+
+describe("describeChromium cut flags", () => {
+  const api = (payload: Record<string, unknown>) =>
+    ({
+      refreshViewport: async () => ({ width: W, height: H }),
+      cdp: { send: async () => ({ result: { value: JSON.stringify(payload) } }) },
+    }) as unknown as Parameters<typeof describeChromium>[0];
+  const tree = { role: "html", frame: { x: 0, y: 0, width: 1, height: 1 }, children: [] };
+
+  it("sets truncated with no hint on a depth cut", async () => {
+    const data = await describeChromium(api({ tree, truncated: false, depthCut: true }));
+    expect(data.truncated).toBe(true);
+    expect(data.hint).toBeUndefined();
+  });
+
+  it("sets truncated and the node budget hint on a node cut", async () => {
+    const data = await describeChromium(api({ tree, truncated: true, depthCut: false }));
+    expect(data.truncated).toBe(true);
+    expect(data.hint).toMatch(/node budget/);
+  });
+
+  it("sets no truncated on a whole walk", async () => {
+    const data = await describeChromium(api({ tree, truncated: false, depthCut: false }));
+    expect("truncated" in data).toBe(false);
+  });
+
+  it("gives the window hint and no truncated when only elements outside the window are cut", async () => {
+    const data = await describeChromium(api({ tree, cutOutsideWindow: true }));
+    expect("truncated" in data).toBe(false);
+    expect(data.hint).toMatch(/all elements in the window, but not all elements outside/);
+  });
+
+  it("gives no window hint when a depth cut can leave out elements in the window too", async () => {
+    const data = await describeChromium(api({ tree, depthCut: true, cutOutsideWindow: true }));
+    expect(data.truncated).toBe(true);
+    expect(data.hint).toBeUndefined();
+  });
+
+  it("keeps the node budget hint when elements in the window are cut too", async () => {
+    const data = await describeChromium(api({ tree, truncated: true, cutOutsideWindow: true }));
+    expect(data.truncated).toBe(true);
+    expect(data.hint).toMatch(/node budget/);
+  });
+});
+
+describe("evaluateDescribeDom compiles the walker once per page", () => {
+  const tree = { role: "html", frame: { x: 0, y: 0, width: 1, height: 1 }, children: [] };
+  const value = { result: { value: JSON.stringify({ tree }) } };
+  const protocolError = (message: string) =>
+    new FailureError(message, {
+      error_code: FAILURE_CODES.DEBUGGER_CDP_PROTOCOL_ERROR,
+      failure_stage: "debugger_cdp_protocol",
+      failure_area: "tool_server",
+      error_kind: "unknown",
+    });
+
+  // A page that keeps each compiled function. The compile step evaluates the real
+  // expression (it only defines functions) and keeps a stand-in that answers the walk
+  // with `value`, under the same token; a call applies the real call declaration.
+  // `reuseIds` gives each live id to another object, as a new CDP session does; `fail`
+  // answers the next call with an error.
+  function page(opts: { noObject?: boolean } = {}) {
+    const sent: { method: string; params: Record<string, unknown> }[] = [];
+    const objects = new Map<string, unknown>();
+    let made = 0;
+    let token = "";
+    let fail: Error | null = null;
+    const cdp = {
+      send: async (method: string, params: Record<string, unknown>) => {
+        sent.push({ method, params });
+        if (method === "Runtime.evaluate" && !params.returnByValue) {
+          if (opts.noObject) return { result: { type: "undefined" } };
+          const fn = (0, eval)(params.expression as string) as { argentDescribe: string };
+          token = fn.argentDescribe;
+          const objectId = `fn-${++made}`;
+          objects.set(
+            objectId,
+            Object.assign(() => value.result.value, { argentDescribe: fn.argentDescribe })
+          );
+          return { result: { type: "function", objectId } };
+        }
+        if (method === "Runtime.callFunctionOn") {
+          if (fail) {
+            const err = fail;
+            fail = null;
+            throw err;
+          }
+          const target = objects.get(params.objectId as string);
+          if (target === undefined) throw protocolError("Could not find object with given id");
+          const declaration = (0, eval)(`(${params.functionDeclaration as string})`) as (
+            ...args: unknown[]
+          ) => unknown;
+          const args = (params.arguments as { value: unknown }[]).map((a) => a.value);
+          // A throw in the call comes back as exceptionDetails, as from CDP.
+          try {
+            return { result: { value: declaration.apply(target, args) } };
+          } catch {
+            return { result: { type: "object" }, exceptionDetails: { text: "Uncaught" } };
+          }
+        }
+        return value;
+      },
+    };
+    return {
+      cdp,
+      sent,
+      methods: () => sent.map((s) => s.method),
+      navigate: () => objects.clear(),
+      reuseIds: (other: unknown) => {
+        for (const id of objects.keys()) objects.set(id, other);
+      },
+      failNext: (err: Error) => (fail = err),
+      lastToken: () => token,
+    };
+  }
+
+  it("evaluates the function on the first read and only calls it after", async () => {
+    const p = page();
+    await evaluateDescribeDom(p.cdp);
+    await evaluateDescribeDom(p.cdp);
+    expect(p.methods()).toEqual([
+      "Runtime.evaluate",
+      "Runtime.callFunctionOn",
+      "Runtime.callFunctionOn",
+    ]);
+    expect(p.sent[1]!.params.objectId).toBe("fn-1");
+    expect(p.sent[2]!.params.objectId).toBe("fn-1");
+  });
+
+  it("keeps one function for each set of limits", async () => {
+    const p = page();
+    await evaluateDescribeDom(p.cdp);
+    await evaluateDescribeDom(p.cdp, { maxDepth: 96, maxNodes: 12_000 });
+    await evaluateDescribeDom(p.cdp);
+    await evaluateDescribeDom(p.cdp, { maxDepth: 96, maxNodes: 12_000 });
+    const calls = p.sent.filter((s) => s.method === "Runtime.callFunctionOn");
+    expect(calls.map((c) => c.params.objectId)).toEqual(["fn-1", "fn-2", "fn-1", "fn-2"]);
+    expect(p.methods().filter((m) => m === "Runtime.evaluate")).toHaveLength(2);
+  });
+
+  it("compiles again once when the page lost the function", async () => {
+    const p = page();
+    await evaluateDescribeDom(p.cdp);
+    p.navigate();
+    const data = await evaluateDescribeDom(p.cdp);
+    expect(data.tree).toEqual(tree);
+    expect(p.methods()).toEqual([
+      "Runtime.evaluate",
+      "Runtime.callFunctionOn",
+      "Runtime.callFunctionOn",
+      "Runtime.evaluate",
+      "Runtime.callFunctionOn",
+    ]);
+    expect(p.sent[4]!.params.objectId).toBe("fn-2");
+  });
+
+  it("compiles again when a new session gives the id to another object", async () => {
+    const p = page();
+    await evaluateDescribeDom(p.cdp);
+    p.reuseIds({ n: 1 });
+    const data = await evaluateDescribeDom(p.cdp);
+    expect(data.tree).toEqual(tree);
+    expect(p.methods()).toEqual([
+      "Runtime.evaluate",
+      "Runtime.callFunctionOn",
+      "Runtime.callFunctionOn",
+      "Runtime.evaluate",
+      "Runtime.callFunctionOn",
+    ]);
+    // The next read calls the new function only.
+    await evaluateDescribeDom(p.cdp);
+    expect(p.sent.at(-1)!.params.objectId).toBe("fn-2");
+  });
+
+  it("never calls a page function that took the id", async () => {
+    const p = page();
+    await evaluateDescribeDom(p.cdp);
+    let calls = 0;
+    p.reuseIds(() => {
+      calls++;
+      return "page";
+    });
+    const data = await evaluateDescribeDom(p.cdp);
+    expect(data.tree).toEqual(tree);
+    expect(calls).toBe(0);
+  });
+
+  it("compiles again when the id names a page object whose check throws", async () => {
+    const p = page();
+    await evaluateDescribeDom(p.cdp);
+    // A revoked Proxy of a function: typeof "function", and any property read throws.
+    const revocable = Proxy.revocable(function () {}, {});
+    revocable.revoke();
+    p.reuseIds(revocable.proxy);
+    const data = await evaluateDescribeDom(p.cdp);
+    expect(data.tree).toEqual(tree);
+    expect(p.methods().slice(2)).toEqual([
+      "Runtime.callFunctionOn",
+      "Runtime.evaluate",
+      "Runtime.callFunctionOn",
+    ]);
+  });
+
+  it("fails a read whose walk throws, with no second compile", async () => {
+    const p = page();
+    await evaluateDescribeDom(p.cdp);
+    p.reuseIds(
+      Object.assign(
+        () => {
+          throw new Error("walk threw");
+        },
+        { argentDescribe: p.lastToken() }
+      )
+    );
+    await expect(evaluateDescribeDom(p.cdp)).rejects.toThrow(/Chromium describe failed: Uncaught/);
+    expect(p.methods()).toEqual([
+      "Runtime.evaluate",
+      "Runtime.callFunctionOn",
+      "Runtime.callFunctionOn",
+    ]);
+  });
+
+  it("compiles again after a lost context too", async () => {
+    const p = page();
+    await evaluateDescribeDom(p.cdp);
+    p.failNext(protocolError("Cannot find context with specified id"));
+    await evaluateDescribeDom(p.cdp);
+    expect(p.methods().slice(2)).toEqual([
+      "Runtime.callFunctionOn",
+      "Runtime.evaluate",
+      "Runtime.callFunctionOn",
+    ]);
+  });
+
+  it("fails the read on a timeout, with no second walk", async () => {
+    const p = page();
+    await evaluateDescribeDom(p.cdp);
+    const timeout = new FailureError("CDP request Runtime.callFunctionOn timed out", {
+      error_code: FAILURE_CODES.DEBUGGER_CDP_REQUEST_TIMEOUT,
+      failure_stage: "debugger_cdp_send",
+      failure_area: "tool_server",
+      error_kind: "timeout",
+    });
+    p.failNext(timeout);
+    await expect(evaluateDescribeDom(p.cdp)).rejects.toBe(timeout);
+    expect(p.methods()).toEqual([
+      "Runtime.evaluate",
+      "Runtime.callFunctionOn",
+      "Runtime.callFunctionOn",
+    ]);
+    // The function is still there: the next read calls it.
+    await evaluateDescribeDom(p.cdp);
+    expect(p.methods()).toHaveLength(4);
+    expect(p.sent[3]!.params.objectId).toBe("fn-1");
+  });
+
+  it("sends the walker as one expression when the page gives no function", async () => {
+    const p = page({ noObject: true });
+    const data = await evaluateDescribeDom(p.cdp);
+    expect(data.tree).toEqual(tree);
+    expect(p.methods()).toEqual(["Runtime.evaluate", "Runtime.evaluate"]);
+    expect(p.sent[1]!.params).toMatchObject({ returnByValue: true });
+    expect(p.sent[1]!.params.expression).toBe(DESCRIBE_DOM_SCRIPT);
+  });
+});
+
+describe("DESCRIBE_DOM_SCRIPT window-first selection", () => {
+  type Out = { tree: unknown; truncated: boolean; cutOutsideWindow?: boolean };
+  const rows = (prefix: string, n: number, y0: number) =>
+    Array.from({ length: n }, (_, i) =>
+      row(`${prefix}${i}`, { x: 0, y: y0 + i * 20, w: 200, h: 20 })
+    );
+  const budget = (maxNodes: number) => ({ maxDepth: 60, maxNodes });
+  const ids = (out: Out) => identifiersOf(out.tree);
+  // A page global that replaces Map turns the selection off: the walk in page order.
+  const inPageOrder = { Map: class {} };
+
+  it("keeps every row in the window and fills the rest with the rows nearest to it", () => {
+    // 40 rows above the window, 5 in it, 40 below; 20 units (html and body take 2).
+    const page = () => [...rows("a", 40, -820), ...rows("in", 5, 0), ...rows("b", 40, 1020)];
+    const out = withLimits(budget(20), () => run(page())) as Out;
+    expect(out.truncated).toBe(false);
+    expect(out.cutOutsideWindow).toBe(true);
+    const kept = ids(out);
+    expect(kept).toHaveLength(18);
+    for (let i = 0; i < 5; i++) expect(kept).toContain(`in${i}`);
+    for (const near of ["a39", "a33", "b0", "b5"]) expect(kept).toContain(near);
+    for (const far of ["a0", "a32", "b7", "b39"]) expect(kept).not.toContain(far);
+    // Page order.
+    const order = (id: string) =>
+      (id[0] === "a" ? 0 : id[0] === "i" ? 1 : 2) * 100 + Number(id.replace(/\D/g, ""));
+    expect(kept).toEqual([...kept].sort((x, y) => order(x) - order(y)));
+    // In page order the budget goes to the rows above the window.
+    const before = withLimits(budget(20), () =>
+      run(page(), undefined, {}, "CSS1Compat", inPageOrder)
+    ) as Out;
+    expect(before.truncated).toBe(true);
+    expect(ids(before).some((id) => id.startsWith("in"))).toBe(false);
+  });
+
+  it("sets truncated, cutting in page order, when the window alone is over the budget", () => {
+    const out = withLimits(budget(20), () =>
+      run([...rows("a", 5, -120), ...rows("in", 30, 0)])
+    ) as Out;
+    expect(out.truncated).toBe(true);
+    expect(ids(out)).toEqual(Array.from({ length: 18 }, (_, i) => `in${i}`));
+  });
+
+  it("keeps the whole window up to maxNodes and stops the fill outside it at fillNodes", () => {
+    const page = () => [...rows("in", 25, 0), ...rows("b", 20, 1020)];
+    const out = withLimits({ maxDepth: 96, maxNodes: 30, fillNodes: 10 }, () => run(page())) as Out;
+    expect(out.truncated).toBe(false);
+    expect(out.cutOutsideWindow).toBe(true);
+    expect(ids(out)).toEqual(Array.from({ length: 25 }, (_, i) => `in${i}`));
+  });
+
+  it("keeps a fixed element whose parent is far from the window when a hit test finds it", () => {
+    const pinned = (painted: boolean) => {
+      // Under the hit-test point at (300, 300).
+      const rect = { x: 250, y: 250, w: 200, h: 100 };
+      return el({
+        attrs: { id: "pinned", onclick: "" },
+        text: "pinned",
+        rect,
+        painted: painted ? rect : undefined,
+        style: { position: "fixed" },
+      });
+    };
+    const page = (painted: boolean) => [
+      el({
+        attrs: { id: "far" },
+        rect: { x: 0, y: -5000, w: 200, h: 20 },
+        children: [pinned(painted)],
+      }),
+      ...rows("b", 40, 1020),
+    ];
+    const out = withLimits(budget(20), () => run(page(true))) as Out;
+    expect(ids(out)).toContain("pinned");
+    expect(pxFrame(out.tree, "pinned")).toEqual({ x: 250, y: 250, w: 200, h: 100 });
+    expect(out.truncated).toBe(false);
+    // With no hit on it, its far parent gets no budget.
+    expect(ids(withLimits(budget(20), () => run(page(false))) as Out)).not.toContain("pinned");
+  });
+
+  it("keeps a floating button 16 px from a corner whose parent is far from the window", () => {
+    // A 56 px action button in a page footer, 16 px from the bottom right corner, where
+    // no point of the grid, the edges or the corners at 12 px lands.
+    const rect = { x: W - 72, y: H - 72, w: 56, h: 56 };
+    const fab = el({
+      attrs: { id: "fab", onclick: "" },
+      text: "Top",
+      rect,
+      painted: rect,
+      style: { position: "fixed" },
+    });
+    const footer = el({ rect: { x: 0, y: 5000, w: 200, h: 200 }, children: [fab] });
+    const out = withLimits(budget(20), () => run([...rows("b", 40, 1020), footer])) as Out;
+    expect(ids(out)).toContain("fab");
+    expect(out.truncated).toBe(false);
+  });
+
+  it("keeps a slotted light child in the window under a far shadow host", () => {
+    const page = (painted: boolean) => {
+      const rect = { x: 0, y: 300, w: 200, h: 40 };
+      const light = el({
+        attrs: { id: "slotted", onclick: "" },
+        text: "slotted",
+        rect,
+        painted: painted ? rect : undefined,
+      });
+      const slot = el({ tag: "slot", rect: ZERO, style: { display: "contents" } });
+      (light as Record<string, unknown>).assignedSlot = slot;
+      const wrapper = el({ rect: { x: 0, y: -5000, w: 200, h: 20 }, children: [slot] });
+      (slot as Record<string, unknown>).parentNode = wrapper;
+      const host = el({
+        tag: "x-host",
+        rect: { x: 0, y: -5000, w: 200, h: 20 },
+        children: [light],
+        shadow: [wrapper],
+      });
+      return [host, ...rows("b", 40, 1020)];
+    };
+    const out = withLimits(budget(20), () => run(page(true))) as Out;
+    expect(ids(out)).toContain("slotted");
+    expect(out.truncated).toBe(false);
+    expect(ids(withLimits(budget(20), () => run(page(false))) as Out)).not.toContain("slotted");
+  });
+
+  it("keeps the rows of a box above the window whose overflow reaches into it", () => {
+    // A body-like box one window tall, scrolled 3000px up, whose content overflows it.
+    const page = el({
+      attrs: { id: "page" },
+      rect: { x: 0, y: -3000, w: W, h: H },
+      scrollSize: { width: W, height: 5000 },
+      children: rows("in", 5, 0),
+    });
+    const out = withLimits(budget(20), () => run([page, ...rows("b", 40, 1020)])) as Out;
+    for (let i = 0; i < 5; i++) expect(ids(out)).toContain(`in${i}`);
+    expect(out.truncated).toBe(false);
+  });
+
+  it("keeps the buttons of a box right of the window whose overflow runs left into it", () => {
+    // The track of a right-to-left strip scrolled to its end: its box is past the right
+    // edge, its buttons overflow it to the left, into the window. No hit test finds them.
+    const track = el({
+      attrs: { id: "track" },
+      rect: { x: 8000, y: 150, w: W, h: 40 },
+      scrollSize: { width: 9000, height: 40 },
+      children: Array.from({ length: 5 }, (_, i) =>
+        el({
+          attrs: { id: `day${i}`, onclick: "" },
+          text: `day ${i}`,
+          rect: { x: i * 200, y: 150, w: 180, h: 40 },
+        })
+      ),
+    });
+    const out = withLimits(budget(20), () => run([track, ...rows("b", 40, 1020)])) as Out;
+    for (let i = 0; i < 5; i++) expect(ids(out)).toContain(`day${i}`);
+    expect(out.truncated).toBe(false);
+  });
+
+  it("keeps a long list's child right of the window whose overflow runs left into it", () => {
+    // A sampled row with no box makes the list read every row's rect once. Row 3000 is
+    // placed past the right edge, its right-to-left content overflowing back into the
+    // window; no hit test finds it, and the fill outside the window gets no units.
+    const kids = rows("r", 5000, -20_000);
+    (kids[0] as unknown as Record<string, unknown>).__rect = { x: 0, y: -20_000, w: 200, h: 0 };
+    const moved = el({
+      attrs: { id: "moved", onclick: "" },
+      text: "moved",
+      rect: { x: W + 8000, y: 300, w: 100, h: 20 },
+      scrollSize: { width: 9000, height: 20 },
+    });
+    kids[3000] = moved as unknown as (typeof kids)[number];
+    const list = el({
+      attrs: { id: "list" },
+      rect: { x: 0, y: -20_000, w: 200, h: 100_000 },
+      children: kids,
+    });
+    const out = withLimits({ maxDepth: 60, maxNodes: 5000, fillNodes: 53 }, () =>
+      run([list])
+    ) as Out;
+    expect(ids(out)).toContain("moved");
+    for (let i = 1000; i < 1050; i++) expect(ids(out)).toContain(`r${i}`);
+  });
+
+  it("reads a long block list by index, with the same rows as a read of every child", () => {
+    // Box reads of the rows, through Element.prototype as the script makes them.
+    const bcr = elementProto.getBoundingClientRect as (this: unknown) => unknown;
+    let reads = 0;
+    const read = (style: Record<string, string>) => {
+      // Off by 5px, so no row above the window is as far from it as one below.
+      const kids = rows("r", 1000, -10_005);
+      const isRow = new Set<unknown>(kids);
+      elementProto.getBoundingClientRect = function (this: unknown) {
+        if (isRow.has(this)) reads++;
+        return bcr.call(this);
+      };
+      reads = 0;
+      try {
+        const list = el({
+          attrs: { id: "list" },
+          rect: { x: 0, y: -10_005, w: 200, h: 20_000 },
+          style,
+          children: kids,
+        });
+        return { out: withLimits(budget(100), () => run([list])) as Out, reads };
+      } finally {
+        elementProto.getBoundingClientRect = bcr;
+      }
+    };
+    const block = read({});
+    const flex = read({ display: "flex", flexDirection: "column" });
+    expect(ids(block.out)).toEqual(ids(flex.out));
+    // Rows 500 to 550 are in the window; the rest of the budget goes to the rows next to it.
+    for (let i = 490; i < 560; i++) expect(ids(block.out)).toContain(`r${i}`);
+    expect(block.out.truncated).toBe(false);
+    expect(block.out.cutOutsideWindow).toBe(true);
+    // The flex list reads every row, the block list the ones it needs.
+    expect(flex.reads).toBeGreaterThanOrEqual(1000);
+    expect(block.reads).toBeLessThan(200);
+  });
+
+  it("keeps a sticky header stuck in the window rows before the first row in it", () => {
+    // Rows 500 to 549 fill the window; the header row 490 is stuck at its top, where no
+    // hit test finds it, and the fill outside the window gets no units.
+    const kids = rows("r", 1000, -10_000);
+    (kids[490] as unknown as Record<string, unknown>).__rect = { x: 0, y: 0, w: 200, h: 20 };
+    (kids[490] as unknown as Record<string, unknown>).__painted = undefined;
+    const list = el({
+      attrs: { id: "list" },
+      rect: { x: 0, y: -10_000, w: 200, h: 20_000 },
+      children: kids,
+    });
+    const out = withLimits({ maxDepth: 60, maxNodes: 5000, fillNodes: 53 }, () =>
+      run([list])
+    ) as Out;
+    expect(ids(out)).toContain("r490");
+    for (let i = 500; i < 550; i++) expect(ids(out)).toContain(`r${i}`);
+    expect(out.truncated).toBe(false);
+  });
+
+  it("reads a long list far above or far below the window by index", () => {
+    const bcr = elementProto.getBoundingClientRect as (this: unknown) => unknown;
+    const read = (y: number) => {
+      const kids = rows("r", 1000, y);
+      const isRow = new Set<unknown>(kids);
+      let reads = 0;
+      elementProto.getBoundingClientRect = function (this: unknown) {
+        if (isRow.has(this)) reads++;
+        return bcr.call(this);
+      };
+      try {
+        const list = el({
+          attrs: { id: "list" },
+          rect: { x: 0, y, w: 200, h: 20_000 },
+          children: kids,
+        });
+        const out = withLimits(budget(100), () => run([...rows("in", 5, 0), list])) as Out;
+        expect(ids(out)).toContain("in4");
+        return reads;
+      } finally {
+        elementProto.getBoundingClientRect = bcr;
+      }
+    };
+    expect(read(-30_000)).toBeLessThan(200);
+    expect(read(30_000)).toBeLessThan(200);
+  });
+
+  // A fixed element under a hit-test point, in a parent 5000px above the window, and 40
+  // rows below the window that take the budget first by distance.
+  const farFixed = (rect: Rect, painted = true) => [
+    el({
+      attrs: { id: "far" },
+      rect: { x: 0, y: -5000, w: 200, h: 20 },
+      children: [
+        el({
+          attrs: { id: "pinned", onclick: "" },
+          text: "pinned",
+          rect,
+          painted: painted ? rect : undefined,
+          style: { position: "fixed" },
+        }),
+      ],
+    }),
+    ...rows("b", 40, 1020),
+  ];
+
+  it("hits through a fixed overlay to a fixed element under it", () => {
+    // A fixed header over the first grid point (100, 100), after the button in page order,
+    // so on top. (Only an overlay whose first hit through found something is hit through
+    // again.)
+    const header = el({
+      attrs: { id: "header" },
+      rect: { x: 0, y: 0, w: W, h: 200 },
+      painted: { x: 0, y: 0, w: W, h: 200 },
+      style: { position: "fixed" },
+    });
+    const out = withLimits(budget(20), () =>
+      run([...farFixed({ x: 50, y: 50, w: 100, h: 100 }), header])
+    ) as Out;
+    expect(ids(out)).toContain("pinned");
+    expect(ids(out)).toContain("header");
+  });
+
+  it("finds a fixed bar along the window's edge and a button in its corner", () => {
+    // No point of the inner grid lands on either.
+    const bar = withLimits(budget(20), () => run(farFixed({ x: 0, y: 0, w: W, h: 10 }))) as Out;
+    expect(ids(bar)).toContain("pinned");
+    const corner = withLimits(budget(20), () => run(farFixed({ x: 0, y: 0, w: 20, h: 20 }))) as Out;
+    expect(ids(corner)).toContain("pinned");
+  });
+
+  // A block list of 100 rows above the window, with row 60 moved into it.
+  const movedRow = (opts: { firstEmpty?: boolean; painted?: boolean }) => {
+    const kids = rows("r", 100, -2005);
+    const moved = { x: 0, y: 500, w: 200, h: 20 };
+    const k60 = kids[60] as unknown as Record<string, unknown>;
+    k60.__rect = moved;
+    if (opts.painted) k60.__painted = moved;
+    if (opts.firstEmpty) (kids[0] as unknown as Record<string, unknown>).__rect = ZERO;
+    return withLimits(budget(20), () =>
+      run([
+        el({ attrs: { id: "list" }, rect: { x: 0, y: -2005, w: 200, h: 2000 }, children: kids }),
+      ])
+    ) as Out;
+  };
+
+  it("reads each row's box in a long list where a sampled row has none", () => {
+    // A row with no box can hold content anywhere, so the rows are checked one by one.
+    expect(ids(movedRow({ firstEmpty: true }))).toContain("r60");
+  });
+
+  it("keeps a row of a long list that a hit test finds out of block order", () => {
+    expect(ids(movedRow({ painted: true }))).toContain("r60");
+  });
+
+  it("finds the window in a long list where a binary search probe falls in a long hidden run", () => {
+    // 1000 rows; rows 467 to 532 are display: none and take no space. That run lies
+    // between two sampled rows (466 and 533), and the binary search's first probe (500)
+    // finds no box in the 32 rows after it. Row 800 is at the top of the window (5px off,
+    // so no two rows are as far from it).
+    const hiddenRow = (i: number) => i >= 467 && i < 533;
+    const above = Array.from({ length: 800 }, (_, i) => i).filter((i) => !hiddenRow(i)).length;
+    const y0 = -above * 20 - 5;
+    let shown = 0;
+    const kids = Array.from({ length: 1000 }, (_, i) => {
+      if (hiddenRow(i))
+        return el({ attrs: { id: `r${i}` }, rect: ZERO, style: { display: "none" } });
+      return row(`r${i}`, { x: 0, y: y0 + 20 * shown++, w: 200, h: 20 });
+    });
+    const list = el({
+      attrs: { id: "list" },
+      rect: { x: 0, y: y0, w: 200, h: 20 * shown },
+      children: kids,
+    });
+    const out = withLimits(budget(100), () => run([list])) as Out;
+    for (let i = 800; i < 850; i++) expect(ids(out)).toContain(`r${i}`);
+    expect(out.truncated).toBe(false);
+  });
+
+  // A block list of 1000 rows with row 500 moved out of its place in the flow (not one
+  // of the 16 sampled rows, and the binary search's first probe), the window at `top`.
+  const displacedRow = (top: number, moved: Rect) => {
+    const y0 = -top * 20 - 5;
+    const kids = rows("r", 1000, y0);
+    (kids[500] as unknown as Record<string, unknown>).__rect = moved;
+    const list = el({
+      attrs: { id: "list" },
+      rect: { x: 0, y: y0, w: 200, h: 20_000 },
+      children: kids,
+    });
+    return withLimits(budget(100), () => run([list])) as Out;
+  };
+
+  it("finds the window in a long list where the first probe lands on a row placed far above", () => {
+    // The hide-offscreen pattern, 300 rows below the window.
+    const out = displacedRow(200, { x: 0, y: -1_000_000, w: 200, h: 20 });
+    for (let i = 200; i < 250; i++) expect(ids(out)).toContain(`r${i}`);
+    expect(out.truncated).toBe(false);
+  });
+
+  it("finds the window in a long list where the first probe lands on a row moved far below", () => {
+    // Row 500 is translated away from the top of the window, where it was.
+    const out = displacedRow(500, { x: 0, y: 1_000_000, w: 200, h: 20 });
+    for (let i = 501; i < 550; i++) expect(ids(out)).toContain(`r${i}`);
+    expect(out.truncated).toBe(false);
+  });
+
+  it("reads the rows in the window on both sides of a row in it placed far above", () => {
+    // The search finds rows 501 on and stops at row 500; rows 480 to 499 are past it.
+    const out = displacedRow(480, { x: 0, y: -1_000_000, w: 200, h: 20 });
+    for (let i = 480; i < 515; i++) if (i !== 500) expect(ids(out)).toContain(`r${i}`);
+    expect(out.truncated).toBe(false);
+  });
+
+  // A block list of 5000 rows: rows 1000 to 1008 in the window, then `length` rows
+  // absolutely placed far above, then the rows that fill the rest of the window. Rows 1000
+  // and 1333 are sampled, so the run sits between two samples.
+  const placedRun = (length: number) => {
+    const kids = rows("r", 5000, 0);
+    for (let i = 0; i < 5000; i++) {
+      const flow = i < 1009 ? i : i < 1009 + length ? -1 : i - length;
+      const at = flow < 0 ? -1_000_000 : (flow - 1000) * 20 - 5;
+      (kids[i] as unknown as Record<string, unknown>).__rect = { x: 0, y: at, w: 200, h: 20 };
+    }
+    const list = el({
+      attrs: { id: "list" },
+      rect: { x: 0, y: -20_005, w: 200, h: 100_000 },
+      children: kids,
+    });
+    const out = withLimits(budget(100), () => run([list])) as Out;
+    for (let i = 1000; i < 1009; i++) expect(ids(out)).toContain(`r${i}`);
+    for (let i = 1009 + length; i < 1035 + length; i++) expect(ids(out)).toContain(`r${i}`);
+    expect(out.truncated).toBe(false);
+  };
+
+  it("reads the rows in the window before a run of rows placed far above", () => placedRun(10));
+
+  it("reads every row of a long list with a run of rows placed far above longer than it looks past", () =>
+    placedRun(100));
+
+  it("reads every row of a flex list, where order can move a row into the window", () => {
+    const kids = rows("r", 100, 1100);
+    (kids[70] as unknown as Record<string, unknown>).__rect = { x: 0, y: 500, w: 200, h: 20 };
+    const list = el({
+      attrs: { id: "list" },
+      rect: { x: 0, y: 0, w: 200, h: 3100 },
+      style: { display: "flex", flexDirection: "column" },
+      children: kids,
+    });
+    const out = withLimits(budget(10), () => run([list])) as Out;
+    expect(ids(out)).toContain("r70");
+    expect(out.truncated).toBe(false);
+  });
+
+  it("gives the same tree as the walk in page order on a page under the budget", () => {
+    const page = () => [
+      ...rows("a", 3, -60),
+      ...rows("in", 4, 0),
+      el({
+        rect: { x: 0, y: 2000, w: 200, h: 20 },
+        children: [row("fixed", { x: 0, y: 900, w: 100, h: 20 }, { position: "fixed" })],
+      }),
+      ...rows("b", 3, 2000),
+    ];
+    const out = run(page()) as Out;
+    const before = run(page(), undefined, {}, "CSS1Compat", inPageOrder) as Out;
+    expect(JSON.stringify(out.tree)).toBe(JSON.stringify(before.tree));
+    expect(out.truncated).toBe(false);
+    expect(out.cutOutsideWindow).toBe(false);
+  });
+});
+
+describe("DESCRIBE_DOM_SCRIPT runner read: covers and the disabled state", () => {
+  const RUNNER = { maxDepth: 96, maxNodes: 12_000, hitTest: true, states: true };
+  const runner = (children: MockElement[]) => withLimits(RUNNER, () => run(children));
+  const coverOf = (tree: unknown, id: string) => findById(tree, id)!.cover;
+  // A button hit where it paints (its rect, unless a fixture says otherwise).
+  const button = (id: string, rect: Rect, opts: Opts = {}) =>
+    el({ tag: "button", attrs: { id }, text: id, rect, painted: rect, ...opts });
+  const LEFT = { x: 0, y: 0, w: 200, h: 100 };
+  const RIGHT = { x: 500, y: 0, w: 200, h: 100 };
+  const WINDOW = { x: 0, y: 0, w: W, h: H };
+  // Only a node whose centre is where an element out of the flow paints is hit tested: a
+  // fixed layer over the window that takes no taps (no hit) puts every node there.
+  const glass = () => el({ rect: WINDOW, style: { position: "fixed" } });
+  // A box the hit paints (a background).
+  const OPAQUE = { backgroundColor: "rgb(204, 0, 0)" };
+
+  it("names the element a tap at a node's centre reaches, unless it is the node's own", () => {
+    const page = () => [
+      button("under", LEFT),
+      button("free", RIGHT),
+      button("under-toast", { x: 500, y: 620, w: 100, h: 60 }),
+      el({
+        attrs: { "role": "menuitem", "aria-label": "Rename", "id": "menu" },
+        rect: { x: 0, y: 0, w: 300, h: 300 },
+        painted: { x: 0, y: 0, w: 300, h: 300 },
+        style: { position: "absolute", ...OPAQUE },
+      }),
+      el({
+        attrs: { "data-testid": "toast" },
+        text: "Saved to your files",
+        rect: { x: 450, y: 600, w: 400, h: 100 },
+        painted: { x: 450, y: 600, w: 400, h: 100 },
+        style: { position: "fixed", ...OPAQUE },
+      }),
+    ];
+    const { tree } = runner(page());
+    expect(coverOf(tree, "under")).toEqual({
+      role: "menuitem",
+      label: "Rename",
+      identifier: "menu",
+    });
+    // Without a name, the cover's own text.
+    expect(coverOf(tree, "under-toast")).toEqual({
+      role: "div",
+      label: "Saved to your files",
+      identifier: "toast",
+    });
+    for (const id of ["free", "menu", "toast"]) expect(coverOf(tree, id), id).toBeUndefined();
+    // describe reads no covers.
+    expect(JSON.stringify(run(page()).tree)).not.toContain('"cover"');
+  });
+
+  it("finds a cover the walk folds away", () => {
+    const { tree } = runner([
+      button("beside-panel", { x: 0, y: 500, w: 200, h: 100 }),
+      // A backdrop that gives way to its only child, the dialog panel.
+      el({
+        rect: { x: 0, y: 400, w: W, h: 600 },
+        painted: { x: 0, y: 400, w: W, h: 600 },
+        style: { position: "fixed", backgroundColor: "rgba(0, 0, 0, 0.5)" },
+        children: [
+          el({
+            attrs: { id: "panel" },
+            rect: { x: 400, y: 500, w: 300, h: 200 },
+            painted: { x: 400, y: 500, w: 300, h: 200 },
+          }),
+        ],
+      }),
+    ]);
+    expect(coverOf(tree, "beside-panel")).toEqual({ role: "div" });
+  });
+
+  it("marks no node whose centre reaches its own child, its control or its ancestor", () => {
+    const { tree } = runner([
+      el({
+        attrs: { id: "card" },
+        rect: { x: 0, y: 0, w: 400, h: 400 },
+        painted: { x: 0, y: 0, w: 400, h: 400 },
+        children: [
+          // A span over the button's centre: the tap is the button's.
+          button("with-child", LEFT, {
+            children: [
+              el({
+                tag: "span",
+                rect: { x: 50, y: 25, w: 100, h: 50 },
+                painted: { x: 50, y: 25, w: 100, h: 50 },
+              }),
+            ],
+          }),
+          // pointer-events: none (no hit of its own): the card under it gets the hit.
+          button("no-hit", { x: 0, y: 200, w: 200, h: 100 }, { painted: undefined }),
+          // The text of a link under the link's icon: the link takes the tap either way.
+          el({
+            tag: "button",
+            rect: RIGHT,
+            painted: RIGHT,
+            children: [
+              el({ tag: "span", attrs: { id: "link-text" }, text: "Save", rect: RIGHT }),
+              el({ tag: "span", rect: RIGHT, painted: RIGHT }),
+            ],
+          }),
+        ],
+      }),
+      glass(),
+    ]);
+    for (const id of ["with-child", "no-hit", "card", "link-text"]) {
+      expect(coverOf(tree, id), id).toBeUndefined();
+    }
+  });
+
+  it("marks no node that takes no taps", () => {
+    const { tree } = runner([
+      el({
+        attrs: { id: "status" },
+        text: "Saved",
+        rect: LEFT,
+        painted: LEFT,
+        style: { pointerEvents: "none", position: "fixed" },
+      }),
+      button("under", RIGHT),
+      el({
+        attrs: { id: "sheet" },
+        rect: { x: 0, y: 0, w: W, h: 200 },
+        painted: { x: 0, y: 0, w: W, h: 200 },
+        style: { position: "absolute", ...OPAQUE },
+      }),
+    ]);
+    expect(coverOf(tree, "status")).toBeUndefined();
+    expect(coverOf(tree, "under")).toEqual({ role: "div", identifier: "sheet" });
+  });
+
+  it("hit tests into open shadow roots, and a host is not covered by its own shadow tree", () => {
+    const { tree } = runner([
+      el({
+        tag: "x-app",
+        attrs: { id: "host" },
+        rect: { x: 0, y: 0, w: 1000, h: 400 },
+        shadow: [
+          button("in-shadow", LEFT),
+          button("shadow-free", RIGHT),
+          el({
+            attrs: { id: "shadow-sheet" },
+            rect: { x: 0, y: 0, w: 300, h: 400 },
+            painted: { x: 0, y: 0, w: 300, h: 400 },
+            style: { position: "absolute", ...OPAQUE },
+          }),
+        ],
+      }),
+      glass(),
+    ]);
+    expect(coverOf(tree, "in-shadow")).toEqual({ role: "div", identifier: "shadow-sheet" });
+    for (const id of ["shadow-free", "host", "shadow-sheet"]) {
+      expect(coverOf(tree, id), id).toBeUndefined();
+    }
+  });
+
+  it("follows the flat tree: a label slotted into a shadow button is the button's own", () => {
+    const slot = el({ tag: "slot", rect: ZERO, style: { display: "contents" } });
+    const label = el({ tag: "span", text: "Send", rect: LEFT, painted: LEFT });
+    (label as Record<string, unknown>).assignedSlot = slot;
+    const shadowButton = button("shadow-button", LEFT, { text: undefined, children: [slot] });
+    (slot as Record<string, unknown>).parentNode = shadowButton;
+    const { tree } = runner([
+      el({ tag: "x-button", rect: LEFT, children: [label], shadow: [shadowButton] }),
+      glass(),
+    ]);
+    expect(findById(tree, "shadow-button")).not.toBeNull();
+    expect(coverOf(tree, "shadow-button")).toBeUndefined();
+  });
+
+  it("sends a tap on a label to its control, but not to another control", () => {
+    const own = el({ tag: "input", attrs: { id: "own" }, rect: LEFT, painted: LEFT });
+    const other = el({ tag: "input", attrs: { id: "other" }, rect: RIGHT, painted: RIGHT });
+    const styled = (control: MockElement, rect: Rect) => {
+      const label = el({
+        tag: "label",
+        rect,
+        children: [
+          el({ tag: "span", attrs: { "aria-label": "Box" }, rect, painted: rect, style: OPAQUE }),
+        ],
+      });
+      (label as Record<string, unknown>).control = control;
+      return label;
+    };
+    // A label under its own control (an invisible checkbox over it).
+    const BELOW = { x: 0, y: 500, w: 200, h: 100 };
+    const under = el({
+      tag: "label",
+      attrs: { id: "under-label" },
+      text: "Menu",
+      rect: BELOW,
+      painted: BELOW,
+    });
+    const toggle = el({ tag: "input", rect: BELOW, painted: BELOW });
+    (under as Record<string, unknown>).control = toggle;
+    const { tree } = runner([
+      own,
+      other,
+      styled(own, LEFT),
+      styled(own, RIGHT),
+      under,
+      toggle,
+      glass(),
+    ]);
+    expect(coverOf(tree, "own")).toBeUndefined();
+    expect(coverOf(tree, "under-label")).toBeUndefined();
+    expect(coverOf(tree, "other")).toEqual({ role: "span", label: "Box" });
+  });
+
+  it("marks no node under a hit that shows nothing at the point", () => {
+    const CARD = { x: 0, y: 0, w: 400, h: 200 };
+    const card = (id: string, cover: MockElement) =>
+      el({
+        rect: CARD,
+        children: [
+          el({ tag: "p", attrs: { id }, text: id, rect: { x: 0, y: 50, w: 400, h: 100 } }),
+          cover,
+        ],
+      });
+    const page = (cover: MockElement) => runner([card("under", cover), glass()]).tree;
+    // A stretched link: a clear span over the card, inside the link.
+    const stretched = el({
+      tag: "a",
+      attrs: { href: "/post" },
+      text: "Post",
+      rect: { x: 0, y: 0, w: 100, h: 20 },
+      content: { x: 0, y: 0, w: 100, h: 20 },
+      children: [el({ tag: "span", rect: CARD, painted: CARD, style: { position: "absolute" } })],
+    });
+    expect(coverOf(page(stretched), "under")).toBeUndefined();
+    // A transparent catcher, or a painted one under a transparent ancestor.
+    const catcher = el({
+      rect: CARD,
+      painted: CARD,
+      style: { position: "absolute", opacity: "0" },
+    });
+    expect(coverOf(page(catcher), "under")).toBeUndefined();
+    const inClear = el({
+      rect: CARD,
+      style: { position: "absolute", opacity: "0" },
+      children: [el({ rect: CARD, painted: CARD, style: OPAQUE })],
+    });
+    expect(coverOf(page(inClear), "under")).toBeUndefined();
+    // A link styled as a button, hit over the card through its ::after: its own box is away
+    // from the point.
+    const button = (pseudo?: Record<string, string>) => {
+      const link = el({
+        tag: "a",
+        attrs: { href: "#" },
+        text: "Go",
+        rect: { x: 0, y: 160, w: 60, h: 30 },
+        content: { x: 10, y: 165, w: 40, h: 20 },
+        painted: CARD,
+        style: OPAQUE,
+      });
+      if (pseudo) (link as Record<string, unknown>).__pseudo = { "::after": pseudo };
+      return link;
+    };
+    expect(coverOf(page(button({ content: '""' })), "under")).toBeUndefined();
+    // A ::after that paints a box (where, the script cannot tell) covers.
+    expect(coverOf(page(button({ content: '""', ...OPAQUE })), "under")).toEqual({
+      role: "a",
+      label: "Go",
+    });
+    // A clear hit whose own text is at the point covers.
+    const label = el({
+      text: "Overlay text",
+      rect: CARD,
+      painted: CARD,
+      content: { x: 0, y: 90, w: 400, h: 20 },
+      style: { position: "absolute" },
+    });
+    expect(coverOf(page(label), "under")).toEqual({ role: "div", label: "Overlay text" });
+    // The hit's ancestor below the one it shares with the node paints there.
+    const menu = el({
+      attrs: { role: "menu" },
+      rect: CARD,
+      style: { position: "absolute", ...OPAQUE },
+      children: [el({ attrs: { role: "menuitem" }, rect: CARD, painted: CARD })],
+    });
+    expect(coverOf(page(menu), "under")).toEqual({ role: "menuitem" });
+    // A modal's ::backdrop spans the window.
+    const modal = (backdrop: Record<string, string>) => {
+      const dialog = el({
+        tag: "dialog",
+        attrs: { id: "dlg" },
+        rect: { x: 600, y: 300, w: 200, h: 100 },
+        painted: WINDOW,
+        topLayer: ":modal",
+        style: { position: "fixed" },
+      });
+      (dialog as Record<string, unknown>).__pseudo = { "::backdrop": backdrop };
+      return dialog;
+    };
+    expect(coverOf(page(modal({ backgroundColor: "rgba(0, 0, 0, 0.1)" })), "under")).toEqual({
+      role: "dialog",
+      identifier: "dlg",
+    });
+    expect(coverOf(page(modal({ backgroundColor: "rgba(0, 0, 0, 0)" })), "under")).toBeUndefined();
+  });
+
+  it("counts a catcher's border only where it is drawn and holds the point", () => {
+    const CARD = { x: 0, y: 0, w: 400, h: 200 };
+    const under = (border: Record<string, string>) =>
+      coverOf(
+        runner([
+          el({
+            rect: CARD,
+            children: [
+              el({
+                tag: "p",
+                attrs: { id: "under" },
+                text: "under",
+                rect: { x: 0, y: 50, w: 400, h: 100 },
+              }),
+              el({ rect: CARD, painted: CARD, style: { position: "absolute", ...border } }),
+            ],
+          }),
+          glass(),
+        ]).tree,
+        "under"
+      );
+    const top = (width: string, color: string, style = "solid") => ({
+      borderTopWidth: width,
+      borderTopStyle: style,
+      borderTopColor: color,
+    });
+    // The point is (200, 100), inside the card.
+    expect(under(top("1px", "rgba(0, 0, 0, 0)"))).toBeUndefined();
+    expect(under(top("2px", "rgb(0, 0, 0)"))).toBeUndefined();
+    expect(under(top("120px", "rgb(0, 0, 0)", "none"))).toBeUndefined();
+    expect(under(top("120px", "rgb(0, 0, 0)"))).toEqual({ role: "div" });
+  });
+
+  it("finds what paints between a clear hit and the node: a sibling backdrop, an ancestor", () => {
+    const BOX = { x: 400, y: 300, w: 300, h: 200 };
+    // A modal's clear full-window container over its backdrop, a sibling.
+    const modal = (backdrop: Record<string, string>) =>
+      el({
+        rect: WINDOW,
+        style: { position: "fixed" },
+        children: [
+          el({ rect: WINDOW, painted: WINDOW, style: { position: "fixed", ...backdrop } }),
+          el({
+            attrs: { id: "container" },
+            rect: WINDOW,
+            painted: WINDOW,
+            style: { position: "fixed" },
+            children: [el({ rect: BOX, painted: BOX, style: OPAQUE })],
+          }),
+        ],
+      });
+    const under = () => button("under", LEFT);
+    expect(coverOf(runner([under(), modal(OPAQUE)]).tree, "under")).toEqual({
+      role: "div",
+      identifier: "container",
+    });
+    expect(
+      coverOf(runner([under(), modal({ opacity: "0", ...OPAQUE })]).tree, "under")
+    ).toBeUndefined();
+    expect(coverOf(runner([under(), modal({})]).tree, "under")).toBeUndefined();
+    // The node's own content between the hit and the node is not a cover.
+    const card = el({
+      attrs: { id: "card" },
+      text: "card",
+      rect: LEFT,
+      painted: LEFT,
+      children: [el({ rect: LEFT, painted: LEFT, style: OPAQUE })],
+    });
+    const catcher = el({ rect: LEFT, painted: LEFT, style: { position: "absolute" } });
+    expect(coverOf(runner([card, catcher]).tree, "card")).toBeUndefined();
+    // A transparent input inside a painted panel: opacity 0 hides the input, not the panel.
+    const panel = el({
+      rect: { x: 0, y: 0, w: 400, h: 300 },
+      style: { position: "fixed", ...OPAQUE },
+      children: [
+        el({
+          tag: "input",
+          attrs: { id: "file" },
+          rect: { x: 0, y: 0, w: 400, h: 300 },
+          painted: { x: 0, y: 0, w: 400, h: 300 },
+          style: { position: "absolute", opacity: "0" },
+        }),
+      ],
+    });
+    expect(coverOf(runner([under(), panel]).tree, "under")).toEqual({
+      role: "input",
+      identifier: "file",
+    });
+  });
+
+  it("tests a node only against covers outside it: its positioned ancestor paints below it", () => {
+    const BELOW = { x: 0, y: 300, w: 200, h: 100 };
+    const { tree } = runner([
+      // An app root out of the flow, over the whole window.
+      el({
+        attrs: { id: "app" },
+        rect: WINDOW,
+        style: { position: "absolute" },
+        children: [
+          button("in-app", LEFT),
+          // A cover in the flow: the census does not see it, and the root is no source for
+          // what is inside it.
+          el({ rect: LEFT, painted: LEFT, style: OPAQUE }),
+          button("under-header", BELOW),
+          // A source inside the root still covers.
+          el({
+            attrs: { id: "header" },
+            rect: BELOW,
+            painted: BELOW,
+            style: { position: "sticky", ...OPAQUE },
+          }),
+        ],
+      }),
+    ]);
+    expect(coverOf(tree, "in-app")).toBeUndefined();
+    expect(coverOf(tree, "under-header")).toEqual({ role: "div", identifier: "header" });
+  });
+
+  it("counts each look under a clear hit against the budget, and caps the looks", () => {
+    // Rows of 20 x 20 in a band; a band covered by a clear container over a backdrop (a look
+    // under each hit), or by a painted sheet (none).
+    const rows = (prefix: string, n: number, top: number) =>
+      Array.from({ length: n }, (_, i) =>
+        button(`${prefix}-${i}`, {
+          x: (i % 50) * 20,
+          y: top + Math.floor(i / 50) * 20,
+          w: 20,
+          h: 20,
+        })
+      );
+    const modal = (band: Rect) =>
+      el({
+        rect: band,
+        style: { position: "fixed" },
+        children: [
+          el({ rect: band, painted: band, style: { position: "fixed", ...OPAQUE } }),
+          el({ rect: band, painted: band, style: { position: "fixed" } }),
+        ],
+      });
+    const sheet = (band: Rect) =>
+      el({ rect: band, painted: band, style: { position: "fixed", ...OPAQUE } });
+    const marked = (tree: unknown, prefix: string, n: number) =>
+      Array.from({ length: n }).filter((_, i) => coverOf(tree, `${prefix}-${i}`)).length;
+    // 90 looks take 180 points: 120 are left for the sheet's 200 rows.
+    const TOP = { x: 0, y: 0, w: W, h: 100 };
+    const BOTTOM = { x: 0, y: 500, w: W, h: 100 };
+    const both = runner([
+      ...rows("a", 90, 0),
+      ...rows("b", 200, 500),
+      modal(TOP),
+      sheet(BOTTOM),
+    ]).tree;
+    expect(marked(both, "a", 90)).toBe(90);
+    expect(marked(both, "b", 200)).toBe(120);
+    // At most 100 looks.
+    const many = runner([...rows("a", 150, 0), modal(TOP)]).tree;
+    expect(marked(many, "a", 150)).toBe(100);
+  });
+
+  it("does not look under a clear hit for an inert node", () => {
+    // The browser leaves an inert element out of the elements at a point: no `painted`.
+    const page = (attrs: Record<string, string>) =>
+      runner([
+        el({ rect: WINDOW, painted: WINDOW, style: { position: "absolute", ...OPAQUE } }),
+        el({
+          tag: "main",
+          attrs,
+          rect: LEFT,
+          style: { position: "relative" },
+          children: [button("page", LEFT, { painted: undefined })],
+        }),
+        el({ rect: WINDOW, painted: WINDOW, style: { position: "fixed" } }),
+      ]).tree;
+    expect(coverOf(page({ inert: "" }), "page")).toBeUndefined();
+    // The look itself: what it finds below the node's absent box covers it.
+    expect(coverOf(page({}), "page")).toEqual({ role: "div" });
+  });
+
+  it("marks no wrapped inline node whose centre lies between its lines", () => {
+    // Two lines: the end of the first, the start of the second. The box centre is in neither.
+    const lines = [
+      { x: 250, y: 0, w: 150, h: 20 },
+      { x: 0, y: 20, w: 100, h: 20 },
+    ];
+    const page = (rows: Rect[]) =>
+      runner([
+        el({
+          tag: "p",
+          rect: { x: 0, y: 0, w: 400, h: 40 },
+          children: [
+            el({
+              tag: "a",
+              attrs: { id: "link", href: "#" },
+              rect: { x: 0, y: 0, w: 400, h: 40 },
+              lines: rows,
+            }),
+            el({
+              tag: "i",
+              text: "after",
+              rect: { x: 100, y: 20, w: 300, h: 20 },
+              painted: { x: 0, y: 0, w: 400, h: 40 },
+              content: { x: 100, y: 20, w: 300, h: 20 },
+            }),
+          ],
+        }),
+        glass(),
+      ]).tree;
+    expect(coverOf(page(lines), "link")).toBeUndefined();
+    // A line at the centre: what is there covers it.
+    expect(coverOf(page([...lines, { x: 150, y: 10, w: 100, h: 20 }]), "link")).toEqual({
+      role: "i",
+      label: "after",
+    });
+  });
+
+  it("covers a node a modal turns off with the page, not one turned off on its own", () => {
+    const none = { pointerEvents: "none" };
+    const sheet = el({
+      attrs: { id: "sheet" },
+      rect: WINDOW,
+      painted: WINDOW,
+      style: { position: "fixed", pointerEvents: "auto", backgroundColor: "rgba(0, 0, 0, 0.5)" },
+    });
+    // A toast over the sheet that inherits none too: the hit test skips it.
+    const toast = el({
+      attrs: { id: "toast" },
+      text: "Saved",
+      rect: RIGHT,
+      style: { position: "fixed", ...none },
+    });
+    const page = (body: Record<string, string>, wrapper: Record<string, string>) =>
+      withLimits(RUNNER, () =>
+        run(
+          [
+            el({
+              rect: LEFT,
+              style: wrapper,
+              children: [button("behind", LEFT, { painted: undefined, style: none })],
+            }),
+            sheet,
+            toast,
+          ],
+          el({ tag: "body", rect: WINDOW, style: body })
+        )
+      ).tree;
+    // The body turns the page off (a modal's): the sheet covers.
+    const off = page(none, none);
+    expect(coverOf(off, "behind")).toEqual({ role: "div", identifier: "sheet" });
+    // Out of the flow, it may be drawn over the hit: no mark.
+    expect(coverOf(off, "toast")).toBeUndefined();
+    // A part of the page turns it off: it takes no taps.
+    expect(coverOf(page({}, none), "behind")).toBeUndefined();
+  });
+
+  it("stops hit testing at the read's budget", () => {
+    const rows = Array.from({ length: 302 }, (_, i) =>
+      button(`row-${i}`, { x: (i % 20) * 40, y: Math.floor(i / 20) * 40, w: 40, h: 40 })
+    );
+    const sheet = el({ rect: WINDOW, painted: WINDOW, style: { position: "fixed", ...OPAQUE } });
+    const covered = (tree: unknown) => rows.filter((_, i) => coverOf(tree, `row-${i}`)).length;
+    // 300 points.
+    expect(covered(runner([...rows, sheet]).tree)).toBe(300);
+    // 50 ms: a clock 30 ms on at each read lets one through.
+    let t = 0;
+    const clock = { now: () => (t += 30) };
+    const slow = withLimits(RUNNER, () =>
+      run([...rows, sheet], undefined, {}, "CSS1Compat", { performance: clock })
+    );
+    expect(covered(slow.tree)).toBe(1);
+  });
+
+  it("takes disabled from :disabled or aria-disabled in the runner read, and marks aria-disabled alone", () => {
+    const page = () => [
+      button("native", LEFT, { attrs: { id: "native", disabled: "" }, disabledState: true }),
+      // In a disabled fieldset: no attribute of its own.
+      button("in-fieldset", RIGHT, { disabledState: true }),
+      button(
+        "aria",
+        { x: 0, y: 500, w: 200, h: 100 },
+        { attrs: { "id": "aria", "aria-disabled": "true" } }
+      ),
+    ];
+    const runnerTree = runner(page()).tree;
+    expect(findById(runnerTree, "native")!.disabled).toBe(true);
+    expect(findById(runnerTree, "native")!.ariaDisabled).toBeUndefined();
+    expect(findById(runnerTree, "in-fieldset")!.disabled).toBe(true);
+    // A click still reaches it, which ariaDisabled tells the tap.
+    expect(findById(runnerTree, "aria")!.disabled).toBe(true);
+    expect(findById(runnerTree, "aria")!.ariaDisabled).toBe(true);
+    const describeTree = run(page()).tree;
+    expect(findById(describeTree, "native")!.disabled).toBe(true);
+    expect(findById(describeTree, "in-fieldset")!.disabled).toBeUndefined();
+    expect(findById(describeTree, "aria")!.disabled).toBe(true);
+    expect(findById(describeTree, "aria")!.ariaDisabled).toBeUndefined();
+  });
+});
+
+describe("DESCRIBE_DOM_SCRIPT runner read: on/off and selected states", () => {
+  const STATES = { maxDepth: 96, maxNodes: 12_000, states: true };
+  const box = (i: number) => ({ x: 0, y: i * 30, w: 200, h: 20 });
+  const label = (text: string, i: number) => el({ tag: "label", text, rect: box(i) });
+  // A checkbox or radio with its live state and the <label> elements the browser lists.
+  const check = (
+    id: string,
+    i: number,
+    fields: { type?: string; checked?: boolean; indeterminate?: boolean; labels?: MockElement[] },
+    attrs: Record<string, string> = {}
+  ) => {
+    const node = inputEl({
+      type: fields.type ?? "checkbox",
+      value: "on",
+      rect: box(i),
+      attrs: { id, ...attrs },
+    }) as MockElement & Record<string, unknown>;
+    node.checked = fields.checked === true;
+    node.indeterminate = fields.indeterminate === true;
+    node.labels = fields.labels ?? [];
+    return node;
+  };
+  const aria = (id: string, i: number, attrs: Record<string, string>) =>
+    el({ tag: "div", text: id, rect: box(i), attrs: { id, ...attrs } });
+  const page = () => {
+    const remember = label("Remember me", 0);
+    const plan = label("Monthly", 1);
+    return [
+      remember,
+      plan,
+      check("cb-on", 2, { checked: true, labels: [remember] }),
+      check("cb-off", 3, { labels: [label("News", 3)] }),
+      check("cb-mixed", 4, { checked: true, indeterminate: true }),
+      check("radio-on", 5, { type: "radio", checked: true, labels: [plan] }),
+      check("cb-aria-label", 6, { labels: [label("Hidden", 6)] }, { "aria-label": "Named" }),
+      check("cb-bare", 7, {}),
+      check("cb-title", 16, {}, { title: "Titled" }),
+      aria("ac-true", 8, { "role": "checkbox", "aria-checked": "true" }),
+      aria("ac-false", 9, { "role": "switch", "aria-checked": "false" }),
+      aria("ac-mixed", 10, { "role": "checkbox", "aria-checked": "mixed" }),
+      aria("ap-true", 11, { "aria-pressed": "true" }),
+      aria("ap-false", 12, { "aria-pressed": "false" }),
+      aria("ap-mixed", 13, { "aria-pressed": "mixed" }),
+      aria("tab-on", 14, { "role": "tab", "aria-selected": "true" }),
+      aria("tab-off", 15, { "role": "tab", "aria-selected": "false" }),
+    ];
+  };
+  const states = (tree: unknown, id: string) => {
+    const n = findById(tree, id)!;
+    return {
+      label: n.label,
+      value: n.value,
+      checkable: n.checkable,
+      checked: n.checked,
+      selected: n.selected,
+    };
+  };
+
+  it("gives the runner read checkable, checked, and selected as iOS Safari reads them", () => {
+    const { tree } = withLimits(STATES, () => run(page()));
+    const on = { checkable: true, checked: true };
+    const off = { checkable: true, checked: undefined };
+    const none = { checkable: undefined, checked: undefined };
+    expect(states(tree, "cb-on")).toMatchObject(on);
+    expect(states(tree, "cb-off")).toMatchObject(off);
+    expect(states(tree, "cb-mixed")).toMatchObject(none);
+    expect(states(tree, "radio-on")).toMatchObject(on);
+    expect(states(tree, "ac-true")).toMatchObject(on);
+    expect(states(tree, "ac-false")).toMatchObject(off);
+    expect(states(tree, "ac-mixed")).toMatchObject(none);
+    expect(states(tree, "ap-true")).toMatchObject(on);
+    expect(states(tree, "ap-false")).toMatchObject(off);
+    expect(states(tree, "ap-mixed")).toMatchObject(none);
+    expect(states(tree, "tab-on").selected).toBe(true);
+    expect(states(tree, "tab-off").selected).toBeUndefined();
+  });
+
+  it("names a checkbox or radio by aria-label, its labels, or its title, never by its form value", () => {
+    const { tree } = withLimits(STATES, () => run(page()));
+    expect(states(tree, "cb-on")).toMatchObject({ label: "Remember me", value: undefined });
+    expect(states(tree, "radio-on").label).toBe("Monthly");
+    expect(states(tree, "cb-aria-label").label).toBe("Named");
+    expect(states(tree, "cb-bare").label).toBeUndefined();
+    expect(states(tree, "cb-title").label).toBe("Titled");
+  });
+
+  // A toggle or a selected item whose text is on a child, which the walk otherwise
+  // promotes or drops, taking the state with it.
+  const wrapper = (tag: string, attrs: Record<string, string>, childTag: string, text: string) => {
+    const child = Object.assign(el({ tag: childTag, text, rect: box(0) }), { nodeType: 1 });
+    const node = el({ tag, attrs, rect: box(0), children: [child] }) as MockElement &
+      Record<string, unknown>;
+    node.childNodes = [child];
+    return node;
+  };
+  it.for<[string, () => MockElement, Selector]>([
+    [
+      "a pressed wrapper",
+      () => wrapper("div", { "aria-pressed": "true" }, "span", "Bold"),
+      { text: "Bold", checked: true },
+    ],
+    [
+      "a selected wrapper",
+      () => wrapper("div", { "aria-selected": "true" }, "span", "Tab 1"),
+      { text: "Tab 1", selected: true },
+    ],
+    [
+      "a checked menu item",
+      () =>
+        wrapper("div", { "role": "menuitemcheckbox", "aria-checked": "true" }, "span", "Word wrap"),
+      { text: "Word wrap", checked: true },
+    ],
+    [
+      "a selected table row",
+      () => wrapper("tr", { "aria-selected": "true" }, "td", "Inbox"),
+      { text: "Inbox", selected: true },
+    ],
+  ])("keeps the state of %s whose text is on a child", ([, page, selector]) => {
+    const { tree } = withLimits(STATES, () => run([page()]));
+    const flow = adaptChromiumTreeForFlows(tree as DescribeNode);
+    expect(findAll(flow, selector)).toHaveLength(1);
+    // The text check reads the child, as on Android.
+    expect(findAll(flow, { text: selector.text })).toHaveLength(2);
+  });
+
+  it("hoists the text inside a stateful element once onto the container around it", () => {
+    const spans = ["Inbox", "3"].map((text) =>
+      Object.assign(el({ tag: "span", text, rect: box(0), style: { display: "inline" } }), {
+        nodeType: 1,
+      })
+    );
+    const tab = el({
+      tag: "div",
+      attrs: { "aria-selected": "true" },
+      rect: box(0),
+      children: spans,
+    });
+    (tab as MockElement & Record<string, unknown>).childNodes = spans;
+    const tabs = el({ tag: "div", attrs: { id: "tabs" }, rect: box(0), children: [tab] });
+    const { tree } = withLimits(STATES, () => run([tabs]));
+    const flow = adaptChromiumTreeForFlows(tree as DescribeNode);
+    const [container] = findAll(flow, { identifier: "tabs" });
+    expect(container?.subtreeText).toBe("Inbox 3");
+  });
+
+  it("names a toggle whose text is 0 or 1 by that text, which is not its state", () => {
+    const pageOne = el({
+      tag: "button",
+      text: "1",
+      rect: box(0),
+      attrs: { "id": "p1", "aria-pressed": "true" },
+    });
+    const { tree } = withLimits(STATES, () => run([pageOne]));
+    expect(states(tree, "p1")).toMatchObject({ label: "1", value: undefined, checked: true });
+  });
+
+  it("names labeled checkboxes from their label, checked only, no selected", () => {
+    const { tree } = run(page());
+    expect(states(tree, "cb-on")).toEqual({
+      label: "Remember me",
+      value: undefined,
+      checkable: undefined,
+      checked: true,
+      selected: undefined,
+    });
+    expect(states(tree, "cb-mixed").checked).toBe(true);
+    expect(states(tree, "ac-true")).toMatchObject({ checkable: undefined, checked: true });
+    expect(states(tree, "ap-true").checked).toBeUndefined();
+    expect(states(tree, "tab-on").selected).toBeUndefined();
+  });
+});
+
+describe("DESCRIBE_DOM_SCRIPT scroll positions", () => {
+  const page = () => [
+    scroller([row("a", { x: 1, y: 1, w: 285, h: 40 })], { scrolled: { left: 0, top: 120 } }),
+  ];
+  const documentProps = () => ({ scrollingElement: el({ scrolled: { left: 0, top: 40 } }) });
+
+  it("gives the runner read the offsets of the page and of each scroller, with its frame, on the root", () => {
+    const { tree } = withLimits({ maxDepth: 96, maxNodes: 12_000, scrollPositions: true }, () =>
+      run(page(), undefined, {}, "CSS1Compat", {}, documentProps())
+    );
+    expect((tree as Record<string, unknown>).scrollPosition).toBe("0,40;0,0,0.3,0.1@0,120");
+  });
+
+  it("gives describe's read none", () => {
+    const { tree } = run(page(), undefined, {}, "CSS1Compat", {}, documentProps());
+    expect(tree as Record<string, unknown>).not.toHaveProperty("scrollPosition");
   });
 });

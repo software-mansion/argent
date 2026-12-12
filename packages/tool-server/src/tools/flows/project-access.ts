@@ -48,7 +48,7 @@ export interface ProjectAccess {
   /** The bytes of a project file, or null when nothing is there. */
   readFile(filePath: string): Promise<Buffer | null>;
   /**
-   * Write a snapshot baseline, creating its `__baselines__/<key>/` directory.
+   * Write a snapshot baseline, creating its directory.
    * `replaced` says whether a file was there before.
    */
   writeBaseline(filePath: string, bytes: Buffer): Promise<{ replaced: boolean }>;
@@ -130,12 +130,17 @@ export async function resolveSavedTest(
 }
 
 /**
- * Where a snapshot baseline lives on the client: beside the real file of the
- * root flow, as on one computer. POSIX joins, because it is a client path and
- * a link serves POSIX clients only.
+ * The client directory of a run's snapshot baselines: the one the client sent
+ * with the root test (`baselineDir`), else, from an older client, beside the
+ * real file of the root test, as on one computer. POSIX joins, because it is a
+ * client path and a link serves POSIX clients only.
  */
-export function clientBaselinePath(clientFlowPath: string, key: string, file: string): string {
-  return path.posix.join(path.posix.dirname(clientFlowPath), "__baselines__", key, file);
+export function clientBaselineDir(
+  clientFlowPath: string,
+  key: string,
+  sent: string | undefined
+): string {
+  return sent ?? path.posix.join(path.posix.dirname(clientFlowPath), "__baselines__", key);
 }
 
 function isEnoent(err: unknown): boolean {
@@ -190,6 +195,61 @@ export class HostProjectAccess implements ProjectAccess {
     await fs.mkdir(path.dirname(filePath), { recursive: true });
     await fs.writeFile(filePath, bytes);
     return { replaced };
+  }
+}
+
+/** A baseline that {@link StagedBaselines.apply} wrote, or the reason it could not. */
+export type StagedBaselineWrite =
+  { path: string; replaced: boolean } | { path: string; error: string };
+
+/**
+ * The project of a recording's step line: a baseline write is held, and a
+ * read of a held baseline gets the held bytes, until {@link apply} writes
+ * them through `inner` once the step is saved. A step line that fails, is
+ * cancelled, or cannot be saved drops them, so it writes no file.
+ */
+export class StagedBaselines implements ProjectAccess {
+  readonly mode: ProjectAccess["mode"];
+  private readonly held = new Map<string, Buffer>();
+
+  constructor(readonly inner: ProjectAccess) {
+    this.mode = inner.mode;
+  }
+
+  resolveFlowFile(anchorDir: string, target: string): Promise<ResolvedFlowFile> {
+    return this.inner.resolveFlowFile(anchorDir, target);
+  }
+
+  async readFile(filePath: string): Promise<Buffer | null> {
+    return this.held.get(filePath) ?? this.inner.readFile(filePath);
+  }
+
+  async writeBaseline(filePath: string, bytes: Buffer): Promise<{ replaced: boolean }> {
+    const replaced =
+      this.held.has(filePath) ||
+      (await this.inner.readFile(filePath).catch((err: unknown) => {
+        // A host read error (a directory there) need not name the file.
+        const message = err instanceof Error ? err.message : String(err);
+        throw message.includes(filePath)
+          ? err
+          : new Error(`${filePath}: ${message}`, { cause: err });
+      })) !== null;
+    this.held.set(filePath, bytes);
+    return { replaced };
+  }
+
+  /** Write the held baselines in order. A write that fails does not stop the next one. */
+  async apply(): Promise<StagedBaselineWrite[]> {
+    const writes: StagedBaselineWrite[] = [];
+    for (const [filePath, bytes] of this.held) {
+      try {
+        writes.push({ path: filePath, ...(await this.inner.writeBaseline(filePath, bytes)) });
+      } catch (err) {
+        writes.push({ path: filePath, error: err instanceof Error ? err.message : String(err) });
+      }
+    }
+    this.held.clear();
+    return writes;
   }
 }
 

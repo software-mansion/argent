@@ -1,6 +1,7 @@
 import type { DeviceInfo, Registry } from "@argent/registry";
 import type { MacosAppApi } from "../../../blueprints/macos-app";
 import { resolveMacosApp } from "../../../utils/macos-input";
+import { coverName } from "../../../utils/ui-tree-match";
 import {
   parseDescribeResult,
   type DescribeFrame,
@@ -15,8 +16,10 @@ import {
  *
  * The in-app library answers `Accessibility.getTree` (the app's accessibility
  * tree, plus `extraViews`: identified views that accessibility does not expose,
- * which is where React Native `Text` and `View` testIDs are) and `Web.tree` for
- * each web view in that tree.
+ * which is where React Native `Text` and `View` testIDs are, and `textViews`:
+ * the text that views without an identifier draw and accessibility does not
+ * expose, which is where React Native `Text` without a testID is) and
+ * `Web.tree` for each web view in that tree.
  *
  * Frames arrive as fractions of the app window, title bar included, grown to
  * hold its sheets, popovers, the app-modal alert and open menus. They are not
@@ -44,7 +47,7 @@ export interface MacosReadLimits {
 }
 
 /** `describe` keeps the library's defaults, which bound what an agent reads. */
-export const MACOS_DESCRIBE_LIMITS: MacosReadLimits = { maxNodes: 3000, maxItems: 3000 };
+const MACOS_DESCRIBE_LIMITS: MacosReadLimits = { maxNodes: 3000, maxItems: 3000 };
 
 /** A read that judges the screen (a flow step, an await) needs every element, as on Android and Chromium. */
 export const MACOS_JUDGING_LIMITS: MacosReadLimits = { maxNodes: 12_000, maxItems: 12_000 };
@@ -135,6 +138,10 @@ interface WireWebItem {
   focused: boolean;
   checked: boolean;
   normalizedFrame?: NormRect;
+  /** What takes a click at the item's center, named: a read with `covers` only. */
+  coveredBy?: string;
+  /** `coveredBy` is a window, a sheet, a popover, an alert, or the open menu. */
+  coverWindow?: boolean;
 }
 
 /** The describe fields of a node; a flag is present only when true. */
@@ -153,6 +160,8 @@ type MacosFields = Pick<
   | "selected"
   | "password"
   | "layer"
+  | "coveredBy"
+  | "coverWindow"
 >;
 
 /** One element of the app, in the shape both trees project from. */
@@ -168,6 +177,8 @@ export interface MacosNode {
   scrolls: boolean;
   /** A web view: the items its page hides in an inner scroller or out of its viewport. */
   hiddenItems?: number;
+  /** A native checkbox in the mixed state (raw value 2): neither on nor off. */
+  mixed?: boolean;
   /** May become a flow leaf, and its text may hoist. False for windows and scroll bars. */
   leafEligible: boolean;
   /**
@@ -178,6 +189,12 @@ export interface MacosNode {
   offscreen?: "scroll" | "window";
   /** Children that the library did not read because a scroll area scrolled them out of view. */
   scrolledOutRows?: number;
+  /**
+   * Inside a scroll area or a web view: the rects of those around the node
+   * within its sheet or popover, outermost first, which a scroll there moves
+   * `rect` against. The flow tree reads them; `describe` does not.
+   */
+  scrollers?: readonly { x: number; y: number; w: number; h: number }[];
   /**
    * The text the library collected below a web item or an identified view,
    * whose descendants are not nodes here. Never set on a password.
@@ -196,6 +213,11 @@ export interface MacosTreeRead {
   locked: boolean;
   /** The app's only window is minimized, so the read has no window. */
   minimized: boolean;
+  /**
+   * The user clicked, scrolled or pressed a key in the app while argent's
+   * pointer hovered, so that hover has ended.
+   */
+  pointerTakenOver: boolean;
   truncated: boolean;
   unreachableCount: number;
   /** One message per web view whose `Web.tree` failed; its content is missing. */
@@ -203,7 +225,7 @@ export interface MacosTreeRead {
   /** A web view's items were cut at `limits.maxItems`. */
   webTruncated: boolean;
   limits: MacosReadLimits;
-  /** The app's elements, clipped: window roots, then open menus, then identified views. */
+  /** The app's elements, clipped: window roots, then open menus, then identified views, then text views. */
   nodes: MacosNode[];
 }
 
@@ -248,7 +270,58 @@ function asWebItem(v: unknown): WireWebItem | null {
     focused: v.focused === true,
     checked: v.checked === true,
     normalizedFrame: asRect(v.normalizedFrame),
+    // The library's native cover (a window or a view in front of the web view) wins over the page's.
+    ...(macosCover(v.coveredBy) ?? { coveredBy: webCoverName(v.cover) }),
   };
+}
+
+/** {@link macosCoverName} with `coverWindow` when the cover is a window or the open menu. */
+function macosCover(c: unknown): Pick<MacosFields, "coveredBy" | "coverWindow"> | undefined {
+  const coveredBy = macosCoverName(c);
+  if (coveredBy === undefined) return undefined;
+  return isRecord(c) && isRecord(c.window) ? { coveredBy, coverWindow: true } : { coveredBy };
+}
+
+/**
+ * The name of what takes a click at an element's center, from the library's
+ * wire form, as the tree names that element: an accessibility element by
+ * `axNode`'s label rule, an identified view by `extraViewNode`'s, and a window
+ * with no element there by its kind and title.
+ */
+function macosCoverName(c: unknown): string | undefined {
+  if (!isRecord(c)) return undefined;
+  if (isRecord(c.window)) {
+    const kind = str(c.window.kind) ?? "window";
+    if (kind === "menu") return "the open menu";
+    return coverName({
+      role: `the ${kind === "file-panel" ? "file panel" : kind}`,
+      label: str(c.window.title),
+    });
+  }
+  const role = str(c.role);
+  if (role) {
+    return coverName({
+      role,
+      label: str(c.title) ?? str(c.description) ?? str(c.placeholder),
+      identifier: appIdentifier(c.identifier),
+    });
+  }
+  const identifier = appIdentifier(c.identifier);
+  const text = str(c.text);
+  if (!identifier && !text) return undefined;
+  return coverName({ role: text ? "AXStaticText" : "AXGroup", label: text, identifier });
+}
+
+/** The name of a web element that takes a click at an item's center, as its own tree line names it. */
+function webCoverName(c: unknown): string | undefined {
+  if (!isRecord(c)) return undefined;
+  const item = asWebItem(c);
+  if (!item) return undefined;
+  return coverName({
+    role: webRole(item),
+    label: webLabel(item),
+    identifier: item.testid || item.id,
+  });
 }
 
 /**
@@ -408,9 +481,23 @@ function contentName(item: WireWebItem): string {
     : item.ownText;
 }
 
+function isWebControl(item: WireWebItem): boolean {
+  return item.tag === "input" || item.tag === "textarea" || item.tag === "select";
+}
+
+/**
+ * A field is named by its aria-label, else its placeholder, never by its
+ * text: that is the value cut at 80 characters, the options of a select, or
+ * for a password the secret.
+ */
+function webLabel(item: WireWebItem): string | undefined {
+  const field = isWebControl(item) || ARIA_TEXT_ROLES.has(item.role);
+  return cap(field ? item.label || item.placeholder : item.label || contentName(item));
+}
+
 function webNode(item: WireWebItem): MacosNode {
   const role = webRole(item);
-  const control = item.tag === "input" || item.tag === "textarea" || item.tag === "select";
+  const control = isWebControl(item);
   const field = control || ARIA_TEXT_ROLES.has(item.role);
   const password = control && item.type === "password";
   // The default `value` of a checkbox or a radio, whatever its state; `checked` tells that.
@@ -420,10 +507,7 @@ function webNode(item: WireWebItem): MacosNode {
     {
       role,
       identifier: item.testid || item.id,
-      // A field is named by its aria-label, else its placeholder, never by its
-      // text: that is the value cut at 80 characters, the options of a select,
-      // or for a password the secret.
-      label: cap(field ? item.label || item.placeholder : item.label || contentName(item)),
+      label: webLabel(item),
       value: control
         ? noValue
           ? undefined
@@ -438,6 +522,8 @@ function webNode(item: WireWebItem): MacosNode {
       disabled: item.disabled,
       // Set only while the web view has keyboard focus.
       focused: item.focused,
+      coveredBy: item.coveredBy,
+      coverWindow: item.coverWindow,
     },
     item.normalizedFrame
   );
@@ -468,6 +554,20 @@ const KIND_LAYERS = new Map([
   ["file-panel", 1],
 ]);
 const ATTACHED_ROLES = new Set(["AXSheet", "AXPopover"]);
+
+/** The `layer` of a root of `kind` (KIND_LAYERS), 0 in a plain window. */
+function kindLayer(kind: unknown): number {
+  return KIND_LAYERS.get(str(kind) ?? "") ?? 0;
+}
+
+/**
+ * The `layer` of a library view entry: that of the root window above its window, one more in
+ * each sheet or popover between them, as the accessibility tree nests them.
+ */
+function viewLayer(v: Record<string, unknown>): number {
+  const attached = typeof v.attached === "number" && v.attached > 0 ? Math.floor(v.attached) : 0;
+  return kindLayer(v.kind) + attached;
+}
 
 function axNode(
   r: Record<string, unknown>,
@@ -500,10 +600,12 @@ function axNode(
       focused: r.focused === true && !UNFOCUSED_ROLES.has(role),
       selected: r.selected === true,
       layer,
+      ...macosCover(r.coveredBy),
     },
     asRect(r.normalizedFrame)
   );
   if (inScrollBar) node.leafEligible = false;
+  if (checkable && r.value === "2") node.mixed = true;
   node.scrolledOutRows = finite(r.scrolledOutRows);
   // A web page scrolls inside its web view, and its items keep their frames
   // when scrolled out of it.
@@ -560,11 +662,30 @@ function extraViewNode(v: Record<string, unknown>): MacosNode | null {
       identifier,
       password: secure,
       label,
+      layer: viewLayer(v),
+      ...macosCover(v.coveredBy),
     },
     visible
   );
   node.subtreeText = subtreeText;
   return node;
+}
+
+/**
+ * Text that a view without an identifier draws and accessibility does not
+ * expose (React Native `Text` without a testID), read as static text.
+ */
+function textViewNode(v: Record<string, unknown>): MacosNode | null {
+  const visible = asRect(v.visibleNormalizedFrame);
+  // Never the text of a secure field: it is the secret.
+  const label = isSecure(v)
+    ? undefined
+    : cap(str(typeof v.text === "string" ? v.text.trim() : undefined));
+  if (!visible || !label) return null;
+  return newNode(
+    { role: "AXStaticText", label, layer: viewLayer(v), ...macosCover(v.coveredBy) },
+    visible
+  );
 }
 
 const WINDOW_SQUARE: NormRect = { x: 0, y: 0, width: 1, height: 1 };
@@ -589,11 +710,23 @@ function isContent({ d }: MacosNode): boolean {
  * Set `visible` on every node: its rect clipped by `clip`, the window square
  * intersected with the rects of the enclosing windows, scroll areas and web
  * views. `scrolled` says a scroll area or a web view encloses the node, and
- * `marked` that an ancestor already carries `offscreen`.
+ * `marked` that an ancestor already carries `offscreen`. `scrollers` are the
+ * rects of the scroll areas and web views around the node within its own sheet
+ * or popover (its `scrollers`).
  */
-function clipTree(node: MacosNode, clip: NormRect, scrolled: boolean, marked: boolean): void {
+function clipTree(
+  node: MacosNode,
+  clip: NormRect,
+  scrolled: boolean,
+  marked: boolean,
+  scrollers: readonly { x: number; y: number; w: number; h: number }[] = []
+): void {
   // A sheet or a popover hangs over its window and can reach past it.
-  if (node.d.role === "AXSheet" || node.d.role === "AXPopover") clip = WINDOW_SQUARE;
+  if (node.d.role === "AXSheet" || node.d.role === "AXPopover") {
+    clip = WINDOW_SQUARE;
+    scrollers = [];
+  }
+  if (scrollers.length > 0) node.scrollers = scrollers;
   if (node.rect) {
     const v = intersect(node.rect, clip);
     node.visible = hasArea(v) ? v : null;
@@ -603,18 +736,38 @@ function clipTree(node: MacosNode, clip: NormRect, scrolled: boolean, marked: bo
     }
   }
   const childClip = node.clips && node.rect ? intersect(node.rect, clip) : clip;
+  const r = node.rect;
+  const childScrollers =
+    node.scrolls && r ? [...scrollers, { x: r.x, y: r.y, w: r.width, h: r.height }] : scrollers;
   for (const child of node.children) {
-    clipTree(child, childClip, scrolled || node.scrolls, marked || node.offscreen !== undefined);
+    clipTree(
+      child,
+      childClip,
+      scrolled || node.scrolls,
+      marked || node.offscreen !== undefined,
+      childScrollers
+    );
   }
+}
+
+/** What a read asks the library for besides the tree. */
+export interface MacosReadOptions {
+  /**
+   * Name, as `coveredBy`, what takes a click at the center of each element
+   * (the flow tree's read). Off for `describe` and the await tools: their
+   * output does not change.
+   */
+  covers?: boolean;
 }
 
 async function getTree(
   api: MacosAppApi,
-  limits: MacosReadLimits
+  limits: MacosReadLimits,
+  { covers }: MacosReadOptions
 ): Promise<Record<string, unknown>> {
   const raw = await api.call<unknown>(
     "Accessibility.getTree",
-    { maxNodes: limits.maxNodes },
+    { maxNodes: limits.maxNodes, ...(covers ? { covers: true } : {}) },
     { timeoutMs: TREE_CALL_TIMEOUT_MS }
   );
   if (!isRecord(raw) || !Array.isArray(raw.windows)) {
@@ -631,21 +784,22 @@ async function getTree(
  */
 export async function readMacosTree(
   api: MacosAppApi,
-  limits: MacosReadLimits = MACOS_DESCRIBE_LIMITS
+  limits: MacosReadLimits = MACOS_DESCRIBE_LIMITS,
+  options: MacosReadOptions = {}
 ): Promise<MacosTreeRead> {
-  let raw = await getTree(api, limits);
+  let raw = await getTree(api, limits, options);
   if ((finite(raw.unreachableCount) ?? 0) > 0) {
     await new Promise((resolve) => setTimeout(resolve, MACOS_UNREACHABLE_REREAD_MS));
     // The first read stands when the second one fails: it is complete but for
     // the elements that did not answer.
-    raw = await getTree(api, limits).catch(() => raw);
+    raw = await getTree(api, limits, options).catch(() => raw);
   }
 
   const build: TreeBuild = { webViews: new Map(), menus: [] };
   const nodes: MacosNode[] = [];
   for (const entry of raw.windows as unknown[]) {
     if (!isRecord(entry) || !isRecord(entry.root)) continue;
-    const root = axNode(entry.root, build, KIND_LAYERS.get(str(entry.kind) ?? "") ?? 0);
+    const root = axNode(entry.root, build, kindLayer(entry.kind));
     if (!root) continue;
     // An open context menu comes as a root of kind "menu": it floats like an
     // open popup menu.
@@ -663,6 +817,10 @@ export async function readMacosTree(
     const node = isRecord(v) ? extraViewNode(v) : null;
     if (node) nodes.push(node);
   }
+  for (const v of Array.isArray(raw.textViews) ? raw.textViews : []) {
+    const node = isRecord(v) ? textViewNode(v) : null;
+    if (node) nodes.push(node);
+  }
 
   const webErrors: string[] = [];
   let webTruncated = false;
@@ -670,7 +828,7 @@ export async function readMacosTree(
     try {
       const result = await api.call<{ items?: unknown; truncated?: unknown; hidden?: unknown }>(
         "Web.tree",
-        { webView: index, maxItems: limits.maxItems },
+        { webView: index, maxItems: limits.maxItems, ...(options.covers ? { covers: true } : {}) },
         { timeoutMs: WEB_TREE_CALL_TIMEOUT_MS }
       );
       if (result?.truncated === true) webTruncated = true;
@@ -693,6 +851,7 @@ export async function readMacosTree(
     source: raw.source === "fallback" ? "macos-fallback" : "macos-devtools",
     locked: raw.locked === true,
     minimized: raw.minimized === true,
+    pointerTakenOver: raw.pointerTakenOver === true,
     truncated: raw.truncated === true,
     unreachableCount: finite(raw.unreachableCount) ?? 0,
     webErrors,
@@ -755,6 +914,9 @@ export const MACOS_LOCKED_HINT =
 export const MACOS_FALLBACK_HINT =
   "The app's accessibility tree is not available, so this tree comes from a fallback walk " +
   "that can miss elements a custom control draws and an open context menu.";
+export const MACOS_POINTER_TAKEN_OVER_HINT =
+  "The user took the mouse pointer back from argent's last hover, so the hover has ended. " +
+  "Hover again with gesture-hover if you need it.";
 export const MACOS_MINIMIZED_HINT =
   "The app window is minimized, so this tree is empty, and taps, key presses and screenshots fail. " +
   "To restore the window, choose it in the Window menu with menu-bar.";
@@ -791,6 +953,7 @@ export function macosTreeData(
   if (read.webErrors.length > 0) {
     hints.push(`Web content could not be read (${read.webErrors.join("; ")}).`);
   }
+  if (read.pointerTakenOver) hints.push(MACOS_POINTER_TAKEN_OVER_HINT);
   hints.push(...extraHints);
   const data: DescribeTreeData = { tree, source: read.source };
   if (hints.length > 0) data.hint = hints.join(" ");

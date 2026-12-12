@@ -1,15 +1,15 @@
 ---
 sidebar_position: 9
 sidebar_label: Supported editors
-title: "Supported editors: Claude Code, Codex, Cursor and more"
-description: The argent init command configures the Argent MCP server for Claude Code, Codex CLI, Cursor, VS Code, Zed, Gemini CLI and other editors. This page lists the config files and the auto-approve rules.
+title: "Supported editors: Claude Code, Codex, Cursor, and more"
+description: The argent init command configures the Argent MCP server for Claude Code, Codex CLI, Cursor, VS Code, Zed, Gemini CLI, and other editors. This page lists the config files and the auto-approve rules.
 sidebar_custom_props:
   icon: file-code
 ---
 
 # Supported editors
 
-`argent init` auto-detects and configures MCP for:
+`argent init` finds the editors on your computer and adds the Argent MCP server to the config file of each one. It also installs the Argent skills and can add the Argent tools to the auto-approve list of each editor.
 
 | Editor        | Config location                                                             |
 | ------------- | --------------------------------------------------------------------------- |
@@ -21,33 +21,102 @@ sidebar_custom_props:
 | Gemini CLI    | `.gemini/settings.json` (project) or `~/.gemini/settings.json` (global)     |
 | Codex CLI     | `.codex/config.toml` (project) or `~/.codex/config.toml` (global)           |
 | Hermes        | `~/.hermes/config.yaml` (global)                                            |
-| opencode      | `opencode.json` (project) or `~/.config/opencode/opencode.json` (global)    |
+| OpenCode      | `opencode.json` (project) or `~/.config/opencode/opencode.json` (global)    |
 | Kiro          | `.kiro/settings/mcp.json` (project) or `~/.kiro/settings/mcp.json` (global) |
+
+For OpenCode, `argent init` uses an existing `opencode.jsonc` in place of `opencode.json`. In the global directory, it also uses an existing `config.json`.
+
+## Config scope
+
+By default, `argent init` writes the global config of each editor and installs the skills globally. VS Code has no global config, so `argent init` writes `.vscode/mcp.json` in the project.
+
+`argent init` uses the project config in these cases:
+
+- You run `argent init --local`.
+- The project already has an Argent entry in a project config other than `.vscode/mcp.json`. `argent init` and `argent init --yes` keep the project config.
+- The project already has a local Argent install, and you run `argent init --yes`.
+- You select **Local** or a directory at the question “Install MCP server globally or locally?”
+
+`argent update` refreshes the config files that already have an Argent entry. It does not move them to another scope.
+
+## Paths in a global config
+
+In a global config file, `argent init` writes the absolute paths of `node` and of the Argent CLI. An editor that starts from the Dock or from another app launcher does not get the `PATH` of your shell. The absolute paths let that editor start the MCP server. `argent init` uses the `node` file in the same folder as the `argent` command.
+
+`argent init` writes the bare `argent` command in these cases:
+
+- on Windows,
+- when the `argent` command is a shim (Volta, pnpm),
+- when the folder of the `argent` command has no `node` file (a custom npm prefix, or `/usr/local` with the Debian and Ubuntu `nodejs` package),
+- in a project config file of a global install.
+
+`argent update` writes the absolute paths again. If the folder of the first `argent` command on your `PATH` has no `node` file, `argent update` writes the bare `argent` command.
+
+`nvm uninstall` and `fnm uninstall` also remove the Argent installation of that Node version. After you remove the Node version that runs Argent, install Argent under the new Node version. Then run `argent update`.
+
+## Register the MCP server by hand
+
+Install the package globally, then add the server to the MCP config of your editor:
+
+```bash
+npm install -g @swmansion/argent
+```
+
+```json
+{
+  "mcpServers": {
+    "argent": {
+      "command": "argent",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+Claude Code, Cursor, Devin Desktop, Gemini CLI, and Kiro use this format. The other editors use a different key or file format:
+
+| Editor    | Argent entry                                                                                                               |
+| --------- | -------------------------------------------------------------------------------------------------------------------------- |
+| VS Code   | `servers.argent`, with `"type": "stdio"`                                                                                   |
+| Zed       | `context_servers.argent`, with `"source": "custom"` and `"timeout": 600` (see [Zed request timeout](#zed-request-timeout)) |
+| OpenCode  | `mcp.argent`, with `"type": "local"` and the full command in one array: `"command": ["argent", "mcp"]`                     |
+| Codex CLI | `[mcp_servers.argent]` in TOML, with `command` and `args`                                                                  |
+| Hermes    | `mcp_servers.argent` in YAML, with `command` and `args`                                                                    |
+
+If the editor does not start from a terminal, set `command` to the absolute path of `node`. Then put the absolute path of `@swmansion/argent/dist/cli.js` before `mcp` in `args`. For OpenCode, put both paths before `mcp` in the `command` array. `which node` shows the path of `node`. `npm root -g` (`pnpm root -g` for pnpm) shows the folder that contains `@swmansion/argent`.
+
+Registration by hand does not copy the Argent skills onto disk. The agent reads the bundled skills through the `get-skill` MCP tool.
+
+## Zed request timeout
+
+By default, Zed stops an MCP request after 60 seconds, and the agent gets an error. Some Argent tools can run longer (for example, `boot-device` and `await-ui-element`). If the request for the tool list times out, Zed shows no Argent tools until you restart Zed.
+
+Thus `argent init` and `argent update` write `timeout: 600` (seconds) on the Argent entry in `context_servers`. Zed caps the value at 600. If you set a different `timeout`, Argent keeps your value.
 
 ## Auto-approve
 
-`argent init` asks if it can add the Argent tools to the auto-approve list of each editor. `argent init -y` adds them without the question. `--no-allowlist` skips the step.
+`argent init` asks if it can add the Argent tools to the auto-approve list of each editor. `argent init -y` adds them without the question, and `--no-allowlist` skips the step. The table shows what `argent init` writes for each editor.
 
-| Editor        | What `argent init` writes                                                                                                           |
-| ------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
-| Claude Code   | `mcp__argent` in `permissions.allow` of `.claude/settings.json` (project) or `~/.claude/settings.json` (global)                     |
-| Cursor        | `argent:*` in `mcpAllowlist` of `~/.cursor/permissions.json`. Argent writes it only when the file already has an `mcpAllowlist` key |
-| Devin Desktop | `alwaysAllow: ["*"]` on the Argent entry, and `mcp__argent__*` in `permissions.allow` of `~/.config/devin/config.json`              |
-| Zed           | `agent.tool_permissions.default: "allow"` in the Zed settings file                                                                  |
-| Gemini CLI    | `trust: true` on the Argent entry                                                                                                   |
-| Codex CLI     | `approval_mode = "approve"` for each Argent tool under `mcp_servers.argent.tools`                                                   |
-| opencode      | `"argent*": true` under `tools`                                                                                                     |
-| Kiro          | `autoApprove: ["*"]` on the Argent entry                                                                                            |
+| Editor        | What `argent init` writes                                                                                                                  |
+| ------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| Claude Code   | `mcp__argent` in `permissions.allow` of `.claude/settings.json` (project) or `~/.claude/settings.json` (global)                            |
+| Cursor        | `argent:*` in `mcpAllowlist` of `~/.cursor/permissions.json`. Argent writes it only when the file already has an `mcpAllowlist` key        |
+| Devin Desktop | `alwaysAllow: ["*"]` on the Argent entry, and `mcp__argent__*` in `permissions.allow` of `~/.config/devin/config.json`                     |
+| Zed           | `agent.tool_permissions.default: "allow"` in the Zed settings file. This allows all tools in Zed, including the tools of other MCP servers |
+| Gemini CLI    | `trust: true` on the Argent entry                                                                                                          |
+| Codex CLI     | `approval_mode = "approve"` for each Argent tool under `mcp_servers.argent.tools`                                                          |
+| OpenCode      | `"argent*": true` under `tools`                                                                                                            |
+| Kiro          | `autoApprove: ["*"]` on the Argent entry                                                                                                   |
 
 VS Code and Hermes have no auto-approve setting that Argent can write.
 
-Cursor enforces `~/.cursor/permissions.json` when its `mcpAllowlist` is not empty. Cursor then changes the Run Everything mode to Allowlist, and the file list replaces the allowlist in the IDE. For this reason, Argent does not create the file or add the key. When Argent skips Cursor, approve the Argent tools in Cursor.
+For Cursor, Argent does not create `~/.cursor/permissions.json` or add the `mcpAllowlist` key. A nonempty `mcpAllowlist` changes the Run Everything mode of Cursor to Allowlist, and the file list then replaces the allowlist in the IDE. When Argent skips Cursor, approve the Argent tools in Cursor.
 
-`argent update` does not add auto-approve rules again. If you remove or change a rule, the change stays. When a new version adds a tool, `argent update` approves the tool for Codex CLI only if at least one Argent tool in the Codex table has `approval_mode = "approve"`. The other editors use a pattern that includes new tools.
+`argent update` does not add auto-approve rules again, so a rule that you remove or change stays that way. The rules of most editors use a pattern that also covers tools that a later version adds. Codex CLI lists each tool. When a new version adds a tool, `argent update` approves it for Codex CLI only if at least one Argent tool in the Codex table has `approval_mode = "approve"`.
 
 <Video
   src="/video/opencode.mp4"
   width={1744}
   height={1080}
-  caption="opencode drives an iOS Simulator through the Argent MCP server with a local model"
+  caption="OpenCode drives an iOS simulator through the Argent MCP server with a local model"
 />

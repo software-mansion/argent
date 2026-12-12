@@ -4,7 +4,7 @@ import { FAILURE_CODES, getFailureSignal, type FailureCode } from "@argent/regis
 
 import { assertValidProjectRoot, assertSafeFlowName } from "../src/tools/flows/flow-utils";
 import { createFlowAddStepTool } from "../src/tools/flows/flow-add-step";
-import { flowInsertEchoTool } from "../src/tools/flows/flow-insert-echo";
+import { createFlowInsertEchoTool } from "../src/tools/flows/flow-insert-echo";
 import { createRunFlowTool } from "../src/tools/flows/flow-run";
 import type { DeviceInfo, Registry } from "@argent/registry";
 import { makeChromiumImpl } from "../src/tools/keyboard/platforms/chromium";
@@ -22,6 +22,9 @@ import { profilerStackQueryTool } from "../src/tools/profiler/query/profiler-sta
 import { tmpdir } from "node:os";
 import { mkdtemp, writeFile, rm } from "node:fs/promises";
 import { join } from "node:path";
+
+// The registry runs only the guard check of a `when` tag.
+const flowInsertEchoTool = createFlowInsertEchoTool({} as never);
 
 /**
  * Telemetry only reads a FailureError's signal when it propagates out of a tool's
@@ -122,7 +125,12 @@ describe("flow tool project_root classifications", () => {
     const err = await captureError(
       addStep.execute(
         {},
-        { name: "some-flow", project_root: RELATIVE_ROOT, command: "gesture-tap" }
+        {
+          name: "some-flow",
+          project_root: RELATIVE_ROOT,
+          udid: "emulator-5554",
+          step: "tap: { x: 0.5, y: 0.5 }",
+        }
       )
     );
     expectCode(err, FAILURE_CODES.FLOW_PROJECT_ROOT_INVALID);
@@ -136,7 +144,12 @@ describe("flow tool project_root classifications", () => {
       await captureError(
         addStep.execute(
           {},
-          { name: "some-flow", project_root: DOTDOT_ROOT, command: "gesture-tap" }
+          {
+            name: "some-flow",
+            project_root: DOTDOT_ROOT,
+            udid: "emulator-5554",
+            step: "tap: { x: 0.5, y: 0.5 }",
+          }
         )
       ),
       FAILURE_CODES.FLOW_PROJECT_ROOT_INVALID
@@ -174,7 +187,7 @@ describe("flow tool project_root classifications", () => {
 
 describe("keyboard classifications", () => {
   // The chromium typing path lives in makeChromiumImpl's handler, which resolves
-  // the CDP service then validates the key/char before touching it. A stub
+  // the CDP service then validates the key before touching it. A stub
   // registry (service resolves to a bare object) reaches the classified throw
   // without a live browser.
   const registry = { resolveService: async () => ({}) } as unknown as Registry;
@@ -189,13 +202,6 @@ describe("keyboard classifications", () => {
     expectCode(
       await captureError(handler({}, { udid: device.id, key: "not-a-key" }, device)),
       FAILURE_CODES.KEYBOARD_KEY_UNSUPPORTED
-    );
-  });
-
-  it("classifies an unmappable character as KEYBOARD_CHARACTER_UNSUPPORTED", async () => {
-    expectCode(
-      await captureError(handler({}, { udid: device.id, text: "\u{1F600}" }, device)),
-      FAILURE_CODES.KEYBOARD_CHARACTER_UNSUPPORTED
     );
   });
 });

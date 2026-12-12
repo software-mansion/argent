@@ -125,7 +125,8 @@ function resetStartState(api: NativeProfilerSessionApi): void {
 export function handleXctraceExit(
   api: NativeProfilerSessionApi,
   code: number | null,
-  signal: string | null
+  signal: string | null,
+  child?: ChildProcess
 ): void {
   if (!api.profilingActive) return;
   if (api.recordingTimeout) {
@@ -138,7 +139,7 @@ export function handleXctraceExit(
   if (!api.recordingTimedOut) {
     api.recordingExitedUnexpectedly = true;
   }
-  api.lastExitInfo = { code, signal };
+  api.lastExitInfo = { code, signal, ...(child ? { process: child } : {}) };
   // Now, not at the stop: an app that quits after the recording did not quit during it.
   api.recordingAppEnded = appEnded(api);
 }
@@ -171,6 +172,31 @@ function keepOutputTail(child: ChildProcess): void {
 /** The last 16 KB that xctrace printed, stdout and stderr together. */
 export function xctraceOutput(child: ChildProcess): string {
   return outputTails.get(child)?.text ?? "";
+}
+
+/**
+ * Resolves once xctrace's output streams closed, so its last lines are read: they
+ * can arrive after the exit. Gives up after `timeoutMs`.
+ */
+export function xctraceOutputClosed(child: ChildProcess, timeoutMs = 2_000): Promise<void> {
+  const streams = [child.stdout, child.stderr].filter(
+    (s): s is NonNullable<typeof s> => s != null && !s.closed
+  );
+  if (streams.length === 0) return Promise.resolve();
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, timeoutMs);
+    timer.unref?.();
+    let open = streams.length;
+    for (const stream of streams) {
+      stream.once("close", () => {
+        open -= 1;
+        if (open === 0) {
+          clearTimeout(timer);
+          resolve();
+        }
+      });
+    }
+  });
 }
 
 /**
@@ -269,7 +295,7 @@ export function commitXctraceRecording(
       `The native profiling session for ${api.deviceId} was torn down by a ` +
         `stop-all-simulator-servers while this start was waiting for xctrace to become ` +
         `ready, so nothing was recorded — one tool-server serves every agent using this ` +
-        `argent install, so this may have been another agent ending its session. Call ` +
+        `Argent install and home, so this may have been another agent ending its session. Call ` +
         `native-profiler-start again.`,
       {
         error_code: FAILURE_CODES.NATIVE_PROFILER_SESSION_TORN_DOWN,
@@ -328,7 +354,7 @@ export function commitXctraceRecording(
     }
   }, RECORDING_CAP_MS);
 
-  xctraceProcess.on("exit", (code, signal) => handleXctraceExit(api, code, signal));
+  xctraceProcess.on("exit", (code, signal) => handleXctraceExit(api, code, signal, xctraceProcess));
 
   return {
     status: "recording",

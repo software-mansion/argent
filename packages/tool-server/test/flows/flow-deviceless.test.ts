@@ -299,8 +299,10 @@ describe("stepRequiresDevice", () => {
       "pinch": true,
       "rotate": true,
       "fold": true,
+      "system-settings": true,
       "snapshot": true,
       "script": false,
+      "output-check": false,
     };
     const samples: Record<FlowStep["kind"], FlowStep> = {
       "echo": { kind: "echo", message: "x" },
@@ -320,8 +322,13 @@ describe("stepRequiresDevice", () => {
       "pinch": { kind: "pinch", scale: 2 },
       "rotate": { kind: "rotate", by: 90 },
       "fold": { kind: "fold", posture: "open" },
+      "system-settings": { kind: "system-settings", settings: { appearance: "dark" } },
       "snapshot": { kind: "snapshot", name: "s" },
       "script": { kind: "script", path: "seed.mjs" },
+      "output-check": {
+        kind: "output-check",
+        check: { path: "a", test: "exists", expected: true },
+      },
     };
 
     const { registry } = mockRegistry();

@@ -1,11 +1,15 @@
 import { z } from "zod";
-import type { ToolDefinition } from "@argent/registry";
+import type { Registry, ToolDefinition } from "@argent/registry";
 import {
   requireRecordingSession,
   appendStepToFlow,
+  deferredShutdownFirst,
   PROJECT_ROOT_INPUT,
   type FlowSavedTo,
+  type FlowStep,
+  type FragmentShutdownReport,
 } from "./flow-utils";
+import { parseWhenTag, recordTagged, whenTagSchema } from "./flow-step-line";
 
 const zodSchema = z.object({
   name: z
@@ -17,39 +21,82 @@ const zodSchema = z.object({
       "Absolute path to the project root of the e2e test being recorded: the same value passed to e2e-start-recording."
     ),
   message: z.string().describe("Text the echo step prints"),
+  shutdown: z
+    .boolean()
+    .optional()
+    .describe(
+      "Save the message in the shutdown list. Pending fragment cleanup runs before it. stepCount counts shutdown entries."
+    ),
+  when: whenTagSchema,
 });
 
-export const flowInsertEchoTool: ToolDefinition<
-  z.infer<typeof zodSchema>,
-  { message: string; stepCount: number; savedTo: FlowSavedTo }
-> = {
-  id: "e2e-add-echo",
-  description: `Record an echo step in the e2e test named by \`name\` + \`project_root\`. Echo steps print a message when the e2e test is replayed, useful as labels between tool calls.
-Use when you want to annotate a recorded e2e test with a human-readable label or checkpoint message.
-Returns { message, stepCount, savedTo }. Fails if that e2e test has no recording in progress.`,
-  zodSchema,
-  fileInputs: PROJECT_ROOT_INPUT,
-  aliases: ["flow-add-echo"],
-  interaction: {
-    // Name the flow: recordings are concurrent, so an unqualified message is ambiguous.
-    startedMsg: ({ params }) => `Adding note to e2e test ${params.name}`,
-    completedMsg: ({ params }) => `Added note to e2e test ${params.name}`,
-    failedMsg: ({ params, failureSignal }) =>
-      `Failed to add note to e2e test ${params.name}: ${failureSignal.error_code}`,
-  },
-  services: () => ({}),
-  async execute(_services, params) {
-    const session = await requireRecordingSession(params.project_root, params.name);
+type Params = z.infer<typeof zodSchema>;
 
-    const { savedTo, stepCount } = await appendStepToFlow(session, {
-      kind: "echo",
-      message: params.message,
-    });
+interface EchoResult {
+  message: string;
+  stepCount: number;
+  savedTo: FlowSavedTo;
+  /** A step under a platform guard for another platform: it did not run. */
+  warning?: string;
+  fragmentShutdown?: FragmentShutdownReport;
+}
 
-    return {
-      message: `Echo added to "${params.name}" e2e test`,
-      stepCount,
-      savedTo,
-    };
-  },
-};
+export function createFlowInsertEchoTool(registry: Registry): ToolDefinition<Params, EchoResult> {
+  // With `shutdown: true`, the deferred fragment shutdown runs first, as on a
+  // replay: a guard the tag opens is checked on the screen it leaves.
+  const tool = deferredShutdownFirst<Params, EchoResult>({
+    id: "e2e-add-echo",
+    description: `Record an echo step in the e2e test named by \`name\` + \`project_root\`. Echo steps print a message when the e2e test is replayed, useful as labels between tool calls.
+Use when you want to annotate a recorded e2e test with a human-readable label or checkpoint message; pass \`shutdown: true\` to label its shutdown steps.
+Returns { message, stepCount, savedTo }. Fails if that e2e test has no recording in progress, or if \`when\` opens a block whose guard does not hold.`,
+    zodSchema,
+    fileInputs: PROJECT_ROOT_INPUT,
+    aliases: ["flow-add-echo"],
+    interaction: {
+      // Name the flow: recordings are concurrent, so an unqualified message is ambiguous.
+      startedMsg: ({ params }) => `Adding note to e2e test ${params.name}`,
+      completedMsg: ({ params }) => `Added note to e2e test ${params.name}`,
+      failedMsg: ({ params, failureSignal }) =>
+        `Failed to add note to e2e test ${params.name}: ${failureSignal.error_code}`,
+    },
+    // A guard check or the deferred fragment shutdown runs on the device: a
+    // retried call would save the echo twice.
+    longRunning: true,
+    services: () => ({}),
+    async execute(_services, params, ctx) {
+      const guards = params.when === undefined ? undefined : parseWhenTag(params.when);
+      const session = await requireRecordingSession(params.project_root, params.name);
+      const block = params.shutdown ? "shutdown" : "steps";
+      const step: FlowStep = { kind: "echo", message: params.message };
+      const what = `${params.shutdown ? "Shutdown echo" : "Echo"} added to "${params.name}" e2e test`;
+
+      if (guards) {
+        const { saved, sentence, warning } = await recordTagged(
+          registry,
+          ctx,
+          session,
+          block,
+          guards,
+          step
+        );
+        return {
+          message: `${what}. ${sentence}`,
+          stepCount: saved.stepCount,
+          savedTo: saved.savedTo,
+          ...(warning ? { warning } : {}),
+        };
+      }
+      const { savedTo, stepCount } = await appendStepToFlow(session, step, block);
+      return { message: what, stepCount, savedTo };
+    },
+  });
+  // The tag parses first, so a tag that does not parse runs nothing, not even
+  // the deferred fragment shutdown.
+  return {
+    ...tool,
+    async execute(services, params, ctx) {
+      if (params.when !== undefined) parseWhenTag(params.when);
+      return tool.execute(services, params, ctx);
+    },
+  };
+}

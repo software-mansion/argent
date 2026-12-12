@@ -9,8 +9,10 @@
 import { FLAG_REGISTRY, isFeatureEnabled } from "@argent/configuration-core";
 import {
   createToolsClient,
+  fetchDeviceUsage,
   getDeviceIdFromArgs,
   killToolServer,
+  clientCloudProfile,
   materializeArtifacts,
   ToolInvocationError,
 } from "@argent/tools-client";
@@ -73,6 +75,11 @@ export interface UiTreeNode {
   hintShowing?: boolean;
   /** No part of the frame is on screen inside its ancestors: scrolled out or clipped. */
   hidden?: boolean;
+  /**
+   * iOS web content only: the frame is on screen, but AX finds no point of it
+   * showing, because a CSS `overflow` clips it or something covers it.
+   */
+  obscured?: boolean;
   children: UiTreeNode[];
 }
 
@@ -94,6 +101,11 @@ export interface UiTree {
    * Android: unset when the alert hides the app's window.
    */
   foregroundApp?: string;
+  /**
+   * iOS: the interface orientation, as UIKit names it. The frames and `screen`
+   * are in the UI's upright space, as the user sees it.
+   */
+  interfaceOrientation?: "portrait" | "portraitUpsideDown" | "landscapeLeft" | "landscapeRight";
   /**
    * Fields this source cannot report. On Android they depend on the API level:
    * `placeholder` and `hintShowing` need 26, `heading` 28.
@@ -164,6 +176,26 @@ export function listFlags(): ArgentFlag[] {
   }));
 }
 
+/** A device that an Argent tool call used. */
+export interface DeviceUsage {
+  /** The id `list-devices` shows. For a device a provider lends, its own udid or serial, not the `ext:` id. A UDID is upper case. */
+  id: string;
+  /** When a tool call last used the device, in ms since epoch. While `busy`, the time of the request. */
+  lastUsedAt: number;
+  /** A tool call is using the device now. */
+  busy: boolean;
+}
+
+/**
+ * The devices that the tool-servers of this Argent home use, merged by id.
+ * Starts no tool-server and does not count as activity, so a program can poll
+ * it. Empty when no tool-server runs. Rejects when a running tool-server does
+ * not list its devices, which are then unknown.
+ */
+export function getDeviceUsage(): Promise<DeviceUsage[]> {
+  return fetchDeviceUsage();
+}
+
 /** `args` may be omitted only when the tool has no required argument. */
 type CallToolParams<N extends ArgentToolName> =
   Record<never, never> extends ArgentToolArgs[N]
@@ -187,7 +219,8 @@ export function createArgentClient(): ArgentClient {
   let client = createToolsClient({ paths: BUNDLED_RUNTIME_PATHS });
 
   async function stopServer(): Promise<boolean> {
-    const stopped = await killToolServer(BUNDLED_RUNTIME_PATHS.bundlePath);
+    // The server this client reaches, not another session's.
+    const stopped = await killToolServer(BUNDLED_RUNTIME_PATHS.bundlePath, clientCloudProfile());
     // The tools client caches the server it reached; drop it with the server.
     client = createToolsClient({ paths: BUNDLED_RUNTIME_PATHS });
     return stopped;

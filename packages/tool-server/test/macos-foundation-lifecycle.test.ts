@@ -27,10 +27,16 @@ vi.mock("@argent/native-devtools-ios", async (importOriginal) => ({
 const spawned = vi.hoisted(
   () => [] as { command: string; args: string[]; env: NodeJS.ProcessEnv; cwd?: unknown }[]
 );
+// The user's cache directory of macOS, where the listening sockets go.
+const userCache = vi.hoisted(() => ({ dir: "" }));
 vi.mock("node:child_process", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:child_process")>();
   return {
     ...actual,
+    execFileSync: (command: string, args: string[], options: object) =>
+      args?.[0] === "DARWIN_USER_CACHE_DIR"
+        ? `${userCache.dir}\n`
+        : actual.execFileSync(command, args, options),
     spawn: (command: string, args: string[], options: SpawnOptions) => {
       spawned.push({ command, args, env: { ...(options?.env ?? {}) }, cwd: options?.cwd });
       if (args.includes("--spawn-emfile")) return failedSpawn();
@@ -104,7 +110,7 @@ import { setFlag } from "@argent/configuration-core";
 import { FAILURE_CODES, getFailureSignal, Registry, type ToolDefinition } from "@argent/registry";
 import { macosAppBlueprint, macosAppRef } from "../src/blueprints/macos-app";
 import type { MacosAppApi } from "../src/blueprints/macos-app";
-import { listDevicesTool } from "../src/tools/devices/list-devices";
+import { createListDevicesTool } from "../src/tools/devices/list-devices";
 import { createBootDeviceTool } from "../src/tools/devices/boot-device";
 import { createLaunchAppTool } from "../src/tools/launch-app";
 import { createRestartAppTool } from "../src/tools/restart-app";
@@ -150,7 +156,7 @@ import {
 
 const BUNDLE_ID = `com.argent.fake${process.pid}`;
 const STAGED_BOOTSTRAP =
-  /\/\.argent\/macos\/lib\/[0-9a-f]{16}\/libArgentInjectionBootstrap\.dylib$/;
+  /\/Library\/Caches\/com\.swmansion\.argent\/macos-lib\/[0-9a-f]{16}\/libArgentInjectionBootstrap\.dylib$/;
 const DEVICE_ID = `macos-app-${BUNDLE_ID}`;
 const FIXTURES = path.join(__dirname, "fixtures", "macos-fake-library");
 
@@ -294,7 +300,7 @@ function codeOf(err: unknown): string | undefined {
 
 describe.skipIf(process.platform !== "darwin")("Mac app lifecycle (fake library)", () => {
   beforeAll(() => {
-    // A short HOME: the listening socket lives under it, and sun_path holds 103 bytes.
+    // A short cache directory: the listening socket lives under it, and sun_path holds 103 bytes.
     root = fs.realpathSync(fs.mkdtempSync("/tmp/amf-"));
     native.dir = path.join(root, "native");
     fs.mkdirSync(native.dir);
@@ -318,6 +324,7 @@ describe.skipIf(process.platform !== "darwin")("Mac app lifecycle (fake library)
 
   beforeEach(() => {
     vi.stubEnv("HOME", path.join(root, `home-${Math.random().toString(36).slice(2, 8)}`));
+    userCache.dir = root;
     fs.mkdirSync(process.env.HOME!);
     setFlag("macos-apps", true, "global");
     native.missing = false;
@@ -327,7 +334,7 @@ describe.skipIf(process.platform !== "darwin")("Mac app lifecycle (fake library)
     registry = new Registry();
     registry.registerBlueprint(macosAppBlueprint);
     tools = {
-      "list-devices": listDevicesTool,
+      "list-devices": createListDevicesTool(registry),
       "boot-device": createBootDeviceTool(registry),
       "launch-app": createLaunchAppTool(registry),
       "restart-app": createRestartAppTool(registry),
@@ -434,7 +441,7 @@ describe.skipIf(process.platform !== "darwin")("Mac app lifecycle (fake library)
       bundleId: BUNDLE_ID,
       pid: booted.pid,
       platform: "macos",
-      protocol: 1,
+      protocol: 2,
       libraryVersion: "fake",
     });
     await expect(app.call("Echo", { a: 1 })).resolves.toMatchObject({
@@ -452,6 +459,8 @@ describe.skipIf(process.platform !== "darwin")("Mac app lifecycle (fake library)
         appPath,
         pid: booted.pid,
         state: "Running",
+        inUse: true,
+        idleSeconds: expect.any(Number),
       },
     ]);
     expect(getTrackedMacosApp(BUNDLE_ID)).toMatchObject({
@@ -461,10 +470,13 @@ describe.skipIf(process.platform !== "darwin")("Mac app lifecycle (fake library)
       pid: booted.pid,
       sandboxed: false,
       userSelectedReadOnly: false,
-      listenSocket: path.join(process.env.HOME!, ".argent", "macos", `${BUNDLE_ID}.sock`),
+      listenSocket: expect.stringMatching(
+        new RegExp(`^${root}/argent-[0-9a-f]{12}/${BUNDLE_ID}\\.sock$`)
+      ),
       args: [],
     });
-    expect(fs.statSync(path.join(process.env.HOME!, ".argent", "macos")).mode & 0o777).toBe(0o700);
+    const socketDir = path.dirname(getTrackedMacosApp(BUNDLE_ID)!.listenSocket!);
+    expect(fs.statSync(socketDir).mode & 0o777).toBe(0o700);
     expect(fs.readFileSync(booted.logPath, "utf8")).toContain(`fake app ${BUNDLE_ID}`);
 
     // A second boot hands back the running app instead of a second copy.
@@ -499,11 +511,9 @@ describe.skipIf(process.platform !== "darwin")("Mac app lifecycle (fake library)
     const flag = args.indexOf("--insert-library");
     expect(flag).toBeGreaterThan(0);
     expect(flag).toBeLessThan(args.indexOf("--"));
-    // The copy in ~/.argent, never the shipped file, which may sit in a
-    // privacy-protected folder such as ~/Desktop.
-    expect(
-      args[flag + 1]!.startsWith(path.join(process.env.HOME!, ".argent", "macos", "lib"))
-    ).toBe(true);
+    // A copy, never the shipped file, which may sit in a privacy-protected
+    // folder such as ~/Desktop.
+    expect(args[flag + 1]!.startsWith(process.env.HOME!)).toBe(true);
     expect(args[flag + 1]).toMatch(STAGED_BOOTSTRAP);
     expect(Object.keys(env).filter((k) => /^(dyld_|argent_)/i.test(k))).toEqual([
       "ARGENT_INJECT_BUNDLE_ID",
@@ -511,12 +521,7 @@ describe.skipIf(process.platform !== "darwin")("Mac app lifecycle (fake library)
     expect(env).toMatchObject({
       ARGENT_INJECT_BUNDLE_ID: BUNDLE_ID,
       NATIVE_DEVTOOLS_FD: "3",
-      NATIVE_DEVTOOLS_LISTEN_SOCKET: path.join(
-        process.env.HOME!,
-        ".argent",
-        "macos",
-        `${BUNDLE_ID}.sock`
-      ),
+      NATIVE_DEVTOOLS_LISTEN_SOCKET: getTrackedMacosApp(BUNDLE_ID)!.listenSocket,
       PATH: process.env.PATH,
     });
   });
@@ -739,10 +744,8 @@ describe.skipIf(process.platform !== "darwin")("Mac app lifecycle (fake library)
   });
 
   it("says when an app has no listening socket, and a restart after the connection is gone quits and starts it again", async () => {
-    // No socket path under so long a HOME fits sun_path.
-    vi.stubEnv("HOME", path.join(root, "h".repeat(90)));
-    fs.mkdirSync(process.env.HOME!);
-    setFlag("macos-apps", true, "global");
+    // No socket path in so long a cache directory fits sun_path.
+    userCache.dir = path.join(root, "c".repeat(90));
     const booted = await run("boot-device", { macosAppPath: appPath });
     expect(booted.note).toContain("too long for a listening socket");
     expect((await macosEntries())[0].note).toContain("too long for a listening socket");
@@ -944,6 +947,56 @@ describe.skipIf(process.platform !== "darwin")("Mac app lifecycle (fake library)
     expect(fakeAppPids()).toEqual([next]);
     expect((await macosEntries()).map((d) => [d.id, d.pid])).toEqual([[DEVICE_ID, next]]);
     await expect((await macosApp()).call("Echo")).resolves.toMatchObject({ pid: next });
+  });
+
+  it("tells a relaunch observer before it quits its own copy and once the next process connects", async () => {
+    const { pid } = await run("boot-device", { macosAppPath: appPath });
+    const app = await macosApp();
+    const first = await app.connect();
+    const events: string[] = [];
+    let answered: unknown;
+    app.observeRelaunch({
+      beforeQuit: async () => {
+        // The old process still runs and answers over its connection, so a
+        // recording can end in it.
+        answered = await app.call("Echo", {}, { connection: first });
+        events.push("beforeQuit");
+      },
+      afterLaunch: async (connection) => {
+        events.push(`afterLaunch ${connection.pid === pid ? "old" : "new"} ${connection.isOpen}`);
+      },
+    });
+
+    await run("restart-app", { udid: DEVICE_ID, bundleId: BUNDLE_ID });
+    expect(events).toEqual(["beforeQuit", "afterLaunch new true"]);
+    expect(answered).toMatchObject({ pid });
+    expect(first.isOpen).toBe(false);
+
+    // An app that quit by itself has nothing for argent to quit: the launch only connects.
+    events.length = 0;
+    await quit(getTrackedMacosApp(BUNDLE_ID)!.pid);
+    await run("launch-app", { udid: DEVICE_ID, bundleId: BUNDLE_ID });
+    expect(events).toEqual(["afterLaunch new true"]);
+  });
+
+  it("goes on with a launch when a relaunch observer throws", async () => {
+    await run("boot-device", { macosAppPath: appPath });
+    const app = await macosApp();
+    const events: string[] = [];
+    app.observeRelaunch({
+      beforeQuit: () => {
+        events.push("beforeQuit");
+        throw new Error("observer failed");
+      },
+      afterLaunch: () => {
+        events.push("afterLaunch");
+        throw new Error("observer failed");
+      },
+    });
+
+    await run("restart-app", { udid: DEVICE_ID, bundleId: BUNDLE_ID });
+    expect(events).toEqual(["beforeQuit", "afterLaunch"]);
+    expect(getTrackedMacosApp(BUNDLE_ID)).toBeDefined();
   });
 
   describe("native network capture", () => {
@@ -1245,10 +1298,8 @@ describe.skipIf(process.platform !== "darwin")("Mac app lifecycle (fake library)
       }, 15_000);
 
       it("when the app has no listening socket to reconnect to", async () => {
-        // No socket path under so long a HOME fits sun_path.
-        vi.stubEnv("HOME", path.join(root, "h".repeat(90)));
-        fs.mkdirSync(process.env.HOME!, { recursive: true });
-        setFlag("macos-apps", true, "global");
+        // No socket path in so long a cache directory fits sun_path.
+        userCache.dir = path.join(root, "c".repeat(90));
         const booted = await run("boot-device", { macosAppPath: appPath });
         expect(booted.note).toContain("too long for a listening socket");
         await start();
@@ -2654,7 +2705,7 @@ describe.skipIf(process.platform !== "darwin")("Mac app lifecycle (fake library)
       /crashing on purpose/,
     ],
     ["never answers", "--mode=silent", "HANDSHAKE_TIMEOUT", /main thread/],
-    ["speaks another protocol", "--mode=bad-protocol", "HANDSHAKE_INVALID", /protocol 2/],
+    ["speaks another protocol", "--mode=bad-protocol", "HANDSHAKE_INVALID", /protocol 3/],
     ["is refused by the helper", "--helper-fails", "SPAWN_FAILED", /refused on purpose/],
   ] as const)(
     "a launch whose app %s fails with its reason and leaves no copy",
@@ -2793,6 +2844,19 @@ describe.skipIf(process.platform !== "darwin")("Mac app lifecycle (fake library)
     expect(codeOf(err)).toBe(FAILURE_CODES.MACOS_APP_HARDENED_RUNTIME);
     expect(pidAlive(own.pid)).toBe(true);
     await expect((await macosApp()).call("Echo")).resolves.toMatchObject({ pid: own.pid });
+  });
+
+  it("refuses a forced boot into a socket directory that others can open before it quits any copy", async () => {
+    const own = await run("boot-device", { macosAppPath: appPath });
+    const outside = await startOutsideCopy();
+    fs.chmodSync(path.dirname(getTrackedMacosApp(BUNDLE_ID)!.listenSocket!), 0o755);
+    const err = await run("boot-device", { macosAppPath: appPath, force: true }).catch(
+      (e: unknown) => e
+    );
+    expect((err as Error).message).toContain("others can open it");
+    expect(outside.signals()).toEqual([]);
+    expect(pidAlive(own.pid)).toBe(true);
+    expect(helperRuns()).toBe(1);
   });
 
   it("boot-device with force quits argent's copy and the copies argent did not start, each alone, with SIGTERM then SIGKILL", async () => {
@@ -3241,7 +3305,8 @@ describe("stageMacosLibraries", () => {
     fs.writeFileSync(library, `library ${version}`);
     return [bootstrap, library] as const;
   };
-  const libRoot = () => path.join(process.env.HOME!, ".argent", "macos", "lib");
+  const libRoot = () =>
+    path.join(process.env.HOME!, "Library", "Caches", "com.swmansion.argent", "macos-lib");
   const libraryBeside = (bootstrap: string) =>
     path.join(path.dirname(bootstrap), "libNativeDevtoolsMacos.dylib");
 
@@ -3251,7 +3316,7 @@ describe("stageMacosLibraries", () => {
     expect(staged).toMatch(STAGED_BOOTSTRAP);
     expect(fs.readFileSync(staged, "utf8")).toBe("bootstrap 1");
     expect(fs.readFileSync(libraryBeside(staged), "utf8")).toBe("library 1");
-    expect(fs.statSync(path.join(process.env.HOME!, ".argent", "macos")).mode & 0o777).toBe(0o700);
+    expect(fs.statSync(libRoot()).mode & 0o777).toBe(0o700);
     // The same contents reuse the same files.
     const inode = fs.statSync(staged).ino;
     expect(stageMacosLibraries(...files)).toBe(staged);
@@ -3272,7 +3337,7 @@ describe("stageMacosLibraries", () => {
     expect(path.dirname(third)).not.toBe(path.dirname(next));
   });
 
-  it("ignores half-written temporary directories and moves an incomplete one aside", () => {
+  it("ignores half-written temporary directories and leaves an incomplete one in place", () => {
     const files = shipped("1");
     const hash = path.basename(path.dirname(stageMacosLibraries(...files)));
     fs.rmSync(libRoot(), { recursive: true });
@@ -3287,28 +3352,84 @@ describe("stageMacosLibraries", () => {
     fs.writeFileSync(path.join(libRoot(), hash, "libArgentInjectionBootstrap.dylib"), "stale");
 
     const staged = stageMacosLibraries(...files);
-    expect(staged).toBe(path.join(libRoot(), hash, "libArgentInjectionBootstrap.dylib"));
+    expect(staged).toBe(path.join(libRoot(), `${hash}.2`, "libArgentInjectionBootstrap.dylib"));
     expect(fs.readFileSync(staged, "utf8")).toBe("bootstrap 1");
-    const entries = fs.readdirSync(libRoot()).sort();
-    expect(entries.filter((e) => !e.startsWith("."))).toEqual([hash]);
-    expect(entries.some((e) => e.startsWith(`.damaged-${hash}-`))).toBe(true);
-    expect(entries).toContain(`.tmp-${hash}-abc123`);
+    // Another tool-server may have handed out that path: it is never moved.
+    expect(stageMacosLibraries(...files)).toBe(staged);
+    expect(
+      fs.readFileSync(path.join(libRoot(), hash, "libArgentInjectionBootstrap.dylib"), "utf8")
+    ).toBe("stale");
+    expect(fs.readdirSync(libRoot()).sort()).toEqual(
+      [hash, `${hash}.2`, `.tmp-${hash}-abc123`].sort()
+    );
+  });
+
+  it("removes incomplete copies of the current build so staging recovers", async () => {
+    const files = shipped("1");
+    const stageAndDamage = () => {
+      const dir = path.dirname(stageMacosLibraries(...files));
+      fs.rmSync(path.join(dir, "libNativeDevtoolsMacos.dylib"));
+      return path.basename(dir);
+    };
+    const hash = stageAndDamage();
+    stageAndDamage();
+    stageAndDamage();
+    await removeUnusedLibraries(libRoot(), hash);
+    expect(stageMacosLibraries(...files)).toBe(
+      path.join(libRoot(), hash, "libArgentInjectionBootstrap.dylib")
+    );
+    expect(fs.readdirSync(libRoot())).toEqual([hash]);
   });
 
   it("removes the directories of other builds that no process maps", async () => {
     const make = (name: string) => {
       fs.mkdirSync(path.join(libRoot(), name), { recursive: true });
+      fs.writeFileSync(path.join(libRoot(), name, "libArgentInjectionBootstrap.dylib"), name);
       fs.writeFileSync(path.join(libRoot(), name, "libNativeDevtoolsMacos.dylib"), name);
     };
-    for (const name of ["aaaa", "aaaa-ABCDE12345", "bbbb", ".tmp-bbbb-x1", "dddd"]) make(name);
+    for (const name of [
+      "aaaa",
+      "aaaa-ABCDE12345",
+      "bbbb",
+      ".tmp-bbbb-x1",
+      ".tmp-cccc-x2",
+      "dddd",
+    ]) {
+      make(name);
+    }
+    // Another tool-server may still write a recent temporary directory.
+    const hourAgo = new Date(Date.now() - 3_600_000);
+    fs.utimesSync(path.join(libRoot(), ".tmp-bbbb-x1"), hourAgo, hourAgo);
     const mapped = fs.openSync(path.join(libRoot(), "dddd", "libNativeDevtoolsMacos.dylib"), "r");
     try {
       await removeUnusedLibraries(libRoot(), "aaaa");
     } finally {
       fs.closeSync(mapped);
     }
-    expect(fs.readdirSync(libRoot()).sort()).toEqual(["aaaa", "aaaa-ABCDE12345", "dddd"]);
+    expect(fs.readdirSync(libRoot()).sort()).toEqual([
+      ".tmp-cccc-x2",
+      "aaaa",
+      "aaaa-ABCDE12345",
+      "dddd",
+    ]);
   });
+
+  it("removes the copies that older versions staged in the Argent home", async () => {
+    const files = shipped("1");
+    const hash = path.basename(path.dirname(stageMacosLibraries(...files)));
+    // An older version staged the same files from this install there.
+    const legacy = path.join(process.env.HOME!, ".argent", "macos", "lib", hash);
+    fs.cpSync(path.join(libRoot(), hash), legacy, { recursive: true });
+    // Another installed version still stages there.
+    const home = process.env.HOME!;
+    vi.stubEnv("HOME", path.join(dir, "other-home"));
+    const other = path.dirname(stageMacosLibraries(...shipped("2")));
+    vi.stubEnv("HOME", home);
+    fs.cpSync(other, path.join(path.dirname(legacy), path.basename(other)), { recursive: true });
+    stageMacosLibraries(...files);
+    await vi.waitFor(() => expect(fs.existsSync(legacy)).toBe(false), { timeout: 10_000 });
+    expect(fs.readdirSync(path.dirname(legacy))).toEqual([path.basename(other)]);
+  }, 15_000);
 
   it("keeps the directories of another installed version, also a team's, until that install is gone or changed", async () => {
     const [bootstrap1, library1] = shipped("1");

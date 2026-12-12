@@ -18,43 +18,61 @@ const telemetryMock = vi.hoisted(() => ({
   track: vi.fn(),
 }));
 
-vi.mock("@argent/tools-client", () => ({
+vi.mock("@argent/tools-client", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@argent/tools-client")>()),
   createToolsClient: vi.fn(() => toolsClientMock),
 }));
 
 vi.mock("@argent/telemetry", () => telemetryMock);
 
-// A tool (like flow-add-step) that owns its `args` field. Schema and
-// description mirror what the registry advertises for the real tool -
-// zodObjectToJsonSchema over the zod schema in
-// packages/tool-server/src/tools/flows/flow-add-step.ts. Recordings are keyed
-// by `name` + `project_root`, so both are required alongside `command` and only
-// `args` / `delayMs` are optional. The assertions below pin `required` in both
-// directions — each entry against its `(required)` marker, each non-entry
-// against a negative lookahead — so dropping or adding one here fails loudly.
-// The drift that does pass silently is the opposite one: if the real
-// flow-add-step schema ever relaxes, nothing here notices this fixture went
-// stale.
+// e2e-add-step, by its old name. Schema and description mirror what the
+// registry advertises for the real tool - zodObjectToJsonSchema over the zod
+// schema in packages/tool-server/src/tools/flows/flow-add-step.ts. Recordings
+// are keyed by `name` + `project_root`, and a call runs `step` on `udid`, so
+// all four are required. The assertions
+// below pin `required` in both directions — each entry against its
+// `(required)` marker, each non-entry against a negative lookahead — so
+// dropping or adding one here fails loudly. The drift that does pass silently
+// is the opposite one: if the real e2e-add-step schema ever relaxes, nothing
+// here notices this fixture went stale.
 //
 // This fixture is hand-copied: `@argent/cli` does not depend on the tool-server,
 // so it cannot derive the schema. The guard that catches drift lives where the
-// schema does — `flow-tools.test.ts`'s "the flow-add-step schema the CLI tests
+// schema does — `flow-tools.test.ts`'s "the e2e-add-step schema the CLI tests
 // hand-copy". If that fails, this fixture is what it is telling you to update.
 const flowAddStepMeta = {
   name: "flow-add-step",
   // Leading sentence of the real tool description, verbatim.
   description:
-    "Execute a tool call and record it as a step in the flow named by `name` + `project_root` (the recording must already be open — see flow-start-recording).",
+    "Run one step on `udid` and record it in the open e2e test named by `name` + `project_root`.",
   inputSchema: {
     type: "object",
     properties: {
       name: { type: "string" },
       project_root: { type: "string" },
+      step: { type: "string" },
+      udid: { type: "string" },
+      tree: { type: "boolean" },
+      shutdown: { type: "boolean" },
+      when: { type: "string" },
+      command: { not: {}, description: "Retired: The `command` form is removed." },
+      args: { not: {}, description: "Retired: Removed with `command`." },
+      delayMs: { not: {}, description: "Retired: Removed." },
+    },
+    required: ["name", "project_root", "step", "udid"],
+  },
+};
+
+// A tool that owns its `args` field.
+const ownArgsMeta = {
+  name: "own-args-tool",
+  description: "A tool with its own args field",
+  inputSchema: {
+    type: "object",
+    properties: {
       command: { type: "string" },
       args: { type: "string" },
-      delayMs: { type: "integer", minimum: 0, maximum: 9007199254740991 },
     },
-    required: ["name", "project_root", "command"],
   },
 };
 
@@ -70,6 +88,21 @@ const gestureTapMeta = {
       y: { type: "number" },
     },
     required: ["udid", "x", "y"],
+  },
+};
+
+const screenshotMeta = {
+  name: "screenshot",
+  description: "Capture a screenshot",
+  outputHint: "image",
+  inputSchema: {
+    type: "object",
+    properties: {
+      udid: { type: "string" },
+      includeImageInContext: { type: "boolean" },
+      out: { type: "string" },
+    },
+    required: ["udid"],
   },
 };
 
@@ -106,9 +139,9 @@ describe("argent run --help — whole-payload --args advertisement", () => {
   });
 
   it("suppresses the whole-payload --args lines for a tool that declares its own `args` field", async () => {
-    toolsClientMock.fetchTool.mockResolvedValue(flowAddStepMeta);
+    toolsClientMock.fetchTool.mockResolvedValue(ownArgsMeta);
 
-    await run(["flow-add-step", "--help"], { paths: {} as never });
+    await run(["own-args-tool", "--help"], { paths: {} as never });
 
     const help = capturedHelp();
     expect(help).not.toContain(WHOLE_PAYLOAD_LINE);
@@ -118,6 +151,49 @@ describe("argent run --help — whole-payload --args advertisement", () => {
     // removes the whole-payload hatch without hiding the field itself.
     expect(help).toContain("--args <value>");
     expect(toolsClientMock.callTool).not.toHaveBeenCalled();
+  });
+
+  it("lists `--out` once when the tool has its own `out` property", async () => {
+    toolsClientMock.fetchTool.mockResolvedValue(screenshotMeta);
+
+    await run(["screenshot", "--help"], { paths: {} as never });
+
+    const help = capturedHelp();
+    const outRows = help.split("\n").filter((l) => /^\s*--out(\s|=|$)/.test(l));
+    expect(outRows).toHaveLength(1);
+    expect(outRows[0]).toContain("outranks a payload `out`");
+    expect(help).not.toContain("--capture");
+    expect(help).toContain("--udid <value>");
+    expect(help).toContain("--includeImageInContext");
+  });
+
+  it("advertises --capture and --out only on tools that support them", async () => {
+    toolsClientMock.fetchTool.mockResolvedValue(gestureTapMeta);
+    await run(["gesture-tap", "--help"], { paths: {} as never });
+    const tapHelp = capturedHelp();
+    expect(tapHelp).toContain("--capture");
+    expect(tapHelp).toContain("--out <path>");
+
+    logSpy.mockClear();
+    toolsClientMock.fetchTool.mockResolvedValue(flowAddStepMeta);
+    await run(["flow-add-step", "--help"], { paths: {} as never });
+    const nonCaptureHelp = capturedHelp();
+    expect(nonCaptureHelp).not.toContain("--capture");
+    expect(nonCaptureHelp).not.toContain("--out <path>");
+
+    logSpy.mockClear();
+    toolsClientMock.fetchTool.mockResolvedValue({
+      name: "custom-tool",
+      description: "Tool with an out field but no image outputHint",
+      inputSchema: {
+        type: "object",
+        properties: { out: { type: "string" } },
+      },
+    });
+    await run(["custom-tool", "--help"], { paths: {} as never });
+    const nonImageOutHelp = capturedHelp();
+    expect(nonImageOutHelp).not.toContain("--capture");
+    expect(nonImageOutHelp).not.toContain("--out <path>");
   });
 
   it("renders each required flag with the (required) marker and leaves the optionals unmarked", async () => {
@@ -134,15 +210,15 @@ describe("argent run --help — whole-payload --args advertisement", () => {
     const descriptionAt = help.indexOf(flowAddStepMeta.description);
     expect(descriptionAt).toBeGreaterThanOrEqual(0);
     expect(descriptionAt).toBeLessThan(help.indexOf("--name <value>"));
-    // The recording identity is required alongside `command`: omitting either
-    // flag fails the server's zod validation, so the help has to say so up front
-    // instead of presenting them as optional extras.
+    // The recording identity, the step and the device are required: omitting
+    // any fails the server's zod validation, so the help has to say so up
+    // front instead of presenting them as optional extras.
     expect(help).toMatch(/--name <value>\s+string \(required\)/);
     expect(help).toMatch(/--project_root <value>\s+string \(required\)/);
-    expect(help).toMatch(/--command <value>\s+string \(required\)/);
-    // ...while the two genuinely optional fields must NOT carry the marker.
-    expect(help).toMatch(/--args <value>\s+string(?! \(required\))/);
-    expect(help).toMatch(/--delayMs <value>\s+integer(?! \(required\))/);
+    expect(help).toMatch(/--step <value>\s+string \(required\)/);
+    expect(help).toMatch(/--udid <value>\s+string \(required\)/);
+    // ...while the optional fields must NOT carry the marker.
+    expect(help).toMatch(/--tree\b[^\n]*boolean(?! \(required\))/);
     expect(toolsClientMock.callTool).not.toHaveBeenCalled();
   });
 });

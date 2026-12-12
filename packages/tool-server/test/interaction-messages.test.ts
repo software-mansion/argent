@@ -39,12 +39,10 @@ describe("tool interaction messages", () => {
 
     // `keyboard` picks its wording from which of `text` / `key` was given, and
     // the two formatters see DIFFERENT sets of shapes. `startedMsg` renders
-    // before `execute` runs, so it still sees a combined call — the one
-    // `execute` is about to reject — and has to word four: text alone, key
+    // before the schema and `execute` run, so it still sees the calls they are
+    // about to reject (both, and neither) and has to word four: text alone, key
     // alone, both, and neither. `completedMsg` runs only after a call that
-    // succeeded, so the combined shape never reaches it and it words three. In
-    // both, "neither" is a documented no-op returning { typed:"", keys:0 }
-    // rather than an error (see keyboard-android.test.ts).
+    // succeeded, so it never sees those two.
     const keyboard = definitions.get("keyboard")!.interaction!;
     expect(keyboard.startedMsg!({ params: { udid: "device-1", text: "hi" } })).toBe(
       "Entering text"
@@ -59,25 +57,13 @@ describe("tool interaction messages", () => {
     expect(keyboard.startedMsg!({ params: { udid: "device-1", text: "hi", key: "enter" } })).toBe(
       "Entering text and pressing a key"
     );
-    // The empty request, on this formatter too. `completedMsg` appears in no
-    // other test file, `startedMsg` only in this file's secret-leak check (which
-    // every branch string satisfies), so neither empty-request branch is pinned
-    // anywhere else. Narrowing BOTH to `params.text === undefined &&
-    // params.key !== undefined` — so `keyboard {}` falls through to "Entering
-    // text" / "Entered text" — stays green across the whole suite once this
-    // assertion and its `completedMsg` twin below are removed. Both are
-    // load-bearing.
-    expect(keyboard.startedMsg!({ params: { udid: "device-1" } })).toBe("Pressing a key");
+    // The empty request, which the schema then refuses: it neither enters text
+    // nor presses a key.
+    expect(keyboard.startedMsg!({ params: { udid: "device-1" } })).toBe("Using keyboard");
     expect(keyboard.completedMsg!({ params: { udid: "device-1", text: "hi" }, result: {} })).toBe(
       "Entered text"
     );
     expect(keyboard.completedMsg!({ params: { udid: "device-1", key: "enter" }, result: {} })).toBe(
-      "Pressed a key"
-    );
-    // The third shape. "Pressed a key" for a call that pressed nothing is
-    // inherited, not introduced here — pinned so the wording and the no-op
-    // contract can only diverge deliberately.
-    expect(keyboard.completedMsg!({ params: { udid: "device-1" }, result: {} })).toBe(
       "Pressed a key"
     );
 
@@ -233,7 +219,7 @@ describe("tool interaction messages", () => {
     // lines, which are the diagnostic when several recordings are live.
     const definitions = definitionsById(createRegistry());
     const name = "checkout";
-    const params = { name, project_root: "/tmp/proj", command: "gesture-tap", message: "note" };
+    const params = { name, project_root: "/tmp/proj", step: "tap: { id: save }", message: "note" };
     // Each tool's OWN result shape. One shared `{ message, flowFile, savedTo }`
     // used to stand in for all of them, which stopped describing any once
     // the recorder dropped the per-step YAML: `flowFile` survives on start and
@@ -250,6 +236,7 @@ describe("tool interaction messages", () => {
         savedTo: "project",
       },
       "e2e-add-echo": { message: "", stepCount: 1, savedTo: "project" },
+      "e2e-set-vars": { message: "", vars: {}, savedTo: "project" },
       "e2e-add-script": {
         message: "",
         status: "pass",
@@ -272,6 +259,7 @@ describe("tool interaction messages", () => {
       "e2e-start-recording",
       "e2e-add-step",
       "e2e-add-echo",
+      "e2e-set-vars",
       "e2e-add-script",
       "e2e-finish-recording",
     ]) {
@@ -290,17 +278,17 @@ describe("tool interaction messages", () => {
   it("does not announce a recorded step on the paths that record nothing", () => {
     const completedMsg =
       definitionsById(createRegistry()).get("e2e-add-step")!.interaction!.completedMsg!;
-    const params = { name: "checkout", project_root: "/tmp/proj", command: "echo" };
+    const params = { name: "checkout", project_root: "/tmp/proj", udid: "X", step: "echo: hi" };
 
     expect(
       completedMsg({ params, result: { message: "", toolResult: undefined, stepCount: 0 } })
-    ).toBe("Recorded no echo step in e2e test checkout");
+    ).toBe("Recorded no step in e2e test checkout");
     expect(
       completedMsg({
         params,
         result: { message: "", toolResult: undefined, stepCount: 1, recorded: "1. echo: hi" },
       })
-    ).toBe("Added echo step to e2e test checkout");
+    ).toBe("Added a step to e2e test checkout");
   });
 
   it("joins the record-nothing RESULT to the line the registry actually logs", async () => {
@@ -308,7 +296,12 @@ describe("tool interaction messages", () => {
     try {
       await flowStartRecordingTool.execute(
         {},
-        { name: "checkout", project_root: tmpDir, executionPrerequisite: "on the form" }
+        {
+          udid: "emulator-5554",
+          name: "checkout",
+          project_root: tmpDir,
+          executionPrerequisite: "on the form",
+        }
       );
 
       const registry = new Registry();
@@ -316,14 +309,16 @@ describe("tool interaction messages", () => {
       const completions: string[] = [];
       registry.events.on("toolCompleted", (_id, _callId, _ms, msg) => completions.push(msg));
 
+      // The tool is not registered, so the step fails and nothing is recorded.
       const result = await registry.invokeTool<{ recorded?: string }>("flow-add-step", {
         name: "checkout",
         project_root: tmpDir,
-        command: "echo",
+        udid: "emulator-5554",
+        step: "{ tool: gesture-tap, args: { x: 0.5, y: 0.5 } }",
       });
 
       expect(result.recorded).toBeUndefined();
-      expect(completions).toEqual(["Recorded no echo step in e2e test checkout"]);
+      expect(completions).toEqual(["Recorded no step in e2e test checkout"]);
     } finally {
       await fs.rm(tmpDir, { recursive: true, force: true });
     }

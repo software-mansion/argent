@@ -285,6 +285,70 @@ describe("parseRunArgs", () => {
     );
   });
 
+  it("collects repeated --var values, splitting each on its first =", () => {
+    expect(
+      parseRunArgs([
+        "checkout.yaml",
+        "--var",
+        "A=1",
+        "--var=URL=https://x.test/?q=a=b",
+        "--var",
+        "A=2",
+        "--var",
+        "EMPTY=",
+      ]).vars
+    ).toEqual({ A: "2", URL: "https://x.test/?q=a=b", EMPTY: "" });
+  });
+
+  it("resolves --secrets-file against the working directory, and refuses an empty one", () => {
+    expect(parseRunArgs(["checkout.yaml", "--secrets-file", "run-42.env"]).secretsFile).toBe(
+      path.resolve("run-42.env")
+    );
+    expect(parseRunArgs(["checkout.yaml", "--secrets-file=/tmp/a.env"]).secretsFile).toBe(
+      path.resolve("/tmp/a.env")
+    );
+    expect(() => parseRunArgs(["checkout.yaml", "--secrets-file", ""])).toThrow(
+      "--secrets-file requires a value"
+    );
+  });
+
+  it("moves a repeated --var name to where it was last given", () => {
+    // The server folds names case-insensitively on Windows in this order, so
+    // the last flag has to come last.
+    const vars = parseRunArgs([
+      "checkout.yaml",
+      "--var",
+      "MODE=one",
+      "--var",
+      "mode=two",
+      "--var",
+      "MODE=three",
+    ]).vars;
+    expect(Object.entries(vars!)).toEqual([
+      ["mode", "two"],
+      ["MODE", "three"],
+    ]);
+  });
+
+  it.each(["NOEQUALS", "=value", "1A=x", "A-B=x", "__proto__=x"])("refuses --var %s", (entry) => {
+    expect(() => parseRunArgs(["checkout.yaml", "--var", entry])).toThrow(/--var takes NAME=value/);
+  });
+
+  it.each(["A={{var:B}}", "A={{output:x}}", "A=x{{secret:"])(
+    "refuses a --var value with a reference other than a whole secret: %s",
+    (entry) => {
+      expect(() => parseRunArgs(["checkout.yaml", "--var", entry])).toThrow(
+        /takes only literal text and \{\{secret:NAME\}\} placeholders/
+      );
+    }
+  );
+
+  it("accepts a --var value of literal text and whole secret placeholders", () => {
+    expect(
+      parseRunArgs(["checkout.yaml", "--var", "P={{secret:A}}-{{secret:B}}", "--var", "Q={x}"]).vars
+    ).toEqual({ P: "{{secret:A}}-{{secret:B}}", Q: "{x}" });
+  });
+
   it("accepts the --flag=value form for every value-taking flag", () => {
     expect(
       parseRunArgs(["checkout.yaml", "--device=SIM-1", "--platform=ios", "--output=dir"])
@@ -3284,6 +3348,7 @@ describe("argent e2e run", () => {
     ["FLOW_FILE_NEWER_VERSION", "not run (needs a newer Argent)"],
     ["FLOW_DEVICE_RESOLUTION", "not run (no device resolved)"],
     ["FLOW_REQUIREMENTS_UNMET", "not run (requires not met)"],
+    ["FLOW_RECORDING_OPEN", "not run (recording open)"],
     ["A_CODE_THIS_CLI_DOES_NOT_MAP", "not run (rejected)"],
   ])("renders a %s rejection of a single flow as %j", async (errorCode, verdict) => {
     toolsClientMock.callTool.mockRejectedValue(
@@ -4087,6 +4152,56 @@ describe("argent e2e run <dir>", () => {
       "",
       "FAIL — 2 e2e tests: 1 passed, 1 failed, 0 skipped (0.0s)",
     ]);
+  });
+
+  it("forwards --var to e2e-execute and repeats it, quoted, in the re-run line", async () => {
+    const suiteDir = path.join(tempRoot, "vars-suite");
+    await fsp.mkdir(suiteDir, { recursive: true });
+    await fsp.writeFile(path.join(suiteDir, "one.yaml"), "steps: []\n");
+    toolsClientMock.callTool.mockRejectedValueOnce(new Error("tool stream ended"));
+
+    await expect(
+      flow(["run", suiteDir, "--var", "MODE=fast", "--var", "KEY={{secret:API_KEY}}"], opts)
+    ).rejects.toThrow("process.exit:1");
+
+    expect(toolsClientMock.callTool.mock.calls[0]![1]).toMatchObject({
+      vars: { MODE: "fast", KEY: "{{secret:API_KEY}}" },
+    });
+    expect(toolsClientMock.callTool.mock.calls[0]![1]).not.toHaveProperty("env");
+    expect(logs.join("\n")).toContain(
+      `    re-run: argent e2e run ${path.join(suiteDir, "one.yaml")} --var MODE=fast --var 'KEY={{secret:API_KEY}}'`
+    );
+  });
+
+  it("hands --secrets-file to the tools client and repeats it in the re-run line", async () => {
+    const suiteDir = path.join(tempRoot, "secrets-suite");
+    await fsp.mkdir(suiteDir, { recursive: true });
+    await fsp.writeFile(path.join(suiteDir, "one.yaml"), "steps: []\n");
+    const runFile = path.join(tempRoot, "run 42.env");
+    await fsp.writeFile(runFile, "ARGENT_SECRET_APP_PASSWORD=run-password\n");
+    toolsClientMock.callTool.mockRejectedValueOnce(new Error("tool stream ended"));
+    const { createToolsClient } = await import("@argent/tools-client");
+
+    await expect(flow(["run", suiteDir, "--secrets-file", runFile], opts)).rejects.toThrow(
+      "process.exit:1"
+    );
+
+    expect(vi.mocked(createToolsClient).mock.calls.at(-1)![0]).toMatchObject({
+      secretsFile: runFile,
+    });
+    expect(logs.join("\n")).toContain(
+      `    re-run: argent e2e run ${path.join(suiteDir, "one.yaml")} --secrets-file '${runFile}'`
+    );
+    expect(logs.join("\n")).not.toContain("run-password");
+  });
+
+  it("stops before any call when the --secrets-file cannot be read", async () => {
+    const missing = path.join(tempRoot, "missing.env");
+    await expect(flow(["run", "checkout", "--secrets-file", missing], opts)).rejects.toThrow(
+      "process.exit:2"
+    );
+    expect(toolsClientMock.callTool).not.toHaveBeenCalled();
+    expect(errs.join("\n")).toContain(`Cannot read the secrets file ${missing}: no such file`);
   });
 
   it("re-runs a flow outside the working directory by its absolute path, quoted", async () => {

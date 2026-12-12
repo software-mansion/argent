@@ -1,17 +1,27 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
+import { z } from "zod";
 
 const execFileAsync = promisify(execFile);
 
 /**
- * Thin wrapper around the `sim-remote` CLI.
+ * Thin wrapper around the Argent Cloud client bundled with Argent (see `argent-cloud-bin`).
  *
- * Failures throw with the CLI's stderr appended, so auth and orchestrator-side
- * errors reach the agent verbatim. Commands taking a device id strip a
- * `remote:` prefix, so callers need not normalise first.
+ * Failures throw with the client's stderr appended, so auth and orchestrator-side
+ * errors reach the agent, with commands the client names spelled as
+ * `argent cloud …` and its update advice as an Argent update
+ * (`asArgentCloudCommand`). Commands taking a device id strip a `remote:`
+ * prefix, so callers need not normalise first.
  */
 
 import { stripRemotePrefix } from "./device-info";
+import {
+  argentCloudBin,
+  argentCloudCommand,
+  argentCloudEnv,
+  asArgentCloudCommand,
+  forgetArgentCloudBin,
+} from "./argent-cloud-bin";
 import { simulatorRuntimeKind } from "./ios-devices";
 
 export const SIM_REMOTE_TIMEOUT_MS = 30_000;
@@ -24,28 +34,40 @@ export function simRemoteExecError(err: unknown): { killed?: boolean } {
 interface SimRemoteOptions {
   timeoutMs?: number;
   stdin?: string;
+  /** Kills the CLI when it aborts. */
+  signal?: AbortSignal;
 }
 
 async function run(args: string[], options?: SimRemoteOptions): Promise<{ stdout: string }> {
+  const bin = await argentCloudBin();
   try {
-    const { stdout } = await execFileAsync("sim-remote", args, {
+    const pending = execFileAsync(bin, args, {
       timeout: options?.timeoutMs ?? SIM_REMOTE_TIMEOUT_MS,
       maxBuffer: 16 * 1024 * 1024,
       encoding: "utf8",
-      input: options?.stdin,
-    } as Parameters<typeof execFileAsync>[2]);
-    return { stdout: typeof stdout === "string" ? stdout : stdout.toString("utf8") };
+      signal: options?.signal,
+      env: argentCloudEnv(),
+    });
+    if (options?.stdin !== undefined) {
+      // The async execFile takes no `input`. A CLI that exited early breaks
+      // the pipe; its exit status already reports that.
+      pending.child.stdin?.on("error", () => {});
+      pending.child.stdin?.end(options.stdin);
+    }
+    const { stdout } = await pending;
+    return { stdout };
   } catch (err) {
     const e = err as NodeJS.ErrnoException & { stderr?: string; stdout?: string };
+    if (e.code === "ENOENT") forgetArgentCloudBin();
     const stderr = (e.stderr ?? "").trim();
     const stdout = (e.stdout ?? "").trim();
-    const suffix = stderr || stdout || e.message;
-    throw new Error(`sim-remote ${args.join(" ")} failed: ${suffix}`, { cause: err });
+    const suffix = asArgentCloudCommand(stderr || stdout || e.message);
+    throw new Error(`${argentCloudCommand()} ${args.join(" ")} failed: ${suffix}`, { cause: err });
   }
 }
 
 /**
- * Shape of `sim-remote simctl list devices --json`, mirroring Apple's
+ * Shape of the client's `simctl list devices --json`, mirroring Apple's
  * `xcrun simctl list devices --json`.
  */
 interface SimRemoteDevice {
@@ -62,20 +84,21 @@ interface SimRemoteListDevicesResult {
 
 export async function simctlListDevices(options?: {
   timeoutMs?: number;
+  signal?: AbortSignal;
 }): Promise<SimRemoteListDevicesResult> {
   const { stdout } = await run(["simctl", "list", "devices", "--json"], options);
   try {
     return JSON.parse(stdout) as SimRemoteListDevicesResult;
   } catch (err) {
     throw new Error(
-      `sim-remote simctl list devices --json returned non-JSON output: ${(err as Error).message}`,
+      `${argentCloudCommand()} simctl list devices --json returned non-JSON output: ${(err as Error).message}`,
       { cause: err }
     );
   }
 }
 
 // A simulator's runtime kind is fixed at creation, so memoize it per-UDID and
-// keep the `sim-remote simctl list` round-trip off repeated calls. Only
+// keep the client's `simctl list` round-trip off repeated calls. Only
 // successful lookups are cached.
 const remoteRuntimeKindCache = new Map<string, "mobile" | "tv">();
 
@@ -179,7 +202,7 @@ export async function simctlPrivacy(
 
 /**
  * Remote analogue of `xcrun simctl status_bar <udid> <action> ...` — overrides
- * or clears the remote simulator's status bar. `sim-remote simctl` forwards its
+ * or clears the remote simulator's status bar. The client's `simctl` forwards its
  * arguments verbatim, so the argv is the local one minus the udid.
  */
 export async function simctlStatusBar(
@@ -212,7 +235,7 @@ interface SpawnResult {
  */
 export async function simctlSpawn(
   udid: string,
-  opts: { binPath?: string; args?: string[]; detach?: boolean }
+  opts: { binPath?: string; args?: string[]; detach?: boolean; timeoutMs?: number }
 ): Promise<SpawnResult> {
   const cmd = ["spawn", stripRemotePrefix(udid)];
   if (opts.binPath) cmd.push("--bin", opts.binPath);
@@ -222,8 +245,8 @@ export async function simctlSpawn(
   cmd.push("--json");
   const args = opts.args ?? [];
   if (args.length > 0) cmd.push("--", ...args);
-  // Allow for a binary upload.
-  const { stdout } = await run(cmd, { timeoutMs: 60_000 });
+  // Allow for a binary upload, unless the caller has a tighter budget.
+  const { stdout } = await run(cmd, { timeoutMs: opts.timeoutMs ?? 60_000 });
   try {
     const parsed = JSON.parse(stdout) as {
       pid?: number | null;
@@ -238,9 +261,12 @@ export async function simctlSpawn(
       stderr: parsed.stderr ?? "",
     };
   } catch (err) {
-    throw new Error(`sim-remote spawn returned non-JSON output: ${(err as Error).message}`, {
-      cause: err,
-    });
+    throw new Error(
+      `${argentCloudCommand()} spawn returned non-JSON output: ${(err as Error).message}`,
+      {
+        cause: err,
+      }
+    );
   }
 }
 
@@ -272,7 +298,7 @@ export async function setSimulatorEnv(udid: string, key: string, value: string):
  */
 export async function proxyStart(udid: string, port: number): Promise<void> {
   try {
-    await run(["proxy", "start", stripRemotePrefix(udid), String(port)]);
+    await run(["reverse", "start", stripRemotePrefix(udid), String(port)]);
   } catch (err) {
     const message = (err as Error).message ?? "";
     if (/already/i.test(message)) return;
@@ -282,7 +308,7 @@ export async function proxyStart(udid: string, port: number): Promise<void> {
 
 export async function proxyStop(udid: string, port: number): Promise<void> {
   try {
-    await run(["proxy", "stop", stripRemotePrefix(udid), String(port)]);
+    await run(["reverse", "stop", stripRemotePrefix(udid), String(port)]);
   } catch {
     // best-effort cleanup
   }
@@ -311,7 +337,7 @@ export async function screenRecordStart(
   if (opts.showTouches) args.push("--show-touches");
   const { stdout } = await run(args, { timeoutMs: RECORDING_START_TIMEOUT_MS });
   const id = stdout.trim();
-  if (!id) throw new Error(`sim-remote ${args.join(" ")} printed no recording id`);
+  if (!id) throw new Error(`${argentCloudCommand()} ${args.join(" ")} printed no recording id`);
   return id;
 }
 
@@ -364,18 +390,89 @@ export async function screenRecordFetch(
   );
 }
 
-export interface MoqInfo {
-  url: string;
-  fingerprint: string;
-  token: string;
+/** What the client's `fold --json` prints. */
+const remoteFoldSchema = z.object({
+  /** The angle the hinge was moved to, in degrees. */
+  hinge_angle: z.number(),
+  /** Screen id of the panel the device renders to; null when the runner could not tell. */
+  live_screen: z.number().nullable(),
+  warning: z.string().optional(),
+});
+export type RemoteFold = z.infer<typeof remoteFoldSchema>;
+
+// The first sweep after a simulator-server starts can take it 30 s to begin,
+// and the runner then waits for the device to hand over to the other panel.
+const FOLD_TIMEOUT_MS = 60_000;
+
+/**
+ * Fold a remote foldable to `target`: a posture, or an angle in degrees.
+ * `signal` stops the wait for the CLI; a fold the runner has begun is still
+ * carried through there.
+ */
+export async function fold(
+  udid: string,
+  target: string,
+  signal?: AbortSignal
+): Promise<RemoteFold> {
+  const args = ["fold", stripRemotePrefix(udid), target, "--json"];
+  const { stdout } = await run(args, { timeoutMs: FOLD_TIMEOUT_MS, signal });
+  try {
+    return remoteFoldSchema.parse(JSON.parse(stdout));
+  } catch (err) {
+    throw new Error(
+      `${argentCloudCommand()} fold printed something other than a fold: ${(err as Error).message}`,
+      {
+        cause: err,
+      }
+    );
+  }
 }
 
+const moqInfoSchema = z.object({
+  url: z.string(),
+  fingerprint: z.string(),
+  token: z.string(),
+  websocket_url: z.string().optional(),
+});
+export type MoqInfo = z.infer<typeof moqInfoSchema>;
+
+/**
+ * Whether the client refused a stream command because it or the router lacks
+ * it: no lease API on an older router for `stream-info`, or no `moq-info` in
+ * a client that dropped it.
+ */
+function isUnsupportedStreamCommand(err: unknown): boolean {
+  const { code, stderr } = simRemoteExecError(err) as { code?: unknown; stderr?: string };
+  const text = stderr ?? "";
+  return /unrecognized subcommand/i.test(text) || (code === 1 && /has no lease API/i.test(text));
+}
+
+/**
+ * Where a simulator's MoQ stream answers: `stream-info`, or the older
+ * `moq-info` when the router has no lease API for it.
+ */
 export async function moqInfo(udid: string): Promise<MoqInfo> {
-  const { stdout } = await run(["moq-info", stripRemotePrefix(udid)]);
+  const id = stripRemotePrefix(udid);
+  const commands = [
+    ["stream-info", id, "--json"],
+    ["moq-info", id],
+  ];
+  let stdout: string;
   try {
-    return JSON.parse(stdout) as MoqInfo;
+    ({ stdout } = await run(commands[0]));
   } catch (err) {
-    throw new Error(`sim-remote moq-info returned non-JSON output: ${(err as Error).message}`, {
+    if (!isUnsupportedStreamCommand(err)) throw err;
+    try {
+      ({ stdout } = await run(commands[1]));
+    } catch (fallbackErr) {
+      if (isUnsupportedStreamCommand(fallbackErr)) throw err;
+      throw fallbackErr;
+    }
+  }
+  try {
+    return moqInfoSchema.parse(JSON.parse(stdout));
+  } catch (err) {
+    throw new Error(`the Argent Cloud CLI printed invalid stream JSON: ${(err as Error).message}`, {
       cause: err,
     });
   }

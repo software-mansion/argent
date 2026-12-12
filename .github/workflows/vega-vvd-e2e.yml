@@ -15,13 +15,23 @@ name: Vega VVD E2E (remote + screenshot)
 
 on:
   workflow_dispatch:
+  schedule:
+    # Keep main's Buildx cache alive past GitHub's 7-day unused-cache TTL and
+    # absorb upstream ubuntu:24.04 updates on main so PRs inherit a warm cache
+    # instead of rebuilding and duplicating 2.3 GB per PR.
+    - cron: "0 4 * * 1,4"
+  push:
+    branches:
+      - main
+    paths:
+      - .github/workflows/vega-vvd-e2e.yml
   pull_request:
     branches:
       - main
 
 concurrency:
   group: vega-vvd-e2e-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # Third-party actions and the fixture are pinned to immutable refs (this job runs
 # on untrusted `pull_request`). Re-pin deliberately when bumping.
@@ -38,13 +48,19 @@ jobs:
       paths: |-
         packages/tool-server/src/tools/tv-remote/**
         packages/tool-server/src/tools/keyboard/index.ts
+        packages/tool-server/src/tools/keyboard/platforms/vega.ts
         packages/tool-server/src/tools/screenshot/index.ts
         packages/tool-server/src/tools/describe/platforms/vega/**
         packages/tool-server/src/tools/describe/platforms/vega.ts
+        packages/tool-server/src/tools/describe/format-tree.ts
         packages/tool-server/src/tools/devices/boot-device.ts
         packages/tool-server/src/tools/devices/list-devices.ts
+        packages/tool-server/src/tools/launch-app/platforms/vega.ts
+        packages/tool-server/src/tools/restart-app/platforms/vega.ts
+        packages/tool-server/src/tools/reinstall-app/platforms/vega.ts
         packages/tool-server/src/utils/vega-*.ts
         packages/tool-server/src/utils/device-info.ts
+        packages/argent/scripts/bundle-tools.cjs
         scripts/ci/vega-vvd-test.sh
         .github/workflows/vega-vvd-e2e.yml
 
@@ -69,33 +85,16 @@ jobs:
           test '${{ needs.changes.result }}:${{ needs.changes.outputs.relevant }}' = 'success:false'
           echo "No matching files changed."
 
-      # The host image is large (Vega SDK + emulator); reclaim runner disk first.
-      - name: Free disk space
-        if: needs.changes.outputs.relevant == 'true'
-        uses: jlumbroso/free-disk-space@ceedf095f4ec1a097402bc6bd80831f2e1a6fde6 # v2.0.0
-        with:
-          preinstalled-runtimes: true
-          android: true
-          dotnet: true
-          haskell: true
-          large-packages: false
-          swap-storage: false
-
       - name: Checkout
         if: needs.changes.outputs.relevant == 'true'
         uses: actions/checkout@v7
 
       - name: Set up Node.js
         if: needs.changes.outputs.relevant == 'true'
+        id: setup-node
         uses: actions/setup-node@v7
         with:
           node-version: "22"
-
-      - name: Set up Bun
-        if: needs.changes.outputs.relevant == 'true'
-        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        with:
-          bun-version-file: package.json
 
       # Mounted into the container for the tool-server; the image's own Node 20
       # stays on PATH for the Vega SDK.
@@ -104,25 +103,44 @@ jobs:
         id: node
         run: echo "dir=$(dirname "$(dirname "$(command -v node)")")" >> "$GITHUB_OUTPUT"
 
-      # The package bundle copies these in and fails without them.
-      - name: Download bundled binaries and assets
+      - name: Restore node_modules
         if: needs.changes.outputs.relevant == 'true'
-        run: |
-          bash scripts/download-simulator-server.sh
-          bash scripts/download-native-binaries.sh
-          bash scripts/download-trace-processor.sh
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        id: node-modules
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            node_modules
+            packages/*/node_modules
+          # Keyed on ubuntu-24.04 (not runner.os) so native addons stay matched
+          # to the container's glibc even after ubuntu-latest moves past 24.04.
+          key: bun-install-ubuntu-24.04-${{ runner.arch }}-node-${{ steps.setup-node.outputs.node-version }}-${{ hashFiles('bun.lock') }}
 
-      # Build this branch's package bundle. The action runs its tool-server
-      # (packages/argent/dist/tool-server.cjs) inside the container against this
-      # bind-mounted workspace.
+      - name: Set up Bun
+        if: needs.changes.outputs.relevant == 'true' && steps.node-modules.outputs.cache-hit != 'true'
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: package.json
+
+      - name: Install dependencies
+        if: needs.changes.outputs.relevant == 'true' && steps.node-modules.outputs.cache-hit != 'true'
+        run: bun install --frozen-lockfile
+
+      - name: Save node_modules
+        if: needs.changes.outputs.relevant == 'true' && steps.node-modules.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            node_modules
+            packages/*/node_modules
+          key: ${{ steps.node-modules.outputs.cache-primary-key }}
+
+      # Bundle only this branch's tool-server (esbuild resolves workspace deps
+      # from source), avoiding unrelated native-binary downloads and full-repo
+      # tsc. The action runs packages/argent/dist/tool-server.cjs inside the
+      # container against this bind-mounted workspace.
       - name: Build tool-server
         if: needs.changes.outputs.relevant == 'true'
-        run: |
-          bun install --frozen-lockfile
-          bun run build
-          bun run --filter @swmansion/argent build
+        run: node packages/argent/scripts/bundle-tools.cjs --tool-server-only
 
       - name: Enable KVM
         if: needs.changes.outputs.relevant == 'true'

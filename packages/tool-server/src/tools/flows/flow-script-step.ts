@@ -3,17 +3,29 @@ import * as path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import {
   canonicalFlowPath,
+  FAILURE_CODES,
+  getFailureSignal,
   resolveFlowRelativeFile,
   SCRIPT_FILE_NAME_PATTERN,
+  type ClientSecrets,
+  type DeviceInfo,
 } from "@argent/registry";
-import type { FlowStep } from "./flow-utils";
+import type { FlowEnv, FlowStep } from "./flow-utils";
 import {
   flowScriptExecutor,
+  isHostEnvName,
+  mergeScriptEnv,
   type FlowScriptFailure,
   type FlowScriptFailureKind,
   type FlowScriptLogBudget,
   type FlowScriptResult,
+  type FlowScriptSecret,
 } from "./script/flow-script-executor";
+import { SECRET_PLACEHOLDER_RE } from "@argent/configuration-core";
+import { resolveSecretPlaceholders } from "../../utils/secrets";
+import { resolveOutputText, StepReferenceError, type FlowOutput } from "./flow-output";
+import { resolveVarText, type FlowVars } from "./flow-vars";
+import { InvalidToolInputError } from "../../utils/capability";
 
 /**
  * One `script` step, from a path to a verdict.
@@ -35,6 +47,11 @@ interface FlowScriptStepRun {
   outcome: FlowScriptStepOutcome;
   result?: FlowScriptResult;
   ran: ScriptRan;
+  /**
+   * The step's `env:` names a `{{secret:NAME}}` that no source defines, and
+   * `outcome.reason` is the error a `tool:` step gets for that name.
+   */
+  unknownSecret?: true;
 }
 
 interface FlowScriptStepRequest {
@@ -45,15 +62,124 @@ interface FlowScriptStepRequest {
   flowDir: string;
   step: Extract<FlowStep, { kind: "script" }>;
   projectRoot: string;
+  /**
+   * The device the run is on when this step starts. A run reads it at each
+   * step, not once, because a Chromium relaunch moves the run onto a new
+   * instance. None for a run that resolved no device.
+   */
+  device?: DeviceInfo | null;
+  /**
+   * The run's vars, merged across the file, its fragments and the run;
+   * placeholders unresolved. The script gets each one that holds no secret as
+   * an environment variable, under the step's own `env:`.
+   */
+  vars?: FlowVars;
+  /** The run's output document: the script's `output`, and what env references read. */
+  output?: FlowOutput;
+  /**
+   * Secrets the argent client sent (`ctx.clientSecrets`): ahead of the local
+   * sources, or in place of them when `exclusive`.
+   */
+  clientSecrets?: ClientSecrets;
   logBudget?: FlowScriptLogBudget;
   signal?: AbortSignal;
 }
 
-export async function runFlowScriptStep(
-  request: FlowScriptStepRequest
-): Promise<FlowScriptStepRun> {
-  const { flowDir, step } = request;
-  const target = step.path;
+/**
+ * The run's device as environment values. All three are left unset, not set
+ * empty, when the run has no device, so `process.env.ARGENT_DEVICE_ID ===
+ * undefined` is the whole check a script needs.
+ */
+function scriptDeviceEnv(device: DeviceInfo | null | undefined): Record<string, string> | null {
+  if (!device) return null;
+  return {
+    ARGENT_DEVICE_ID: device.id,
+    ARGENT_DEVICE_PLATFORM: device.platform,
+    ARGENT_DEVICE_KIND: device.kind,
+  };
+}
+
+/**
+ * Replace each `{{secret:NAME}}` in `env` with its value. With no client
+ * secrets, or ones a linked client forwarded, secrets resolve from the run's
+ * project root, not the tool-server's working directory, which an editor sets
+ * to `/` or the home directory. A client on this machine sends `exclusive`
+ * secrets it looked up where the run started, and only those resolve. An
+ * unknown name throws, naming the available secrets but never a value.
+ */
+export function resolveScriptEnv(
+  env: FlowEnv,
+  projectRoot: string,
+  clientSecrets?: ClientSecrets
+): { env: FlowEnv; secrets: FlowScriptSecret[] } {
+  const resolved: FlowEnv = {};
+  const secrets: FlowScriptSecret[] = [];
+  for (const [name, value] of Object.entries(env)) {
+    const { text, secrets: found } = resolveSecretPlaceholders(value, {
+      cwd: projectRoot,
+      ...(clientSecrets ? { clientSecrets } : {}),
+    });
+    // Checked again here: a secrets file can hold a NUL the test file did not,
+    // and the operating system's refusal would quote the value.
+    if (text.includes("\0")) {
+      throw new InvalidToolInputError(
+        `The value of ${name} holds a NUL character, which an environment value cannot carry.`
+      );
+    }
+    resolved[name] = text;
+    for (const secret of found) {
+      if (!secrets.some((s) => s.name === secret.name)) secrets.push(secret);
+    }
+  }
+  return { env: resolved, secrets };
+}
+
+/**
+ * The vars every script receives as environment variables. Two kinds reach a
+ * script only through its step's `env:`, e.g. `env: { PASSWORD: "{{var:PASSWORD}}" }`:
+ *
+ * - A var that holds a `{{secret:NAME}}` placeholder is there to be typed, so a
+ *   script (and every package it loads) gets only the secrets its step names.
+ * - A var named like a variable the script gets from the host (`PATH`, `HOME`,
+ *   `USER`, ...) or one the runner reserves is a test input that happens to share
+ *   the name, and must not break every script of the test.
+ */
+function exportedVars(vars: FlowVars): FlowVars {
+  const placeholder = new RegExp(SECRET_PLACEHOLDER_RE.source);
+  return Object.fromEntries(
+    Object.entries(vars).filter(([name, value]) => !placeholder.test(value) && !isHostEnvName(name))
+  );
+}
+
+/**
+ * A step's `env:` with each `{{var:...}}` and then each `{{output:...}}`
+ * reference replaced. Before the secrets: a var may hold a placeholder, which
+ * then resolves as one the step spelled; a value from an output never names a
+ * secret (see `resolveOutputText`).
+ */
+function referencesInEnv(env: FlowEnv, vars: FlowVars, output: FlowOutput): FlowEnv {
+  const resolved: FlowEnv = {};
+  for (const [name, value] of Object.entries(env)) {
+    try {
+      resolved[name] = resolveOutputText(resolveVarText(value, vars), output);
+    } catch (err) {
+      if (err instanceof StepReferenceError) {
+        throw new InvalidToolInputError(`The value of ${name}: ${err.message}.`);
+      }
+      throw err;
+    }
+  }
+  return resolved;
+}
+
+/**
+ * The file a `script:` step names, resolved against `flowDir` as the runner
+ * resolves it, or the outcome that fails the step before it runs.
+ */
+export async function locateScript(
+  flowDir: string,
+  target: string
+): Promise<{ canonical: string } | { refused: FlowScriptStepOutcome }> {
   const { canonical, spelling } = await resolveFlowRelativeFile(
     flowDir,
     target,
@@ -72,8 +198,7 @@ export async function runFlowScriptStep(
       ? `Use "${target.slice(0, target.length - suppliedBase.length)}${spelling.actual}".`
       : `Rename "${spelling.actual}" to "${suppliedBase}".`;
     return {
-      ran: "no",
-      outcome: {
+      refused: {
         status: "error",
         reason: `Script path "${target}" has the wrong letter case. ${recovery}`,
       },
@@ -83,13 +208,23 @@ export async function runFlowScriptStep(
   const missing = await scriptFileProblem(canonical);
   if (missing) {
     return {
-      ran: "no",
-      outcome: {
+      refused: {
         status: "fail",
         reason: `Script "${target}" ${missing}. Resolved path: ${canonical}.`,
       },
     };
   }
+  return { canonical };
+}
+
+export async function runFlowScriptStep(
+  request: FlowScriptStepRequest
+): Promise<FlowScriptStepRun> {
+  const { flowDir, step } = request;
+  const target = step.path;
+  const located = await locateScript(flowDir, target);
+  if ("refused" in located) return { ran: "no", outcome: located.refused };
+  const { canonical } = located;
 
   // Asked of the name the flow spells, not of `canonical`: Node picks a module's
   // format from the real path's extension, but a symlink that renames a file
@@ -104,14 +239,39 @@ export async function runFlowScriptStep(
     return { ran: "no", outcome: { status: "error", reason: refusal } };
   }
 
+  let resolved: ReturnType<typeof resolveScriptEnv> | undefined;
+  try {
+    const vars = request.vars ?? {};
+    const stepEnv = step.env ? referencesInEnv(step.env, vars, request.output ?? {}) : undefined;
+    // The step's own `env:` wins: it is the most specific say about this
+    // process. A step that should follow `--var` references the var instead.
+    const env = mergeScriptEnv(exportedVars(vars), stepEnv);
+    if (Object.keys(env).length > 0) {
+      resolved = resolveScriptEnv(env, request.projectRoot, request.clientSecrets);
+    }
+  } catch (err) {
+    return {
+      ran: "no",
+      outcome: { status: "error", reason: err instanceof Error ? err.message : String(err) },
+      ...(getFailureSignal(err)?.error_code === FAILURE_CODES.SECRET_PLACEHOLDER_UNKNOWN
+        ? { unknownSecret: true }
+        : {}),
+    };
+  }
+
+  // Under the test's own values: a name the author sets in `vars:`, `--var`
+  // or the step's `env:` wins over the one Argent derives.
+  const deviceEnv = scriptDeviceEnv(request.device);
+  const env = deviceEnv ? mergeScriptEnv(deviceEnv, resolved?.env) : resolved?.env;
+
   const result = await flowScriptExecutor().execute({
     scriptPath: canonical,
-    output: {},
+    output: request.output ?? {},
     ...(step.timeout !== undefined ? { timeoutMs: step.timeout } : {}),
     projectRoot: request.projectRoot,
     flowDir,
-    // No `secrets`: nothing resolves one into a script step yet, so there is
-    // nothing for the executor to redact out of the captured log.
+    ...(env ? { env } : {}),
+    ...(resolved ? { secrets: resolved.secrets } : {}),
     ...(request.logBudget ? { logBudget: request.logBudget } : {}),
     ...(request.signal ? { signal: request.signal } : {}),
   });

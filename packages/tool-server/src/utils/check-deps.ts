@@ -4,6 +4,7 @@ import { resolveVegaBinary } from "./vega-cli";
 import { resolveHarmonyEmulator } from "./harmony-cli";
 import { resolveHdc } from "./harmony-hdc";
 import { commandOnPath } from "./command-on-path";
+import { argentCloudUnavailableReason } from "./argent-cloud-bin";
 import { DependencyMissingError } from "./dependency-errors";
 
 export { DependencyMissingError };
@@ -13,6 +14,10 @@ export { DependencyMissingError };
 const CACHE_TTL_MS = 60_000;
 type CacheEntry = { available: boolean; checkedAt: number };
 const cache = new Map<ToolDependency, CacheEntry>();
+// Why there is no Argent Cloud client to run, in Argent's words: no build for
+// this platform, its platform package not installed, or an unusable
+// `ARGENT_DEV_CLOUD_BIN`.
+let argentCloudMissingReason: string | null = null;
 
 // This text is what the LLM sees on a missing-dep failure, so each hint says
 // how to unblock the user. The agent will run what a hint says, so each one
@@ -25,8 +30,8 @@ const INSTALL_HINTS: Record<ToolDependency, string> = {
     "Android SDK Platform Tools not found. Install `platform-tools` via Android Studio → SDK Manager or `sdkmanager 'platform-tools'` (`brew install --cask android-platform-tools` on macOS). If installed, ensure `adb` is on PATH or point `$ANDROID_HOME` (or the `android.sdkRoot` config key) at the SDK root (the resolver checks `<root>/platform-tools/adb`). Only required for Android devices and emulators.",
   "emulator":
     "Android Emulator not found. Install via Android Studio → SDK Manager → Emulator, or `sdkmanager 'emulator'`. If installed, ensure `emulator` is on PATH or point `$ANDROID_HOME` (or the `android.sdkRoot` config key) at the SDK root (the resolver checks `<root>/emulator/emulator`). Only required to launch new Android emulators via `boot-device`.",
-  "sim-remote":
-    "`sim-remote` CLI not found on PATH. Install via the radon-cloud project (see its README) and run `sim-remote login` before invoking any ios-remote tool. Only required for remote iOS simulators.",
+  // Replaced by the reason the bundled client cannot run; see `probe`.
+  "sim-remote": "Argent cannot run its Argent Cloud client here.",
   "vega":
     "Vega SDK CLI not found. Install the Amazon Vega SDK and run `source ~/vega/env` so `vega` (or its `kepler` alias) is on PATH; the resolver also checks `~/vega/bin/vega`. Only required for Vega (Fire TV) devices.",
   "harmony-emulator":
@@ -34,6 +39,11 @@ const INSTALL_HINTS: Record<ToolDependency, string> = {
   "hdc":
     "`hdc`, the HarmonyOS device connector, was not found. Install DevEco Studio (it ships `hdc` under `sdk/default/openharmony/toolchains`, and a macOS install at `/Applications/DevEco-Studio.app` is found automatically), or put `hdc` from the OpenHarmony command-line tools on PATH, or set `$DEVECO_STUDIO_HOME` to the directory holding `sdk/default/openharmony/toolchains/hdc` (the resolver also checks that path under `Contents/`, so a macOS app bundle works too). Only required to drive HarmonyOS devices.",
 };
+
+function installHint(dep: ToolDependency): string {
+  if (dep !== "sim-remote" || !argentCloudMissingReason) return INSTALL_HINTS[dep];
+  return `Argent cannot run its Argent Cloud client here: ${argentCloudMissingReason} Only required for remote iOS simulators.`;
+}
 
 async function probe(dep: ToolDependency): Promise<boolean> {
   // Android Studio sets ANDROID_HOME but leaves the SDK subdirs off PATH, so
@@ -53,6 +63,10 @@ async function probe(dep: ToolDependency): Promise<boolean> {
   }
   if (dep === "hdc") {
     return (await resolveHdc()) !== null;
+  }
+  if (dep === "sim-remote") {
+    argentCloudMissingReason = await argentCloudUnavailableReason();
+    return argentCloudMissingReason === null;
   }
   // Probe existence without invoking the dep: a bare `xcrun` can pop the Xcode
   // license dialog on first use.
@@ -79,7 +93,7 @@ export async function ensureDeps(deps: readonly ToolDependency[]): Promise<void>
   const results = await Promise.all(deps.map(async (d) => [d, await isAvailable(d)] as const));
   const missing = results.filter(([, ok]) => !ok).map(([d]) => d);
   if (missing.length === 0) return;
-  const message = missing.map((d) => INSTALL_HINTS[d]).join(" ");
+  const message = missing.map(installHint).join(" ");
   throw new DependencyMissingError(missing, message);
 }
 
@@ -96,6 +110,7 @@ export async function ensureDep(dep: ToolDependency): Promise<void> {
 /** Test-only: clear the availability cache between tests. */
 export function __resetDepCacheForTests(): void {
   cache.clear();
+  argentCloudMissingReason = null;
 }
 
 /**

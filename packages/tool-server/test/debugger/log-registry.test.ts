@@ -1,10 +1,21 @@
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import * as fs from "node:fs";
 import * as v8 from "node:v8";
 import * as vm from "node:vm";
 import { Registry } from "@argent/registry";
 import { LogFileWriter } from "../../src/utils/debugger/log-file-writer";
 import { createDebuggerLogRegistryTool } from "../../src/tools/debugger/debugger-log-registry";
+import {
+  JS_RUNTIME_DEBUGGER_NAMESPACE,
+  jsRuntimeDebuggerBlueprint,
+  type JsRuntimeDebuggerApi,
+} from "../../src/blueprints/js-runtime-debugger";
+import {
+  __resetReceivedSecretsForTesting,
+  noteReceivedSecrets,
+} from "../../src/utils/received-secrets";
 import { scopeTempHome } from "../helpers/temp-home";
+import { startMockMetroCdp } from "./metro-cdp-harness";
 
 scopeTempHome("argent-log-registry-home-");
 
@@ -110,5 +121,108 @@ describe("Log Registry recent entries", () => {
     expect(parse({ levels: ["warning"] }).success).toBe(true);
     expect(parse({ levels: ["warn"] }).success).toBe(false);
     expect(parse({ levels: [] }).success).toBe(false);
+  });
+
+  describe("secret redaction", () => {
+    afterEach(() => {
+      vi.unstubAllEnvs();
+      __resetReceivedSecretsForTesting();
+    });
+
+    it("redacts secrets in React Native consoleAPICalled entries and the log file", async () => {
+      vi.stubEnv("ARGENT_SECRET_RN_KEY", "rn-s3cr3t-val-42");
+      const metro = await startMockMetroCdp();
+      const registry = new Registry();
+      registry.registerBlueprint(jsRuntimeDebuggerBlueprint);
+      try {
+        const api = await registry.resolveService<JsRuntimeDebuggerApi>(
+          `${JS_RUNTIME_DEBUGGER_NAMESPACE}:${metro.port}:dev-1`
+        );
+        api.cdp.events.emit("consoleAPICalled", {
+          type: "log",
+          timestamp: 1710000001.5,
+          args: [{ type: "string", value: "auth=rn-s3cr3t-val-42" }],
+          stackTrace: {
+            callFrames: [
+              {
+                functionName: "login",
+                url: "http://127.0.0.1/rn-s3cr3t-val-42/app.js?k=rn-s3cr3t-val-42",
+                lineNumber: 10,
+                columnNumber: 2,
+                scriptId: "1",
+              },
+            ],
+          },
+        });
+
+        expect(api.logWriter.getRecent(5)[0]?.message).toBe("auth={{secret:RN_KEY}}");
+        expect(api.logWriter.getClusters()[0]?.sourceFile).toBe("{{secret:RN_KEY}}/app.js");
+        const file = fs.readFileSync(api.logWriter.getStats().file, "utf8");
+        expect(file).toContain("{{secret:RN_KEY}}/app.js:10 | auth={{secret:RN_KEY}}");
+        expect(file).not.toContain("%7B%7Bsecret:");
+        expect(file).not.toContain("rn-s3cr3t-val-42");
+      } finally {
+        await registry.dispose();
+        await metro.close();
+      }
+    });
+
+    it("redacts secrets learned after write time in entries and clusters without false-matching cut prefixes", async () => {
+      const metro = await startMockMetroCdp();
+      const registry = new Registry();
+      registry.registerBlueprint(jsRuntimeDebuggerBlueprint);
+      const tool = createDebuggerLogRegistryTool(registry);
+      try {
+        const api = await registry.resolveService<JsRuntimeDebuggerApi>(
+          `${JS_RUNTIME_DEBUGGER_NAMESPACE}:${metro.port}:dev-2`
+        );
+        // Logged before any call sent secrets to the tool-server.
+        api.logWriter.write({
+          id: 10,
+          timestamp: new Date(1710000000000).toISOString(),
+          level: "error",
+          message: "startup auth ak-77Hq2LmZ0p",
+        });
+        // Truncated non-secret line ending in " pa…" and cluster ending in " 12":
+        // read-time redaction must not false-match prefixes of learned secrets.
+        api.logWriter.write({
+          id: 11,
+          timestamp: new Date(1710000001000).toISOString(),
+          level: "log",
+          message: `${"Q".repeat(296)} page 12 of 40 done`,
+        });
+        api.logWriter.write({
+          id: 12,
+          timestamp: new Date(1710000002000).toISOString(),
+          level: "warning",
+          message: `${"z".repeat(197)} 12 of 40`,
+        });
+
+        // A later call teaches the tool-server these secrets via receivedSecrets.
+        noteReceivedSecrets(
+          new Map([
+            ["APIKEY", "ak-77Hq2LmZ0p"],
+            ["DEMO_PASSWORD", "password"],
+            ["CODE", "1234"],
+          ])
+        );
+
+        const result = await tool.execute({}, { port: metro.port, device_id: "dev-2" });
+        expect(result.status).toBe("connected");
+        if (result.status !== "connected") return;
+
+        expect(result.entries[0]?.message).toBe("startup auth {{secret:APIKEY}}");
+        expect(result.entries[1]?.message).toBe(`${"Q".repeat(296)} pa…`);
+        expect(result.clusters.find((c) => c.firstId === 10)?.message).toBe(
+          "startup auth {{secret:APIKEY}}"
+        );
+        expect(result.clusters.find((c) => c.firstId === 12)?.message).toBe(
+          `${"z".repeat(197)} 12`
+        );
+      } finally {
+        await registry.dispose();
+        await metro.close();
+      }
+    });
   });
 });

@@ -64,8 +64,10 @@ export async function describeAndroid(
       const device = resolveDevice(serial);
       const ref = androidDevtoolsRef(device);
       const devtools = await registry.resolveService<AndroidDevtoolsApi>(ref.urn, ref.options);
+      // clearCache: the helper's node cache outlives a scroll in Jetpack Compose,
+      // so a cached read still shows the rows from before the scroll.
       const [{ xml }, size] = await Promise.all([
-        devtools.getHierarchy(),
+        devtools.getHierarchy({ clearCache: true }),
         devtools.getScreenSize(),
       ]);
       const capture = (x: string): Capture => ({
@@ -74,7 +76,7 @@ export async function describeAndroid(
       });
       const read = await awaitWebViewPublished(
         capture(xml),
-        async () => capture((await devtools.getHierarchy()).xml),
+        async () => capture((await devtools.getHierarchy({ clearCache: true })).xml),
         size,
         readTab
       );
@@ -238,7 +240,7 @@ async function uiautomatorDump(serial: string): Promise<string> {
   const trimmed = raw.trim();
   const killed = trimmed.includes("<hierarchy")
     ? undefined
-    : uiautomatorKilledMessage(trimmed.slice(0, 200), serial);
+    : uiautomatorKilledMessage(trimmed.slice(0, 200));
   if (killed) {
     throw new FailureError(killed, {
       error_code: FAILURE_CODES.ANDROID_UIAUTOMATOR_CAPTURE_FAILED,

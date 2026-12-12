@@ -16,7 +16,7 @@ import {
   httpScreenshot,
   resolveCapturePanel,
 } from "../../utils/simulator-client";
-import { settleWithin } from "../../utils/timing";
+import { settleWithin, sleepOrAbort } from "../../utils/timing";
 import { downscalePngInPlace, tvScreenshot } from "../screenshot";
 import type { ActionEnv } from "./flow-actions";
 
@@ -134,7 +134,7 @@ const LOCALIZED_MOTION_MIN_PIXELS = 10;
 // Top band excluded from the comparison on a device with a system status bar,
 // as a fraction of frame height. The same 6% screenshot-diff ignores
 // (DEFAULT_IGNORE_TOP_NORMALIZED_Y) and the Android flow tree matches by
-// stripping com.android.systemui outright.
+// stripping the com.android.systemui status bar.
 //
 // It has to be masked here rather than left to the run-level `pinStatusBar`,
 // which is not enough on its own for two measured reasons. The pin lands AFTER
@@ -469,14 +469,19 @@ function captureAbortSignal(env: ActionEnv, budgetMs: number): AbortSignal {
  * effectively unreachable — the clip is built from the cached viewport, so a
  * resize does not change the captured dimensions until something refreshes it.
  */
-export function comparePixels(a: PixelFrame, b: PixelFrame, maskTopFraction = 0): PixelChange {
+export function comparePixels(
+  a: PixelFrame,
+  b: PixelFrame,
+  maskTopFraction = 0,
+  maskBottomFraction = 0
+): PixelChange {
   if (a.width !== b.width || a.height !== b.height) return "moving";
-  const maskedRows = Math.min(a.height, Math.floor(a.height * maskTopFraction));
-  const total = a.width * (a.height - maskedRows);
+  const { start, end } = unmaskedBytes(a, maskTopFraction, maskBottomFraction);
+  const total = (end - start) / 4;
   if (total <= 0) return "still";
-  const limit = Math.min(a.data.length, b.data.length);
+  const limit = Math.min(a.data.length, b.data.length, end);
   let changed = 0;
-  for (let o = maskedRows * a.width * 4; o + 2 < limit; o += 4) {
+  for (let o = start; o + 2 < limit; o += 4) {
     const dr = a.data[o] - b.data[o];
     const dg = a.data[o + 1] - b.data[o + 1];
     const db = a.data[o + 2] - b.data[o + 2];
@@ -488,4 +493,152 @@ export function comparePixels(a: PixelFrame, b: PixelFrame, maskTopFraction = 0)
   );
   if (changed > motionThreshold) return "moving";
   return changed >= LOCALIZED_MOTION_MIN_PIXELS ? "localized" : "still";
+}
+
+/**
+ * The part of `frame` inside `region` (a normalized frame), below the top
+ * `maskTopFraction` of the screen: the end check of `scroll-to` compares only
+ * the scrolled region, so a banner that moves elsewhere does not keep it going.
+ */
+export function cropPixels(
+  frame: PixelFrame,
+  region: { x: number; y: number; width: number; height: number },
+  maskTopFraction = 0
+): PixelFrame {
+  const x0 = Math.max(0, Math.floor(region.x * frame.width));
+  const x1 = Math.min(frame.width, Math.ceil((region.x + region.width) * frame.width));
+  const y0 = Math.max(0, Math.floor(Math.max(region.y, maskTopFraction) * frame.height));
+  const y1 = Math.min(frame.height, Math.ceil((region.y + region.height) * frame.height));
+  const width = Math.max(0, x1 - x0);
+  const height = Math.max(0, y1 - y0);
+  const data = Buffer.alloc(width * height * 4);
+  for (let row = 0; row < height; row++) {
+    const from = ((y0 + row) * frame.width + x0) * 4;
+    frame.data.copy(data, row * width * 4, from, from + width * 4);
+  }
+  return { width, height, data };
+}
+
+function unmaskedBytes(
+  frame: PixelFrame,
+  maskTopFraction: number,
+  maskBottomFraction: number
+): { start: number; end: number } {
+  const maskedRows = Math.min(frame.height, Math.floor(frame.height * maskTopFraction));
+  const maskedBottomRows = Math.min(
+    frame.height - maskedRows,
+    Math.floor(frame.height * maskBottomFraction)
+  );
+  return {
+    start: maskedRows * frame.width * 4,
+    end: (frame.height - maskedBottomRows) * frame.width * 4,
+  };
+}
+
+function identicalPixels(
+  a: PixelFrame,
+  b: PixelFrame,
+  maskTopFraction: number,
+  maskBottomFraction: number
+): boolean {
+  if (a.width !== b.width || a.height !== b.height) return false;
+  const { start, end } = unmaskedBytes(a, maskTopFraction, maskBottomFraction);
+  return a.data.subarray(start, end).equals(b.data.subarray(start, end));
+}
+
+const SNAPSHOT_SETTLE_POLL_MS = 100;
+const SNAPSHOT_SETTLE_TIMEOUT_MS = 3_000;
+
+// An app can take a few hundred milliseconds to start reacting to a step that
+// can change the screen (a tap, a launch), and longer on an Android emulator,
+// so two identical frames inside this window after one prove nothing.
+const SNAPSHOT_QUIET_AFTER_ACTION_MS = 300;
+const ANDROID_SNAPSHOT_QUIET_AFTER_ACTION_MS = 400;
+
+// A caret- or spinner-sized change ends the settle once it has lasted this many
+// polls: a small control animating (a switch, a checkmark) finishes first, and a
+// caret or a spinner that never stops still lets the snapshot go ahead.
+const SNAPSHOT_LOCALIZED_POLLS = 3;
+
+// An eased or low-contrast fade can change less than PIXEL_THRESHOLD per poll.
+// For this long after the last action, a frame that is not byte-identical to the
+// one before must also not be moving against the one SNAPSHOT_SLOW_START_POLLS
+// polls earlier, so such a frame settles only after that many captures in a row
+// (a failed capture starts the count again). The steps between the action and
+// the snapshot (an await, slow captures) use up part of it.
+const SNAPSHOT_SLOW_START_WINDOW_MS = 2_000;
+const SNAPSHOT_SLOW_START_POLLS = 3;
+
+// The home indicator (iOS) or gesture bar (Android) at the bottom of a phone
+// capture, which the system fades after an app comes to the front.
+const HOME_INDICATOR_MASK_FRACTION = 0.02;
+
+/**
+ * Whether a snapshot settles on captures rather than on the UI tree: on a local
+ * iOS simulator or an Android emulator, where a capture comes from the
+ * simulator-server stream and costs a few milliseconds. Everything else keeps
+ * the tree settle, physical phones included: a slow phone can deliver a touch
+ * to the app after the quiet window has ended.
+ */
+export async function settlesOnPixels(device: ActionEnv["device"]): Promise<boolean> {
+  if (device.platform === "android") return device.kind === "emulator";
+  if (device.platform !== "ios" || isIosPhysicalDevice(device)) return false;
+  return !(await isTvOsSimulator(device.id));
+}
+
+/**
+ * Wait until two captures one poll apart show the same screen, and a quiet
+ * window ({@link SNAPSHOT_QUIET_AFTER_ACTION_MS}) has passed since the run's
+ * last action, for at most {@link SNAPSHOT_SETTLE_TIMEOUT_MS}. Soon after an
+ * action, two captures that differ slightly also have to hold against a capture
+ * from {@link SNAPSHOT_SLOW_START_POLLS} polls earlier. `blind` means no two
+ * captures could be compared.
+ */
+export async function settleOnPixels(
+  env: ActionEnv
+): Promise<"still" | "moving" | "aborted" | "blind"> {
+  const deadline = Date.now() + SNAPSHOT_SETTLE_TIMEOUT_MS;
+  const lastActionAt = env.lastActionAt ?? 0;
+  const quietAfter =
+    lastActionAt +
+    (env.device.platform === "android"
+      ? ANDROID_SNAPSHOT_QUIET_AFTER_ACTION_MS
+      : SNAPSHOT_QUIET_AFTER_ACTION_MS);
+  const maskTopFraction = await statusBarMaskFraction(env.device);
+  const maskBottomFraction = maskTopFraction > 0 ? HOME_INDICATOR_MASK_FRACTION : 0;
+  const compare = (a: PixelFrame, b: PixelFrame) =>
+    comparePixels(a, b, maskTopFraction, maskBottomFraction);
+  const identical = (a: PixelFrame, b: PixelFrame) =>
+    identicalPixels(a, b, maskTopFraction, maskBottomFraction);
+  const mayStillBeChanging = (recent: PixelFrame[], frame: PixelFrame) => {
+    if (Date.now() - lastActionAt >= SNAPSHOT_SLOW_START_WINDOW_MS) return false;
+    if (recent.length < SNAPSHOT_SLOW_START_POLLS) return true;
+    return compare(recent[0], frame) === "moving";
+  };
+
+  const first = await capturePixelsWithin(env, deadline, true);
+  let recent = first ? [first] : [];
+  let compared = false;
+  let localizedPolls = 0;
+  while (Date.now() < deadline) {
+    if (!(await sleepOrAbort(SNAPSHOT_SETTLE_POLL_MS, env.signal))) return "aborted";
+    const frame = await capturePixelsWithin(env, deadline, false);
+    if (env.signal?.aborted) return "aborted";
+    if (!frame) {
+      recent = [];
+      continue;
+    }
+    const previous = recent.at(-1);
+    if (previous) {
+      compared = true;
+      const change = compare(previous, frame);
+      localizedPolls = change === "localized" ? localizedPolls + 1 : 0;
+      const settled =
+        (change === "still" || localizedPolls >= SNAPSHOT_LOCALIZED_POLLS) &&
+        (identical(previous, frame) || !mayStillBeChanging(recent, frame));
+      if (settled && Date.now() >= quietAfter) return "still";
+    }
+    recent = [...recent, frame].slice(-SNAPSHOT_SLOW_START_POLLS);
+  }
+  return compared ? "moving" : "blind";
 }

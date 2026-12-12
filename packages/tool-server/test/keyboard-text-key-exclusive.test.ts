@@ -222,39 +222,50 @@ describe("keyboard — `text` and `key` are mutually exclusive", () => {
     expect(adbShell).not.toHaveBeenCalled();
   });
 
-  it("leaves an empty request a no-op rather than requiring one of the two", async () => {
-    // The rule is at-most-one, not exactly-one. `{}` stays the documented no-op
-    // it was before this guard, so a guard written as "exactly one of text/key"
-    // — the natural misreading of the parameter docs — is red here.
-    await expect(
-      createKeyboardTool(registry()).execute({}, { udid: "emulator-5554" })
-    ).resolves.toEqual({ typed: "", keys: 0 });
+  it("refuses an empty request in its schema, before any backend", async () => {
+    // The rule is "at most one of text/key", and a call must still ask for
+    // something: an empty call typed nothing and reported success, so an e2e
+    // step recorded from it passed while doing nothing. The refusal sits in
+    // the schema so e2e-check, which runs no `execute`, reports it too.
+    const r = registry();
+    r.registerTool(createKeyboardTool(r));
+    for (const args of [{}, { text: "" }, { delayMs: 0 }]) {
+      await expect(
+        r.invokeTool("keyboard", { udid: "emulator-5554", ...args }),
+        JSON.stringify(args)
+      ).rejects.toThrow(/Pass `text` to type, `key` to press a named key, or `clear: true`/);
+    }
     expect(adbShell).not.toHaveBeenCalled();
+    // `clear: true` asks for something, with or without an empty `text`.
+    const schema = createKeyboardTool(r).zodSchema!;
+    expect(schema.safeParse({ udid: "emulator-5554", clear: true }).success).toBe(true);
+    expect(schema.safeParse({ udid: "emulator-5554", text: "", clear: true }).success).toBe(true);
+    // `repeat` alone keeps the message that names `repeat`.
+    await expect(r.invokeTool("keyboard", { udid: "emulator-5554", repeat: 3 })).rejects.toThrow(
+      /`repeat` only applies to `key`/
+    );
   });
 
-  it("physical iOS device: the empty request is the simulator's no-op, reached device-free", async () => {
-    // The device branch was the one backend that errored on `{}`. Its no-op
-    // must return before the runner is resolved AND before the tracked-app
+  it("physical iOS device: a secret with an empty value types nothing, before the runner", async () => {
+    // The placeholder passes the schema and resolves to "". The device branch
+    // must return before resolving the runner AND before the tracked-app
     // requirement: no launch-app ran here, so a branch that still called
-    // requireCurrentIosDeviceApp would reject with "No app is under
-    // automation". Resolving at all is what pins the early return.
-    const simResult = await createKeyboardTool(registry()).execute(
-      {},
-      { udid: "809A848B-1671-4A72-B9C9-B1683D95973E" }
-    );
-    const r = registry();
-    const deviceResult = await createKeyboardTool(r).execute(
-      {},
-      // Physical-iOS UDID shape (8 hex, dash, 16 hex) routes to the iosDevice
-      // branch (see utils/device-info.ts).
-      { udid: "00008110-000978540290401E" }
-    );
-    expect(deviceResult).toEqual({ typed: "", keys: 0 });
-    expect(deviceResult).toEqual(simResult);
-    // Unlike the simulator branch (which resolves simulator-server before its
-    // no-op return), the device branch resolves nothing.
-    expect(r.resolveService).not.toHaveBeenCalled();
-    expect(pressKey).not.toHaveBeenCalled();
+    // requireCurrentIosDeviceApp would reject with "No app is under automation".
+    vi.stubEnv("ARGENT_SECRET_EMPTY_FOR_THIS_TEST", "");
+    try {
+      const r = registry();
+      const result = await createKeyboardTool(r).execute(
+        {},
+        // Physical-iOS UDID shape (8 hex, dash, 16 hex) routes to the iosDevice
+        // branch (see utils/device-info.ts).
+        { udid: "00008110-000978540290401E", text: "{{secret:EMPTY_FOR_THIS_TEST}}" }
+      );
+      expect(result).toMatchObject({ keys: 0 });
+      expect(r.resolveService).not.toHaveBeenCalled();
+      expect(pressKey).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it("rejects before resolving a secret placeholder", async () => {
@@ -361,16 +372,6 @@ describe("keyboard — an empty `key` names no key", () => {
     );
   });
 
-  it("leaves an empty `text` the no-op an omitted one is", async () => {
-    // Positive control, and the asymmetry the guard is built on: `key` names one
-    // member of a closed set, `text` carries a payload. A guard widened to
-    // "reject either empty value" turns this red.
-    await expect(
-      createKeyboardTool(registry()).execute({}, { udid: "emulator-5554", text: "", delayMs: 0 })
-    ).resolves.toEqual({ typed: "", keys: 0 });
-    expect(adbShell).not.toHaveBeenCalled();
-  });
-
   it("tells the caller nothing was pressed, and names omitting `key`", async () => {
     // A caller that sent `""` usually built the value from something absent, so
     // the actionable repair is to drop the parameter — not to guess at a name.
@@ -429,24 +430,119 @@ describe("keyboard — how the constraint reaches a client", () => {
     // The runtime table the prose above stands for. Without it "text OR key"
     // is only ever asserted one shape at a time, and the neither/empty-half
     // corners are where a rewritten guard drifts.
-    const tool = createKeyboardTool(registry());
+    const r = registry();
+    r.registerTool(createKeyboardTool(r));
     const shapes: Array<[args: Record<string, unknown>, rejected: boolean]> = [
       [{ text: "hi" }, false],
       [{ key: "enter" }, false],
-      [{}, false], // neither is required — an empty request is a documented no-op
-      [{ text: "" }, false], // a payload: an empty one means what omitting it means
+      [{}, true], // asks for nothing
+      [{ text: "" }, true], // asks for nothing either
       [{ key: "" }, true], // a name, and there is no key called ""
       [{ text: "hi", key: "enter" }, true],
       [{ text: "", key: "" }, true], // shape, not truthiness
+      [{ key: "backspace", repeat: 3 }, false],
+      [{ text: "hi", repeat: 3 }, true],
+      [{ repeat: 3 }, true],
     ];
 
     for (const [args, rejected] of shapes) {
       vi.clearAllMocks();
-      const outcome = await tool.execute({}, { udid: "emulator-5554", ...args } as never).then(
+      const outcome = await r.invokeTool("keyboard", { udid: "emulator-5554", ...args }).then(
         () => false,
         () => true
       );
       expect(outcome, `runtime disagrees on ${JSON.stringify(args)}`).toBe(rejected);
     }
+  });
+});
+
+describe("keyboard — repeating a named key", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    isAndroidTv.mockResolvedValue(false);
+  });
+
+  it("presses `key` `repeat` times on iOS simulator, Chromium, Vega, and HarmonyOS", async () => {
+    const tool = createKeyboardTool(registry());
+
+    const iosRes = await tool.execute(
+      {},
+      { udid: "809A848B-1671-4A72-B9C9-B1683D95973E", key: "backspace", repeat: 4, delayMs: 0 }
+    );
+    expect(iosRes).toEqual({ typed: "backspace", keys: 4 });
+    expect(
+      pressKey.mock.calls.filter((c) => c[0] === "Down" && c[1] === NAMED_KEYS.backspace)
+    ).toHaveLength(4);
+
+    const chromiumRes = await tool.execute(
+      {},
+      { udid: "chromium-cdp-9222", key: "backspace", repeat: 3, delayMs: 0 }
+    );
+    expect(chromiumRes).toEqual({ typed: "backspace", keys: 3 });
+    expect(
+      dispatchKeyEvent.mock.calls.filter((c) => c[0].type === "keyDown" && c[0].key === "Backspace")
+    ).toHaveLength(3);
+
+    const vegaRes = await tool.execute(
+      {},
+      { udid: "amazon-4a27df03c9777152", key: "backspace", repeat: 3 }
+    );
+    expect(vegaRes).toEqual({ typed: "backspace", keys: 3 });
+    expect(vi.mocked(injectVegaNamedKey)).toHaveBeenCalledTimes(3);
+
+    const harmonyRes = await tool.execute(
+      {},
+      { udid: "harmony-025DEK236V035771", key: "backspace", repeat: 3 }
+    );
+    expect(harmonyRes).toEqual({ typed: "backspace", keys: 3 });
+    expect(
+      vi.mocked(runHdcShell).mock.calls.filter(([, cmd]) => cmd === "uitest uiInput keyEvent 2055")
+    ).toHaveLength(3);
+  });
+
+  it("packs repeated Android keyevents into a single adb call", async () => {
+    const tool = createKeyboardTool(registry());
+
+    const res5 = await tool.execute({}, { udid: "emulator-5554", key: "backspace", repeat: 5 });
+    expect(res5).toEqual({ typed: "backspace", keys: 5 });
+    expect(adbShell).toHaveBeenCalledTimes(1);
+    expect(adbShell).toHaveBeenCalledWith(
+      "emulator-5554",
+      "input keyevent 67 67 67 67 67",
+      expect.any(Object)
+    );
+
+    vi.clearAllMocks();
+    const res60 = await tool.execute({}, { udid: "emulator-5554", key: "backspace", repeat: 60 });
+    expect(res60).toEqual({ typed: "backspace", keys: 60 });
+    expect(adbShell).toHaveBeenCalledTimes(1);
+    expect(adbShell.mock.calls[0]![1]).toBe(`input keyevent ${Array(60).fill("67").join(" ")}`);
+  });
+
+  it("rejects `repeat` with `text` before resolving secret placeholders", async () => {
+    const tool = createKeyboardTool(registry());
+    await expect(
+      tool.execute({}, { udid: "emulator-5554", text: "{{secret:NONEXISTENT_REPEAT}}", repeat: 2 })
+    ).rejects.toThrow(InvalidToolInputError);
+    expect(adbShell).not.toHaveBeenCalled();
+  });
+
+  it("enforces 1..100 integer bounds on `repeat` in zodSchema", () => {
+    const schema = createKeyboardTool(registry()).zodSchema!;
+    expect(schema.safeParse({ udid: "emulator-5554", key: "backspace", repeat: 1 }).success).toBe(
+      true
+    );
+    expect(schema.safeParse({ udid: "emulator-5554", key: "backspace", repeat: 100 }).success).toBe(
+      true
+    );
+    expect(schema.safeParse({ udid: "emulator-5554", key: "backspace", repeat: 0 }).success).toBe(
+      false
+    );
+    expect(schema.safeParse({ udid: "emulator-5554", key: "backspace", repeat: 101 }).success).toBe(
+      false
+    );
+    expect(schema.safeParse({ udid: "emulator-5554", key: "backspace", repeat: 2.5 }).success).toBe(
+      false
+    );
   });
 });

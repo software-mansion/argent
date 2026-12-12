@@ -16,6 +16,7 @@ import {
 } from "@argent/registry";
 import { assertExternalCapability } from "../utils/external-devices";
 import { pickIosHost, type IosEndpoint } from "../utils/ios-host";
+import { axServiceSocketPath } from "../utils/socket-tag";
 import { asUiOrientation, type UiOrientation } from "../tools/describe/contract";
 
 // Moved to ../utils/ax-prefs; re-exported so existing import paths keep working.
@@ -84,6 +85,12 @@ export interface AXTreeNode extends Omit<AXDescribeElement, "hint"> {
   placeholder?: string;
   /** The input shows its placeholder: it holds no text, and `value` is the placeholder. */
   hintShowing?: boolean;
+  /**
+   * Web content AX reports as not visible although its frame is on screen: no
+   * point of it shows, because a CSS `overflow` clips it or something covers it.
+   * Sent from `treeVersion` 4, for uncovered nodes under a web view only.
+   */
+  obscured?: boolean;
   /** Roots only. */
   bundleId?: string;
 }
@@ -94,9 +101,19 @@ export interface AXTreeResponse {
   /** See {@link AXDescribeResponse.interfaceOrientation}; sent from `treeVersion` 3. */
   interfaceOrientation?: UiOrientation;
   nodes: AXTreeNode[];
+  /**
+   * A cap cut the walk short, so a node past the cut is absent. A cut of the
+   * app under a system alert is not in it: see `coveredTruncated`.
+   */
   truncated: boolean;
+  /** A cap cut the walk of the app under a system alert, every node of which is covered. */
+  coveredTruncated?: boolean;
   foregroundApp?: string;
-  /** 2 and up: nodes carry elementType, placeholder, hintShowing and root bundleId. */
+  /**
+   * 2 and up: nodes carry elementType, placeholder, hintShowing and root bundleId.
+   * 3 and up: the response carries interfaceOrientation.
+   * 4 and up: web nodes AX reports as not visible carry obscured.
+   */
   treeVersion?: number;
 }
 
@@ -139,13 +156,24 @@ export interface AXFillResponse {
 }
 
 export interface AXServiceApi {
-  /** Entitlement bypass isn't active (sim booted outside argent) — AX reads may come back empty. */
+  /** The simulator lacks required accessibility preferences. AX reads may come back empty. */
   degraded: boolean;
   describe(): Promise<AXDescribeResponse>;
-  /** The front app's full hierarchy; while a system alert shows, the system app first and the app under it second. */
+  /**
+   * The front app's full hierarchy; while a system alert shows, the system app
+   * first and the app under it second. On iOS 27, which does not flag the
+   * alert, the daemon finds the alert in the system app's tree. A subtree that
+   * accessibility `children` leave out, such as the switch of an iOS Settings
+   * toggle row, is added under the node it belongs to.
+   */
   tree(): Promise<AXTreeResponse>;
-  /** Which app is in front, without a tree walk. */
-  foregroundApp(): Promise<AXForegroundAppResponse>;
+  /**
+   * Which app is in front, without a full tree walk: under a system alert, the
+   * app below it, also on iOS 27, which does not flag the alert. With the
+   * system app in front it searches the system app's tree for an alert, so
+   * `bundleId` is absent when that search could not finish.
+   */
+  foregroundApp(timeoutMs?: number): Promise<AXForegroundAppResponse>;
   alertCheck(): Promise<boolean>;
   ping(): Promise<boolean>;
   /**
@@ -184,10 +212,6 @@ const LIVE_PANEL_TIMEOUT_MS = 2_000;
  * daemon whose main thread is held by another command against a hung app.
  */
 const FILL_TIMEOUT_MS = 6_000;
-
-function getSocketPath(udid: string): string {
-  return `/tmp/ax-${udid.slice(0, 8)}.sock`;
-}
 
 interface PendingRpc {
   resolve: (value: unknown) => void;
@@ -348,7 +372,7 @@ export function axDaemonCrashSignal(err: unknown): string | undefined {
   );
 }
 
-// A failed start, by whether the entitlement bypass was inactive when it began.
+// A failed start, by whether the required accessibility preferences were missing when it began.
 const startFailureDegraded = new WeakMap<Error, boolean>();
 
 /**
@@ -543,7 +567,7 @@ export const axServiceBlueprint: ServiceBlueprint<AXServiceApi, DeviceInfo> = {
     const endpoint: IosEndpoint =
       transport === "tcp"
         ? { transport: "tcp" }
-        : { transport: "unix", socketPath: getSocketPath(udid) };
+        : { transport: "unix", socketPath: axServiceSocketPath(udid) };
     const events = new TypedEventEmitter<ServiceEvents>();
 
     const pendingRpc = new Map<number, PendingRpc>();
@@ -574,10 +598,10 @@ export const axServiceBlueprint: ServiceBlueprint<AXServiceApi, DeviceInfo> = {
       events.emit("terminated", err);
     };
 
-    const { entitlementBypassActive } = await host.bootstrapAx(udid);
+    const { accessibilityPrefsEnabled } = await host.bootstrapAx(udid);
     // Every failure from here on is of a start whose boot state is known.
     const startFailed = (err: unknown): unknown => {
-      if (err instanceof Error) startFailureDegraded.set(err, !entitlementBypassActive);
+      if (err instanceof Error) startFailureDegraded.set(err, !accessibilityPrefsEnabled);
       return err;
     };
 
@@ -755,7 +779,7 @@ export const axServiceBlueprint: ServiceBlueprint<AXServiceApi, DeviceInfo> = {
     // an old daemon is not asked again before every touch.
     let lacksOrientationCommand = false;
     const api: AXServiceApi = {
-      degraded: !entitlementBypassActive,
+      degraded: !accessibilityPrefsEnabled,
 
       async describe(): Promise<AXDescribeResponse> {
         const result = (await query("describe", 10_000)) as AXDescribeResponse & {
@@ -785,7 +809,7 @@ export const axServiceBlueprint: ServiceBlueprint<AXServiceApi, DeviceInfo> = {
           // A daemon that predates `tree` answers an envelope-level error.
           if (!(err instanceof Error) || err.message !== "unknown_command") throw err;
           throw new FailureError("ax-service predates `tree`; update argent", {
-            error_code: FAILURE_CODES.AX_QUERY_FAILED,
+            error_code: FAILURE_CODES.AX_TREE_UNSUPPORTED,
             failure_stage: "ax_service_tree",
             failure_area: "tool_server",
             error_kind: "unknown",
@@ -797,13 +821,14 @@ export const axServiceBlueprint: ServiceBlueprint<AXServiceApi, DeviceInfo> = {
           interfaceOrientation: asUiOrientation(result.interfaceOrientation),
           nodes: result.nodes ?? [],
           truncated: result.truncated === true,
+          coveredTruncated: result.coveredTruncated === true,
           foregroundApp: result.foregroundApp,
           treeVersion: result.treeVersion,
         };
       },
 
-      async foregroundApp(): Promise<AXForegroundAppResponse> {
-        return (await query("foreground_app")) as AXForegroundAppResponse;
+      async foregroundApp(timeoutMs?: number): Promise<AXForegroundAppResponse> {
+        return (await query("foreground_app", timeoutMs)) as AXForegroundAppResponse;
       },
 
       async orientation(): Promise<AXOrientationResponse> {

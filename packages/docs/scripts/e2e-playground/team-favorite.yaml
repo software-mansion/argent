@@ -1,0 +1,9 @@
+steps:
+  - launch: com.swmansion.argentdocs.team
+  - await: { visible: { text: Team } }
+  - type: { into: { id: search-field }, text: Grace }
+  - assert: { visible: { text: Grace Hopper } }
+  - tap: { text: Grace Hopper }
+  - tap: { text: Add to favorites }
+  - assert: { text: { in: { id: favorite-status }, equals: In favorites } }
+  - snapshot: grace-hopper-favorite
