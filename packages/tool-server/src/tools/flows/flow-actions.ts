@@ -190,6 +190,12 @@ export interface SelectorResolution {
   data: DescribeTreeData;
   /** The element of `data.tree` it matched, absent when none did. */
   node?: DescribeNode;
+  /**
+   * While recording a `visible` or `exists` condition only: the whole text of
+   * the matched element when the selector's plain `text` named only a part of
+   * it, and no match it judged holds that text whole (see {@link partTextOf}).
+   */
+  partText?: string;
 }
 
 /** Outcome of a selector directive: ok, or a machine-readable reason it failed. */
@@ -657,11 +663,65 @@ function partMatchWarning(
 
 /** The field a selector's text matched in, label first as matching tries it. */
 function matchedField(sel: Selector): (n: DescribeNode) => string {
-  const textOnly: Selector = { text: sel.text, textMatches: sel.textMatches };
+  const textOnly: Selector = {
+    text: sel.text,
+    textMatches: sel.textMatches,
+    textEquals: sel.textEquals,
+  };
   return (n) =>
     n.label !== undefined && matchNode({ ...n, value: undefined }, textOnly)
       ? n.label
       : (n.value ?? n.label ?? "");
+}
+
+/**
+ * While recording a `visible` or `exists` condition: the whole text, quoted as
+ * a reason quotes it, of `node` (the match the answer names), when the
+ * selector's plain `text` named only a part of it ("Follow" in "Following")
+ * and no match the condition reads holds the text whole. `visible` reads the
+ * shown matches, `exists` every match. A loose bare string that the condition
+ * reads as an id holds it whole. So does a text that differs only by spaces
+ * around it: `equals` does not trim, so its advice would fail. Undefined for
+ * an exact or a regex text, and for a selector with no text: the substring
+ * check is the one that passes on a longer text.
+ */
+function partTextOf(
+  env: ActionEnv,
+  data: DescribeTreeData,
+  sel: FlowSelector,
+  condition: WaitCondition,
+  matches: DescribeNode[],
+  node: DescribeNode | undefined
+): string | undefined {
+  const text = sel.text;
+  if (!env.recording || text === undefined || node === undefined) return undefined;
+  if (condition !== "visible" && condition !== "exists") return undefined;
+  const reads = (n: DescribeNode): boolean => condition === "exists" || isShown(n);
+  const read = matches.filter(reads);
+  const textOnly: Selector = { text };
+  const trimmedText: Selector = { text: text.trim() };
+  const whole = (n: DescribeNode): boolean => {
+    const own = conditionFields(n);
+    const trimmed = { ...own, label: own.label?.trim(), value: own.value?.trim() };
+    return matchesWholeText(own, textOnly) || matchesWholeText(trimmed, trimmedText);
+  };
+  if (read.some(whole)) return undefined;
+  // A bare string's text lookup wins only when its id lookup shows nothing,
+  // so `matches` can leave out an id match that `exists` still reads.
+  if (sel.loose === true) {
+    const app = withoutKeyboard(data.tree);
+    const byId = selectorAlternatives(sel).filter((s) => s.text === undefined);
+    if (byId.some((s) => findAll(app, s).some(reads))) return undefined;
+  }
+  return quotedText(data, env.device.id, node, matchedField({ text }));
+}
+
+/**
+ * The fields a condition reads: a text field's typed value is no text a
+ * selector matches (see `resolveSelector`), so it holds no text whole either.
+ */
+function conditionFields(n: DescribeNode): DescribeNode {
+  return n.typedValue === true ? { ...n, value: undefined } : n;
 }
 
 /**
@@ -3664,7 +3724,15 @@ async function waitForCondition(
           step.condition === "text"
             ? textCheckTarget(matches, macos)
             : (firstInReadingOrder(matches.filter(isShown)) ?? firstInReadingOrder(matches));
-        env.onResolve?.({ selector: step.selector, data, node });
+        const partText = env.onResolve
+          ? partTextOf(env, data, step.selector, step.condition, matches, node)
+          : undefined;
+        env.onResolve?.({
+          selector: step.selector,
+          data,
+          node,
+          ...(partText !== undefined ? { partText } : {}),
+        });
       }
       lastReadTrusted = !blind;
       fallbackHint =
@@ -4405,6 +4473,25 @@ async function waitForIdle(
   };
 }
 
+/**
+ * For a `hidden` failure: the whole text of the shown match when the
+ * selector's plain `text` named only a part of it, so "Follow" still showing
+ * reads as "Following".
+ */
+function longerText(
+  selector: FlowSelector,
+  matches: DescribeNode[],
+  quoted: (node: DescribeNode, read: (node: DescribeNode) => string) => string
+): string {
+  if (selector.text === undefined) return "";
+  const textOnly: Selector = { text: selector.text };
+  const shown = firstInReadingOrder(matches.filter(isShown));
+  if (!shown || matchesWholeText(conditionFields(shown), textOnly)) return "";
+  // A bare string may have matched it by its id.
+  if (selector.loose === true && identifierMatches(shown.identifier, selector.text)) return "";
+  return `: its text is "${quoted(shown, matchedField(textOnly))}"`;
+}
+
 function assertReason(
   condition: WaitCondition,
   selector: FlowSelector,
@@ -4439,7 +4526,7 @@ function assertReason(
       // indeterminate when it was blind or threw), and a trusted read without a
       // visible match satisfies `hidden` inside the poll loop — so `matches`
       // holds what that read saw: the element, still on screen.
-      return `an element matching ${sel} was still visible`;
+      return `an element matching ${sel} was still visible${longerText(selector, matches, quoted)}`;
     case "text": {
       // The same pick evaluateCondition made, so the reason quotes the element
       // the check read.

@@ -649,6 +649,19 @@ describe("runSnapshot cropOn", () => {
     expect(withHas.snapshotKey).not.toBe(scopedKey);
   });
 
+  it("keys crops of two exact texts apart", async () => {
+    const follow = await runSnapshot(
+      env,
+      opts({ updateBaselines: true, cropOn: { textEquals: "Follow" } })
+    );
+    const save = await runSnapshot(
+      env,
+      opts({ updateBaselines: true, cropOn: { textEquals: "Save" } })
+    );
+    expect(follow.snapshotKey).toMatch(/^home__ios-100x200-crop-[0-9a-f]{8}$/);
+    expect(follow.snapshotKey).not.toBe(save.snapshotKey);
+  });
+
   it("compares the cropped image and sweeps the crop scratch dir on a pass", async () => {
     await fs.mkdir(path.dirname(cropBaselinePath()), { recursive: true });
     await writeRealPng(cropBaselinePath(), 50, 50);

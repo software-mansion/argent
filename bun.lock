@@ -37,7 +37,7 @@
         "@fails-components/webtransport": "^1.6.8",
         "@fails-components/webtransport-transport-http3-quiche": "^1.6.8",
         "@modelcontextprotocol/sdk": "^1.30.0",
-        "argent-cloud": "^1.6.2",
+        "argent-cloud": "^1.8.0",
         "tree-sitter": "^0.21.1",
         "tree-sitter-typescript": "^0.23.2",
       },
@@ -148,7 +148,7 @@
       "name": "@argent/configuration-core",
       "version": "0.38.0",
       "dependencies": {
-        "argent-cloud": "^1.6.2",
+        "argent-cloud": "^1.8.0",
         "dotenv": "^18.0.8",
       },
       "devDependencies": {
@@ -653,11 +653,11 @@
 
     "@swmansion/argent": ["@swmansion/argent@workspace:packages/argent"],
 
-    "@swmansion/argent-cloud-darwin-arm64": ["@swmansion/argent-cloud-darwin-arm64@1.6.2", "", { "os": "darwin", "cpu": "arm64" }, "sha512-4AauNrjf/ZL4m+RUkuz3HQCHR2kRphDqJSt40b1rMnVt9WwBtI45CWe9e3Oau6CApoRW3vekUogIeGNmNJS3gw=="],
+    "@swmansion/argent-cloud-darwin-arm64": ["@swmansion/argent-cloud-darwin-arm64@1.8.0", "", { "os": "darwin", "cpu": "arm64" }, "sha512-EKdnKyGFBswNGkkBs6sQqbuLrbSx8+lbuPqkxPiDJH9w2258et5OEP7XMBEKcoiIo+vbBFCBtrpEMjXQJgWTzg=="],
 
-    "@swmansion/argent-cloud-linux-arm64": ["@swmansion/argent-cloud-linux-arm64@1.6.2", "", { "os": "linux", "cpu": "arm64" }, "sha512-BDnV6ojM4Bi+ga3hkXRFXSeKUrKeh1Wx1CM5UqhiJ14R/G2QhYRQtO8BW1hkUk/VGgwGer+Gm2jEhFdyh2lCSA=="],
+    "@swmansion/argent-cloud-linux-arm64": ["@swmansion/argent-cloud-linux-arm64@1.8.0", "", { "os": "linux", "cpu": "arm64", "libc": "glibc" }, "sha512-nKbqnvQAbhq0MY9onWNPE79K652ZIFJcAxkYwTvKOaaTpJAu95c8cxgYmvS7tUccdRXm8jiZZ7W1WAPFwG5j4Q=="],
 
-    "@swmansion/argent-cloud-linux-x64": ["@swmansion/argent-cloud-linux-x64@1.6.2", "", { "os": "linux", "cpu": "x64" }, "sha512-6zOKa7omWNzC2OlD87KP3XVq5NnARnPfKQVUxnHrrhKkU0o0yJgqdVKAuNl7pbMbBXjM1V678RJ9jDyd++B51g=="],
+    "@swmansion/argent-cloud-linux-x64": ["@swmansion/argent-cloud-linux-x64@1.8.0", "", { "os": "linux", "cpu": "x64", "libc": "glibc" }, "sha512-AVvFECzYahr7r1AySfAH79wCladywDRi/UqWk69TxqaWDc7DonxrA7cw04MqsWMNo34r6YRDNFrW2f3Cc/oy7g=="],
 
     "@swmansion/argent-cloud-sdk": ["@swmansion/argent-cloud-sdk@0.3.5", "", { "peerDependencies": { "@fails-components/webtransport": "^1.6.8", "@fails-components/webtransport-transport-http3-quiche": "^1.6.8", "@moq/net": "^0.3.5", "@moq/watch": "^0.5.4", "ws": "*" }, "optionalPeers": ["@fails-components/webtransport", "@fails-components/webtransport-transport-http3-quiche", "@moq/watch", "ws"] }, "sha512-SPwcZH4dd6QhK2XxblEtWtANLxavJ76oVDNSM5srCRTskwa04ADh9o7YnniLAvoGj4VRwYI6VJsazzc5KcdBnQ=="],
 
@@ -771,7 +771,7 @@
 
     "arg": ["arg@4.1.3", "", {}, ""],
 
-    "argent-cloud": ["argent-cloud@1.6.2", "", { "optionalDependencies": { "@swmansion/argent-cloud-darwin-arm64": "1.6.2", "@swmansion/argent-cloud-linux-arm64": "1.6.2", "@swmansion/argent-cloud-linux-x64": "1.6.2" }, "bin": { "argent-cloud": "bin/argent-cloud.js" } }, "sha512-uNqIXqnFvp5B2aQ3/6EdVgM4iJ9kuWYcsyd3A7oX/fHRufFJwsRimc49Q+h7yk4pISLnTYaBb18Mr4c78BidFA=="],
+    "argent-cloud": ["argent-cloud@1.8.0", "", { "optionalDependencies": { "@swmansion/argent-cloud-darwin-arm64": "1.8.0", "@swmansion/argent-cloud-linux-arm64": "1.8.0", "@swmansion/argent-cloud-linux-x64": "1.8.0" }, "bin": { "argent-cloud": "bin/argent-cloud.js" } }, "sha512-5C6pBCvJktEqrLcU4akcK+Ei3vtKzt0nfbX/GGfaImdLiNlPnK8mJNntogpVxkled8INt/oT7+t3IFx4GD2w9w=="],
 
     "asap": ["asap@2.0.6", "", {}, ""],
 
