@@ -492,7 +492,7 @@ describe("e2e-check", () => {
       );
       const secret = (where: string) =>
         `\`${where}\` takes {{var:PW}}, whose value is a {{secret:...}} placeholder. ` +
-        "A secret resolves only in text a step types, a tool's arguments and a script's env; " +
+        "A secret resolves only in text a step types, a tool's arguments, a launch url, and a script's env; " +
         "here it would be compared as literal text that is never on screen";
 
       expect((await check("secret-var")).problems).toEqual([

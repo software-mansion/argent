@@ -17,10 +17,17 @@ For a standalone test, record a leading `launch:`. Put `system-settings` before 
 ```yaml
 - launch: { native: com.example.notes, chromium: ../../app }
 - launch: { ios: { app: com.example.notes, args: ["--demo"] } }
+- launch:
+    {
+      ios: { app: com.example.notes, url: "notes://note/{{var:noteId}}" },
+      android: { app: com.example.notes, url: "notes://note/{{var:noteId}}" },
+    }
 - launch: { chromium: { path: ../../app, args: ["--enable-feature-flag"] } }
 ```
 
-The launch map accepts `native`, `ios`, `android`, `chromium`, `vega`, and `macos`. A platform entry overrides `native`. Remote iOS simulators use the `ios` entry. If Android needs a non-launcher activity, use `tool: restart-app` with `activity` in a fragment.
+The launch map accepts `native`, `ios`, `android`, `chromium`, `vega`, and `macos`. A platform entry overrides the whole `native` entry.
+
+To start the test on a deep-linked screen, add `url` to an `ios`, `android`, or `native` entry, then `await` the target screen. The app gets it as its launch link, with no system prompt. `url` needs a scheme and takes vars, outputs, and `{{secret:NAME}}`; `app` and `args` stay literal. Not on Mac apps, Vega, HarmonyOS, or Argent Cloud simulators. On an iOS simulator not together with `args`. On Android an `https` link reaches the app without App Links verification. To send a link to whatever app the system picks, use `tool: open-url` instead. Remote iOS simulators use the `ios` entry. If Android needs a non-launcher activity, use `tool: restart-app` with `activity` in a fragment.
 
 During Chromium or Electron recording, launch attaches to the window you booted. Replay can boot from the saved path and arguments. Copy them as used at boot. Relative paths resolve from the YAML file's directory. The app controls its window dimensions, which affect snapshot matching. On replay, a leading Chromium launch attaches when a device is explicitly selected. Later launches can start a fresh window.
 
@@ -54,7 +61,7 @@ Each entry contains one directive. In a file, `when:` includes its child `steps:
 
 | Directive                 | Example or decision                                                                                                                                                                    |
 | ------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `launch`                  | `launch: com.example.notes`. See [launch forms](#file-shape-and-launch).                                                                                                               |
+| `launch`                  | `launch: com.example.notes`; add `url` to start at a deep link. See [launch forms](#file-shape-and-launch).                                                                            |
 | `tap`                     | `tap: { on: { id: row }, times: 2 }` sends a double-tap or double-click. Put the selector or point under `on` when adding options.                                                     |
 | `long-press`              | `long-press: { on: { id: note }, duration: 700 }`. Duration is in milliseconds.                                                                                                        |
 | `swipe`                   | `swipe: { from: { id: note }, direction: left }`. The direction is the finger's travel. Supply exactly one of `direction`, `by`, or `to`.                                              |

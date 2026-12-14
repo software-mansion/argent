@@ -64,6 +64,19 @@ An e2e test has one of two shapes:
 
 A fragment declares its start state in a prerequisite. The prerequisite is a sentence such as “The Settings screen is open.” Before a replay, the agent reads the prerequisite and puts the app into that state.
 
+A standalone e2e test can start the app from a deep link. Then the test begins on the screen that it checks. The launch step stops the app and starts it with the link. On an iOS simulator, no system prompt asks to open the link:
+
+```yaml
+version: 3
+steps:
+  - launch:
+      ios: { app: com.example.shop, url: "shop://orders/42" }
+      android: { app: com.example.shop, url: "shop://orders/42" }
+  - await: { visible: { id: order-details } }
+```
+
+See [Launch with a deep link](/docs/reference/e2e-yaml#launch-with-a-deep-link).
+
 An e2e test can contain more than taps and text. A step can wait for an element, wait for the screen to settle, check a condition, take a screenshot and compare it to a baseline, run a different e2e test, or run a local script. See [Catch regressions in e2e tests](/docs/features/visual-regression#catch-regressions-in-e2e-tests) for the screenshot comparison.
 
 An e2e test can [check that an action sends a request](/docs/features/network#wait-for-a-request). Start capture after launch and before the action. Wait for the request, then stop capture. Check start and stop results in the replay report to confirm the layer was ready or stopped. If a failed check skips the stop, ask the agent to stop capture before the next run. See [Network checks in YAML](/docs/reference/e2e-yaml#network-checks).

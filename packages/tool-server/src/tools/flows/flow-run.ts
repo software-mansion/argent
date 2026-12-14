@@ -36,6 +36,7 @@ import type {
 import {
   appIdForPlatform,
   appLaunchArgs,
+  appLaunchUrl,
   authoringPlatform,
   assertSafeFlowName,
   assertValidProjectRoot,
@@ -631,6 +632,22 @@ function refreshMacosDeviceKind(state: ExecState): void {
 }
 
 /**
+ * The platforms whose devices cannot start an app with a launch `url`: the name
+ * an error gives each, and the edit of the launch map that runs the test there.
+ */
+const URL_LAUNCH_UNSUPPORTED: Partial<Record<string, { name: string; fix: string }>> = {
+  "macos": { name: "a Mac app", fix: "Give `macos` its own launch entry without url" },
+  "vega": { name: "Vega", fix: "Give `vega` its own launch entry without url" },
+  // The launch map has no `harmony` key: a HarmonyOS run reads `native`.
+  "harmony": { name: "HarmonyOS", fix: "A HarmonyOS run reads the `native` entry: remove its url" },
+  // An Argent Cloud simulator reads the `ios` entry, which a local simulator shares.
+  "ios-remote": {
+    name: "an Argent Cloud simulator",
+    fix: "Run this e2e test on a local simulator",
+  },
+};
+
+/**
  * Execute a `launch` step: start the app from a clean state — terminate and
  * relaunch via `restart-app`, so a copy left running by a prior run can't leak
  * state in — then settle and wait for the platform's flow tree source to serve
@@ -661,6 +678,21 @@ async function runLaunch(state: ExecState, app: Launch): Promise<DirectiveOutcom
       reason: `no app id declared for platform "${authoringPlatform(device.platform)}" — add a launch entry for it`,
     };
   }
+  const key = authoringPlatform(device.platform);
+  // A `native` entry can carry a URL to a platform that cannot start an app
+  // with one, and an Argent Cloud simulator reads the `ios` entry. restart-app
+  // refuses these too; this names the launch entry to change instead of the
+  // tool's parameter. Nothing is stopped yet.
+  const url = appLaunchUrl(app, device.platform);
+  const noUrlOn = URL_LAUNCH_UNSUPPORTED[device.platform];
+  if (url !== undefined && noUrlOn !== undefined) {
+    return {
+      ok: false,
+      reason:
+        `launch with a url is not supported on ${noUrlOn.name}. It works on iOS and tvOS ` +
+        `simulators, physical iPhones, and Android. ${noUrlOn.fix}`,
+    };
+  }
   // The previous app is terminating and the new one has not started, so a
   // failed or aborted launch must not leave the old target behind.
   const before = { treeTarget: state.treeTarget, appStarted: state.appStarted };
@@ -668,7 +700,6 @@ async function runLaunch(state: ExecState, app: Launch): Promise<DirectiveOutcom
   state.appStarted = true;
   // An `{ app, args }` entry's args reach only its own platform. A Mac app
   // declared without args gets none, not the arguments of its last start.
-  const key = authoringPlatform(device.platform);
   const launchArgs =
     key === "ios"
       ? appLaunchArgs(app, "ios")
@@ -680,6 +711,7 @@ async function runLaunch(state: ExecState, app: Launch): Promise<DirectiveOutcom
     restart = await invokeOnDevice(env, "restart-app", {
       bundleId,
       ...(launchArgs ? { launchArgs } : {}),
+      ...(url !== undefined ? { url } : {}),
     });
   } catch (err) {
     // A cancellation makes the sub-tool reject; that rejection is the abort,

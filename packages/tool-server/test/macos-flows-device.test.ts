@@ -148,7 +148,7 @@ describe("macos in the flow file platform lists", () => {
 
   it("names macos in the launch errors", () => {
     expect(() => parseFlow(`steps:\n  - launch: { macos: { app: ${APP}, args: "-x" } }\n`)).toThrow(
-      "ios | macos: { app, args }"
+      "macos: { app, args }"
     );
     expect(() => parseFlow("steps:\n  - launch: { andriod: com.x }\n")).toThrow(
       "allowed keys: native, ios, android, chromium, vega, macos)"

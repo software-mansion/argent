@@ -35,6 +35,7 @@ import type {
 import {
   appIdForPlatform,
   appLaunchArgs,
+  appLaunchUrl,
   authoringPlatform,
   assertSafeFlowName,
   assertValidProjectRoot,
@@ -808,6 +809,7 @@ async function runLaunch(state: ExecState, app: Launch): Promise<DirectiveOutcom
   // An `{ app, args }` entry's args reach only its own platform. A Mac app
   // declared without args gets none, not the arguments of its last start.
   const key = authoringPlatform(device.platform);
+  const url = appLaunchUrl(app, device.platform);
   const launchArgs =
     key === "ios"
       ? appLaunchArgs(app, "ios")
@@ -820,6 +822,7 @@ async function runLaunch(state: ExecState, app: Launch): Promise<DirectiveOutcom
     restart = await invokeOnDevice(env, "restart-app", {
       bundleId,
       ...(launchArgs ? { launchArgs } : {}),
+      ...(url !== undefined ? { url } : {}),
     });
   } catch (err) {
     // A cancellation makes the sub-tool reject; that rejection is the abort,
