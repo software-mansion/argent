@@ -331,6 +331,13 @@ describe("text: { equals } selector: replay", () => {
     expect(plain.steps[0]?.reason).toBe(
       'an element matching text="Follow" was still visible: its text is "Following"'
     );
+    // A field's typed value is no text the check reads.
+    serve([n({ role: "EditText", label: "Following", value: "Follow", typedValue: true })]);
+    const typed = await replay(file("  - assert: { hidden: { text: Follow } }\n"));
+    expect(typed.steps[0]?.reason).toBe(
+      'an element matching text="Follow" was still visible: its text is "Following"'
+    );
+    serve([FOLLOWING, n({ label: "Other", identifier: "follow" })]);
     // A bare string matched by its id has no longer text to name.
     const bare = await replay(file("  - assert: { hidden: follow }\n"));
     expect(bare.steps[0]?.reason).toMatch(/was still visible$/);
@@ -413,6 +420,11 @@ describe("the recorder's note on a substring check", () => {
       "assert: { visible: { text: Follow } }",
     ],
     [
+      "the selector's text and the label end in the same space",
+      [n({ role: "Button", label: "Follow " })],
+      'assert: { visible: { text: "Follow " } }',
+    ],
+    [
       "exists reads a bare string's id match that is not shown",
       [FOLLOWING, n({ identifier: "Follow", frame: { x: 0, y: 0, width: 0, height: 0 } })],
       "assert: { exists: Follow }",
@@ -458,6 +470,13 @@ describe("the recorder's note on a substring check", () => {
     );
 
     expect(result.warning).toBe(NOTE);
+  });
+
+  it("is given when only a field's typed value holds the text whole, which the check does not read", async () => {
+    serve([n({ role: "EditText", label: "Following", value: "Follow", typedValue: true })]);
+    await startRecording();
+
+    expect((await addStep("assert: { visible: { text: Follow } }")).warning).toBe(NOTE);
   });
 
   it("is given for a covered whole match only when the check is visible", async () => {

@@ -699,12 +699,13 @@ function partTextOf(
   const reads = (n: DescribeNode): boolean => condition === "exists" || isShown(n);
   const read = matches.filter(reads);
   const textOnly: Selector = { text };
-  const trimmed = (n: DescribeNode): DescribeNode => ({
-    ...n,
-    label: n.label?.trim(),
-    value: n.value?.trim(),
-  });
-  if (read.some((n) => matchesWholeText(trimmed(n), textOnly))) return undefined;
+  const trimmedText: Selector = { text: text.trim() };
+  const whole = (n: DescribeNode): boolean => {
+    const own = conditionFields(n);
+    const trimmed = { ...own, label: own.label?.trim(), value: own.value?.trim() };
+    return matchesWholeText(own, textOnly) || matchesWholeText(trimmed, trimmedText);
+  };
+  if (read.some(whole)) return undefined;
   // A bare string's text lookup wins only when its id lookup shows nothing,
   // so `matches` can leave out an id match that `exists` still reads.
   if (sel.loose === true) {
@@ -713,6 +714,14 @@ function partTextOf(
     if (byId.some((s) => findAll(app, s).some(reads))) return undefined;
   }
   return quotedText(data, env.device.id, node, matchedField({ text }));
+}
+
+/**
+ * The fields a condition reads: a text field's typed value is no text a
+ * selector matches (see `resolveSelector`), so it holds no text whole either.
+ */
+function conditionFields(n: DescribeNode): DescribeNode {
+  return n.typedValue === true ? { ...n, value: undefined } : n;
 }
 
 /**
@@ -4477,7 +4486,7 @@ function longerText(
   if (selector.text === undefined) return "";
   const textOnly: Selector = { text: selector.text };
   const shown = firstInReadingOrder(matches.filter(isShown));
-  if (!shown || matchesWholeText(shown, textOnly)) return "";
+  if (!shown || matchesWholeText(conditionFields(shown), textOnly)) return "";
   // A bare string may have matched it by its id.
   if (selector.loose === true && identifierMatches(shown.identifier, selector.text)) return "";
   return `: its text is "${quoted(shown, matchedField(textOnly))}"`;
