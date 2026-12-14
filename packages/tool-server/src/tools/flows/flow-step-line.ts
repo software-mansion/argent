@@ -32,7 +32,6 @@ import {
   recordingSessionState,
   stepLineRan,
   validateFlow,
-  writtenSelectorText,
   type FlowFile,
   type FlowSavedTo,
   type FlowSelector,
@@ -408,8 +407,12 @@ export async function addStepLine(
       if (queued) (session.deferredShutdown ??= []).push(queued);
       // An action's selector with `index` that matched one element is saved
       // without the index (see `indexNotNeeded`).
+      // The answer's `resolved` shows the selector as saved, also when it took
+      // a var's value (a copy of the step's selector).
       for (const r of resolutions.values()) {
-        if (r.indexNotNeeded) delete referenceSource(r.selector).index;
+        if (!r.indexNotNeeded) continue;
+        delete referenceSource(r.selector).index;
+        delete r.selector.index;
       }
       try {
         saved = await appendStepToFlow(session, withPanelKinds(step, result.reports), block, plan);
@@ -763,7 +766,7 @@ function partTextNote(r: SelectorResolution): string | undefined {
   if (r.partText === undefined || r.selector.text === undefined) return undefined;
   const text = escapeInline(JSON.stringify(r.selector.text));
   // The advice keeps a var the file holds: `equals` takes one too.
-  const written = escapeInline(JSON.stringify(writtenSelectorText(r.selector)));
+  const written = escapeInline(JSON.stringify(referenceSource(r.selector).text));
   return (
     `text ${text} matched only a part of "${escapeInline(r.partText)}"; to match the whole ` +
     `text, use text: { equals: ${written} }.`

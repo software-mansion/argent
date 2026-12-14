@@ -1996,6 +1996,10 @@ function toYamlStep(step: FlowStep): YamlStep {
     case "wait":
       return { wait: step.ms };
     case "scroll-to": {
+      // The parser refuses it: each swipe changes which match a number names.
+      if (step.target.index !== undefined) {
+        throw new Error("Cannot serialize e2e test step: scroll-to.target takes no `index`.");
+      }
       const target = selectorToYaml(step.target);
       // Sugar the common case back to a bare target: default direction, no container.
       if (typeof target === "string" && step.direction === "down" && !step.within && !step.from) {
@@ -4128,23 +4132,12 @@ interface StepField {
 /** A selector's own string leaves, addressed by their YAML spellings. */
 // The plain `text` a selector had in the file, by the selector with its vars
 // and outputs filled in (see resolveStepReferences).
-const writtenSelectorTexts = new WeakMap<FlowSelector, string>();
-
-/** A selector's plain `text` as the file spells it: `{{var:NAME}}`, not its value. */
-export function writtenSelectorText(sel: FlowSelector): string | undefined {
-  return writtenSelectorTexts.get(sel) ?? sel.text;
-}
-
 function* selectorFields(sel: FlowSelector, where: string): Generator<StepField> {
   if (sel.text !== undefined) {
-    const written = sel.text;
     yield {
       where: `${where}.text`,
       value: sel.text,
-      set: (v) => {
-        writtenSelectorTexts.set(sel, written);
-        sel.text = v as string;
-      },
+      set: (v) => (sel.text = v as string),
       required: "visible",
     };
   }

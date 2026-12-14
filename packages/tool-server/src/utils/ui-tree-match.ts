@@ -1277,17 +1277,28 @@ export function selectorToNode(
   selector: Selector,
   matchFieldValues = false
 ): DescribeNode | undefined {
-  const byFields = hasOwnConstraint(selector);
   const fullTextRegex = fullConsumptionRegex(selector);
+  return bestTarget(
+    findAll(root, selector, matchFieldValues).filter(isVisible),
+    hasOwnConstraint(selector),
+    (n) => exactFieldCount(n, selector, fullTextRegex)
+  );
+}
+
+/**
+ * The best of a selector's visible matches `nodes`, as {@link selectorToNode}
+ * ranks them. `exact` gives a match's count of fields matched exactly.
+ */
+function bestTarget(
+  nodes: DescribeNode[],
+  byFields: boolean,
+  exact: (n: DescribeNode) => number
+): DescribeNode | undefined {
   let best: TargetCandidate | undefined;
   // Every match that ranks as `best`, for a field-less selector's region pick.
   let tied: DescribeNode[] = [];
-  const visible = findAll(root, selector, matchFieldValues).filter(isVisible);
-  for (const node of byFields ? visible : preferInner(visible, (n) => n.tapOnly === true)) {
-    const candidate = {
-      node,
-      exact: byFields ? exactFieldCount(node, selector, fullTextRegex) : 0,
-    };
+  for (const node of byFields ? nodes : preferInner(nodes, (n) => n.tapOnly === true)) {
+    const candidate = { node, exact: byFields ? exact(node) : 0 };
     const order = best === undefined ? -1 : compareTargets(candidate, best, byFields);
     if (order < 0) {
       best = candidate;
@@ -1331,8 +1342,71 @@ export function countedMatches(
   matchFieldValues = false,
   others: readonly { selector: Selector; node: DescribeNode }[] = []
 ): DescribeNode[] {
-  const tied = new Set<DescribeNode>();
-  for (const p of [{ selector, node: pick }, ...others]) {
+  const tied = tiedMatches(root, [{ selector, node: pick }, ...others], matchFieldValues);
+  const owner = (n: DescribeNode) => sameIdOwner(tied.keys(), n);
+  const counted = [owner(pick)];
+  const rest = [...tied.keys()]
+    .filter((n) => n !== pick)
+    .sort((a, b) => frameArea(a.frame) - frameArea(b.frame));
+  for (const n of rest) {
+    const o = owner(n);
+    if (!counted.some((c) => c === o || holdsMatch(o, c))) counted.push(o);
+  }
+  return readingRows(counted).flat();
+}
+
+/**
+ * What a selector's `index` (flow YAML) counts and names. `places`: the
+ * matches {@link countedMatches} ties with `pick`, one for each place on the
+ * screen whichever of them is the pick, in reading order: the list
+ * {@link countedMatches} gives when the pick is the smallest match of its
+ * nest. A place is the smallest match of a nest (as its larger match with its
+ * id, if any); a match that holds one place is that place, and one that holds
+ * several is none.
+ * `node`: what the selector acts on at position `index` of `places`, the best
+ * match of that place as {@link selectorToNode} ranks them, so the same
+ * element the selector takes when only that place matches. Undefined past the
+ * end. `pick`, `matchFieldValues` and `others` are as in {@link countedMatches}.
+ */
+export function indexedMatch(
+  root: DescribeNode,
+  selector: Selector,
+  pick: DescribeNode,
+  index: number,
+  matchFieldValues = false,
+  others: readonly { selector: Selector; node: DescribeNode }[] = []
+): { places: DescribeNode[]; node: DescribeNode | undefined } {
+  const tied = tiedMatches(root, [{ selector, node: pick }, ...others], matchFieldValues);
+  const unordered: DescribeNode[] = [];
+  const smallestFirst = [...tied.keys()].sort((a, b) => frameArea(a.frame) - frameArea(b.frame));
+  for (const n of smallestFirst) {
+    const o = sameIdOwner(tied.keys(), n);
+    if (!unordered.some((c) => c === o || holdsMatch(o, c))) unordered.push(o);
+  }
+  const places = readingRows(unordered).flat();
+  const place = places[index];
+  if (place === undefined) return { places, node: undefined };
+  const members = [...tied.keys()].filter(
+    (n) =>
+      (n === place || holdsMatch(place, n) || holdsMatch(n, place)) &&
+      !places.some((q) => q !== place && holdsMatch(n, q))
+  );
+  const node = bestTarget(members, hasOwnConstraint(selector), (n) => tied.get(n) ?? 0);
+  return { places, node };
+}
+
+/**
+ * The visible matches of each lookup that tie its pick on the rules a test
+ * states (see {@link countedMatches}), with the count of fields each matches
+ * exactly.
+ */
+function tiedMatches(
+  root: DescribeNode,
+  lookups: readonly { selector: Selector; node: DescribeNode }[],
+  matchFieldValues: boolean
+): Map<DescribeNode, number> {
+  const tied = new Map<DescribeNode, number>();
+  for (const p of lookups) {
     const byFields = hasOwnConstraint(p.selector);
     const fullTextRegex = fullConsumptionRegex(p.selector);
     const exact = (n: DescribeNode) =>
@@ -1343,49 +1417,44 @@ export function countedMatches(
         isVisible(n) &&
         (n.keyboard === true) === (p.node.keyboard === true) &&
         (n.banner === true) === (p.node.banner === true) &&
-        exact(n) === pickExact
+        exact(n) === pickExact &&
+        !tied.has(n)
       ) {
-        tied.add(n);
+        tied.set(n, pickExact);
       }
     }
   }
-  // `inner` lies in `outer`: within its frame, and its center inside it
-  // unslackened, so two small neighbors that overlap a little stay two.
-  const holds = (outer: DescribeNode, inner: DescribeNode): boolean => {
-    const cx = inner.frame.x + inner.frame.width / 2;
-    const cy = inner.frame.y + inner.frame.height / 2;
-    return (
-      frameWithin(inner.frame, outer.frame) &&
-      cx >= outer.frame.x &&
-      cx <= outer.frame.x + outer.frame.width &&
-      cy >= outer.frame.y &&
-      cy <= outer.frame.y + outer.frame.height
-    );
-  };
-  // The largest tied match with the id of `n` that holds it.
-  const owner = (n: DescribeNode): DescribeNode => {
-    let o = n;
-    for (const c of tied) {
-      if (
-        n.identifier &&
-        c.identifier === n.identifier &&
-        holds(c, n) &&
-        frameArea(c.frame) > frameArea(o.frame)
-      ) {
-        o = c;
-      }
+  return tied;
+}
+
+// `inner` lies in `outer`: within its frame, and its center inside it
+// unslackened, so two small neighbors that overlap a little stay two.
+function holdsMatch(outer: DescribeNode, inner: DescribeNode): boolean {
+  const cx = inner.frame.x + inner.frame.width / 2;
+  const cy = inner.frame.y + inner.frame.height / 2;
+  return (
+    frameWithin(inner.frame, outer.frame) &&
+    cx >= outer.frame.x &&
+    cx <= outer.frame.x + outer.frame.width &&
+    cy >= outer.frame.y &&
+    cy <= outer.frame.y + outer.frame.height
+  );
+}
+
+// The largest match of `tied` with the id of `n` that holds it.
+function sameIdOwner(tied: Iterable<DescribeNode>, n: DescribeNode): DescribeNode {
+  let o = n;
+  for (const c of tied) {
+    if (
+      n.identifier &&
+      c.identifier === n.identifier &&
+      holdsMatch(c, n) &&
+      frameArea(c.frame) > frameArea(o.frame)
+    ) {
+      o = c;
     }
-    return o;
-  };
-  const counted = [owner(pick)];
-  const rest = [...tied]
-    .filter((n) => n !== pick)
-    .sort((a, b) => frameArea(a.frame) - frameArea(b.frame));
-  for (const n of rest) {
-    const o = owner(n);
-    if (!counted.some((c) => c === o || holds(o, c))) counted.push(o);
   }
-  return readingRows(counted).flat();
+  return o;
 }
 
 /** The frame of {@link selectorToNode}'s match. `matchFieldValues` is as in {@link findAll}. */
