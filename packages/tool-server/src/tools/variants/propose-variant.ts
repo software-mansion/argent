@@ -4,6 +4,7 @@ import { variantProposalStore } from "../../utils/variant-proposals";
 import { captureElementFrame } from "../../utils/match-element-frame";
 import { InvalidToolInputError } from "../../utils/capability";
 import { isCloudAndroidSerial } from "../../utils/cloud-android/leases";
+import { isRemoteAdbSerial } from "../../utils/remote-adb/leases";
 
 const zodSchema = z.object({
   element: z
@@ -132,6 +133,11 @@ it does not wait for the user.`,
       if (params.udid && isCloudAndroidSerial(params.udid)) {
         throw new InvalidToolInputError(
           `The Lens preview does not show Argent Cloud emulators such as ${params.udid}. Propose the variants on a local device.`
+        );
+      }
+      if (params.udid && isRemoteAdbSerial(params.udid)) {
+        throw new InvalidToolInputError(
+          `The Lens preview does not show cloud devices such as ${params.udid}. Propose the variants on a local device.`
         );
       }
       // Describe NOW — the variant is on screen at propose time — so each variant

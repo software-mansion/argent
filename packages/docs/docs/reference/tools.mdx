@@ -44,6 +44,8 @@ Run `argent tools` to list them from the terminal, `argent tools describe <name>
 - An Argent Cloud Android preset has kind `cloud`, state `stopped`, `cloud: true`, and `udid` set to `argent-cloud:android:<preset>`. Each preset includes `formFactor`, `screen`, `apiLevels`, and `foldable: true` on foldables.
 - Without a catalog, `list-devices` shows one generic entry (`udid: "argent-cloud:android"`) while no hosted Android emulator runs.
 - A running Argent Cloud Android emulator has kind `device`, `cloud: true`, `instanceId`, optional `config`, and `foldable: true` when foldable.
+- A [Genymotion SaaS](/docs/integrations/genymotion) recipe has kind `cloud`, state `stopped`, `cloud: true`, `cloudName: "Genymotion SaaS"`, and `udid` set to `genymotion:<recipe UUID>`. A recipe includes `screen` and `apiLevels` when Genymotion SaaS reports them.
+- A running Genymotion SaaS device has kind `device`, `cloud: true`, `cloudName`, and `instanceId`.
 - A Chromium app has kind `app`. An iOS simulator, local or remote, has kind `simulator`.
 
 `notes` is a list of short texts for the agent. Each note applies only to this call:
@@ -129,6 +131,8 @@ On Argent Cloud Android, `boot-device` reserves or reuses a hosted emulator when
 | `androidScreen`         | Custom display size in pixels (`width`, `height`, and optional `density` in DPI). Dimensions must be even numbers. Not supported on foldables. |
 
 Argent keeps one hosted Android emulator per distinct configuration, up to your plan limit, and reports the resolved configuration in `cloud.config`. Passing `force: true` replaces only the matching emulator.
+
+On Genymotion SaaS, `boot-device` starts or reuses a device when `udid` is `genymotion:<recipe UUID>`. Argent keeps one device per recipe and reports `cloud.name` and `cloud.instanceId`. Passing `force: true` stops the device of that recipe and starts a new one. See [Genymotion SaaS](/docs/integrations/genymotion).
 
 On Android, `boot-device` accepts two parameters that let several emulators run one AVD at the same time (for example, one emulator per agent):
 

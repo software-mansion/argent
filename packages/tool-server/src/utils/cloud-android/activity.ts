@@ -1,4 +1,5 @@
 import { canonicalDeviceId } from "../debugger/device-alias";
+import { noteRemoteAdbCall } from "../remote-adb/leases";
 import { noteCloudAndroidCall } from "./leases";
 
 /** Include every explicit target. */
@@ -18,7 +19,7 @@ export function cloudCallTargets(args: unknown): string[] {
  * client's daemon keeps the lease alive from its own adb and screen traffic.
  */
 export function startCloudCall(tool: string, targets: string[], _args?: unknown): () => void {
-  const finish = targets.map((id) => noteCloudAndroidCall(id));
+  const finish = targets.flatMap((id) => [noteCloudAndroidCall(id), noteRemoteAdbCall(id)]);
   return () => {
     for (const end of finish) end();
   };

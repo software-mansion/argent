@@ -1,0 +1,559 @@
+import { createHash, randomBytes } from "node:crypto";
+import { hostname } from "node:os";
+import { FAILURE_CODES, FailureError } from "@argent/registry";
+import { isProcessAlive } from "@argent/device-providers";
+import { argentHomeDir } from "@argent/configuration-core";
+import { withKeyedLock } from "../keyed-lock";
+import {
+  refreshCloudAndroidSerial,
+  registerCloudAndroidSerial,
+  unregisterCloudAndroidSerial,
+} from "../cloud-android/config";
+import { RemoteAdbCloudError, type RemoteAdbCloud, type RemoteAdbInstance } from "./adapter";
+import { REMOTE_ADB_CLOUDS } from "./clouds";
+import {
+  answersOverAdb,
+  assertLocalAdbServer,
+  attachOverAdb,
+  defaultRemoteAdb,
+  remoteAdbFailure,
+  type RemoteAdb,
+  type RemoteAdbFailures,
+} from "./connection";
+
+/**
+ * Devices this tool-server started on a remote-adb cloud
+ * ({@linkcode RemoteAdbCloud}), by adb serial.
+ *
+ * `boot-device` with `<cloud id>:<target>` starts a device, opens its adb
+ * endpoint, connects adb, and waits for the boot. The serial gets the same
+ * marker as an Argent Cloud emulator, so every other tool-server of this OS
+ * account treats it as absent.
+ *
+ * Argent stops a device:
+ *
+ * - after {@linkcode IDLE_STOP_MS} without a tool call that names it,
+ * - when `boot-device` with `force` replaces it, or finds it no longer
+ *   answering over adb, and
+ * - when the tool-server stops.
+ *
+ * A device the cloud stopped on its own is noticed by the next status check.
+ * One a crashed tool-server left running is stopped by the next tool-server
+ * of the same host and Argent home that boots a device on that cloud.
+ */
+
+const STATUS_INTERVAL_MS = 30_000;
+const IDLE_STOP_MS = 15 * 60_000;
+/** The tool-server's launcher kills it 6 s after asking it to stop. */
+const SHUTDOWN_BUDGET_MS = 4_500;
+const END_REASON_KEPT_MS = 60 * 60_000;
+
+export const REMOTE_ADB_IDLE_NOTE =
+  "Argent stops it after 15 minutes without a tool call that names it, when boot-device with force replaces it, " +
+  "and when the tool server stops. The cloud bills it until then.";
+
+interface Lease {
+  cloud: RemoteAdbCloud;
+  target: string;
+  instance: RemoteAdbInstance;
+  serial: string;
+  inFlight: number;
+  lastUsed: number;
+  ended: boolean;
+  endReason: string | null;
+}
+
+export interface RemoteAdbDevice {
+  serial: string;
+  instanceId: string;
+  cloud: string;
+  reused: boolean;
+}
+
+const leases = new Map<string, Lease>();
+/** Serials of ended leases that adb may still list, with the instance that held each. */
+const endedSerials = new Map<string, string>();
+const endReasons = new Map<string, { reason: string; at: number }>();
+const bootLocks = new Map<string, Promise<unknown>>();
+/** Clouds whose orphaned devices this process already stopped. */
+const sweptClouds = new Set<string>();
+let statusTimer: ReturnType<typeof setInterval> | null = null;
+let checking = false;
+let closing = false;
+let shutdown = new AbortController();
+
+let adb: RemoteAdb = defaultRemoteAdb;
+let clouds: readonly RemoteAdbCloud[] = REMOTE_ADB_CLOUDS;
+const DEFAULT_TIMING = { statusMs: STATUS_INTERVAL_MS, idleMs: IDLE_STOP_MS };
+let timing = DEFAULT_TIMING;
+
+function failuresOf(cloud: RemoteAdbCloud): RemoteAdbFailures {
+  return {
+    device: `The ${cloud.label} device`,
+    stage: "remote_adb",
+    connectFailed: FAILURE_CODES.REMOTE_ADB_CONNECT_FAILED,
+    adbServerRemote: FAILURE_CODES.REMOTE_ADB_ADB_SERVER_REMOTE,
+  };
+}
+
+function log(message: string): void {
+  process.stderr.write(`[remote-adb] ${message}\n`);
+}
+
+function describe(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
+/** Reads every cloud's credentials out of the environment; called once at start. */
+export function captureRemoteAdbCredentials(): void {
+  for (const cloud of clouds) cloud.capture();
+}
+
+/** The cloud and target a `boot-device` udid names, or null for any other id. */
+function parseRemoteAdbDeviceId(udid: string): { cloud: RemoteAdbCloud; target: string } | null {
+  const colon = udid.indexOf(":");
+  if (colon <= 0) return null;
+  const cloud = clouds.find((c) => c.id === udid.slice(0, colon));
+  const target = udid.slice(colon + 1);
+  return cloud && target ? { cloud, target } : null;
+}
+
+export function isRemoteAdbDeviceId(udid: string): boolean {
+  return parseRemoteAdbDeviceId(udid) !== null;
+}
+
+export function remoteAdbDeviceId(cloud: RemoteAdbCloud, target: string): string {
+  return `${cloud.id}:${target}`;
+}
+
+/** A name per host, Argent home, and process, so a later tool-server can tell its orphans. */
+function ownerPrefix(): string {
+  const owner = createHash("sha256")
+    .update(`${hostname()}\u0000${argentHomeDir()}`)
+    .digest("hex")
+    .slice(0, 8);
+  return `argent-${owner}-`;
+}
+
+function instanceName(): string {
+  return `${ownerPrefix()}${process.pid}-${randomBytes(3).toString("hex")}`;
+}
+
+function orphanPid(name: string): number | null {
+  const prefix = ownerPrefix();
+  if (!name.startsWith(prefix)) return null;
+  const pid = Number(name.slice(prefix.length).split("-")[0]);
+  if (!Number.isInteger(pid) || pid === process.pid || isProcessAlive(pid)) return null;
+  return pid;
+}
+
+async function stopOrphans(cloud: RemoteAdbCloud): Promise<void> {
+  if (sweptClouds.has(cloud.id)) return;
+  sweptClouds.add(cloud.id);
+  let running: RemoteAdbInstance[];
+  try {
+    running = await cloud.running();
+  } catch (err) {
+    sweptClouds.delete(cloud.id);
+    log(`could not list ${cloud.label} devices: ${describe(err)}`);
+    return;
+  }
+  for (const instance of running) {
+    if (orphanPid(instance.name) === null) continue;
+    await cloud
+      .stop(instance)
+      .then(() => log(`stopped ${instance.name}, which a stopped tool server left running`))
+      .catch((err: unknown) => log(`could not stop ${instance.name}: ${describe(err)}`));
+  }
+}
+
+function rememberEndReason(serial: string, reason: string): void {
+  const now = Date.now();
+  for (const [known, entry] of endReasons) {
+    if (now - entry.at > END_REASON_KEPT_MS) endReasons.delete(known);
+  }
+  endReasons.set(serial, { reason, at: now });
+}
+
+function forgetEndedSerial(serial: string, instanceId: string): void {
+  if (endedSerials.get(serial) !== instanceId) return;
+  endedSerials.delete(serial);
+  unregisterCloudAndroidSerial(serial, instanceId);
+}
+
+/** Ends `lease` here and, with `stopOnCloud`, stops the device. */
+async function endLease(lease: Lease, reason: string, stopOnCloud: boolean): Promise<void> {
+  if (lease.ended) return;
+  lease.ended = true;
+  lease.endReason = reason;
+  if (leases.get(lease.serial) === lease) leases.delete(lease.serial);
+  if (leases.size === 0 && statusTimer) {
+    clearInterval(statusTimer);
+    statusTimer = null;
+  }
+  const { serial, instance } = lease;
+  endedSerials.set(serial, instance.id);
+  rememberEndReason(serial, reason);
+  void adb
+    .disconnect(serial)
+    .catch(() => {})
+    .then(() => adb.state(serial))
+    .then((state) => {
+      if (state === null) forgetEndedSerial(serial, instance.id);
+    })
+    .catch(() => {});
+  if (stopOnCloud) {
+    await lease.cloud
+      .stop(instance)
+      .catch((err: unknown) => log(`could not stop ${instance.name}: ${describe(err)}`));
+  }
+  log(`${instance.name} (${serial}) ended: ${reason}`);
+}
+
+async function checkStatus(): Promise<void> {
+  if (checking) return;
+  checking = true;
+  try {
+    await checkLeases();
+  } finally {
+    checking = false;
+  }
+}
+
+async function checkLeases(): Promise<void> {
+  for (const lease of [...leases.values()]) {
+    try {
+      refreshCloudAndroidSerial(lease.serial, lease.instance.id);
+    } catch (err) {
+      log(`could not refresh the marker of ${lease.serial}: ${describe(err)}`);
+    }
+    if (lease.inFlight === 0 && Date.now() - lease.lastUsed >= timing.idleMs) {
+      void endLease(lease, "15 minutes without a tool call that named it", true);
+      continue;
+    }
+    const status = await lease.cloud.status(lease.instance).catch(() => "unknown" as const);
+    if (status === "gone" && leases.get(lease.serial) === lease) {
+      void endLease(lease, `${lease.cloud.label} stopped it`, false);
+    }
+  }
+}
+
+function track(cloud: RemoteAdbCloud, target: string, instance: RemoteAdbInstance, serial: string) {
+  registerCloudAndroidSerial(serial, instance.id);
+  const lease: Lease = {
+    cloud,
+    target,
+    instance,
+    serial,
+    inFlight: 0,
+    lastUsed: Date.now(),
+    ended: false,
+    endReason: null,
+  };
+  endedSerials.delete(serial);
+  leases.set(serial, lease);
+  if (!statusTimer) {
+    statusTimer = setInterval(() => void checkStatus(), timing.statusMs);
+    statusTimer.unref?.();
+  }
+  return lease;
+}
+
+function heldFor(cloud: RemoteAdbCloud, target: string): Lease | undefined {
+  return [...leases.values()].find((l) => l.cloud === cloud && l.target === target);
+}
+
+function inUse(lease: Lease): FailureError {
+  return remoteAdbFailure(
+    `${lease.serial} is in use by a tool call that is still running. Call boot-device with force again when it finishes.`,
+    FAILURE_CODES.REMOTE_ADB_DEVICE_IN_USE,
+    "remote_adb_force",
+    "unsupported"
+  );
+}
+
+function startFailure(cloud: RemoteAdbCloud, err: unknown): FailureError {
+  if (err instanceof FailureError) return err;
+  const kind = err instanceof RemoteAdbCloudError ? err.kind : "network";
+  switch (kind) {
+    case "dependency_missing":
+      return remoteAdbFailure(
+        describe(err),
+        FAILURE_CODES.REMOTE_ADB_CLIENT_MISSING,
+        "remote_adb_client",
+        "dependency_missing"
+      );
+    case "no_device":
+      return remoteAdbFailure(
+        `${cloud.label} has no device free: ${describe(err)}. Call boot-device again later.`,
+        FAILURE_CODES.REMOTE_ADB_NO_DEVICE,
+        "remote_adb_start",
+        "timeout"
+      );
+    case "not_found":
+      return remoteAdbFailure(
+        `${describe(err)}. Call list-devices for the targets ${cloud.label} offers.`,
+        FAILURE_CODES.REMOTE_ADB_START_FAILED,
+        "remote_adb_start",
+        "not_found"
+      );
+    default:
+      return remoteAdbFailure(
+        `${cloud.label} could not start a device: ${describe(err)}`,
+        FAILURE_CODES.REMOTE_ADB_START_FAILED,
+        "remote_adb_start",
+        kind === "refused" ? "unsupported" : "network"
+      );
+  }
+}
+
+/** Starts a device on `cloud`, opens adb to it, and waits for the boot. */
+async function startDevice(
+  cloud: RemoteAdbCloud,
+  target: string,
+  deadline: number,
+  signal: AbortSignal
+): Promise<Lease> {
+  await stopOrphans(cloud);
+  signal.throwIfAborted();
+  let instance: RemoteAdbInstance;
+  try {
+    instance = await cloud.start(target, instanceName(), signal);
+  } catch (err) {
+    signal.throwIfAborted();
+    throw startFailure(cloud, err);
+  }
+  log(`started ${instance.name} (${instance.id}) from ${target}`);
+  const stopNow = () =>
+    cloud
+      .stop(instance)
+      .catch((err: unknown) => log(`could not stop ${instance.name}: ${describe(err)}`));
+  let serial: string;
+  try {
+    signal.throwIfAborted();
+    serial = await cloud.connect(instance, signal);
+  } catch (err) {
+    void stopNow();
+    signal.throwIfAborted();
+    throw err instanceof RemoteAdbCloudError
+      ? startFailure(cloud, err)
+      : remoteAdbFailure(
+          `Argent could not open adb to the ${cloud.label} device: ${describe(err)}`,
+          FAILURE_CODES.REMOTE_ADB_CONNECT_FAILED,
+          "remote_adb_tunnel",
+          "network"
+        );
+  }
+  let lease: Lease;
+  try {
+    lease = track(cloud, target, instance, serial);
+  } catch (err) {
+    void stopNow();
+    throw remoteAdbFailure(
+      `${describe(err)} Argent stopped the device.`,
+      FAILURE_CODES.REMOTE_ADB_CONNECT_FAILED,
+      "remote_adb_marker",
+      "unsupported"
+    );
+  }
+  try {
+    await attachOverAdb(adb, serial, {
+      deadline,
+      signal,
+      endReason: () => (lease.ended ? lease.endReason : null),
+      failures: failuresOf(cloud),
+    });
+  } catch (err) {
+    void endLease(
+      lease,
+      signal.aborted ? "the call was cancelled" : "it could not be connected",
+      true
+    );
+    throw err;
+  }
+  return lease;
+}
+
+/**
+ * Starts a device for a `<cloud id>:<target>` udid, or returns the one this
+ * tool-server already holds for that target unless `force` asks for a fresh
+ * one. Null for any other udid.
+ */
+export async function bootRemoteAdbDevice(
+  udid: string,
+  options: { force?: boolean; timeoutMs: number; signal?: AbortSignal }
+): Promise<RemoteAdbDevice | null> {
+  const parsed = parseRemoteAdbDeviceId(udid);
+  if (!parsed) return null;
+  const { cloud, target } = parsed;
+  if (!cloud.configured()) {
+    throw remoteAdbFailure(
+      `${cloud.label} is not configured for this tool server. ${cloud.setupHint}`,
+      FAILURE_CODES.REMOTE_ADB_NOT_CONFIGURED,
+      "remote_adb_config",
+      "dependency_missing"
+    );
+  }
+  if (closing) throw shutdown.signal.reason as Error;
+  const deadline = Date.now() + options.timeoutMs;
+  const timeout = AbortSignal.timeout(Math.max(0, options.timeoutMs));
+  const signal = AbortSignal.any([
+    shutdown.signal,
+    timeout,
+    ...(options.signal ? [options.signal] : []),
+  ]);
+  try {
+    return await bootWithin(cloud, target, udid, deadline, signal, options.force ?? false);
+  } catch (err) {
+    if (timeout.aborted && !options.signal?.aborted && !closing && !(err instanceof FailureError)) {
+      throw remoteAdbFailure(
+        `${cloud.label} did not start and connect a device within the boot timeout (${Math.round(options.timeoutMs / 1000)} s).`,
+        FAILURE_CODES.REMOTE_ADB_NO_DEVICE,
+        "remote_adb_boot_timeout",
+        "timeout"
+      );
+    }
+    throw err;
+  }
+}
+
+function bootWithin(
+  cloud: RemoteAdbCloud,
+  target: string,
+  udid: string,
+  deadline: number,
+  signal: AbortSignal,
+  force: boolean
+): Promise<RemoteAdbDevice> {
+  const device = (lease: Lease, reused: boolean): RemoteAdbDevice => ({
+    serial: lease.serial,
+    instanceId: lease.instance.id,
+    cloud: cloud.label,
+    reused,
+  });
+  return withKeyedLock(bootLocks, udid, async () => {
+    const held = heldFor(cloud, target);
+    if (held && !force && (await answersOverAdb(adb, held.serial, () => held.ended, signal))) {
+      held.lastUsed = Date.now();
+      return device(held, true);
+    }
+    signal.throwIfAborted();
+    if (held) {
+      if (held.inFlight > 0) throw inUse(held);
+      await endLease(
+        held,
+        force
+          ? "replaced by a fresh device (boot-device with force)"
+          : "it no longer answered over adb",
+        true
+      );
+    }
+    assertLocalAdbServer(failuresOf(cloud), `A ${cloud.label} device`);
+    return device(await startDevice(cloud, target, deadline, signal), false);
+  });
+}
+
+/** What `list-devices` shows for each configured cloud: its targets and held devices. */
+export async function remoteAdbListing(budgetMs: number): Promise<
+  Array<{
+    cloud: RemoteAdbCloud;
+    targets: Awaited<ReturnType<RemoteAdbCloud["targets"]>>;
+    held: Array<{ serial: string; instanceId: string; target: string }>;
+  }>
+> {
+  const configured = clouds.filter((c) => c.configured());
+  return Promise.all(
+    configured.map(async (cloud) => ({
+      cloud,
+      targets: await cloud.targets(AbortSignal.timeout(budgetMs)).catch(() => []),
+      held: [...leases.values()]
+        .filter((l) => l.cloud === cloud)
+        .map((l) => ({ serial: l.serial, instanceId: l.instance.id, target: l.target })),
+    }))
+  );
+}
+
+/** Whether `serial` is a device this tool-server started on a remote-adb cloud. */
+export function isRemoteAdbSerial(serial: string): boolean {
+  return leases.has(serial) || endedSerials.has(serial);
+}
+
+export function hasRemoteAdbLease(): boolean {
+  return leases.size > 0;
+}
+
+/** Why a serial of this tool-server's stopped being a device, for a later call that names it. */
+export function endedRemoteAdbReason(serial: string): string | undefined {
+  if (leases.has(serial)) return undefined;
+  const entry = endReasons.get(serial);
+  return entry && Date.now() - entry.at <= END_REASON_KEPT_MS ? entry.reason : undefined;
+}
+
+/**
+ * Marks a tool call against `serial` as running, so neither `force` nor the
+ * idle stop ends the device under it. Returns the call's end.
+ */
+export function noteRemoteAdbCall(serial: string): () => void {
+  const lease = leases.get(serial);
+  if (!lease) return () => {};
+  lease.inFlight++;
+  lease.lastUsed = Date.now();
+  let done = false;
+  return () => {
+    if (done) return;
+    done = true;
+    lease.inFlight--;
+    lease.lastUsed = Date.now();
+  };
+}
+
+/** Which of `listed` belong to ended leases, so a listing can leave them out. */
+export function endedRemoteAdbSerials(listed: readonly string[]): Set<string> {
+  const listedSet = new Set(listed);
+  const hidden = new Set<string>();
+  for (const [serial, instanceId] of endedSerials) {
+    if (!listedSet.has(serial)) {
+      forgetEndedSerial(serial, instanceId);
+      continue;
+    }
+    hidden.add(serial);
+    void adb.disconnect(serial).catch(() => {});
+  }
+  return hidden;
+}
+
+/** Stops every device of this tool-server; waits at most `SHUTDOWN_BUDGET_MS`. */
+export async function releaseRemoteAdbLeases(): Promise<void> {
+  closing = true;
+  shutdown.abort(new Error("the tool server is stopping"));
+  const work = Promise.all(
+    [...leases.values()].map((lease) => endLease(lease, "the tool server stopped", true))
+  );
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const budget = new Promise<void>((resolve) => {
+    timer = setTimeout(resolve, SHUTDOWN_BUDGET_MS);
+  });
+  await Promise.race([work, budget]);
+  clearTimeout(timer);
+}
+
+export function __setRemoteAdbForTesting(options: {
+  adb?: RemoteAdb | null;
+  clouds?: readonly RemoteAdbCloud[] | null;
+  timing?: Partial<typeof DEFAULT_TIMING> | null;
+}): void {
+  if (options.adb !== undefined) adb = options.adb ?? defaultRemoteAdb;
+  if (options.clouds !== undefined) clouds = options.clouds ?? REMOTE_ADB_CLOUDS;
+  if (options.timing !== undefined) timing = { ...DEFAULT_TIMING, ...options.timing };
+}
+
+export function __resetRemoteAdbForTesting(): void {
+  closing = false;
+  shutdown = new AbortController();
+  leases.clear();
+  endedSerials.clear();
+  endReasons.clear();
+  sweptClouds.clear();
+  if (statusTimer) clearInterval(statusTimer);
+  statusTimer = null;
+}

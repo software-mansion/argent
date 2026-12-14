@@ -65,6 +65,12 @@ import {
   type AndroidFormFactor,
   type CloudAndroidHeldEntry,
 } from "../../utils/cloud-android/leases";
+import {
+  REMOTE_ADB_IDLE_NOTE,
+  endedRemoteAdbSerials,
+  remoteAdbDeviceId,
+  remoteAdbListing,
+} from "../../utils/remote-adb/leases";
 import { lastDeviceUse } from "../simulator/device-services";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
@@ -124,6 +130,8 @@ type AndroidDevice = {
   instanceId?: string;
   /** Resolved configuration for a leased Argent Cloud Android emulator. */
   config?: AndroidConfig;
+  /** The cloud that runs the device, when it is not Argent Cloud. */
+  cloudName?: string;
 };
 
 /**
@@ -141,6 +149,8 @@ type AndroidCloudEntry = {
   screen?: { width: number; height: number; density: number };
   apiLevels?: number[];
   foldable?: true;
+  /** The cloud that runs the device, when it is not Argent Cloud. */
+  cloudName?: string;
 };
 
 /**
@@ -424,6 +434,38 @@ function cloudAndroidNote(options: {
   }
   parts.push(CLOUD_ANDROID_LIFETIME_NOTE, CLOUD_ANDROID_SHELL_HINT);
   return parts.join(" ");
+}
+
+type RemoteAdbListing = Awaited<ReturnType<typeof remoteAdbListing>>;
+
+/** How to start a device on each configured remote-adb cloud, and which ones are running. */
+function remoteAdbNote(listing: RemoteAdbListing): string[] {
+  return listing.map(({ cloud, held }) => {
+    const running =
+      held.length > 0
+        ? ` ${held.map((h) => `'${h.serial}'`).join(", ")} ${held.length === 1 ? "is a device" : "are devices"} this tool server started there (kind 'device').`
+        : "";
+    return (
+      `Android: ${cloud.label} is configured.${running} Pass a '${cloud.id}:<${cloud.targetName}>' udid to boot-device to start a device; ` +
+      `it returns the adb serial to drive. ${REMOTE_ADB_IDLE_NOTE}`
+    );
+  });
+}
+
+function remoteAdbEntries(listing: RemoteAdbListing): AndroidCloudEntry[] {
+  return listing.flatMap(({ cloud, targets }) =>
+    targets.map((target) => ({
+      platform: "android" as const,
+      kind: "cloud" as const,
+      udid: remoteAdbDeviceId(cloud, target.id),
+      name: target.name,
+      state: "stopped" as const,
+      cloud: true as const,
+      cloudName: cloud.label,
+      ...(target.screen ? { screen: target.screen } : {}),
+      ...(target.apiLevel !== undefined ? { apiLevels: [target.apiLevel] } : {}),
+    }))
+  );
 }
 
 const ANDROID_SDK_MISSING_NOTE =
@@ -714,6 +756,8 @@ async function resolveVvdShadowAdbSerials<T extends { serial: string }>(
 // This is a deadline, not cancellation: on timeout the fallback resolves while the
 // branch keeps running, settling shortly after once its own timeouts fire.
 export const BRANCH_DEADLINE_MS = 25_000;
+/** How long `list-devices` waits for a remote-adb cloud's targets. */
+const LISTING_REMOTE_ADB_BUDGET_MS = 2_500;
 
 export async function withDeadline<T>(p: Promise<T>, fallback: T, label: string): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -922,6 +966,7 @@ Use when starting a session to discover target ids. Returns { devices, notes? }.
         external,
         macos,
         cloudAndroid,
+        remoteAdb,
       ] = await Promise.all([
         xcodeInstallPending.includes("simctl")
           ? { simulators: [], timedOut: false }
@@ -1002,7 +1047,17 @@ Use when starting a session to discover target ids. Returns { devices, notes? }.
           { offer: false, held: new Map<string, CloudAndroidHeldEntry>() },
           "cloud-android"
         ),
+        withDeadline(
+          remoteAdbListing(LISTING_REMOTE_ADB_BUDGET_MS).catch((): RemoteAdbListing => []),
+          [],
+          "remote-adb"
+        ),
       ]);
+      const remoteHeld = new Map(
+        remoteAdb.flatMap(({ cloud, held }) =>
+          held.map((h) => [h.serial, { ...h, cloudName: cloud.label }] as const)
+        )
+      );
 
       const externalShadows = externalShadowIds(external.map(({ device }) => device));
 
@@ -1042,6 +1097,7 @@ Use when starting a session to discover target ids. Returns { devices, notes? }.
       );
       const androidTagged: AndroidDevice[] = android.map((d) => {
         const heldCloud = cloudAndroid.held.get(d.serial);
+        const heldRemote = remoteHeld.get(d.serial);
         const isFoldable =
           (d.avdName !== null && foldableAvds.has(d.avdName)) ||
           heldCloud?.config?.foldable === true;
@@ -1063,17 +1119,25 @@ Use when starting a session to discover target ids. Returns { devices, notes? }.
                 ...(heldCloud.config ? { config: heldCloud.config } : {}),
               }
             : {}),
+          ...(heldRemote
+            ? {
+                cloud: true as const,
+                instanceId: heldRemote.instanceId,
+                cloudName: heldRemote.cloudName,
+              }
+            : {}),
         };
       });
       // Drop a running VVD's adb shadow row so it appears only once (as vega),
       // and likewise any serial an external provider has claimed.
       const vvdShadowSerials = await resolveVvdShadowAdbSerials(androidTagged, vega);
       // An ended cloud lease that adb could not disconnect yet: no device behind it any more.
-      const endedCloudSerials = endedCloudAndroidSerials(androidTagged.map((d) => d.serial));
+      const listedSerials = androidTagged.map((d) => d.serial);
       const shadowSerials = new Set([
         ...vvdShadowSerials,
         ...externalShadows,
-        ...endedCloudSerials,
+        ...endedCloudAndroidSerials(listedSerials),
+        ...endedRemoteAdbSerials(listedSerials),
       ]);
       const androidDeduped = filterVvdShadowsFromAndroid(androidTagged, shadowSerials);
       // A running AVD is listed once, as its emulator; the rest can be booted by name.
@@ -1121,6 +1185,7 @@ Use when starting a session to discover target ids. Returns { devices, notes? }.
         ...androidDeduped,
         ...avdEntries,
         ...cloudAndroidEntries,
+        ...remoteAdbEntries(remoteAdb),
       ];
       androidListed.sort(sortAndroid);
 
@@ -1188,6 +1253,7 @@ Use when starting a session to discover target ids. Returns { devices, notes? }.
         ...(iosNote ? [iosNote] : []),
         ...(androidSdk ? [] : [ANDROID_SDK_MISSING_NOTE]),
         ...(cloudNote ? [cloudNote] : []),
+        ...remoteAdbNote(remoteAdb),
         ...(xcodeInstallPending.length > 0 ? [xcodeFirstLaunchHint(xcodeInstallPending)] : []),
         ...(ios.timedOut ? [iosListTimedOutHint()] : []),
         ...(external.length > 0 ? [EXTERNAL_DEVICES_HINT] : []),

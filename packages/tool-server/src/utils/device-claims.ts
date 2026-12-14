@@ -18,6 +18,7 @@ import {
 } from "./device-info";
 import { externalNativeId } from "./external-devices";
 import { isCloudAndroidDeviceId } from "./cloud-android/leases";
+import { isRemoteAdbDeviceId } from "./remote-adb/leases";
 
 const CLAIM_IDLE_SECONDS = 60;
 const CLAIM_IDLE_TIMEOUT_MS = CLAIM_IDLE_SECONDS * 1_000;
@@ -339,7 +340,11 @@ export function claimTargets(args: unknown): string[] {
   const ids = [record.udid, record.device_id, record.device];
   if (Array.isArray(record.devices)) ids.push(...record.devices);
   const named = ids.filter(
-    (id): id is string => typeof id === "string" && id.length > 0 && !isCloudAndroidDeviceId(id)
+    (id): id is string =>
+      typeof id === "string" &&
+      id.length > 0 &&
+      !isCloudAndroidDeviceId(id) &&
+      !isRemoteAdbDeviceId(id)
   );
   return [...new Set(named.map(claimKey))];
 }
