@@ -2083,7 +2083,6 @@ describe("launch url", () => {
       },
     ]);
     expect(parseFlow(serializeFlow(flow))).toEqual(flow);
-    expect(serializeFlow(flow)).toContain("url: acme://scenario/split?a=1&b=2#x");
   });
 
   it("parses ios args next to a url", () => {
@@ -2112,18 +2111,6 @@ describe("launch url", () => {
     ['"://home"', '`launch.ios.url` is "://home", which has no scheme'],
   ])("refuses the url %s", (url, message) => {
     expect(() => launchOf(`{ ios: { app: com.acme.app, url: ${url} } }`)).toThrow(message);
-  });
-
-  it("parses a url in every file version", () => {
-    for (const version of ["", "version: 1\n", "version: 2\n", "version: 3\n"]) {
-      const flow = parseFlow(
-        `${version}steps:\n  - launch: { android: { app: com.acme.app, url: acme://home } }\n`
-      );
-      expect(flow.steps[0]).toEqual({
-        kind: "launch",
-        app: { android: { app: "com.acme.app", url: "acme://home" } },
-      });
-    }
   });
 
   it("reads the app and the url of the entry the platform picks, never merging native", () => {

@@ -744,6 +744,40 @@ describe("a step line that fails", () => {
     expect(result.tree).toContain('"Lock screen"');
   });
 
+  it("keeps the pin and says nothing was stopped when restart-app refused its input", async () => {
+    serve([LOCK]);
+    await flowStartRecordingTool.execute(
+      {},
+      { udid: DEVICE, name: "refused", project_root: tmpDir }
+    );
+    await addStep("refused", "launch: com.android.settings");
+    const reg = registry();
+    const invoke = reg.invokeTool;
+    reg.invokeTool = vi.fn(async (id: string, args: Record<string, unknown>) => {
+      if (id === "restart-app") {
+        throw new InvalidToolInputError(
+          "com.example.other does not declare the URL scheme 'acme'."
+        );
+      }
+      return invoke(id, args);
+    }) as Registry["invokeTool"];
+
+    const result = await addStep(
+      "refused",
+      'launch: { android: { app: com.example.other, url: "acme://x" } }',
+      {},
+      reg
+    );
+    vi.mocked(fetchFlowTree).mockClear();
+    await createFlowTreeTool(registry()).execute({}, { udid: DEVICE });
+
+    expect(result.message).toMatch(/^Not recorded: restart-app failed: .*does not declare/);
+    expect(result.message).not.toContain("may have stopped");
+    expect(vi.mocked(fetchFlowTree).mock.calls[0]?.[2]).toEqual({
+      bundleId: "com.android.settings",
+    });
+  });
+
   it("says that a script ran when it failed", async () => {
     serve([LOCK]);
     await start("script");
