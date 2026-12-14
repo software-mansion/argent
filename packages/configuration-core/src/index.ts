@@ -111,6 +111,8 @@ export {
   getAndroidAdbServerPort,
   getAppiumCapabilities,
   getAppiumUrl,
+  getKobitonCapabilities,
+  getKobitonCredentials,
   getE2eBaselinesDirectory,
   isAutoUpdateEnabled,
   UnknownConfigKeyError,

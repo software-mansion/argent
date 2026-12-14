@@ -1,0 +1,54 @@
+---
+sidebar_label: Kobiton
+title: Drive Kobiton devices with Argent
+description: Connect Argent to Kobiton. The agent then reads the screen, taps, types, and runs e2e tests on real Android phones and iPhones in Kobiton.
+sidebar_custom_props:
+  icon: smartphone
+---
+
+# Kobiton
+
+Argent drives real Android phones and iPhones in [Kobiton](https://kobiton.com), in the public cloud or in the device lab of your organization.
+
+## Prerequisites
+
+- A Kobiton account.
+- Your Kobiton user name and API key. Find the API key in the settings of the Kobiton portal.
+
+## Connect Argent to Kobiton
+
+Set these variables in the environment of the tool-server, then restart it with `argent server stop`:
+
+```bash
+export KOBITON_USER=<user name>
+export KOBITON_API_KEY=<API key>
+```
+
+For a custom domain or a standalone installation, also set `KOBITON_PORTAL` to the API address, for example `https://api-<custom domain>.kobiton.com`.
+
+To give every session the same capabilities, set `kobiton.capabilities`. See [Configuration keys](/docs/reference/configuration#available-keys).
+
+## Open a device
+
+Ask the agent to open a device on Kobiton. The agent can pass [Kobiton capabilities](https://docs.kobiton.com/automation-testing/capabilities/available-capabilities) to select the device. Each session needs `platformName`. For example, these capabilities open an iPhone with iOS 18 from the devices of your organization:
+
+```json
+{
+  "platformName": "iOS",
+  "appium:deviceName": "iPhone*",
+  "appium:platformVersion": "18",
+  "kobiton:deviceGroup": "ORGANIZATION"
+}
+```
+
+## Install your app
+
+Set `appium:app` to the path of an `.apk` or `.ipa` file on your computer. Argent uploads the file to Kobiton and installs it when the session starts. To use an app that is already in Kobiton, set `kobiton:app` to `kobiton-store:<app ID>`.
+
+## Limits
+
+The agent uses the same tools as on an [Appium server](/docs/integrations/appium#what-the-agent-can-do). Logs, network capture, profiling, screen recording, and JavaScript debugging do not work. Kobiton does not support iPhones with iOS 15 or later that have a passcode.
+
+## Release the device
+
+Ask the agent to release the device, or stop the tool-server. Kobiton counts the time until the release.

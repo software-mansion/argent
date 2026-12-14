@@ -610,7 +610,9 @@ async function startSession(
     if (app.uploadKey && refusesApp(provider, app.capabilities, err)) uploads.delete(app.uploadKey);
     throw err;
   });
-  const links = await provider.sessionLinks?.(hub, session.sessionId).catch(() => undefined);
+  const links = await provider
+    .sessionLinks?.(hub, session.sessionId, session.capabilities)
+    .catch(() => undefined);
   if (signal?.aborted || stopping) {
     await endSession(hub, session.sessionId).catch(() => {});
     signal?.throwIfAborted();
@@ -669,7 +671,7 @@ async function reopen(device: WebDriverDevice): Promise<void> {
   device.recoveries += 1;
   device.restartUnreported = true;
   device.links = await device.provider
-    .sessionLinks?.(device.hub, session.sessionId)
+    .sessionLinks?.(device.hub, session.sessionId, session.capabilities)
     .catch(() => undefined);
   process.stderr.write(`[webdriver] ${device.id}: the hub lost the session, opened a new one\n`);
 }
