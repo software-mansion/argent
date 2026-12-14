@@ -50,6 +50,7 @@ import {
   Jenkins,
   Maestro,
   Patrol,
+  TestMuAi,
   Xcode,
   type BrandIcon,
 } from "./brands";
@@ -109,6 +110,7 @@ export const ICONS: Record<string, LucideIcon | BrandIcon> = {
   "brand-jenkins": Jenkins,
   "brand-maestro": Maestro,
   "brand-patrol": Patrol,
+  "brand-testmu-ai": TestMuAi,
   "brand-xcode": Xcode,
 };
 

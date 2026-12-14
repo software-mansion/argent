@@ -17,3 +17,4 @@ A `platform: "webdriver"` entry is an Appium server (`kind: "hub"`, udid `webdri
 
 - `keyboard` types only into the focused field: tap the field first. iOS has no `back` button: tap the app's back control.
 - An empty `describe` right after a launch is normal: describe again.
+- `webdriver:testmuai`: put `deviceName` and `platformVersion` in `LT:Options`, next to the top-level `platformName`.
