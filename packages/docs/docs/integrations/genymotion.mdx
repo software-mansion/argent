@@ -9,13 +9,13 @@ sidebar_custom_props:
 
 # Genymotion SaaS
 
-[Genymotion SaaS](https://cloud.geny.io) runs Android virtual devices in the cloud. Argent starts a device from a Genymotion SaaS recipe, connects adb to it, and drives it with the usual Android tools. If your team already pays for Genymotion SaaS, your agent can use those devices.
+[Genymotion SaaS](https://cloud.geny.io) runs Android virtual devices in the cloud. Argent starts a device from a Genymotion SaaS recipe and drives it with the usual Android tools.
 
 ## Prerequisites
 
 - A Genymotion SaaS account and an API token. To create a token, open [cloud.geny.io](https://cloud.geny.io), select **API**, and then select **Create**.
 - The Android SDK platform tools (`adb`) on the computer of the tool-server.
-- The gmsaas CLI, version 1.14.1 or newer. Argent uses gmsaas only to connect adb to a device. Install gmsaas and give it the path of the Android SDK:
+- The gmsaas CLI, version 1.14.1 or newer, with the path of the Android SDK:
 
 ```sh
 pip3 install gmsaas
@@ -24,56 +24,34 @@ gmsaas config set android-sdk-path "$ANDROID_HOME"
 
 ## Set up
 
-1. Put the API token in the `GENYMOTION_API_TOKEN` environment variable of the tool-server:
-   - For an agent, add the variable to the `env` of the Argent MCP server in the editor configuration.
-   - For the CLI, export the variable before you run `argent`.
+Put the API token in the `GENYMOTION_API_TOKEN` environment variable of the tool-server. For an agent, add the variable to the `env` of the Argent MCP server in the editor configuration. For the CLI, export it:
 
-   ```sh
-   export GENYMOTION_API_TOKEN=<your API token>
-   ```
+```sh
+export GENYMOTION_API_TOKEN=<your API token>
+```
 
-2. Restart the tool-server with `argent server stop`. The next tool call starts the tool-server with the token.
-
-Argent removes the token from the environment of the processes that it starts. Only gmsaas gets the token.
+Then restart the tool-server with `argent server stop`.
 
 ## Start a device
 
-`list-devices` shows these Genymotion SaaS recipes as entries with kind `cloud` and `udid` set to `genymotion:<recipe UUID>`:
-
-- The recipes of your account.
-- One official phone recipe for each Android version.
-
-The agent passes a `udid` to `boot-device`. `boot-device` starts a device, connects adb to it, and waits until Android starts. The result gives the adb serial of the device, for example `localhost:40249`. `boot-device` accepts every recipe UUID, also one that `list-devices` does not show. To see all recipes, run `gmsaas recipes list`.
-
-The agent then uses the serial with every Android tool: `describe`, `screenshot`, `gesture-tap`, `gesture-swipe`, `keyboard`, `launch-app`, and the others. `list-devices` shows the device with kind `device` and `cloud: true`.
-
-Argent keeps one device for each recipe. A second `boot-device` call with the same `udid` gives the same device. `boot-device` with `force: true` stops the device and starts a new one.
-
-You can give the agent a prompt like this:
+Ask the agent to start a Genymotion SaaS device. The agent sees the recipes of your account and one phone recipe for each Android version. For example:
 
 ```text
-Call list-devices and boot a Genymotion SaaS phone with the newest Android version.
+Boot a Genymotion SaaS phone with the newest Android version.
 Then open the Settings app, search for "Display", and take a screenshot.
 ```
 
-## Stop a device
-
-Genymotion SaaS bills a device for each minute that it runs. Argent stops a device in these cases:
-
-- 15 minutes pass without a tool call for the device.
-- `boot-device` with `force: true` replaces the device.
-- The tool-server stops, for example after `argent server stop`.
-
-If the tool-server stops without a clean exit, the device continues to run. The next tool-server on the same computer, with the same Argent home, stops that device when it starts a Genymotion SaaS device.
-
-Argent turns off the inactivity timeout of Genymotion SaaS for its devices. The maximum run duration of your Genymotion SaaS organization still applies. When Genymotion SaaS stops a device, the next tool call for that serial tells the agent that the device stopped.
+To install your app, ask the agent to install the `.apk` file from your computer.
 
 ## Limits
 
-- Genymotion SaaS documents `adb install` and `adb reverse` for its devices. Argent uses `adb install` to install apps, and `adb reverse` for network capture and network conditions.
-- The Genymotion SaaS documentation does not mention `adb push`. Android network capture uses `adb push`, so Genymotion SaaS support for network capture is unconfirmed.
-- The adb server must run on the computer of the tool-server. A tool-server that uses an adb server on another host cannot start Genymotion SaaS devices.
+- Network capture is untested on Genymotion SaaS devices.
 - The Lens preview does not show Genymotion SaaS devices.
-- A Genymotion SaaS plan limits how many devices run at the same time. At the limit, `boot-device` fails and tells the agent to try again later.
+- The adb server must run on the computer of the tool-server.
+- When your plan has no free device, the agent cannot start a device.
+
+## Stop a device
+
+Argent stops a device after 15 minutes without a tool call, and when the tool-server stops. To stop a device now, run `argent server stop`.
 
 The environment variables are in the [configuration reference](/docs/reference/configuration#devices).
