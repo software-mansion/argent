@@ -89,7 +89,7 @@ The SDK and `argent run` return the full JSON object.
 On iOS and tvOS simulators, these rules apply:
 
 - The app must declare a custom scheme in `CFBundleURLTypes` of its `Info.plist`. If it does not, the tool fails before it stops the app.
-- No “Open in” prompt shows for a custom scheme. The launch helper ships in the Argent package and writes nothing to the simulator.
+- With the launch helper, no “Open in” prompt shows for a custom scheme, and Argent writes nothing to the simulator.
 - If the launch helper is missing, or cannot run with the installed Xcode or macOS, Argent approves the scheme for the app and uses `simctl openurl`. The approval stays on the simulator. Later `simctl openurl` calls for that scheme also show no prompt.
 - If the launch helper fails or does not finish within 30 seconds, the tool fails and does not retry with `simctl openurl`, because the helper may already have stopped or started the app.
 - For `http` and `https` links, Argent writes no approval. The system opens the link in the app only if the app is associated with the domain.
