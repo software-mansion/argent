@@ -1,5 +1,11 @@
 import { ArgentCloudCliError, type CliLease } from "../../src/utils/cloud-android/cli";
-import type { CloudAndroidCli } from "../../src/utils/cloud-android/leases";
+import type {
+  AndroidCatalog,
+  AndroidConfig,
+  AndroidConfigRequest,
+  AndroidFolded,
+  CloudAndroidCli,
+} from "../../src/utils/cloud-android/leases";
 
 /**
  * A stand-in for the Argent Cloud client's session daemon: the leases it
@@ -12,20 +18,39 @@ export interface FakeCloudCli {
   held: CliLease[];
   calls: string[];
   /** The next acquires' answers, in order; then a grant. */
-  acquire: Array<{ error?: ArgentCloudCliError; delayMs?: number; grantOnAbort?: boolean }>;
+  acquire: Array<{
+    error?: ArgentCloudCliError;
+    delayMs?: number;
+    grantOnAbort?: boolean;
+    config?: AndroidConfig;
+  }>;
+  /** Optional catalog returned by `cli.androidConfigs` (for shared CLI login). */
+  catalog: AndroidCatalog | null;
+  /** Optional handler / answer for `cli.fold`. */
+  foldHandler:
+    | ((
+        leaseId: string,
+        target: string,
+        signal?: AbortSignal
+      ) => Promise<AndroidFolded> | AndroidFolded)
+    | null;
   /** Every status call's failure, instead of the held leases. */
   statusError: Error | null;
   /** Every release's failure. */
   releaseError: Error | null;
   /** The last acquire's options. */
-  lastAcquire: { timeoutSecs: number; adbKeyPath: string } | null;
+  lastAcquire: {
+    timeoutSecs: number;
+    adbKeyPath: string;
+    androidConfig?: AndroidConfigRequest;
+  } | null;
 }
 
 export const FIRST_SERIAL = "127.0.0.1:15555";
 
 export function fakeCloudCli(): FakeCloudCli {
   let next = 0;
-  const grant = (): CliLease => {
+  const grant = (config?: AndroidConfig): CliLease => {
     const n = next++;
     const lease: CliLease = {
       lease_id: `lease-${n + 1}`,
@@ -33,6 +58,7 @@ export function fakeCloudCli(): FakeCloudCli {
       instance_id: `host1/emu-${n + 1}`,
       adb_serial: `127.0.0.1:${15555 + 10 * n}`,
       held_here: true,
+      ...(config ? { config } : {}),
     };
     fake.held.push(lease);
     return lease;
@@ -41,13 +67,19 @@ export function fakeCloudCli(): FakeCloudCli {
     held: [],
     calls: [],
     acquire: [],
+    catalog: null,
+    foldHandler: null,
     statusError: null,
     releaseError: null,
     lastAcquire: null,
     cli: {
       acquire: async (_config, options) => {
         fake.calls.push("acquire");
-        fake.lastAcquire = { timeoutSecs: options.timeoutSecs, adbKeyPath: options.adbKeyPath };
+        fake.lastAcquire = {
+          timeoutSecs: options.timeoutSecs,
+          adbKeyPath: options.adbKeyPath,
+          ...(options.androidConfig ? { androidConfig: options.androidConfig } : {}),
+        };
         const answer = fake.acquire.shift() ?? {};
         if (answer.delayMs) {
           await new Promise<void>((resolve, reject) => {
@@ -57,7 +89,7 @@ export function fakeCloudCli(): FakeCloudCli {
               () => {
                 clearTimeout(timer);
                 // The router committed the lease just before the client stopped.
-                if (answer.grantOnAbort) grant();
+                if (answer.grantOnAbort) grant(answer.config);
                 reject(options.signal!.reason as Error);
               },
               { once: true }
@@ -65,7 +97,7 @@ export function fakeCloudCli(): FakeCloudCli {
           });
         }
         if (answer.error) throw answer.error;
-        return grant();
+        return grant(answer.config);
       },
       heldAndroidLeases: async () => {
         fake.calls.push("status");
@@ -80,6 +112,28 @@ export function fakeCloudCli(): FakeCloudCli {
       releaseAll: async () => {
         fake.calls.push("release --all");
         fake.held = [];
+      },
+      androidConfigs: async () => {
+        fake.calls.push("configs");
+        return fake.catalog;
+      },
+      fold: async (_config, leaseId, target, options) => {
+        fake.calls.push(`fold ${leaseId} ${target}`);
+        if (fake.foldHandler) return fake.foldHandler(leaseId, target, options?.signal);
+        const angle =
+          target === "closed"
+            ? 0
+            : target === "half-open"
+              ? 90
+              : target === "open"
+                ? 180
+                : Number(target);
+        return {
+          hinge_angle: angle,
+          ...(target === "closed" || target === "half-open" || target === "open"
+            ? { posture: target }
+            : {}),
+        };
       },
     },
   };

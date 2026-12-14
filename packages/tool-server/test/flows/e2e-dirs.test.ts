@@ -246,7 +246,7 @@ describe("recording", () => {
     await expect(fs.readFile(legacy("rec.yaml"), "utf8")).resolves.toBe(echoes("legacy"));
   });
 
-  /** Records "rec" with the step line `step`. */
+  /** Records "rec" with the step line `step`, and finishes the recording. */
   async function recordStep(step: string): Promise<{ message: string; yaml: string }> {
     const registry = {
       invokeTool: vi.fn(async (id: string) => {
@@ -259,6 +259,7 @@ describe("recording", () => {
       {},
       { name: "rec", project_root: root, udid: DEVICE, step, tree: false }
     );
+    await flowFinishRecordingTool.execute({}, { name: "rec", project_root: root });
     return { message: out.message, yaml: await fs.readFile(e2e("rec.yaml"), "utf8") };
   }
 

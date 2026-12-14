@@ -11,6 +11,7 @@ vi.mock("../../src/utils/external-devices", async (importOriginal) => ({
 
 import { externalClaimForAnyId } from "../../src/utils/external-devices";
 import {
+  iosTouchesDropped,
   MAX_HIT_POINTS,
   readIosHit as readHit,
   type AddedControl,
@@ -740,5 +741,47 @@ describe("readIosHit", () => {
         }
       }
     );
+  });
+});
+
+describe("iosTouchesDropped", () => {
+  /** A connected library that answers the check with `answer`. */
+  function checkRig(answer: unknown) {
+    const query = vi.fn(async (..._args: unknown[]) => answer);
+    const api = { isConnected: () => true, queryViewHierarchy: query };
+    const registry = {
+      getServiceState: () => ServiceState.RUNNING,
+      resolveService: vi.fn(async () => api),
+    } as unknown as Registry;
+    return { registry, query };
+  }
+  const read = (o?: UiOrientation) => ({ foregroundApp: APP, interfaceOrientation: o });
+
+  it("sends the points in the library's space and holds on its answer", async () => {
+    const { registry, query } = checkRig({ dropped: true });
+
+    expect(
+      await iosTouchesDropped(registry, SIMULATOR, read("landscapeRight"), [
+        { x: 0.2, y: 0.7, identifier: "go", label: "Go" },
+        { x: 0.6, y: 0.1 },
+      ])
+    ).toBe(true);
+
+    const a = uiPointToNative({ x: 0.2, y: 0.7 }, "landscapeRight");
+    const b = uiPointToNative({ x: 0.6, y: 0.1 }, "landscapeRight");
+    expect(query).toHaveBeenCalledWith(APP, "ViewHierarchy.touchesDropped", {
+      points: [
+        [a.x, a.y, "go", "Go"],
+        [b.x, b.y, null, null],
+      ],
+    });
+  });
+
+  it("asks the transition alone with no orientation to place the points", async () => {
+    const unplaced = checkRig({ dropped: false });
+    expect(
+      await iosTouchesDropped(unplaced.registry, SIMULATOR, read(undefined), [{ x: 0.5, y: 0.5 }])
+    ).toBe(false);
+    expect(unplaced.query).toHaveBeenCalledWith(APP, "ViewHierarchy.touchesDropped", undefined);
   });
 });

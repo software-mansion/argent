@@ -10,6 +10,7 @@ import { callableToolIds, flowVarsProblem } from "./flow-utils";
 import {
   displayFlowName,
   E2E_TEST_FILE_INPUTS,
+  openRecordingRefusal,
   readRootTest,
   rootTestCanonical,
   runBaselineDir,
@@ -96,34 +97,39 @@ Pass exactly one e2e test source: name (under project_root) or e2e_test_path.`,
     },
     async execute(_services, params, ctx?: ToolContext) {
       const root = await readRootTest(params, ctx);
-      const parsed = parseForCheck(root.text);
-      if ("problems" in parsed) return parsed;
-      const { flow } = parsed;
-      let canonical: string;
-      try {
-        canonical = rootTestCanonical(registry, root, flow, params.name);
-        runBaselineDir(root, canonical, root.flowName);
-      } catch (err) {
-        const code = getFailureSignal(err)?.error_code;
-        return {
-          problems: [
+      // State of this tool-server, not of the file: e2e-execute refuses the
+      // test until its recording is finished.
+      const recordingOpen = await openRecordingRefusal(root, ctx);
+      const problems = await fileProblems();
+      return { problems: recordingOpen ? [recordingOpen, ...problems] : problems };
+
+      async function fileProblems(): Promise<CheckProblem[]> {
+        const parsed = parseForCheck(root.text);
+        if ("problems" in parsed) return parsed.problems;
+        const { flow } = parsed;
+        let canonical: string;
+        try {
+          canonical = rootTestCanonical(registry, root, flow, params.name);
+          runBaselineDir(root, canonical, root.flowName);
+        } catch (err) {
+          const code = getFailureSignal(err)?.error_code;
+          return [
             {
               ...(code !== undefined && { code }),
               message: err instanceof Error ? err.message : String(err),
             },
-          ],
-        };
+          ];
+        }
+        return checkFlow({
+          flow,
+          flowName: root.flowName,
+          canonical,
+          schemas: callableSchemas(registry),
+          callableTools: () => callableToolIds(registry),
+          project: root.project,
+          vars: params.vars,
+        });
       }
-      const problems = await checkFlow({
-        flow,
-        flowName: root.flowName,
-        canonical,
-        schemas: callableSchemas(registry),
-        callableTools: () => callableToolIds(registry),
-        project: root.project,
-        vars: params.vars,
-      });
-      return { problems };
     },
   };
 }

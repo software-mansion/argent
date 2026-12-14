@@ -37,6 +37,8 @@ import {
   getRememberedAgent,
   setRememberedAgent,
   clearRememberedAgent,
+  configFilePath,
+  type FlagScope,
 } from "@argent/configuration-core";
 import {
   resolveTerminal,
@@ -368,8 +370,8 @@ function printHelp(): void {
       `  window when more than one is installed, or pass --agent. The window streams a\n` +
       `  running simulator, or offers an in-window picker to boot one. Lens ends when\n` +
       `  you close the agent.\n\n` +
-      `  If this terminal isn't iTerm or Terminal.app (e.g. tmux / VS Code), the agent\n` +
-      `  opens in a new window instead.\n\n` +
+      `  If this terminal is not interactive (e.g. output is piped) or node-pty is\n` +
+      `  unavailable, the agent opens in a new iTerm or Terminal.app window instead.\n\n` +
       `Options:\n` +
       `  -a, --agent <id>       Agent to bind: ${agentIds().join(", ")}\n` +
       `  -t, --terminal <app>   Terminal for the new-window fallback (iterm preferred)\n` +
@@ -387,12 +389,23 @@ export async function lens(argv: string[], options: LensCommandOptions): Promise
 
   if (forget) {
     const had = getRememberedAgent();
-    clearRememberedAgent();
+    let cleared: FlagScope[];
+    try {
+      cleared = clearRememberedAgent();
+    } catch (err) {
+      process.stderr.write(`Error: ${err instanceof Error ? err.message : String(err)}\n`);
+      process.exit(1);
+    }
     process.stdout.write(
       had
         ? `  Forgot the remembered agent ("${had}"). The picker will show again next run.\n`
         : "  No agent was remembered.\n"
     );
+    if (cleared.includes("project")) {
+      process.stdout.write(
+        `  Removed lens.agent from the project config: ${configFilePath("project")}\n`
+      );
+    }
     return;
   }
 

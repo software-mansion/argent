@@ -29,6 +29,7 @@ Core interaction rules in the MCP instructions (and [Advanced driving](advanced.
 ## Tree
 
 - Identifiers: AppKit and UIKit `accessibilityIdentifier`, SwiftUI `.accessibilityIdentifier()`, web `data-testid` (else `id`), React Native `testID` (also on a plain `View` or `Text` in react-native-macos).
+- react-native-macos `Text` without a `testID`: an `AXStaticText` with its text and no id. Text that names the nearest accessibility element around it (a button, a labeled row) shows only in that label: the label contains it as whole words, or the text is the label plus symbols.
 - Hint `The Mac is locked` or `fallback walk`: clicks and typing still work, elements can be missing (an open context menu among them), and a `hidden` check cannot pass. Ask the user to unlock when a target is missing.
 - An action that fails or has no effect: a minimized window takes no input. Restore it by choosing it in the Window menu with `menu-bar`; without such an item, ask the user.
 

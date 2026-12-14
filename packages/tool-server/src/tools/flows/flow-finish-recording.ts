@@ -14,7 +14,7 @@ import {
   runDeferredShutdown,
   type FragmentShutdownReport,
 } from "./flow-utils";
-import { summarizeShutdownStep, summarizeSteps } from "./flow-step-definitions";
+import { checksNothing, summarizeShutdownStep, summarizeSteps } from "./flow-step-definitions";
 import { blocksNotRun } from "./flow-when-tag";
 import { authoringPlatform } from "./flow-utils";
 
@@ -148,6 +148,12 @@ Returns the final \`e2eTestFile\`, \`savedTo\`, step summary, any \`fragmentShut
         `Finished recording "${params.name}" e2e test (${flow.steps.length} steps` +
         (flow.shutdown ? `, ${flow.shutdown.length} shutdown steps` : "") +
         `)` +
+        // Only when no step checks: the one fact worth tokens on every finish
+        // is that the test proves nothing. Worded as "can pass", not "passes
+        // whenever...": an action on a disabled or covered target still fails.
+        (checksNothing(flow)
+          ? ". No step checks anything, so a replay can pass even when the app shows a wrong result"
+          : "") +
         (ran ? `. ${fragmentShutdownNote(ran)}` : "") +
         (notRun.length > 0
           ? `. ${notRun.length === 1 ? "1 when block" : `${notRun.length} when blocks`} did ` +

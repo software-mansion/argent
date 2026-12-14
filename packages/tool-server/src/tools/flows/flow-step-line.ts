@@ -20,6 +20,7 @@ import {
   appendStepToFlow,
   authoringPlatform,
   describeSelector,
+  escapeInline,
   isLinkedRecorderCall,
   isBeforeVersion3,
   keepRecordingOutput,
@@ -30,6 +31,7 @@ import {
   recordingSessionState,
   stepLineRan,
   validateFlow,
+  writtenSelectorText,
   type FlowFile,
   type FlowSavedTo,
   type FlowSelector,
@@ -448,7 +450,15 @@ export async function addStepLine(
       (params.tree ?? (saved !== undefined || acted !== undefined))
         ? await treeAfterStep(registry, ctx, run, result.typedSecret)
         : {};
-    const warning = [...new Set(result.reports.flatMap((r) => (r.warning ? [r.warning] : [])))];
+    // A guard and its step with the same text give the same note once.
+    const partNotes = saved ? [...resolutions.values()].map(partTextNote) : [];
+    const warning = [
+      ...new Set(
+        [...result.reports.map((r) => r.warning), ...partNotes].filter(
+          (w): w is string => w !== undefined
+        )
+      ),
+    ];
     if (saved && guards?.notRun.length) {
       warning.push(
         notRunNote(
@@ -730,6 +740,22 @@ function actedNote(acted: string, withTree: boolean): string {
     (withTree ? " The tree shows the screen now." : "") +
     " Before the next step, bring back the screen that the e2e test file expects with direct " +
     "tool calls, not e2e-add-step: a step you send is saved."
+  );
+}
+
+/**
+ * A saved `visible` or `exists` check whose plain text named only a part of
+ * the text it matched: it also passes on the longer text ("Follow" on
+ * "Following"), so name the exact form.
+ */
+function partTextNote(r: SelectorResolution): string | undefined {
+  if (r.partText === undefined || r.selector.text === undefined) return undefined;
+  const text = escapeInline(JSON.stringify(r.selector.text));
+  // The advice keeps a var the file holds: `equals` takes one too.
+  const written = escapeInline(JSON.stringify(writtenSelectorText(r.selector)));
+  return (
+    `text ${text} matched only a part of "${escapeInline(r.partText)}"; to match the whole ` +
+    `text, use text: { equals: ${written} }.`
   );
 }
 

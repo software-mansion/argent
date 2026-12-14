@@ -29,7 +29,13 @@ The agent reserves a hosted Android emulator when your task needs Android, so yo
 1. Run `argent cloud login`.
 2. Install the [Android SDK Platform Tools](https://developer.android.com/tools/releases/platform-tools). Argent connects the emulator to adb on your computer.
 
-Each emulator starts with a clean state. The agent keeps using the same emulator until it is released, and controls it with the same tools as a local Android device.
+When your account has Android access, `list-devices` shows each available preset as a stopped cloud target (`argent-cloud:android:<preset>`). Each preset entry includes its name, form factor, screen size, supported API levels, and `foldable: true` on foldable presets. When the client or server does not return a catalog, `list-devices` shows a single generic stopped target (`argent-cloud:android`) while no hosted Android emulator is running.
+
+Pass `udid: "argent-cloud:android"` (for the default preset) or `udid: "argent-cloud:android:<preset>"` to `boot-device` to reserve a clean emulator. You can also pass `androidApiLevel` and `androidScreen` (`width`, `height`, and optional `density`) to select a configuration.
+
+Each emulator starts with a clean state. Argent holds a separate emulator for each distinct configuration, up to your plan limit. Calling `boot-device` with the same configuration reuses that running emulator, and the agent controls it with the same tools as a local Android device. Passing `force: true` replaces only that matching emulator with a freshly wiped one. If you already hold your plan limit, requesting another configuration waits up to the boot timeout minus 30 seconds (capped by the server). To free capacity sooner, run `argent cloud release --lease <ID>`, or reuse a running configuration. Pass the `instanceId` from `list-devices` or `boot-device`, or an ID from `argent cloud status`.
+
+Running hosted Android emulators connect over loopback `adb`. `list-devices` reports their resolved configuration in `config`, and `boot-device` reports it in `cloud.config`. Foldable hosted Android emulators report `foldable: true` and support the `fold` tool.
 
 The emulator is released after 15 minutes without adb traffic or screen streaming, or when the tool server stops.
 

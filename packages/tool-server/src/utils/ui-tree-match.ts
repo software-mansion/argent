@@ -78,6 +78,13 @@ export type Selector = z.infer<typeof selectorSchema> & {
    */
   textMatches?: string;
   /**
+   * Flow-only exact text locator (`{ text: { equals: '<text>' } }` in flow
+   * YAML): the node's OWN label or value, each on its own, equals it as a text
+   * check's `equals` compares (case-insensitive, whitespace runs folded).
+   * Type level like `textMatches`.
+   */
+  textEquals?: string;
+  /**
    * Flow-only state fields (`{ id: wifi, checked: true }` in flow YAML), type
    * level like `textMatches`. `true` needs the state; `false` needs it absent,
    * and for `checked` also a checkable element (see {@link isCheckable}). A
@@ -156,6 +163,11 @@ function equalsCI(actual: string | undefined, expected: string): boolean {
   return foldText(actual ?? "") === foldText(expected);
 }
 
+// The node's label or its value, each on its own, equals `text`.
+function equalsWholeText(node: DescribeNode, text: string): boolean {
+  return equalsCI(node.label, text) || equalsCI(node.value, text);
+}
+
 /**
  * Case-insensitive EXACT match, or the unqualified name of an Android
  * resource-id (`submit` matches `com.example.app:id/submit`), so a caller never
@@ -201,6 +213,7 @@ function hasOwnConstraint(selector: Selector): boolean {
   return (
     selector.text !== undefined ||
     selector.textMatches !== undefined ||
+    selector.textEquals !== undefined ||
     selector.identifier !== undefined ||
     selector.role !== undefined
   );
@@ -255,6 +268,9 @@ function matchNodeWithRegex(
     ) {
       return false;
     }
+  }
+  if (selector.textEquals !== undefined && !equalsWholeText(node, selector.textEquals)) {
+    return false;
   }
   if (
     selector.identifier !== undefined &&
@@ -1114,12 +1130,8 @@ function exactFieldCount(
   fullTextRegex: RegExp | undefined
 ): number {
   let count = 0;
-  if (
-    selector.text !== undefined &&
-    (equalsCI(node.label, selector.text) || equalsCI(node.value, selector.text))
-  ) {
-    count++;
-  }
+  if (selector.text !== undefined && equalsWholeText(node, selector.text)) count++;
+  if (selector.textEquals !== undefined && equalsWholeText(node, selector.textEquals)) count++;
   if (
     fullTextRegex !== undefined &&
     (regexMatchesNonEmpty(fullTextRegex, node.label) ||
@@ -1134,16 +1146,14 @@ function exactFieldCount(
 
 /**
  * Whether the selector's text names the node's whole label or value, not a
- * part of it: `text` equal to it as matching folds text, and `textMatches`
- * consuming all of it. Only the text fields count, never the id or the role.
- * True for a selector with no text field: it names no text, so no part of one.
+ * part of it: `text` or `textEquals` equal to it as matching folds text, and
+ * `textMatches` consuming all of it. Only the text fields count, never the id
+ * or the role. True for a selector with no text field: it names no text, so no
+ * part of one.
  */
 export function matchesWholeText(node: DescribeNode, selector: Selector): boolean {
-  if (
-    selector.text !== undefined &&
-    !equalsCI(node.label, selector.text) &&
-    !equalsCI(node.value, selector.text)
-  ) {
+  if (selector.text !== undefined && !equalsWholeText(node, selector.text)) return false;
+  if (selector.textEquals !== undefined && !equalsWholeText(node, selector.textEquals)) {
     return false;
   }
   const full = fullConsumptionRegex(selector);
@@ -1181,6 +1191,11 @@ const TARGET_TIE_BREAKS: readonly TieBreak[] = [
   // matches more exactly: the app's "Done" button, not the return key "done",
   // and a row "Google", not the return key "go". A test selects a key by its id.
   (a, b) => Number(a.node.keyboard === true) - Number(b.node.keyboard === true),
+  // An app element before an element of a notification banner, also when the
+  // banner matches more exactly: a banner that shows a row's name for a few
+  // seconds does not take a tap meant for the row. A test selects the banner
+  // by text or id that the app does not show.
+  (a, b) => Number(a.node.banner === true) - Number(b.node.banner === true),
   // An element the user sees before one Android reports as hidden from the
   // user (transparent, or behind another window), also when the hidden one is
   // smaller or matches more exactly: `tap: { text: Join }` taps the "Join now"
@@ -1249,8 +1264,9 @@ function compareTargets(a: TargetCandidate, b: TargetCandidate, byFields: boolea
  * whatever hairline spacer the scope contains. A field-less selector names a
  * REGION, so its matches are read the way conditions read a match set — first
  * in reading order — keeping an action's target the element an `assert` would
- * quote. It still takes an app element before a key of the on-screen keyboard:
- * a region that reaches under the keyboard names the app's elements there.
+ * quote. It still takes an app element before a key of the on-screen keyboard
+ * or an element of a notification banner: a region that reaches under the
+ * keyboard or a banner names the app's elements there.
  * And it takes a match inside an Android view kept only for its tap over that
  * view (see `preferInner`): a wrapper or a row starts above what it holds.
  *
@@ -1294,8 +1310,8 @@ export function selectorToNode(
  *
  * A match counts when it has a frame and ties `pick` on the rules a test does
  * state: as many of the selector's fields matched exactly (`{ text: Task }`
- * names "Task", not "Tasks" beside it), and a key of the keyboard only beside
- * a key. Covered and hidden matches count: they take the action when the one
+ * names "Task", not "Tasks" beside it), a key of the keyboard only beside a
+ * key, and an element of a notification banner only beside one. Covered and hidden matches count: they take the action when the one
  * shown goes. Matches that hold one another are one place (a row and its
  * button, or an element the tree lists two times): of each nest only the
  * smallest counts, and nothing that holds `pick`. A smaller match inside
@@ -1326,6 +1342,7 @@ export function countedMatches(
       if (
         isVisible(n) &&
         (n.keyboard === true) === (p.node.keyboard === true) &&
+        (n.banner === true) === (p.node.banner === true) &&
         exact(n) === pickExact
       ) {
         tied.add(n);

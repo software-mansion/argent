@@ -7,7 +7,8 @@ const isLibrary = (urn: string): boolean => urn.startsWith(`${NATIVE_DEVTOOLS_NA
 
 /**
  * An app's Argent library, connected, that finds no cover and no control the
- * accessibility tree leaves out, and no screen transition in flight.
+ * accessibility tree leaves out, and no screen transition or motion that
+ * would drop a touch.
  */
 const LIBRARY = {
   isConnected: () => true,

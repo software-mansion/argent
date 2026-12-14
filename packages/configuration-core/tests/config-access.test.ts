@@ -7,6 +7,7 @@ import { readConfigObject, getAtPath, setAtPath, deleteAtPath } from "../src/con
 import {
   getConfigValue,
   getConfigValueByKey,
+  getConfigValueAtScope,
   setConfigValue,
   unsetConfigValue,
   listConfig,
@@ -16,6 +17,8 @@ import {
   getAndroidAdbServerPort,
   getE2eBaselinesDirectory,
   isAutoUpdateEnabled,
+  clearRememberedAgent,
+  getRememberedAgent,
   UnknownConfigKeyError,
   ConfigScopeError,
   ConfigValidationError,
@@ -181,6 +184,39 @@ describe("unsetConfigValue", () => {
     // …and must not create <project-root>/.argent/config.json to prove it.
     expect(fs.existsSync(projectConfig)).toBe(false);
   });
+});
+
+describe("clearRememberedAgent", () => {
+  it("clears a project-scope agent that shadows the global one", () => {
+    setConfigValue("lens.agent", "claude", "global", opts());
+    setConfigValue("lens.agent", "codex", "project", opts());
+    expect(clearRememberedAgent(opts())).toEqual(["global", "project"]);
+    expect(getRememberedAgent(opts())).toBeNull();
+  });
+
+  it("reports only the scopes it changed", () => {
+    setConfigValue("lens.agent", "codex", "project", opts());
+    expect(clearRememberedAgent(opts())).toEqual(["project"]);
+    expect(clearRememberedAgent(opts())).toEqual([]);
+  });
+
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "clears the global agent and names the project file it cannot write",
+    () => {
+      setConfigValue("lens.agent", "claude", "global", opts());
+      setConfigValue("lens.agent", "codex", "project", opts());
+      const projectArgentDir = path.join(projectDir, ".argent");
+      fs.chmodSync(projectArgentDir, 0o555);
+      try {
+        expect(() => clearRememberedAgent(opts())).toThrow(
+          new RegExp(`^Could not write ${configFilePath("project", opts())}: EACCES[^\\n]*$`)
+        );
+      } finally {
+        fs.chmodSync(projectArgentDir, 0o755);
+      }
+      expect(getConfigValueAtScope("lens.agent", "global", opts())).toBeUndefined();
+    }
+  );
 });
 
 describe("setConfigValue — return value", () => {
