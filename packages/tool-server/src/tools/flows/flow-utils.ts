@@ -2299,13 +2299,20 @@ function rejectUnknownKeys(
   body: Record<string, unknown>,
   allowed: readonly string[],
   where: string,
-  named: readonly string[] = allowed,
-  // Said after the list when an unknown key is one of the hint's keys.
-  hint?: { keys: readonly string[]; text: string }
+  {
+    named = allowed,
+    hint,
+  }: {
+    /** The keys the message lists, when not `allowed`. */
+    named?: readonly string[];
+    /** Said after the list: always, or when an unknown key is one of `keys`. */
+    hint?: { keys?: readonly string[]; text: string };
+  } = {}
 ): void {
   const unknown = Object.keys(body).filter((k) => !allowed.includes(k));
   if (unknown.length === 0) return;
-  const hinted = hint !== undefined && unknown.some((k) => hint.keys.includes(k));
+  const hinted =
+    hint !== undefined && (hint.keys === undefined || unknown.some((k) => hint.keys!.includes(k)));
   badEntry(
     raw,
     `${where} has ${describeUnknownKeys(unknown, named)} — allowed keys: ${named.join(", ")}` +
@@ -2409,14 +2416,9 @@ function parseSelector(
   // Reject unknown keys here so flow errors can name the YAML selector and list
   // its accepted spellings.
   if (raw !== null && typeof raw === "object" && !Array.isArray(raw)) {
-    rejectUnknownKeys(
-      raw,
-      raw as Record<string, unknown>,
-      SELECTOR_KEYS,
-      `${where}: selector`,
-      SELECTOR_KEYS,
-      TEXT_FORM_HINT
-    );
+    rejectUnknownKeys(raw, raw as Record<string, unknown>, SELECTOR_KEYS, `${where}: selector`, {
+      hint: TEXT_FORM_HINT,
+    });
   }
   // Split off the relational scopes before field validation — each is a nested
   // selector slot, not a field the shared schema knows. A scope alone selects
@@ -2504,22 +2506,27 @@ function parseSelector(
     if (text !== null && typeof text === "object") {
       if (Array.isArray(text)) badEntry(raw, `${where}: text takes no list. ${TEXT_MATCHER_FORMS}`);
       const keys = Object.keys(text);
-      const unknown = keys.filter((k) => !TEXT_MATCHER_KEYS.includes(k));
-      if (unknown.length > 0) {
-        badEntry(
-          raw,
-          `${where}: text matcher has ${describeUnknownKeys(unknown, TEXT_MATCHER_KEYS)} — ` +
-            `allowed keys: ${TEXT_MATCHER_KEYS.join(", ")}. ${TEXT_MATCHER_FORMS}`
-        );
-      }
+      rejectUnknownKeys(
+        raw,
+        text as Record<string, unknown>,
+        TEXT_MATCHER_KEYS,
+        `${where}: text matcher`,
+        {
+          hint: { text: TEXT_MATCHER_FORMS },
+        }
+      );
       if (keys.length !== 1) {
         badEntry(raw, `${where}: a text matcher takes exactly one key. ${TEXT_MATCHER_FORMS}`);
       }
       const [key] = keys as ["matches" | "equals"];
       const value = (text as Record<string, unknown>)[key];
-      if (typeof value !== "string" || value.length === 0) {
-        badEntry(raw, `${where}: text matcher needs a non-empty \`${key}\``);
+      if (typeof value !== "string") {
+        badEntry(
+          raw,
+          `${where}: text matcher \`${key}\` takes a string; quote a number or true/false (${key}: "404")`
+        );
       }
+      if (value.length === 0) badEntry(raw, `${where}: text matcher needs a non-empty \`${key}\``);
       // A matcher is itself the selector's required text constraint, so
       // validate only the remaining fields. The unrefined field schema keeps
       // matcher-only selectors valid while giving id/role exactly the same
@@ -2619,7 +2626,10 @@ function parseWaitFields(raw: unknown, kind: "await" | "assert" | "when"): WaitF
   // only (an explicit assert timeout was already rejected above with a pointed
   // message). Anything else — `timeut`, a stray option — is a typo.
   const allowed = kind === "await" ? [...WAIT_CONDITIONS, "timeout"] : WAIT_CONDITIONS;
-  rejectUnknownKeys({ [kind]: b }, b, allowed, kind, allowed, TEXT_FORM_HINT);
+  // The selector forms do not fit a `text` check, whose `equals` sits beside `in`.
+  rejectUnknownKeys({ [kind]: b }, b, allowed, kind, {
+    ...(condition === "text" ? {} : { hint: TEXT_FORM_HINT }),
+  });
 
   if (condition === "text") {
     const t = b.text;
@@ -2974,10 +2984,9 @@ function parseLaunch(raw: unknown): Launch {
     const b = raw as Record<string, unknown>;
     // Name a misspelled platform key (`amdroid:`) instead of falling through
     // to the generic shape error below.
-    rejectUnknownKeys({ launch: raw }, b, LAUNCH_MAP_KEYS, "launch", [
-      "native",
-      ...namedLaunchPlatforms(),
-    ]);
+    rejectUnknownKeys({ launch: raw }, b, LAUNCH_MAP_KEYS, "launch", {
+      named: ["native", ...namedLaunchPlatforms()],
+    });
     const keys = Object.keys(b);
     if (keys.length > 0) {
       const out: {
@@ -4031,12 +4040,25 @@ interface StepField {
 }
 
 /** A selector's own string leaves, addressed by their YAML spellings. */
+// The plain `text` a selector had in the file, by the selector with its vars
+// and outputs filled in (see resolveStepReferences).
+const writtenSelectorTexts = new WeakMap<FlowSelector, string>();
+
+/** A selector's plain `text` as the file spells it: `{{var:NAME}}`, not its value. */
+export function writtenSelectorText(sel: FlowSelector): string | undefined {
+  return writtenSelectorTexts.get(sel) ?? sel.text;
+}
+
 function* selectorFields(sel: FlowSelector, where: string): Generator<StepField> {
   if (sel.text !== undefined) {
+    const written = sel.text;
     yield {
       where: `${where}.text`,
       value: sel.text,
-      set: (v) => (sel.text = v as string),
+      set: (v) => {
+        writtenSelectorTexts.set(sel, written);
+        sel.text = v as string;
+      },
       required: "visible",
     };
   }

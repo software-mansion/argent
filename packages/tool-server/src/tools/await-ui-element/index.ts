@@ -265,7 +265,9 @@ const zodSchema = z
     textMatch: z
       .enum(["contains", "equals"])
       .optional()
-      .describe("Case-insensitive match mode for `text`: `contains` (default) or `equals`."),
+      .describe(
+        "Condition `text` only: compare expectedText case-insensitively, `contains` (default) or `equals`."
+      ),
     bundleId: z
       .string()
       .optional()
@@ -291,10 +293,12 @@ const zodSchema = z
     path: ["expectedText"],
   })
   // Dropping it would let an agent believe a `visible` check matched exactly.
-  .refine((p) => p.textMatch === undefined || p.condition === "text", {
+  // `contains` is what the check does anyway.
+  .refine((p) => p.textMatch !== "equals" || p.condition === "text", {
     message:
       "textMatch applies only to condition `text`, where it compares expectedText; " +
-      "selector.text is always a case-insensitive substring",
+      "selector.text is always a case-insensitive substring. For an exact text, use " +
+      "condition `text` with expectedText, or drop textMatch",
     path: ["textMatch"],
   });
 

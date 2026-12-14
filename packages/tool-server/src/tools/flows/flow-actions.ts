@@ -191,9 +191,9 @@ export interface SelectorResolution {
   /** The element of `data.tree` it matched, absent when none did. */
   node?: DescribeNode;
   /**
-   * A `visible` or `exists` condition only: the whole text of a match that the
-   * selector's plain `text` named only a part of, when no match it judged holds
-   * that text whole (see {@link partTextOf}).
+   * While recording a `visible` or `exists` condition only: the whole text of
+   * the matched element when the selector's plain `text` named only a part of
+   * it, and no match it judged holds that text whole (see {@link partTextOf}).
    */
   partText?: string;
 }
@@ -675,30 +675,44 @@ function matchedField(sel: Selector): (n: DescribeNode) => string {
 }
 
 /**
- * For a `visible` or `exists` condition: the whole text, quoted as a reason
- * quotes it, of the first match whose label or value the selector's plain
- * `text` named only a part of ("Follow" in "Following"), when no match the
- * condition reads holds the text whole. `visible` reads the shown matches,
- * `exists` every match. A loose bare string that a match carries as its id
- * names it whole. Undefined for an exact or a regex text, and for a selector
- * with no text: the substring check is the one that passes on a longer text.
+ * While recording a `visible` or `exists` condition: the whole text, quoted as
+ * a reason quotes it, of `node` (the match the answer names), when the
+ * selector's plain `text` named only a part of it ("Follow" in "Following")
+ * and no match the condition reads holds the text whole. `visible` reads the
+ * shown matches, `exists` every match. A loose bare string that the condition
+ * reads as an id holds it whole. So does a text that differs only by spaces
+ * around it: `equals` does not trim, so its advice would fail. Undefined for
+ * an exact or a regex text, and for a selector with no text: the substring
+ * check is the one that passes on a longer text.
  */
 function partTextOf(
   env: ActionEnv,
   data: DescribeTreeData,
   sel: FlowSelector,
   condition: WaitCondition,
-  matches: DescribeNode[]
+  matches: DescribeNode[],
+  node: DescribeNode | undefined
 ): string | undefined {
   const text = sel.text;
-  if (text === undefined || (condition !== "visible" && condition !== "exists")) return undefined;
-  const read = condition === "visible" ? matches.filter(isShown) : matches;
+  if (!env.recording || text === undefined || node === undefined) return undefined;
+  if (condition !== "visible" && condition !== "exists") return undefined;
+  const reads = (n: DescribeNode): boolean => condition === "exists" || isShown(n);
+  const read = matches.filter(reads);
   const textOnly: Selector = { text };
-  const whole = (n: DescribeNode): boolean =>
-    matchesWholeText(n, textOnly) || (sel.loose === true && identifierMatches(n.identifier, text));
-  if (read.length === 0 || read.some(whole)) return undefined;
-  const node = firstInReadingOrder(read.filter((n) => matchNode(n, textOnly)));
-  return node && quotedText(data, env.device.id, node, matchedField(textOnly));
+  const trimmed = (n: DescribeNode): DescribeNode => ({
+    ...n,
+    label: n.label?.trim(),
+    value: n.value?.trim(),
+  });
+  if (read.some((n) => matchesWholeText(trimmed(n), textOnly))) return undefined;
+  // A bare string's text lookup wins only when its id lookup shows nothing,
+  // so `matches` can leave out an id match that `exists` still reads.
+  if (sel.loose === true) {
+    const app = withoutKeyboard(data.tree);
+    const byId = selectorAlternatives(sel).filter((s) => s.text === undefined);
+    if (byId.some((s) => findAll(app, s).some(reads))) return undefined;
+  }
+  return quotedText(data, env.device.id, node, matchedField({ text }));
 }
 
 /**
@@ -3702,7 +3716,7 @@ async function waitForCondition(
             ? textCheckTarget(matches, macos)
             : (firstInReadingOrder(matches.filter(isShown)) ?? firstInReadingOrder(matches));
         const partText = env.onResolve
-          ? partTextOf(env, data, step.selector, step.condition, matches)
+          ? partTextOf(env, data, step.selector, step.condition, matches, node)
           : undefined;
         env.onResolve?.({
           selector: step.selector,
@@ -4450,6 +4464,25 @@ async function waitForIdle(
   };
 }
 
+/**
+ * For a `hidden` failure: the whole text of the shown match when the
+ * selector's plain `text` named only a part of it, so "Follow" still showing
+ * reads as "Following".
+ */
+function longerText(
+  selector: FlowSelector,
+  matches: DescribeNode[],
+  quoted: (node: DescribeNode, read: (node: DescribeNode) => string) => string
+): string {
+  if (selector.text === undefined) return "";
+  const textOnly: Selector = { text: selector.text };
+  const shown = firstInReadingOrder(matches.filter(isShown));
+  if (!shown || matchesWholeText(shown, textOnly)) return "";
+  // A bare string may have matched it by its id.
+  if (selector.loose === true && identifierMatches(shown.identifier, selector.text)) return "";
+  return `: its text is "${quoted(shown, matchedField(textOnly))}"`;
+}
+
 function assertReason(
   condition: WaitCondition,
   selector: FlowSelector,
@@ -4484,7 +4517,7 @@ function assertReason(
       // indeterminate when it was blind or threw), and a trusted read without a
       // visible match satisfies `hidden` inside the poll loop — so `matches`
       // holds what that read saw: the element, still on screen.
-      return `an element matching ${sel} was still visible`;
+      return `an element matching ${sel} was still visible${longerText(selector, matches, quoted)}`;
     case "text": {
       // The same pick evaluateCondition made, so the reason quotes the element
       // the check read.

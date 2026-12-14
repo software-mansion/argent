@@ -133,6 +133,7 @@ describe("text: { equals } selector: parse and write", () => {
         "  - await: { exists: { text: { equals: Follow } } }",
         "  - assert: { text: { in: { text: { equals: Name } }, equals: Sam } }",
         "  - tap: { id: x, within: { text: { equals: Card } } }",
+        "  - tap: { text: { equals: Follow }, within: { id: card } }",
         "  - tap: { id: x, has: { text: { equals: Row } } }",
         "  - tap: { role: Switch, after: { text: { equals: Wi-Fi } } }",
         "  - tap: { role: Switch, next: { text: { equals: Wi-Fi } } }",
@@ -145,7 +146,7 @@ describe("text: { equals } selector: parse and write", () => {
     expect(flow.steps[0]).toEqual({ kind: "tap", selector: { textEquals: "Follow" } });
     expect(flow.steps[1]).toMatchObject({ selector: { textEquals: "Follow", role: "Button" } });
     const written = serializeFlow(flow);
-    expect(written.match(/equals: /g)).toHaveLength(12);
+    expect(written.match(/equals: /g)).toHaveLength(13);
     expect(written).not.toMatch(/textEquals/);
     expect(parseFlow(written)).toEqual(flow);
   });
@@ -163,6 +164,32 @@ describe("text: { equals } selector: parse and write", () => {
     expect(refusal("{ any: true, text: { equals: Follow }, within: { id: card } }")).toThrow(
       /`any: true` already matches every element/
     );
+  });
+
+  it("asks for quotes around a number", () => {
+    expect(() => parseFlow(file("  - assert: { visible: { text: { equals: 404 } } }\n"))).toThrow(
+      /`equals` takes a string; quote a number/
+    );
+  });
+
+  it.each([
+    ["a plain text", { text: "Follow", textEquals: "Follow" }, /`text` and `textEquals` are set/],
+    ["a regex", { textMatches: "Fol", textEquals: "Follow" }, /`textMatches` and `textEquals`/],
+    [
+      "an invisible value",
+      { textEquals: "\u200b" },
+      /`textEquals` must contain at least one visible/,
+    ],
+    [
+      "`any: true`",
+      { any: true, textEquals: "Follow", within: { identifier: "card" } },
+      /`any` already matches every element/,
+    ],
+    ["a bare string", { textEquals: "Follow", loose: true }, /incompatible fields: textEquals/],
+  ])("refuses to write an exact text with %s", (_what, selector, refusal) => {
+    expect(() =>
+      serializeFlow({ executionPrerequisite: "", steps: [{ kind: "tap", selector } as never] })
+    ).toThrow(refusal);
   });
 
   it("needs version 3, so the runner of older files never meets it", () => {
@@ -196,6 +223,12 @@ describe("text: { equals } selector: parse and write", () => {
     ]) {
       expect(() => parseFlow(file(yaml))).toThrow(forms);
     }
+    // Beside a text check, `equals` sits next to `in`, so the selector forms would mislead.
+    expect(() =>
+      parseFlow(
+        file("  - assert: { text: { in: { id: name }, equals: Sam }, textMatch: equals }\n")
+      )
+    ).toThrow(/allowed keys: [^.]*$/);
     // An unrelated typo keeps the plain list.
     expect(() => parseFlow(file("  - assert: { visible: { text: Follow, rol: x } }\n"))).toThrow(
       /allowed keys: [^.]*$/
@@ -256,9 +289,8 @@ describe("text: { equals } selector: replay", () => {
 
   it("taps the element whose whole text it names, and not a longer one", async () => {
     serve([FOLLOWING, FOLLOW]);
-    expect((await replay(file("  - tap: { text: { equals: Follow } }\n"))).steps[0]?.status).toBe(
-      "pass"
-    );
+    const step = (await replay(file("  - tap: { text: { equals: Follow } }\n"))).steps[0];
+    expect(step).toMatchObject({ status: "pass", target: '== "Follow"' });
     expect(taps).toEqual([{ x: 0.6, y: 0.55 }]);
 
     taps = [];
@@ -267,6 +299,41 @@ describe("text: { equals } selector: replay", () => {
       "fail"
     );
     expect(taps).toEqual([]);
+  });
+
+  it("ranks its matches as any selector with fields: a free one before a covered one", async () => {
+    serve([
+      n({ role: "Button", label: "Follow", coveredBy: "Dialog" }),
+      n({ role: "Button", label: "Follow", frame: { x: 0.5, y: 0.5, width: 0.2, height: 0.1 } }),
+    ]);
+    const step = (await replay(file("  - tap: { text: { equals: Follow } }\n"))).steps[0];
+    expect(step?.status).toBe("pass");
+    expect(taps).toEqual([{ x: 0.6, y: 0.55 }]);
+  });
+
+  it("refuses a var with no visible text, which would equal every unlabeled element", async () => {
+    serve([n({ role: "View" })]);
+    const result = await replay(
+      file(
+        '  - assert: { exists: { text: { equals: "{{var:NAME}}" } } }\n',
+        'version: 3\nvars:\n  NAME: ""\n'
+      )
+    );
+    expect(result.steps[0]?.status).toBe("error");
+    expect(result.steps[0]?.reason).toMatch(
+      /text\.equals` resolved to "", which has no visible text/
+    );
+  });
+
+  it("names the longer text when a substring check for hidden fails on it", async () => {
+    serve([FOLLOWING, n({ label: "Other", identifier: "follow" })]);
+    const plain = await replay(file("  - assert: { hidden: { text: Follow } }\n"));
+    expect(plain.steps[0]?.reason).toBe(
+      'an element matching text="Follow" was still visible: its text is "Following"'
+    );
+    // A bare string matched by its id has no longer text to name.
+    const bare = await replay(file("  - assert: { hidden: follow }\n"));
+    expect(bare.steps[0]?.reason).toMatch(/was still visible$/);
   });
 
   it("gives no part-match warning on a replay of a substring check", async () => {
@@ -330,11 +397,30 @@ describe("the recorder's note on a substring check", () => {
       "assert: { visible: { text: { equals: Follow } } }",
     ],
     ["the selector is a regex", [FOLLOWING], "assert: { visible: { text: { matches: Follow } } }"],
-    ["the check is hidden", [], "assert: { hidden: { text: Follow } }"],
+    [
+      "the check is hidden",
+      [n({ label: "Following", frame: { x: 0, y: 0, width: 0, height: 0 } })],
+      "assert: { hidden: { text: Follow } }",
+    ],
     [
       "the check is a text check",
       [FOLLOWING],
-      "assert: { text: { in: { role: Button }, contains: Follow } }",
+      "assert: { text: { in: { text: Follow }, contains: Follow } }",
+    ],
+    [
+      "the text differs only by spaces around it, which equals would not ignore",
+      [n({ role: "Button", label: "Follow " })],
+      "assert: { visible: { text: Follow } }",
+    ],
+    [
+      "exists reads a bare string's id match that is not shown",
+      [FOLLOWING, n({ identifier: "Follow", frame: { x: 0, y: 0, width: 0, height: 0 } })],
+      "assert: { exists: Follow }",
+    ],
+    [
+      "visible does not read a covered match",
+      [FOLLOWING, n({ role: "Button", label: "Follow", coveredBy: "Dialog" })],
+      "assert: { exists: { text: Follow } }",
     ],
     ["the step is an action", [FOLLOWING], "tap: { text: Follow }"],
     [
@@ -352,13 +438,75 @@ describe("the recorder's note on a substring check", () => {
     expect(result.warning).toBeUndefined();
   });
 
-  it("is not given for a step that is not recorded", async () => {
+  it("is not given for a step that is not recorded, though its guard part-matched", async () => {
     serve([FOLLOWING]);
     await startRecording();
 
-    const result = await addStep("assert: { visible: { text: Follow, role: Switch } }");
+    const result = await addStep("tap: { role: Switch }", "visible: { text: Follow }");
 
     expect(result.recorded).toBeUndefined();
+    expect(result.warning).toBeUndefined();
+  });
+
+  it("is given once when the guard and the step name the same text", async () => {
+    serve([FOLLOWING]);
+    await startRecording();
+
+    const result = await addStep(
+      "assert: { visible: { text: Follow } }",
+      "visible: { text: Follow }"
+    );
+
+    expect(result.warning).toBe(NOTE);
+  });
+
+  it("is given for a covered whole match only when the check is visible", async () => {
+    serve([FOLLOWING, n({ role: "Button", label: "Follow", coveredBy: "Dialog" })]);
+    await startRecording();
+
+    expect((await addStep("assert: { visible: { text: Follow } }")).warning).toBe(NOTE);
+  });
+
+  it("names the element the answer names when exists reads a match that is not shown", async () => {
+    serve([
+      n({ role: "Button", label: "Following", coveredBy: "Dialog" }),
+      n({
+        role: "Button",
+        label: "Followers",
+        frame: { x: 0.1, y: 0.6, width: 0.3, height: 0.05 },
+      }),
+    ]);
+    await startRecording();
+
+    const result = await addStep("assert: { exists: { text: Follow } }");
+
+    expect(result.resolved?.[0]?.matched).toContain('"Followers"');
+    expect(result.warning).toContain('a part of "Followers"');
+  });
+
+  it("keeps the var the step holds in its advice", async () => {
+    serve([FOLLOWING]);
+    await startRecording({ BTN: "Follow" });
+
+    const result = await addStep('assert: { visible: { text: "{{var:BTN}}" } }');
+
+    expect(result.warning).toBe(
+      'text "Follow" matched only a part of "Following"; to match the whole text, ' +
+        'use text: { equals: "{{var:BTN}}" }.'
+    );
+  });
+
+  it("is not given for the steps of a run: fragment, which were saved for a replay", async () => {
+    serve([FOLLOWING]);
+    await startRecording();
+    await fs.writeFile(
+      path.join(tmpDir, ".argent", "e2e", "frag.yaml"),
+      file("  - assert: { visible: { text: Follow } }\n")
+    );
+
+    const result = await addStep("run: frag");
+
+    expect(result.recorded).toBeDefined();
     expect(result.warning).toBeUndefined();
   });
 });

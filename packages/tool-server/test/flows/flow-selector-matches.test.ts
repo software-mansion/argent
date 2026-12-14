@@ -226,7 +226,7 @@ describe("regex text selectors: parse/serialize", () => {
     ).toThrow(/a text matcher takes exactly one key\. .*text: \{ equals: Follow \}/i);
   });
 
-  it("keeps the exact-shape diagnostic for empty maps and wrong matcher shapes", () => {
+  it("refuses an empty text map and a text list", () => {
     expect(() => parseFlow("steps:\n  - assert: { visible: { text: {} } }\n")).toThrow(
       /text matcher takes exactly one key/i
     );
@@ -239,8 +239,9 @@ describe("regex text selectors: parse/serialize", () => {
     expect(() => parseFlow("steps:\n  - assert: { visible: { text: { matches: '' } } }\n")).toThrow(
       /non-empty `matches`/i
     );
+    // A number is no empty value: the author has to quote it.
     expect(() => parseFlow("steps:\n  - assert: { visible: { text: { matches: 3 } } }\n")).toThrow(
-      /non-empty `matches`/i
+      /`matches` takes a string; quote a number/
     );
   });
 

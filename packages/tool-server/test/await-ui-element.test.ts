@@ -1478,8 +1478,19 @@ describe("await-ui-element tool", () => {
       ).toBe(true);
     });
 
+    it("accepts textMatch contains with another condition, which is what the check does", () => {
+      expect(
+        schema.safeParse({
+          condition: "visible",
+          udid: IOS_UDID,
+          selector: { text: "Sam Tester" },
+          textMatch: "contains",
+        }).success
+      ).toBe(true);
+    });
+
     it.each(["visible", "exists", "hidden"])(
-      "refuses textMatch with condition %s, where a selector's text is a substring",
+      "refuses textMatch equals with condition %s, where a selector's text is a substring",
       (condition) => {
         const result = schema.safeParse({
           condition,
@@ -1493,7 +1504,9 @@ describe("await-ui-element tool", () => {
           expect(result.error.issues).toContainEqual(
             expect.objectContaining({
               path: ["textMatch"],
-              message: expect.stringMatching(/applies only to condition `text`/),
+              message: expect.stringMatching(
+                /applies only to condition `text`.*use condition `text` with expectedText, or drop textMatch/
+              ),
             })
           );
         }

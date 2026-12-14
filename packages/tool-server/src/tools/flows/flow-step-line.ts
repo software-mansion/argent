@@ -31,6 +31,7 @@ import {
   recordingSessionState,
   stepLineRan,
   validateFlow,
+  writtenSelectorText,
   type FlowFile,
   type FlowSavedTo,
   type FlowSelector,
@@ -449,13 +450,15 @@ export async function addStepLine(
       (params.tree ?? (saved !== undefined || acted !== undefined))
         ? await treeAfterStep(registry, ctx, run, result.typedSecret)
         : {};
-    const warning = [...new Set(result.reports.flatMap((r) => (r.warning ? [r.warning] : [])))];
-    if (saved) {
-      for (const r of resolutions.values()) {
-        const note = partTextNote(r);
-        if (note !== undefined) warning.push(note);
-      }
-    }
+    // A guard and its step with the same text give the same note once.
+    const partNotes = saved ? [...resolutions.values()].map(partTextNote) : [];
+    const warning = [
+      ...new Set(
+        [...result.reports.map((r) => r.warning), ...partNotes].filter(
+          (w): w is string => w !== undefined
+        )
+      ),
+    ];
     if (saved && guards?.notRun.length) {
       warning.push(
         notRunNote(
@@ -748,9 +751,11 @@ function actedNote(acted: string, withTree: boolean): string {
 function partTextNote(r: SelectorResolution): string | undefined {
   if (r.partText === undefined || r.selector.text === undefined) return undefined;
   const text = escapeInline(JSON.stringify(r.selector.text));
+  // The advice keeps a var the file holds: `equals` takes one too.
+  const written = escapeInline(JSON.stringify(writtenSelectorText(r.selector)));
   return (
     `text ${text} matched only a part of "${escapeInline(r.partText)}"; to match the whole ` +
-    `text, use text: { equals: ${text} }.`
+    `text, use text: { equals: ${written} }.`
   );
 }
 
