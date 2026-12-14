@@ -349,6 +349,11 @@ function unsupportedInput(what: string): FailureError {
   });
 }
 
+export async function pressApksimButton(serial: string, button: string): Promise<void> {
+  if (button !== "back") throw unsupportedInput(`the ${button} button`);
+  await controlCommand(serial, (err) => apksimLeft(serial, err))("back");
+}
+
 export function apksimDevtoolsInstance(serial: string): ServiceInstance<AndroidDevtoolsApi> {
   const events = new TypedEventEmitter<ServiceEvents>();
   const ended = endWhenApksimLeaves(serial, events);
