@@ -6,7 +6,7 @@ import { resolveDevice } from "../../utils/device-info";
 import { chromiumCdpRef } from "../../blueprints/chromium-cdp";
 import { macosAppRef } from "../../blueprints/macos-app";
 import { BUNDLE_ID_MESSAGE, BUNDLE_ID_PATTERN } from "../../utils/bundle-id";
-import type { OpenUrlResult, OpenUrlServices } from "./types";
+import type { OpenUrlToolResult, OpenUrlServices } from "./types";
 import { makeIosImpl } from "./platforms/ios";
 import { iosDeviceImpl } from "./platforms/ios-device";
 import { androidImpl } from "./platforms/android";
@@ -57,7 +57,7 @@ type Params = z.infer<typeof zodSchema>;
 
 // The simulator branch with `bundleId` resolves the accessibility service
 // through `registry` to check the app came to the front.
-export function createOpenUrlTool(registry: Registry): ToolDefinition<Params, OpenUrlResult> {
+export function createOpenUrlTool(registry: Registry): ToolDefinition<Params, OpenUrlToolResult> {
   return {
     id: "open-url",
     // On iOS it first waits up to 15s for its simulator to be armed, so a slow
@@ -88,7 +88,7 @@ Returns \`{ opened, url, note? }\`. Fails if no handler is registered<flag:harmo
       OpenUrlServices,
       OpenUrlServices,
       Params,
-      OpenUrlResult,
+      OpenUrlToolResult,
       OpenUrlChromiumServices,
       OpenUrlServices,
       OpenUrlServices,

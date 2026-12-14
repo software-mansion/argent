@@ -92,9 +92,11 @@ describe("open-url iOS handler surfaces the caveat only for web URLs", () => {
       { udid: "SIM", url: "https://bsky.app/profile/tvpworld.bsky.social" },
       device
     );
-    expect(res.opened).toBe(true);
-    expect(res.url).toBe("https://bsky.app/profile/tvpworld.bsky.social");
-    expect(res.note).toBeTypeOf("string");
+    expect(res).toMatchObject({
+      opened: true,
+      url: "https://bsky.app/profile/tvpworld.bsky.social",
+      note: expect.any(String),
+    });
     // The exact URL is still handed to simctl unchanged (no rewriting).
     expect(execFileMock).toHaveBeenCalledWith("xcrun", [
       "simctl",
@@ -106,8 +108,7 @@ describe("open-url iOS handler surfaces the caveat only for web URLs", () => {
 
   it("omits note for a custom-scheme deep link", async () => {
     const res = await iosImpl.handler({}, { udid: "SIM", url: "bluesky://profile/x" }, device);
-    expect(res.opened).toBe(true);
-    expect(res.note).toBeUndefined();
+    expect(res).toEqual({ opened: true, url: "bluesky://profile/x" });
   });
 });
 

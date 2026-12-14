@@ -168,6 +168,13 @@ describe("tool: open-url after a launch", () => {
       }),
     ],
     [
+      "an iOS link the launch helper does not take as a URL",
+      IOS,
+      new InvalidToolInputError("The simulator does not accept `url` as a URL.", {
+        failure_stage: "ios_launch_url_helper_invalid_url",
+      }),
+    ],
+    [
       "an Android package with no activity for the link",
       ANDROID,
       new FailureError("com.acme.app has no activity that accepts the URL.", {

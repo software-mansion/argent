@@ -499,12 +499,15 @@ function pinnedUrlReceiver(
 }
 
 /**
- * Stages of the `open-url` refusals that mean the named app does not accept the
- * link (it does not declare the scheme, or no activity of it takes the intent),
- * raised before anything reaches the app. The step then runs as written.
+ * Stages of the `open-url` refusals, raised before anything reaches the app,
+ * after which the step as written can still open the link: the app does not
+ * declare the scheme, no activity of it takes the intent, or the launch helper
+ * does not take the URL as written (the system opens a link with a space). The
+ * step then runs as written.
  */
 const URL_NOT_ACCEPTED_STAGES = new Set([
   "ios_launch_url_scheme_undeclared",
+  "ios_launch_url_helper_invalid_url",
   "android_launch_url_unresolved",
 ]);
 

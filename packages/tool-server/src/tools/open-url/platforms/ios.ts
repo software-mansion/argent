@@ -16,14 +16,14 @@ import {
   assertIosUrlLaunchInFront,
   launchIosSimulatorAppWithUrl,
 } from "../../../utils/ios-url-launch";
-import type { OpenUrlParams, OpenUrlResult, OpenUrlServices } from "../types";
+import type { OpenUrlParams, OpenUrlServices, OpenUrlToolResult } from "../types";
 import { httpDeepLinkNote } from "../deep-link-note";
 
 const execFileAsync = promisify(execFile);
 
 export function makeIosImpl(
   registry: Registry
-): PlatformImpl<OpenUrlServices, OpenUrlParams, OpenUrlResult> {
+): PlatformImpl<OpenUrlServices, OpenUrlParams, OpenUrlToolResult> {
   return {
     requires: ["xcrun"],
     handler: async (_services, params, device, options) => {
