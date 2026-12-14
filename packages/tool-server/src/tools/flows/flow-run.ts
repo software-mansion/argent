@@ -1884,7 +1884,8 @@ Fails before the first step if a recording of the test is still open (call \`e2e
       resolveScriptEnv(runVars, params.project_root, ctx?.clientSecrets);
       // Every var is known now, so a reference to one nobody sets is an
       // authoring mistake, refused before step 1 rather than halfway through.
-      const unsetVar = unsetVarRefusal(flow, flowName, mergeScriptEnv(flow.vars, runVars));
+      const runFileVars = mergeScriptEnv(flow.vars, runVars);
+      const unsetVar = unsetVarRefusal(flow, flowName, runFileVars);
       if (unsetVar) throw preflightFailure(unsetVar);
       // A nested run continues the run stack of the flows that run it
       // (`ctx.flowStack`, from the `tool:` step that started it), so the cycle
@@ -1973,6 +1974,14 @@ Fails before the first step if a recording of the test is still open (call \`e2e
       // The device the run STARTS on — `state.device` moves when a chromium
       // launch boots one, so the status-bar restore below must not follow it.
       const device = resolved.device;
+      // The device decides which launch entry runs, and so which launch url
+      // vars the run needs: the check above counted only those every entry needs.
+      const unsetLaunchVar =
+        device && unsetVarRefusal(flow, flowName, runFileVars, device.platform);
+      if (unsetLaunchVar) {
+        if (resolved.booted) await teardownBootedChromium(registry, resolved.booted);
+        throw preflightFailure(unsetLaunchVar);
+      }
       let endClaim: (() => void) | undefined;
       try {
         endClaim =
@@ -3210,7 +3219,8 @@ async function execRunStep(
   const unsetVar = fragmentUnsetVarProblem(
     fragment,
     target,
-    mergeScriptEnv(fileVars, state.runVars)
+    mergeScriptEnv(fileVars, state.runVars),
+    state.device?.platform
   );
   if (unsetVar) return fail(unsetVar);
 

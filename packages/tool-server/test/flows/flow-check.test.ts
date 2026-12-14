@@ -473,6 +473,22 @@ describe("e2e-check", () => {
       ]);
     });
 
+    it("reports a launch url var only when every launch entry needs it", async () => {
+      const launch = (ios: string, android: string) =>
+        "steps:\n  - launch:\n" +
+        `      ios: { app: com.acme.app, url: "acme://${ios}" }\n` +
+        `      android: { app: com.acme.app, url: "acme://${android}" }\n`;
+      await write("per-platform", launch("{{var:IOSV}}", "{{var:ANDV}}"));
+      await write("shared", launch("{{var:HOST}}/ios", "{{var:HOST}}/android"));
+
+      expect((await check("per-platform", { IOSV: "home" })).problems).toEqual([]);
+      expect((await check("shared", { IOSV: "home" })).problems).toEqual([
+        expect.objectContaining({
+          message: expect.stringContaining("`launch.ios.url` takes {{var:HOST}}"),
+        }),
+      ]);
+    });
+
     it("takes the vars the run sets, and a reference with a fallback", async () => {
       await write(
         "run-var",

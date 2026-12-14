@@ -4532,23 +4532,32 @@ function stepReferenceProblem(step: FlowStep): string | undefined {
  * Why a step of `steps` (blocks included) references a var that `vars` does
  * not set and gives no fallback, or undefined. A run asks it before the first
  * step, and of a `run:` fragment when it loads, since every var is known then.
+ *
+ * A launch url needs its vars only on the platform whose device reads its
+ * entry: with `platform`, only that entry counts; without, only a var every
+ * entry of the map needs, which no platform can run without.
  */
 export function unsetVarProblem(
   steps: FlowStep[],
   vars: FlowVars,
   label = "Step",
-  trail: number[] = []
+  trail: number[] = [],
+  platform?: string
 ): string | undefined {
   for (const [i, step] of steps.entries()) {
     const at = [...trail, i + 1];
-    const fields: Array<{ where: string; value: string }> = [...outputReferenceFields(step)];
+    const fields: Array<{ where: string; value: string; launchEntry?: string }> = [
+      ...outputReferenceFields(step),
+    ];
     if (step.kind === "script" && step.env) {
       for (const [name, value] of Object.entries(step.env)) {
         fields.push({ where: `script.env.${name}`, value });
       }
     }
+    const needed = step.kind === "launch" ? launchVarFilter(step.app, platform) : undefined;
     for (const field of fields) {
       for (const name of requiredVarNames(field.value)) {
+        if (field.launchEntry !== undefined && needed && !needed(field.launchEntry, name)) continue;
         if (!varIsSet(vars, name)) {
           return (
             `${label} ${at.join(".")} (\`${step.kind}\`): \`${field.where}\` takes {{var:${name}}}, ` +
@@ -4559,10 +4568,31 @@ export function unsetVarProblem(
       }
     }
     const inner = blockSteps(step);
-    const problem = inner ? unsetVarProblem(inner, vars, label, at) : undefined;
+    const problem = inner ? unsetVarProblem(inner, vars, label, at, platform) : undefined;
     if (problem) return problem;
   }
   return undefined;
+}
+
+/**
+ * Whether a run on `platform` needs var `name` of a launch entry: only in the
+ * entry that platform reads, or, with no platform, when every entry needs it.
+ */
+function launchVarFilter(
+  app: Launch,
+  platform: string | undefined
+): ((entry: string, name: string) => boolean) | undefined {
+  if (typeof app === "string") return undefined;
+  if (platform !== undefined) {
+    const runs = launchEntryKey(app, platform);
+    return (entry) => entry === runs;
+  }
+  const needs = Object.values(app).map((entry) =>
+    typeof entry === "object" && entry !== null && "url" in entry && entry.url !== undefined
+      ? new Set(requiredVarNames(entry.url))
+      : new Set<string>()
+  );
+  return (_entry, name) => needs.every((names) => names.has(name));
 }
 
 function assertOutputReferences(steps: FlowStep[], trail: number[] = [], label = "Step"): void {
