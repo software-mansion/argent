@@ -347,7 +347,9 @@ describe("a run aborted while a step's tool still runs", () => {
 });
 
 describe("the app's note on a launch step", () => {
-  const COVERED = "A system alert may be showing over the app. Read the screen with describe.";
+  const COVERED = "A system alert is showing over the app. Read the screen with describe.";
+  const TIMEOUT =
+    "Android started the app, but its launch wait ended first (Status: timeout). Wait for the app's screen before the next action.";
   const launchAppStep = (extra = "") =>
     `  - tool: launch-app\n    args: { bundleId: com.acme.app${extra} }\n`;
 
@@ -373,17 +375,16 @@ describe("the app's note on a launch step", () => {
     expect(r.steps[1]!.warning).toBe(COVERED);
   });
 
-  it("keeps the advice of tool: launch-app without a url in the result only", async () => {
-    launchNote = "The app was already running; use restart-app for a new process.";
+  it("shows the Android launch-wait note of tool: launch-app without a url", async () => {
+    launchNote = TIMEOUT;
 
     const r = await run(launchAppStep(), ANDROID);
 
-    expect(r.steps[1]!.result).toMatchObject({ note: launchNote });
-    expect(r.steps[1]!.warning).toBeUndefined();
+    expect(r.steps[1]!.warning).toBe(TIMEOUT);
   });
 
   it("shows the note of tool: restart-app as launch shows it", async () => {
-    launchNote = "Android stopped waiting before the app drew its first frame.";
+    launchNote = TIMEOUT;
 
     const r = await run("  - tool: restart-app\n    args: { bundleId: com.acme.app }\n", ANDROID);
 
@@ -410,6 +411,12 @@ describe("the launch notes a step shows as its warning", () => {
       device("ios", "simulator"),
     ],
     ["open-url with bundleId on Android", "open-url", withUrl, device("android", "emulator")],
+    [
+      "launch-app without a url on Android",
+      "launch-app",
+      { bundleId: APP },
+      device("android", "emulator"),
+    ],
   ])("include %s", (_n, tool, args, d) => {
     expect(launchNoteWarning(tool, args, note, d)).toBe("n");
   });
@@ -432,12 +439,6 @@ describe("the launch notes a step shows as its warning", () => {
       "open-url",
       withUrl,
       device("ios", "device"),
-    ],
-    [
-      "launch-app without a url on an iOS simulator",
-      "launch-app",
-      { bundleId: APP },
-      device("ios", "simulator"),
     ],
     ["open-url without bundleId", "open-url", { url: "https://x" }, device("ios", "simulator")],
     ["a tool that starts no app", "describe", withUrl, device("ios", "simulator")],

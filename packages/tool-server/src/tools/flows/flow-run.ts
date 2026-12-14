@@ -507,13 +507,13 @@ export function pinnedUrlReceiver(
 /**
  * The note of an app start or link that a step shows as its warning, for the
  * `launch` directive and for `tool:` steps alike: news about this start, not
- * advice. A `restart-app` note always tells how the start went (a system alert
- * may cover the app, Android did not deliver the link or wait for the first
- * frame, a Mac app showed no window). `launch-app` and `open-url` with
- * `bundleId` bring news only for a link on an iOS or tvOS simulator or
- * Android, where they check its delivery. Their other notes are advice: the
- * app already ran, a physical iPhone's signing, a link that opens in Safari.
- * Exported for tests.
+ * advice. A `restart-app` note always tells how the start went: a system alert
+ * shows over the app, Android stopped waiting before the first frame, argent
+ * quit its own copy of a Mac app, or the new process showed no window.
+ * `launch-app` and `open-url` with `bundleId` bring the same news on an iOS or
+ * tvOS simulator and on Android. Their notes on a Mac app and a physical
+ * iPhone are advice: the app already ran, the iPhone's signing, a link that
+ * opens in Safari. Exported for tests.
  */
 export function launchNoteWarning(
   toolName: string,
@@ -525,8 +525,8 @@ export function launchNoteWarning(
   if (typeof note !== "string" || !note) return undefined;
   if (toolName === "restart-app") return note;
   if (toolName !== "launch-app" && toolName !== "open-url") return undefined;
-  const { bundleId, url } = (args ?? {}) as { bundleId?: unknown; url?: unknown };
-  if (typeof bundleId !== "string" || typeof url !== "string" || !device) return undefined;
+  const { bundleId } = (args ?? {}) as { bundleId?: unknown };
+  if (typeof bundleId !== "string" || !device) return undefined;
   if (isIosPhysicalDevice(device)) return undefined;
   return device.platform === "ios" || device.platform === "android" ? note : undefined;
 }
@@ -811,9 +811,7 @@ async function runLaunch(state: ExecState, app: Launch): Promise<DirectiveOutcom
   if (signal?.aborted) return ABORTED_OUTCOME;
   if (gate) return { ok: false, reason: gate, acted: `restarted ${bundleId}` };
   state.treeTarget = { bundleId };
-  // A Mac app's note: argent force-quit its own copy, or the new process
-  // showed no window in time. An Android app's note: Android stopped waiting
-  // before the app drew its first frame. The launch worked either way.
+  // The launch worked; its note says how (see launchNoteWarning).
   const warnings = [
     launchNoteWarning("restart-app", { bundleId, url }, restart, device),
     networkCaptureWarning(state, bundleId, restart),

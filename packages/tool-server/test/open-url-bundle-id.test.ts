@@ -200,7 +200,7 @@ describe("open-url with bundleId on an iOS simulator", () => {
     expect(holdGiven()).toEqual({ byHelper: false, ranBefore: { apps: new Set([APP]) } });
   });
 
-  it("returns the in-front check's note, when a system alert may cover the app", async () => {
+  it("returns the in-front check's note, when a system alert shows over the app", async () => {
     helper.present = true;
     exec.schemes = ["myapp"];
     vi.mocked(assertIosUrlLaunchInFront).mockResolvedValueOnce("A system alert covers the app.");
@@ -246,16 +246,22 @@ describe("open-url with bundleId on Android", () => {
     ]);
   });
 
-  it("passes with a note when Android only brought the app's task to the front", async () => {
+  it("passes with no note when Android brought the app's task to the front", async () => {
+    // A singleTask or singleTop activity gets the link in onNewIntent.
     adb.reply =
       "Warning: Activity not started, its current task has been brought to the front\nStatus: ok\n";
 
     const res = await open({ udid: EMULATOR, url: "myapp://orders/7", bundleId: APP });
 
-    expect(res).toMatchObject({
-      opened: true,
-      note: expect.stringContaining("without giving it the URL"),
-    });
+    expect(res).toEqual({ opened: true, url: "myapp://orders/7" });
+  });
+
+  it("passes with a note when Android's launch wait ended first", async () => {
+    adb.reply = "Status: timeout\n";
+
+    const res = await open({ udid: EMULATOR, url: "myapp://orders/7", bundleId: APP });
+
+    expect(res).toMatchObject({ opened: true, note: expect.stringContaining("Status: timeout") });
   });
 
   it("fails with open-url's own code when Android shows a chooser", async () => {
