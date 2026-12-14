@@ -19,6 +19,10 @@ vi.mock("node:child_process", async () => {
     execFile: (cmd: string, args: string[], opts: unknown, cb?: ExecCallback) => {
       const callback = (typeof opts === "function" ? opts : cb) as ExecCallback;
       exec.calls.push({ cmd, args });
+      if (cmd === HELPER_PATH) {
+        callback(null, { stdout: '{"ok":true,"pid":42}\n', stderr: "" });
+        return;
+      }
       let stdout = "";
       if (cmd === "xcrun" && args.includes("get_app_container")) stdout = "/sims/app.app\n";
       if (cmd === "plutil") stdout = JSON.stringify([{ CFBundleURLSchemes: exec.schemes }]);
@@ -26,6 +30,22 @@ vi.mock("node:child_process", async () => {
     },
   };
 });
+
+const HELPER_PATH = "/fake/sim-launcher";
+// Missing by default, so the simctl path runs; the launch helper test sets it.
+const helper = vi.hoisted(() => ({ present: false }));
+
+vi.mock("@argent/native-devtools-ios", async (importActual) => ({
+  ...(await importActual<typeof import("@argent/native-devtools-ios")>()),
+  simLauncherBinaryPath: () => {
+    if (!helper.present) throw new Error("sim-launcher binary not found");
+    return "/fake/sim-launcher";
+  },
+}));
+
+vi.mock("../src/utils/ios-devices", () => ({
+  isTvOsSimulator: vi.fn(async () => false),
+}));
 
 const adb = vi.hoisted(() => ({ calls: [] as string[], reply: "Status: ok\n" }));
 
@@ -59,23 +79,35 @@ vi.mock("../src/utils/ios-url-launch", async (importActual) => {
 });
 
 import { FAILURE_CODES, getFailureSignal, type Registry } from "@argent/registry";
+import type { NativeDevtoolsApi } from "../src/blueprints/native-devtools";
 import { createOpenUrlTool } from "../src/tools/open-url";
 import { assertIosUrlLaunchInFront } from "../src/utils/ios-url-launch";
 import { __primeDepCacheForTests, __resetDepCacheForTests } from "../src/utils/check-deps";
+import { __resetLaunchHelperForTests } from "../src/utils/ios-launch-helper";
 
 const SIM = "AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA";
 const EMULATOR = "emulator-5554";
 const APP = "dev.example.app";
 
-const tool = createOpenUrlTool({} as Registry);
+const nativeApi = {
+  isEnvSetup: () => true,
+  socketPath: "/tmp/test.sock",
+  ensureEnvReady: async () => {},
+  getInitFailure: () => null,
+  networkCaptureAfterLaunch: async () => undefined,
+} as unknown as NativeDevtoolsApi;
+
+const tool = createOpenUrlTool({
+  resolveService: vi.fn(async () => nativeApi),
+} as unknown as Registry);
 const open = (params: Record<string, unknown>) => tool.execute!({}, params as never);
 
-/** The simctl subcommands run, without device lookups. */
+/** The simctl subcommands run, without device lookups, defaults writes, and process lists. */
 function simctl(): string[] {
   return exec.calls
     .filter(({ cmd, args }) => cmd === "xcrun" && args[0] === "simctl")
     .map(({ args }) => (args[1] === "--set" ? args[3]! : args[1]!))
-    .filter((sub) => sub !== "list");
+    .filter((sub) => sub !== "list" && sub !== "spawn");
 }
 
 async function failure(call: Promise<unknown>): Promise<Error> {
@@ -93,13 +125,45 @@ beforeEach(() => {
   adb.calls.length = 0;
   adb.reply = "Status: ok\n";
   sim.launches.length = 0;
+  helper.present = false;
+  __resetLaunchHelperForTests();
   vi.mocked(assertIosUrlLaunchInFront).mockClear();
   __resetDepCacheForTests();
   __primeDepCacheForTests(["xcrun", "adb"]);
 });
 
 describe("open-url with bundleId on an iOS simulator", () => {
-  it("delivers the URL to the running app, with no stop, and checks it came to the front", async () => {
+  it("delivers the URL through the launch helper with the launch env and no terminate", async () => {
+    helper.present = true;
+    exec.schemes = ["myapp"];
+
+    const res = await open({ udid: SIM, url: "myapp://orders/7", bundleId: APP });
+
+    expect(res).toEqual({ opened: true, url: "myapp://orders/7" });
+    const runs = exec.calls.filter(({ cmd }) => cmd === HELPER_PATH).map(({ args }) => args);
+    expect(runs).toHaveLength(1);
+    expect(runs[0]).not.toContain("--terminate");
+    expect(runs[0]).toEqual(
+      expect.arrayContaining([
+        "--bundle-id",
+        APP,
+        "--env",
+        "NATIVE_DEVTOOLS_IOS_CDP_SOCKET=/tmp/test.sock",
+      ])
+    );
+    expect(simctl()).toEqual(["get_app_container"]);
+    // The helper got the app's bundle id: nothing routed, so no hold.
+    expect(assertIosUrlLaunchInFront).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ id: SIM }),
+      APP,
+      "myapp://orders/7",
+      undefined,
+      undefined
+    );
+  });
+
+  it("without the launch helper approves the scheme, opens the URL with no stop, and holds the app in front", async () => {
     exec.schemes = ["myapp"];
 
     const res = await open({ udid: SIM, url: "myapp://orders/7", bundleId: APP });
@@ -109,13 +173,14 @@ describe("open-url with bundleId on an iOS simulator", () => {
       expect.objectContaining({ udid: SIM, bundleId: APP, url: "myapp://orders/7" }),
     ]);
     expect(sim.launches[0]).not.toHaveProperty("stop");
-    expect(simctl()).not.toContain("terminate");
+    expect(simctl()).toEqual(["get_app_container", "openurl"]);
     expect(assertIosUrlLaunchInFront).toHaveBeenCalledWith(
       expect.anything(),
       expect.objectContaining({ id: SIM }),
       APP,
       "myapp://orders/7",
-      undefined
+      undefined,
+      expect.objectContaining({ appsBefore: expect.anything() })
     );
   });
 
@@ -130,11 +195,14 @@ describe("open-url with bundleId on an iOS simulator", () => {
     expect(assertIosUrlLaunchInFront).not.toHaveBeenCalled();
   });
 
-  it("opens an https URL through the system's routing and checks the app", async () => {
+  it("opens an https URL through the system's routing and holds the app in front", async () => {
+    helper.present = true;
+
     await open({ udid: SIM, url: "https://example.com/x", bundleId: APP });
 
     expect(simctl()).toEqual(["openurl"]);
-    expect(assertIosUrlLaunchInFront).toHaveBeenCalled();
+    expect(exec.calls.some(({ cmd }) => cmd === HELPER_PATH)).toBe(false);
+    expect(vi.mocked(assertIosUrlLaunchInFront).mock.calls[0]?.[5]).toHaveProperty("appsBefore");
   });
 
   it("without bundleId opens the URL as before", async () => {

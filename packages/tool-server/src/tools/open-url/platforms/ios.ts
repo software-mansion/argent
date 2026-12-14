@@ -11,6 +11,7 @@ import { simctlArgsForUdid } from "../../../utils/ios-device-sets";
 import { SIMCTL_KILL_SIGNAL } from "../../../utils/simctl-config";
 import { armSimulator } from "../../../utils/simulator-watcher";
 import { XcodeFirstLaunchPendingError } from "../../../utils/dependency-errors";
+import { prepareIosAppLaunch } from "../../../utils/ios-app-launch";
 import {
   assertIosUrlLaunchInFront,
   launchIosSimulatorAppWithUrl,
@@ -28,11 +29,16 @@ export function makeIosImpl(
     handler: async (_services, params, device, options) => {
       if (params.bundleId !== undefined) {
         // The path `launch-app` with `url` takes, without stopping the app: a
-        // running app receives the link in the scene, with no prompt.
-        await launchIosSimulatorAppWithUrl({
+        // running app receives the link in the scene, with no prompt, and an
+        // app that does not run starts as launch-app starts it.
+        const prepared = await prepareIosAppLaunch(registry, device, params.udid);
+        if (prepared.blocked) return prepared.blocked;
+        const routed = await launchIosSimulatorAppWithUrl({
           udid: params.udid,
           bundleId: params.bundleId,
           url: params.url,
+          ready: prepared.launch.accessibility,
+          launchEnv: prepared.launch.launchEnv,
           errorCode: FAILURE_CODES.IOS_OPEN_URL_FAILED,
         });
         await assertIosUrlLaunchInFront(
@@ -40,9 +46,14 @@ export function makeIosImpl(
           device,
           params.bundleId,
           params.url,
+          options?.signal,
+          routed
+        );
+        const networkCapture = await prepared.launch.networkCaptureAfterLaunch(
+          params.bundleId,
           options?.signal
         );
-        return { opened: true, url: params.url };
+        return { opened: true, url: params.url, ...(networkCapture ? { networkCapture } : {}) };
       }
       await armSimulator(params.udid);
       try {
