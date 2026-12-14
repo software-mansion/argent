@@ -475,6 +475,8 @@ Each accented letter can be lowercase or uppercase. Argent types the accented le
 
 On an iOS simulator, `paste` reads the field back in the same way as `keyboard`. When the app refuses the paste, the result contains `verified: false` and a `warning`.
 
+On apksim, `paste` enters the text in the focused field and leaves the clipboard unchanged.
+
 On Chromium, `keyboard` inserts a character outside ASCII, such as `Ż` or an emoji, as text. The page receives an `input` event for it, but no `keydown` or `keyup`.
 
 In `run-sequence`, Argent waits for the element tree to stop changing after some steps:
