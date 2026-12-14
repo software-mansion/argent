@@ -1,0 +1,171 @@
+import { readFile, stat } from "node:fs/promises";
+import { basename } from "node:path";
+import { getSauceLabsCapabilities, getSauceLabsRegion } from "@argent/configuration-core";
+import { FAILURE_CODES, FailureError } from "@argent/registry";
+import type { WebDriverProvider } from "../provider";
+import { basicAuth, networkReason, type Capabilities, type WebDriverHub } from "../wire";
+
+const OPTIONS = "sauce:options";
+const NEW_COMMAND_TIMEOUT = "appium:newCommandTimeout";
+/** Virtual devices end a session after `sauce:options.idleTimeout` seconds without a command. */
+const DEFAULT_IDLE_TIMEOUT_S = 90;
+/** Real devices end it after `appium:newCommandTimeout` seconds instead. */
+const DEFAULT_NEW_COMMAND_TIMEOUT_S = 60;
+const UPLOAD_TIMEOUT_MS = 30 * 60_000;
+const JOB_LOOKUP_TIMEOUT_MS = 10_000;
+
+function sauceOptions(capabilities: Capabilities): Record<string, unknown> {
+  const options = capabilities[OPTIONS];
+  return typeof options === "object" && options !== null && !Array.isArray(options)
+    ? (options as Record<string, unknown>)
+    : {};
+}
+
+function positiveNumber(value: unknown, fallback: number): number {
+  return typeof value === "number" && value > 0 ? value : fallback;
+}
+
+function regionOf(hub: WebDriverHub): string {
+  return new URL(hub.url).host.replace(/^ondemand\./, "").replace(/\.saucelabs\.com$/, "");
+}
+
+function restBase(hub: WebDriverHub): string {
+  return `https://api.${regionOf(hub)}.saucelabs.com`;
+}
+
+function dashboardBase(hub: WebDriverHub): string {
+  const region = regionOf(hub);
+  return region === "us-west-1"
+    ? "https://app.saucelabs.com"
+    : `https://app.${region}.saucelabs.com`;
+}
+
+function uploadFailure(
+  message: string,
+  cause?: unknown,
+  kind: "network" | "validation" = "network"
+): FailureError {
+  return new FailureError(
+    message,
+    {
+      error_code: FAILURE_CODES.WEBDRIVER_APP_UPLOAD_FAILED,
+      failure_stage: "webdriver_app_upload",
+      failure_area: "tool_server",
+      error_kind: kind,
+    },
+    cause instanceof Error ? { cause } : undefined
+  );
+}
+
+function storageId(text: string): unknown {
+  try {
+    return (JSON.parse(text) as { item?: { id?: unknown } }).item?.id;
+  } catch {
+    return undefined;
+  }
+}
+
+async function readApp(localPath: string, name: string): Promise<Blob> {
+  try {
+    if (!(await stat(localPath)).isFile()) {
+      throw uploadFailure(
+        `${name} is a directory. Sauce Labs takes a .zip that holds the .app bundle for iOS ` +
+          "simulators, an .ipa for iOS devices, and an .apk or .aab for Android.",
+        undefined,
+        "validation"
+      );
+    }
+    return new Blob([await readFile(localPath)]);
+  } catch (err) {
+    if (err instanceof FailureError) throw err;
+    throw uploadFailure(`Cannot read ${localPath}: ${(err as Error).message}`, err, "validation");
+  }
+}
+
+async function uploadToAppStorage(
+  hub: WebDriverHub,
+  localPath: string,
+  signal?: AbortSignal
+): Promise<string> {
+  const name = basename(localPath);
+  const form = new FormData();
+  form.append("payload", await readApp(localPath, name), name);
+  form.append("name", name);
+  const timeout = AbortSignal.timeout(UPLOAD_TIMEOUT_MS);
+  let response: Response;
+  let text: string;
+  try {
+    response = await fetch(`${restBase(hub)}/v1/storage/upload`, {
+      method: "POST",
+      headers: hub.headers,
+      body: form,
+      signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+    });
+    text = await response.text();
+  } catch (err) {
+    throw uploadFailure(
+      `Cannot upload ${name} to Sauce Labs App Storage: ${networkReason(err)}`,
+      err
+    );
+  }
+  if (!response.ok) {
+    throw uploadFailure(
+      `Sauce Labs App Storage refused ${name} (HTTP ${response.status}): ${text.slice(0, 300)}`
+    );
+  }
+  const id = storageId(text);
+  if (typeof id !== "string") {
+    throw uploadFailure(`Sauce Labs App Storage answered without a file id: ${text.slice(0, 300)}`);
+  }
+  return `storage:${id}`;
+}
+
+/**
+ * Sauce Labs uses the WebDriver session id as the job id of a virtual device; a real device job
+ * can have its own id, so the link is given only when the Jobs API knows the session id.
+ */
+async function isJob(hub: WebDriverHub, path: string): Promise<boolean> {
+  const response = await fetch(`${restBase(hub)}${path}`, {
+    headers: hub.headers,
+    signal: AbortSignal.timeout(JOB_LOOKUP_TIMEOUT_MS),
+  });
+  return response.ok;
+}
+
+export const sauceLabsProvider: WebDriverProvider = {
+  id: "saucelabs",
+  name: "Sauce Labs",
+  setupHint:
+    "Set SAUCE_USERNAME and SAUCE_ACCESS_KEY in the environment of the tool-server, and the " +
+    "data center with `argent config set sauceLabs.region <region>` when it is not us-west-1.",
+  hub() {
+    const username = process.env.SAUCE_USERNAME?.trim();
+    const accessKey = process.env.SAUCE_ACCESS_KEY?.trim();
+    if (!username || !accessKey) return null;
+    return {
+      url: `https://ondemand.${getSauceLabsRegion()}.saucelabs.com/wd/hub`,
+      headers: { Authorization: basicAuth(username, accessKey) },
+    };
+  },
+  defaultCapabilities() {
+    return getSauceLabsCapabilities() ?? {};
+  },
+  prepareCapabilities(capabilities: Capabilities) {
+    return { ...capabilities, [OPTIONS]: { name: "Argent", ...sauceOptions(capabilities) } };
+  },
+  uploadApp: uploadToAppStorage,
+  idleTimeoutSeconds(capabilities: Capabilities) {
+    return Math.min(
+      positiveNumber(sauceOptions(capabilities).idleTimeout, DEFAULT_IDLE_TIMEOUT_S),
+      positiveNumber(capabilities[NEW_COMMAND_TIMEOUT], DEFAULT_NEW_COMMAND_TIMEOUT_S)
+    );
+  },
+  async sessionLinks(hub: WebDriverHub, sessionId: string) {
+    const user = encodeURIComponent(process.env.SAUCE_USERNAME?.trim() ?? "");
+    const found = await Promise.all([
+      isJob(hub, `/rest/v1/${user}/jobs/${sessionId}`),
+      isJob(hub, `/v1/rdc/jobs/${sessionId}`),
+    ]);
+    return found.includes(true) ? { dashboard: `${dashboardBase(hub)}/tests/${sessionId}` } : {};
+  },
+};

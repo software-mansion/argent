@@ -111,6 +111,8 @@ export {
   getAndroidAdbServerPort,
   getAppiumCapabilities,
   getAppiumUrl,
+  getSauceLabsCapabilities,
+  getSauceLabsRegion,
   getE2eBaselinesDirectory,
   isAutoUpdateEnabled,
   UnknownConfigKeyError,
