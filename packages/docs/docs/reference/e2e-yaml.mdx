@@ -608,13 +608,13 @@ Add `url` to an `ios`, `android`, or `native` entry to start the app from a deep
 
 - The URL needs a scheme, such as `acme://`. Argent checks a URL that holds a reference after the reference resolves.
 - `url` takes [var references](#var-references), [output references](#script-output), and `{{secret:NAME}}` placeholders. The report shows a placeholder, not the secret. The app id and `args` take literal values only.
-- `url` works on iOS and tvOS simulators, physical iPhones, and Android. A `native` entry with `url` fails on a Mac app, Vega, or HarmonyOS before Argent stops the app. Give that platform its own entry without `url`.
+- `url` works on iOS and tvOS simulators, physical iPhones, and Android. A `url` fails on a Mac app, Vega, HarmonyOS, or an Argent Cloud simulator before Argent stops the app. Give that platform its own entry without `url`. An Argent Cloud simulator reads the `ios` entry, so run such an e2e test on a local simulator.
 - On an iOS simulator, one entry cannot combine `args` and `url`.
 - The `launch` step waits until the app is in front. Put an `await` for an element of the target screen after it.
 
 On Android, Argent sends the link to the package of the app. An `https` link then reaches the app also when Android has not verified the domain for the app. A test with an `https` link does not prove that App Links verification works.
 
-For how each platform starts the app with the link, see [`restart-app`](/docs/reference/tools#start-and-restart-an-app).
+For how each platform starts the app with the link, see [`url` on `restart-app`](/docs/reference/tools#devices-and-apps).
 
 ### Launch a Mac app
 

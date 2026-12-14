@@ -41,6 +41,7 @@ useAutoAdvancingClock();
 const IOS = "00000000-0000-0000-0000-0000000000ab";
 const VEGA = "amazon-4a27df03c9777152";
 const HARMONY = "harmony-127.0.0.1:5555";
+const REMOTE = `remote:${IOS}`;
 const APP = "com.acme.app";
 let tmpDir: string;
 
@@ -163,19 +164,29 @@ describe("launch with a url", () => {
     }
   );
 
+  const WORKS_ON = "It works on iOS and tvOS simulators, physical iPhones, and Android.";
   it.each([
-    ["Vega", VEGA, "vega"],
-    ["HarmonyOS", HARMONY, "harmony"],
-  ])("fails a native entry with a url on %s before stopping the app", async (_n, device, key) => {
+    ["a native entry on Vega", VEGA, "native", "Vega. " + WORKS_ON + " Give `vega` its own"],
+    [
+      "a native entry on HarmonyOS",
+      HARMONY,
+      "native",
+      "HarmonyOS. " + WORKS_ON + " A HarmonyOS run reads the `native` entry: remove its url",
+    ],
+    [
+      "an ios entry on an Argent Cloud simulator",
+      REMOTE,
+      "ios",
+      "an Argent Cloud simulator. " + WORKS_ON + " Run this e2e test on a local simulator",
+    ],
+  ])("fails %s with a url before stopping the app", async (_n, device, key, reason) => {
     const r = await run(
-      `version: 3\nsteps:\n  - launch: { native: { app: ${APP}, url: acme://home } }\n`,
+      `version: 3\nsteps:\n  - launch: { ${key}: { app: ${APP}, url: acme://home } }\n`,
       device
     );
 
     expect(statuses(r)).toEqual(["launch:error"]);
-    expect(r.steps[0]!.reason).toBe(
-      `launch with a url is not supported on platform "${key}". Give that platform its own launch entry without url`
-    );
+    expect(r.steps[0]!.reason).toContain(`launch with a url is not supported on ${reason}`);
     expect(restarts()).toEqual([]);
   });
 });

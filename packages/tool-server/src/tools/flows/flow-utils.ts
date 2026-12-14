@@ -4460,7 +4460,7 @@ export function resolveStepReferences<S extends FlowStep>(
 function secretVarReason(where: string, name: string): string {
   return (
     `\`${where}\` takes {{var:${name}}}, whose value is a {{secret:...}} placeholder. ` +
-    "A secret resolves only in text a step types, a tool's arguments and a script's env; " +
+    "A secret resolves only in text a step types, a tool's arguments, a launch url, and a script's env; " +
     "here it would be compared as literal text that is never on screen"
   );
 }
