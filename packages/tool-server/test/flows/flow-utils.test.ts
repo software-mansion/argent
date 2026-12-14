@@ -607,6 +607,51 @@ describe("parseFlow", () => {
     expect(parseFlow(serializeFlow(flow)).steps).toEqual(flow.steps);
   });
 
+  it("parses and round-trips type.clear, keeping only the opt-in", async () => {
+    const flow = parseFlow(
+      'version: 3\nsteps:\n  - type: { into: email, text: "a@b.com", clear: true }\n'
+    );
+    expect(flow.steps).toEqual([
+      { kind: "type", into: { text: "email", loose: true }, text: "a@b.com", clear: true },
+    ]);
+    expect(serializeFlow(flow)).toContain("clear: true");
+    expect(parseFlow(serializeFlow(flow)).steps).toEqual(flow.steps);
+    const off = parseFlow(
+      'version: 3\nsteps:\n  - type: { into: email, text: "x", clear: false }\n'
+    );
+    expect(off.steps[0]).not.toHaveProperty("clear");
+  });
+
+  it("rejects a non-boolean type.clear", async () => {
+    expect(() =>
+      parseFlow('version: 3\nsteps:\n  - type: { into: email, text: "x", clear: "yes" }\n')
+    ).toThrow(/type.clear must be a boolean/);
+  });
+
+  it("refuses type.clear in a file older than version 3", async () => {
+    // An iOS simulator runs an older file on the runner from before `clear`,
+    // which would type beside the old text.
+    for (const steps of [
+      '  - type: { into: email, text: "x", clear: true }\n',
+      '  - when: { visible: Title }\n    steps:\n      - type: { into: email, text: "x", clear: true }\n',
+    ]) {
+      for (const header of ["", "version: 2\n"]) {
+        expect(() => parseFlow(`${header}steps:\n${steps}`)).toThrow(
+          "Invalid e2e test file: type.clear needs `version: 3` at the top of the file"
+        );
+      }
+    }
+    expect(() =>
+      parseFlow(
+        "steps:\n" +
+          "  - type: { into: email, text: x, clear: true }\n" +
+          "  - scroll-to: { target: Continue, from: { x: 0.08, y: 0.8 } }\n"
+      )
+    ).toThrow(
+      "Invalid e2e test file: scroll-to.from and type.clear need `version: 3` at the top of the file"
+    );
+  });
+
   it("rejects a non-boolean type.submit", async () => {
     expect(() => parseFlow('steps:\n  - type: { into: email, text: "x", submit: 3 }\n')).toThrow();
   });

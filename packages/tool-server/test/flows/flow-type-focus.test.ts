@@ -122,6 +122,41 @@ describe("type directive focus wait", () => {
     expect(keys[0]!.t - tap!.t).toBeGreaterThanOrEqual(720);
   });
 
+  it("clears and types in one keyboard call after focus lands when clear is set", async () => {
+    let hierarchyReads = 0;
+    const calls: Call[] = [];
+    const registry = mockRegistry(calls, () => {
+      hierarchyReads++;
+      return { xml: emailXml(hierarchyReads >= 4) };
+    });
+
+    await writeFlow("replace", {
+      executionPrerequisite: "",
+      steps: [
+        { kind: "type", into: { identifier: "email" }, text: "a@b.com", clear: true },
+        { kind: "type", into: { identifier: "email" }, text: "c@d.com", submit: false },
+      ],
+    });
+
+    const result = asRun(
+      await createRunFlowTool(registry).execute(
+        {},
+        { name: "replace", project_root: tmpDir, device: ANDROID_DEVICE }
+      )
+    );
+
+    expect(result.ok).toBe(true);
+    // One call that both clears and types, so the app never sees the field
+    // empty between two calls; a step without `clear` sends no `clear` key.
+    expect(calls.filter((c) => c.id === "keyboard").map((c) => c.args)).toEqual([
+      { text: "a@b.com", clear: true, udid: ANDROID_DEVICE },
+      { key: "enter", udid: ANDROID_DEVICE },
+      { text: "c@d.com", udid: ANDROID_DEVICE },
+    ]);
+    // The clear waits for the field's focus like the typing does.
+    expect(hierarchyReads).toBeGreaterThanOrEqual(4);
+  });
+
   /** An iOS screen with one email field, focused once `focusedFrom` reads have happened. */
   function stubIosTree(source: DescribeSource, focusedFrom: number): () => number {
     let reads = 0;

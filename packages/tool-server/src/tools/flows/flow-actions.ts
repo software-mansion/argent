@@ -3499,13 +3499,15 @@ function markActed(err: unknown, acted: string): unknown {
 
 /**
  * Resolve `into` → tap to focus → wait for focus to land → type text via the
- * keyboard tool. Unless `submit` is explicitly `false`, a trailing Enter commits
- * the value and dismisses the keyboard so it can't obscure later steps (chained
- * form fields ending in an explicit submit `tap` should pass `submit: false`).
+ * keyboard tool. With `clear: true`, the same keyboard call first empties the
+ * field, so the text replaces the old value instead of joining it. Unless
+ * `submit` is explicitly `false`, a trailing Enter commits the value and
+ * dismisses the keyboard so it can't obscure later steps (chained form fields
+ * ending in an explicit submit `tap` should pass `submit: false`).
  */
 async function runType(
   env: ActionEnv,
-  step: { into: FlowSelector; text: string; submit?: boolean }
+  step: { into: FlowSelector; text: string; clear?: boolean; submit?: boolean }
 ): Promise<DirectiveOutcome> {
   const resolved = await waitForTouchFrame(env, step.into, "text", true);
   if ("fail" in resolved) return resolved.fail;
@@ -3524,8 +3526,16 @@ async function runType(
     // its own), so a cancelled run can never type into whatever the app has
     // focused after the caller gave up.
     if (env.signal?.aborted) return ABORTED_OUTCOME;
-    acted = "may have typed a part of its text";
-    await invokeOnDevice(env, "keyboard", { text: step.text });
+    // One call, not a clear and then a type: the keyboard tool replaces the
+    // value as one edit where the platform allows, so the app never reacts to
+    // an empty field in between.
+    acted = step.clear
+      ? "may have cleared its field or typed a part of its text"
+      : "may have typed a part of its text";
+    await invokeOnDevice(env, "keyboard", {
+      text: step.text,
+      ...(step.clear === true ? { clear: true } : {}),
+    });
   } catch (err) {
     throw markActed(err, acted);
   }

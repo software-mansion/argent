@@ -949,7 +949,7 @@ export type FlowStep =
       momentum?: boolean;
       duration?: number;
     }
-  | { kind: "type"; into: FlowSelector; text: string; submit?: boolean }
+  | { kind: "type"; into: FlowSelector; text: string; clear?: boolean; submit?: boolean }
   | {
       kind: "await";
       condition: WaitCondition;
@@ -1317,7 +1317,7 @@ type YamlStep =
   | { tap: TapBody }
   | { "long-press": YamlTarget | { on: YamlTarget; duration?: number } }
   | { swipe: SwipeBody }
-  | { type: { into: YamlSelector; text: string; submit?: boolean } }
+  | { type: { into: YamlSelector; text: string; clear?: boolean; submit?: boolean } }
   | { await: (YamlWaitCondition & { timeout?: number }) | YamlIdleCondition }
   | { assert: YamlWaitCondition | YamlOutputCheck }
   | { wait: number }
@@ -1927,10 +1927,11 @@ function toYamlStep(step: FlowStep): YamlStep {
       return { swipe: body };
     }
     case "type": {
-      const body: { into: YamlSelector; text: string; submit?: boolean } = {
+      const body: { into: YamlSelector; text: string; clear?: boolean; submit?: boolean } = {
         into: selectorToYaml(step.into),
         text: step.text,
       };
+      if (step.clear === true) body.clear = true;
       // `submit` defaults to true; only serialize the explicit opt-out.
       if (step.submit === false) body.submit = false;
       return { type: body };
@@ -4701,12 +4702,22 @@ function fromYamlStep(
   if ("swipe" in raw) return parseSwipe((raw as { swipe: unknown }).swipe, raw);
 
   if ("type" in raw) {
-    const body = (raw as { type: { into?: unknown; text?: unknown; submit?: unknown } }).type;
+    const body = (
+      raw as { type: { into?: unknown; text?: unknown; clear?: unknown; submit?: unknown } }
+    ).type;
     if (!body || typeof body !== "object") badEntry(raw, "type needs { into, text }");
     // A misspelled `sumbit` would silently drop the submit opt-out.
-    rejectUnknownKeys(raw, body as Record<string, unknown>, ["into", "text", "submit"], "type");
+    rejectUnknownKeys(
+      raw,
+      body as Record<string, unknown>,
+      ["into", "text", "clear", "submit"],
+      "type"
+    );
     if (typeof body.text !== "string" || body.text.length === 0) {
       badEntry(raw, "type needs a non-empty text");
+    }
+    if (body.clear !== undefined && typeof body.clear !== "boolean") {
+      badEntry(raw, "type.clear must be a boolean");
     }
     if (body.submit !== undefined && typeof body.submit !== "boolean") {
       badEntry(raw, "type.submit must be a boolean");
@@ -4716,6 +4727,8 @@ function fromYamlStep(
       into: parseSelector(body.into, "type.into"),
       text: body.text,
     };
+    // `clear` defaults to false; only keep the explicit opt-in.
+    if (body.clear === true) step.clear = true;
     if (body.submit === false) step.submit = false;
     return step;
   }
@@ -4926,7 +4939,7 @@ function fromYamlStep(
  *   only for a landscape or upside-down UI on an iOS simulator.
  * - 3: its points are as in version 2. On an iOS simulator, its selectors
  *   resolve against the accessibility tree `describe` shows, not the UIView
- *   hierarchy. Selector states, `has`, and `scroll-to.from` need it.
+ *   hierarchy. Selector states, `has`, `scroll-to.from`, and `type.clear` need it.
  *
  * An older file still runs as it was recorded. On an iOS simulator, a version 1
  * or 2 e2e test runs on the runner from before version 3
@@ -4974,12 +4987,41 @@ export function version3SelectorUse(flow: FlowFile): string | undefined {
   return version3SelectorUses.get(flow);
 }
 
-/** The flows parseFlow read that hold a `scroll-to.from`, beside the flow like {@link olderFormatVersions}. */
-const scrollToFromFlows = new WeakSet<FlowFile>();
+/**
+ * The step fields that came with version 3, each with the test for a step that
+ * uses it. An iOS simulator runs an older file on the runner from before them,
+ * which would drop them.
+ */
+const VERSION_3_STEP_FIELDS: readonly (readonly [string, (step: FlowStep) => boolean])[] = [
+  ["scroll-to.from", (s) => s.kind === "scroll-to" && s.from !== undefined],
+  ["type.clear", (s) => s.kind === "type" && s.clear === true],
+];
 
-/** Whether `flow` (as parseFlow read it) holds a `scroll-to.from`, which needs version 3. */
-export function usesScrollToFrom(flow: FlowFile): boolean {
-  return scrollToFromFlows.has(flow);
+/** The version 3 step fields that `list` or its blocks use, in their fixed order. */
+function version3StepFields(list: readonly FlowStep[]): string[] {
+  const used = new Set<string>();
+  const visit = (steps: readonly FlowStep[]): void => {
+    for (const step of steps) {
+      for (const [name, uses] of VERSION_3_STEP_FIELDS) if (uses(step)) used.add(name);
+      visit(blockSteps(step) ?? []);
+    }
+  };
+  visit(list);
+  return VERSION_3_STEP_FIELDS.map(([name]) => name).filter((name) => used.has(name));
+}
+
+/**
+ * The version 3 step fields of the flows parseFlow read, as a phrase such as
+ * "`scroll-to.from`", beside the flow like {@link olderFormatVersions}.
+ */
+const version3StepUses = new WeakMap<FlowFile, string>();
+
+/**
+ * The step fields of `flow` (as parseFlow read it) that need version 3, such as
+ * "`type.clear`". Undefined when it has none.
+ */
+export function version3StepUse(flow: FlowFile): string | undefined {
+  return version3StepUses.get(flow);
 }
 
 /**
@@ -5199,16 +5241,10 @@ function parseFlowContent(content: string, stepErrors?: StepParseError[]): FlowF
     ...(shutdown.length > 0 ? { shutdown } : {}),
   };
   validateFlow(flow);
-  // `scroll-to.from` came with version 3: an iOS simulator runs an older file
-  // on the runner from before it, which would drop it.
-  const fromIn = (list: FlowStep[]): boolean =>
-    list.some(
-      (s) => (s.kind === "scroll-to" && s.from !== undefined) || fromIn(blockSteps(s) ?? [])
-    );
-  const usesFrom = fromIn([...steps, ...shutdown]);
-  if (version < FLOW_FILE_VERSION && usesFrom) {
+  const stepFields = version3StepFields([...steps, ...shutdown]);
+  if (version < FLOW_FILE_VERSION && stepFields.length > 0) {
     throw new FailureError(
-      "Invalid e2e test file: scroll-to.from needs `version: 3` at the top of the file",
+      `Invalid e2e test file: ${stepFields.join(" and ")} ${stepFields.length > 1 ? "need" : "needs"} \`version: 3\` at the top of the file`,
       {
         error_code: FAILURE_CODES.FLOW_FILE_INVALID,
         failure_stage: "flow_file_parse",
@@ -5232,7 +5268,9 @@ function parseFlowContent(content: string, stepErrors?: StepParseError[]): FlowF
   }
   if (version < FLOW_FILE_VERSION) olderFormatVersions.set(flow, version);
   if (version3Use !== undefined) version3SelectorUses.set(flow, version3Use);
-  if (usesFrom) scrollToFromFlows.add(flow);
+  if (stepFields.length > 0) {
+    version3StepUses.set(flow, stepFields.map((name) => `\`${name}\``).join(" and "));
+  }
   return flow;
 }
 
