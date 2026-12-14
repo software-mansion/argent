@@ -78,7 +78,7 @@ ANDROID_CLI_APKSIM=1 android apksim -- adbd --headless
 On apksim, the agent reads the screen, takes screenshots, taps, swipes, and presses the back button. The agent also starts and restarts apps, and runs [end-to-end tests](/docs/features/e2e). These limits apply:
 
 - Other tools do not work (for example, typing, pinching, rotation, opening URLs, screen recording, network inspection, profiling, and JavaScript debugging).
-- apksim has no home screen. Until the agent starts an app, the screen is empty.
+- apksim has no home screen. Until the agent starts an app, `describe` shows nothing, and screenshots and taps fail.
 - Every app that the agent starts keeps running on apksim. The agent works with the app that it started last. When that app stops, the agent works with the running app that started most recently.
 - apksim uses the serial of an Android emulator (for example, `emulator-5554`). Do not run apksim and an Android emulator on the same serial.
 - Release builds of React Native apps do not start on apksim.
