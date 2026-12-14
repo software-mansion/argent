@@ -3557,8 +3557,9 @@ async function runType(
         acted,
       };
     }
-    // One call, not a clear and then a type: no gap between two calls where a
-    // later step or the app could move focus.
+    // The keyboard backends still clear and then type as two edits, but one
+    // call lets iOS, Android, and Chromium refuse un-typeable text before they
+    // clear the field.
     acted = step.clear
       ? "may have cleared its field or typed a part of its text"
       : "may have typed a part of its text";

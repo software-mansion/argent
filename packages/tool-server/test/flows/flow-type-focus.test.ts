@@ -155,8 +155,8 @@ describe("type directive focus wait", () => {
 
     expect(result.ok).toBe(true);
     expect(hierarchyReads).toBe(4);
-    // One call, so no later step or app reaction can move focus between the
-    // clear and the typing.
+    // One call, so the keyboard tool can refuse un-typeable text before it
+    // clears the field.
     expect(calls.filter((c) => c.id === "keyboard").map((c) => c.args)).toEqual([
       { text: "a@b.com", clear: true, udid: ANDROID_DEVICE },
     ]);
