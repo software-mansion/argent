@@ -97,6 +97,8 @@ function cropIdentityParts(s: FlowSelector): unknown[] {
     s[state],
   ]);
   if (states.length > 0) own.push(states);
+  // So does an exact text, which came after them.
+  if (s.textEquals !== undefined) own.push(["equals", s.textEquals]);
   const scopes = SELECTOR_RELATIONS.filter((relation) => relation !== "has").map((relation) => {
     const nested = s[relation];
     return nested === undefined ? null : cropIdentityParts(nested);

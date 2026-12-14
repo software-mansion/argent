@@ -28,7 +28,9 @@ For Vega, use `tool: tv-remote` and `tool: keyboard`, with focus or navigation c
 
 ## Selectors
 
-Use explicit maps. All supplied fields must match. `id` is an exact, case-insensitive match. `text` and `role` match substrings without regard to case. Whitespace runs fold to one space in IDs and text. An unqualified Android ID can match a qualified resource ID. Prefer stable app IDs or labels that identify the control across the test's data and locales.
+Use explicit maps. All supplied fields must match. `id` is an exact, case-insensitive match. Plain `text` and `role` match substrings without regard to case. Whitespace runs fold to one space in IDs and text. An unqualified Android ID can match a qualified resource ID. Prefer stable app IDs or labels that identify the control across the test's data and locales.
+
+Use `text: { equals: <text> }` to match the element's whole label or value, ignoring case. It requires `version: 3` and accepts vars. `text: { matches: '<regex>' }` is case-sensitive, preserves whitespace, and rejects vars.
 
 ```yaml
 - tap: { id: save-button }

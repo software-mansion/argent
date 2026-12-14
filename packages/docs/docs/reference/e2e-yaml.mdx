@@ -91,7 +91,7 @@ Argent reads a file without `version` as version 1. Set `version: 3` in a new fi
 
 ### Repair or update an existing test
 
-On every platform, selector state fields, `has` scopes, and `scroll-to.from` require `version: 3`.
+On every platform, selector state fields, `has` scopes, `text: { equals: … }`, and `scroll-to.from` require `version: 3`.
 
 On iOS simulators, Argent resolves the selectors of a version 1 or 2 e2e test against the app’s native view hierarchy. A selector from `e2e-tree` can miss in that hierarchy. The runner tree, keyboard, and scroll rules in this reference describe version 3.
 
@@ -206,13 +206,14 @@ A selector finds an element on the screen. Write a selector as an explicit map:
 { text: Save }
 { role: button }
 { id: settings-row, text: Notifications }
+{ text: { equals: Follow } }
 { text: { matches: '^Order #\d+$' } }
 ```
 
 | Field      | Match                                                                                           |
 | ---------- | ----------------------------------------------------------------------------------------------- |
 | `id`       | Exact, case-insensitive. The test id or accessibility id                                        |
-| `text`     | Case-insensitive substring, or `{ matches: <regex> }`                                           |
+| `text`     | Case-insensitive substring, `{ equals: <text> }`, or `{ matches: <regex> }`                     |
 | `role`     | Case-insensitive substring of the element role                                                  |
 | `any`      | Any element. Takes only `true`. Pair it with a relational scope                                 |
 | `selected` | `true`: The element is selected. `false`: It is not selected. See [State fields](#state-fields) |
@@ -220,6 +221,10 @@ A selector finds an element on the screen. Write a selector as an explicit map:
 | `disabled` | `true`: The element is disabled. `false`: It is not disabled                                    |
 
 All fields in a selector must match. A run of whitespace, including a no-break space, matches one space in `id` and `text`. An unqualified Android id also matches its qualified resource id. `identifier` is an alias of `id`. Use single quotes for a regex with a backslash. `any: true` is the only selector without its own `id`, `text`, or `role`, so it needs a relational scope (for example, `{ any: true, next: { text: Danger zone } }`).
+
+A plain `text` also matches a longer label. For example, `{ text: Follow }` matches “Following.” Thus `hidden: { text: Follow }` fails while “Following” shows. `{ equals: <text> }` matches only the whole label or the whole value of the element, without regard to case. Use `equals` when the screen can show a longer text that holds the expected text. `equals` takes a [var reference](#var-references). `matches` does not. The `await-ui-element` tool does not take `equals` or `matches` in a selector. Its `textMatch: equals` applies only to `condition: text`. With a different condition, Argent rejects it.
+
+While you record a `visible` or `exists` check with `e2e-add-step`, the answer can have a warning. The warning comes when the plain `text` of the selector matches only a part of the text of the element that the answer names. It does not come when a match that the check reads holds the text whole. A `visible` check reads only the shown matches. The warning names the whole text and the `equals` form, with the var reference that the step holds. It comes only for a step that the e2e test file saves, and not for the steps of a `run:` fragment.
 
 A bare string (for example, `tap: Save`) is a loose selector. It tries `id` first, then `text`. Prefer the map form.
 
