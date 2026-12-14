@@ -33,7 +33,7 @@ export function makeIosImpl(
         // app that does not run starts as launch-app starts it.
         const prepared = await prepareIosAppLaunch(registry, device, params.udid);
         if (prepared.blocked) return prepared.blocked;
-        const routed = await launchIosSimulatorAppWithUrl({
+        const opened = await launchIosSimulatorAppWithUrl({
           udid: params.udid,
           bundleId: params.bundleId,
           url: params.url,
@@ -47,7 +47,7 @@ export function makeIosImpl(
           params.bundleId,
           params.url,
           options?.signal,
-          routed
+          opened
         );
         const networkCapture = await prepared.launch.networkCaptureAfterLaunch(
           params.bundleId,

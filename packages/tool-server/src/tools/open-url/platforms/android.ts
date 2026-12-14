@@ -14,7 +14,13 @@ export const androidImpl: PlatformImpl<OpenUrlServices, OpenUrlParams, OpenUrlRe
     if (params.bundleId !== undefined) {
       // The intent `launch-app` with `url` sends, without stopping the app: a
       // running activity that takes it receives it in `onNewIntent`.
-      const note = await startAndroidAppWithUrl(params.udid, params.bundleId, params.url);
+      const note = await startAndroidAppWithUrl(
+        params.udid,
+        params.bundleId,
+        params.url,
+        undefined,
+        FAILURE_CODES.ANDROID_OPEN_URL_FAILED
+      );
       return { opened: true, url: params.url, ...(note && { note }) };
     }
     // `adb shell` re-parses the command in the device's shell, where `&`, `?`,

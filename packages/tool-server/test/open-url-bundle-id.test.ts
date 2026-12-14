@@ -10,6 +10,8 @@ type ExecCallback = (err: Error | null, out: { stdout: string; stderr: string })
 const exec = vi.hoisted(() => ({
   calls: [] as Array<{ cmd: string; args: string[] }>,
   schemes: [] as string[],
+  /** The app has a process before the URL. */
+  running: false,
 }));
 
 vi.mock("node:child_process", async () => {
@@ -26,6 +28,8 @@ vi.mock("node:child_process", async () => {
       let stdout = "";
       if (cmd === "xcrun" && args.includes("get_app_container")) stdout = "/sims/app.app\n";
       if (cmd === "plutil") stdout = JSON.stringify([{ CFBundleURLSchemes: exec.schemes }]);
+      if (cmd === "xcrun" && args.includes("launchctl") && exec.running)
+        stdout = `4242\t0\tUIKitApplication:${APP}[1a2b][rb-legacy]\n`;
       callback(null, { stdout, stderr: "" });
     },
   };
@@ -61,6 +65,7 @@ vi.mock("../src/utils/adb", async (importActual) => ({
   ...(await importActual<typeof import("../src/utils/adb")>()),
   adbShell: vi.fn(async (_serial: string, cmd: string) => {
     adb.calls.push(cmd);
+    if (cmd.startsWith("pm path ")) return "package:/data/app/base.apk\n";
     return adb.reply;
   }),
   runAdb: vi.fn(async (args: string[]) => {
@@ -131,6 +136,7 @@ async function failure(call: Promise<unknown>): Promise<Error> {
 beforeEach(() => {
   exec.calls.length = 0;
   exec.schemes = [];
+  exec.running = false;
   adb.calls.length = 0;
   adb.reply = "Status: ok\n";
   sim.launches.length = 0;
@@ -168,12 +174,13 @@ describe("open-url with bundleId on an iOS simulator", () => {
       APP,
       "myapp://orders/7",
       undefined,
-      undefined
+      { byHelper: true }
     );
   });
 
-  it("without the launch helper approves the scheme, opens the URL with no stop, and holds the app in front", async () => {
+  it("without the launch helper approves the scheme, opens the URL with no stop, and holds the running app in front", async () => {
     exec.schemes = ["myapp"];
+    exec.running = true;
 
     const res = await open({ udid: SIM, url: "myapp://orders/7", bundleId: APP });
 
@@ -189,7 +196,7 @@ describe("open-url with bundleId on an iOS simulator", () => {
       APP,
       "myapp://orders/7",
       undefined,
-      expect.objectContaining({ appsBefore: expect.anything() })
+      { byHelper: false, ranBefore: { apps: new Set([APP]) } }
     );
   });
 
@@ -204,14 +211,14 @@ describe("open-url with bundleId on an iOS simulator", () => {
     expect(assertIosUrlLaunchInFront).not.toHaveBeenCalled();
   });
 
-  it("opens an https URL through the system's routing and holds the app in front", async () => {
+  it("opens an https URL through the system's routing, with no hold for an app that did not run", async () => {
     helper.present = true;
 
     await open({ udid: SIM, url: "https://example.com/x", bundleId: APP });
 
-    expect(simctl()).toEqual(["openurl"]);
+    expect(simctl()).toEqual(["get_app_container", "openurl"]);
     expect(exec.calls.some(({ cmd }) => cmd === HELPER_PATH)).toBe(false);
-    expect(vi.mocked(assertIosUrlLaunchInFront).mock.calls[0]?.[5]).toHaveProperty("appsBefore");
+    expect(vi.mocked(assertIosUrlLaunchInFront).mock.calls[0]?.[5]).toEqual({ byHelper: false });
   });
 });
 
@@ -233,7 +240,7 @@ describe("open-url with bundleId on Android", () => {
 
     expect(err.message).toContain(`${APP} has no activity that accepts the URL`);
     expect(getFailureSignal(err)).toMatchObject({
-      error_code: FAILURE_CODES.ANDROID_LAUNCH_AM_START_FAILED,
+      error_code: FAILURE_CODES.ANDROID_OPEN_URL_FAILED,
       failure_stage: "android_launch_url_unresolved",
     });
   });

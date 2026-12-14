@@ -224,6 +224,24 @@ describe("tool: open-url after a launch", () => {
     expect(opens).toHaveLength(1);
   });
 
+  it("fails the step with its own message when the app's URL schemes cannot be read", async () => {
+    refusal = new FailureError(
+      "Could not read the URL schemes of com.acme.app on X, so the URL was not opened.",
+      {
+        error_code: FAILURE_CODES.IOS_OPEN_URL_FAILED,
+        failure_stage: "ios_launch_url_info_plist",
+        failure_area: "tool_server",
+        error_kind: "subprocess",
+      }
+    );
+
+    const r = await run(openStep("acme://orders/7"));
+
+    expect(statuses(r)).toEqual(["launch:pass", "tool:error", "assert:skip"]);
+    expect(r.steps[1]!.reason).toContain("Could not read the URL schemes of com.acme.app");
+    expect(opens).toHaveLength(1);
+  });
+
   it("does not run the step again when the run is aborted during the first open", async () => {
     refusal = new InvalidToolInputError("com.acme.app does not declare the URL scheme 'other'.", {
       failure_stage: "ios_launch_url_scheme_undeclared",
