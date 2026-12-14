@@ -1505,7 +1505,7 @@ describe("await-ui-element tool", () => {
             expect.objectContaining({
               path: ["textMatch"],
               message: expect.stringMatching(
-                /applies only to condition `text`.*use condition `text` with expectedText, or drop textMatch/
+                /applies only to condition `text`.*a selector that names one element, such as its identifier.*or drop textMatch/
               ),
             })
           );

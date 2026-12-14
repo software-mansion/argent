@@ -298,7 +298,8 @@ const zodSchema = z
     message:
       "textMatch applies only to condition `text`, where it compares expectedText; " +
       "selector.text is always a case-insensitive substring. For an exact text, use " +
-      "condition `text` with expectedText, or drop textMatch",
+      "condition `text` with expectedText and a selector that names one element, such as " +
+      "its identifier (the check reads the first match), or drop textMatch",
     path: ["textMatch"],
   });
 
