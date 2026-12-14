@@ -34,7 +34,8 @@ import {
  * files the client sent with the outer call),
  * forwarded as an HTTP call forwards it; `flowStack`; and `flowSecret`.
  * `ctx.fileInputs` and `ctx.linked` are never forwarded on their own: a
- * sub-tool call is not an HTTP call.
+ * sub-tool call is not an HTTP call. `ctx.linkedCaller` is forwarded: who
+ * asked for the chain of calls does not change with its depth.
  */
 export async function invokeSubTool<T = unknown>(
   registry: Registry,
@@ -61,6 +62,7 @@ export async function invokeSubTool<T = unknown>(
     ...(ctx?.clientFlags ? { clientFlags: ctx.clientFlags } : {}),
     ...(ctx?.telemetryOff ? { telemetryOff: true } : {}),
     ...(ctx?.session ? { session: ctx.session } : {}),
+    ...(ctx?.linkedCaller ? { linkedCaller: true } : {}),
   };
   const subDef = typeof registry.getTool === "function" ? registry.getTool(toolId) : undefined;
   const invalidatesTree = shouldInvalidateSettledTree(subDef?.id ?? toolId);

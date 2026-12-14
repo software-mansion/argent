@@ -110,7 +110,8 @@ const flag = useMacosAppsFlag();
 
 const BUNDLE_ID = "com.example.profiledtools";
 const MAC = `macos-app-${BUNDLE_ID}`;
-const FLAG_MESSAGE = "the macos-apps flag is off. Run: argent enable macos-apps";
+const FLAG_MESSAGE =
+  "the macos-apps flag is off. Turn it on with the set-flag tool, or run: argent enable macos-apps";
 const EXECUTABLE = "/Applications/Example.app/Contents/MacOS/ExampleExec";
 
 type TrackedMacosApp = NonNullable<ReturnType<typeof getTrackedMacosApp>>;

@@ -15,6 +15,7 @@ import { flowStartRecordingTool } from "../src/tools/flows/flow-start-recording"
 import { createFlowInsertEchoTool } from "../src/tools/flows/flow-insert-echo";
 import { flowFinishRecordingTool } from "../src/tools/flows/flow-finish-recording";
 import { createFlowAddScriptTool } from "../src/tools/flows/flow-add-script";
+import { setConfigTool } from "../src/tools/system/set-config";
 import {
   __resetRecordingsForTesting,
   parseFlow,
@@ -915,6 +916,42 @@ describe("flow-execute over a link, from the real argent client", () => {
       ...["pass common", "pass common", "error gone", "skip root"],
     ]);
     expect(colocated[7]!.reason).toMatch(/^could not load fragment "gone.yaml": ENOENT/);
+  });
+
+  it("refuses a project settings write in a tool: step of a linked run, as in a linked call", async () => {
+    const root = await write(
+      ".argent/flows/root.yaml",
+      "steps:\n  - tool: set-config\n    args: { key: android.adbServerPort, value: '5038', " +
+        `scope: project, project_root: ${JSON.stringify(projectRoot)} }\n`
+    );
+    // The real tool, with the options a registry hands it for a step.
+    const otherTools = vi.mocked(steps.invokeTool).getMockImplementation()!;
+    let stepOptions: Partial<ToolContext> | undefined;
+    vi.mocked(steps.invokeTool).mockImplementation((async (
+      id: string,
+      args: unknown,
+      opts?: Partial<ToolContext>
+    ) => {
+      if (id !== "set-config") return otherTools(id, args as never, opts as never);
+      stepOptions = opts;
+      return setConfigTool.execute({}, args as never, { artifacts: new ArtifactStore(), ...opts });
+    }) as never);
+    const written = path.join(projectRoot, ".argent", "config.json");
+
+    // The project folder is on this host too, which is where the step would write.
+    const { steps: linked } = await callFlow(true, root);
+    expect(linked[0]!.status).toBe("error");
+    expect(linked[0]!.reason).toContain('scope "project" does not work over `argent link`');
+    await expect(fs.stat(written)).rejects.toThrow(/ENOENT/);
+    // A step is not a linked call, and still knows that its caller is linked.
+    expect(stepOptions).toMatchObject({ linkedCaller: true });
+    expect(stepOptions?.linked).toBeUndefined();
+
+    const { steps: colocated } = await callFlow(false, root);
+    expect(colocated[0]!.status).toBe("pass");
+    expect(JSON.parse(await fs.readFile(written, "utf8"))).toEqual({
+      android: { adbServerPort: 5038 },
+    });
   });
 
   it("refuses before step 1 a fragment outside the project and a .yaml link to a .env, sending neither", async () => {

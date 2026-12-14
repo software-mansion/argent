@@ -1631,7 +1631,7 @@ When Argent finds no e2e test and no invalid `suite.config.yaml` file, the array
 
 ### The `argent e2e check` command
 
-`argent e2e check` checks one e2e test without a device. The command runs no step. The command accepts a name or a path, and applies the same path rules as `argent e2e run`. The command finds the problems that make `argent e2e run` reject the e2e test before the first step:
+`argent e2e check` checks one e2e test without a device. The command runs no step. The command accepts a name or a path, and applies the same path rules as `argent e2e run`. The agent runs the same check with the `e2e-check` tool. The command finds the problems that make `argent e2e run` reject the e2e test before the first step:
 
 - The file is not a valid e2e test file.
 - A `tool:` step gives an argument that its tool no longer accepts.

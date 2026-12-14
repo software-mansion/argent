@@ -66,7 +66,7 @@ shutdown:
 
 Run the final file **twice consecutively**, end to end, with the same runner, inputs, and reviewed baselines. Begin each run from the declared start. Count a pass when the runner reports success, the required checks and cleanup execute, and warnings leave the evidence intact. Confirm execution of any branch the test needs to exercise.
 
-Reset the streak after a failed, errored, or cancelled replay, any change to the recording or its baselines, or manual recovery that changes state. Recording calls, preflight checks, and baseline updates do not count. After editing a file by hand, run `argent e2e check <file>` with the intended vars before replaying. Report the file, replay command, pass count, and any prerequisites or coordinate fallbacks.
+Reset the streak after a failed, errored, or cancelled replay, any change to the recording or its baselines, or manual recovery that changes state. Recording calls, preflight checks, and baseline updates do not count. After editing a file by hand, call `e2e-check` with the intended vars before replaying. Report the file, replay command, pass count, and any prerequisites or coordinate fallbacks.
 
 ## Read the matching reference
 

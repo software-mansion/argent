@@ -41,7 +41,8 @@ import { definitionsById } from "./helpers/catalog";
 const flag = useMacosAppsFlag();
 
 const MAC = "macos-app-com.example.app";
-const FLAG_MESSAGE = "the macos-apps flag is off. Run: argent enable macos-apps";
+const FLAG_MESSAGE =
+  "the macos-apps flag is off. Turn it on with the set-flag tool, or run: argent enable macos-apps";
 const HOST_MESSAGE = "native Mac apps can only be driven on macOS";
 
 /** For the rest of the test; `useMacosAppsFlag` puts the real platform back after it. */

@@ -124,7 +124,7 @@ function platformMatrix(
 /** The flag that gates the `macos` platform, and the refusal every Mac branch gives without it. */
 export const MACOS_APPS_FLAG = "macos-apps";
 export const MACOS_APPS_FLAG_OFF_REASON =
-  "the macos-apps flag is off. Run: argent enable macos-apps";
+  "the macos-apps flag is off. Turn it on with the set-flag tool, or run: argent enable macos-apps";
 
 /**
  * Why a Mac app cannot be driven here, or null when it can: the flag is off,
