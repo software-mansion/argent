@@ -36,7 +36,7 @@ import { simctlPbcopy } from "../utils/sim-remote";
 import { registerCaptureOnDemandSender } from "../utils/profiling-devices";
 import { armSimulator } from "../utils/simulator-watcher";
 import { discardHeldTouch } from "../utils/held-touch";
-import { apksimSimulatorServerInstance, isApksim } from "../utils/apksim";
+import { apksimSimulatorServerInstance, isApksim, isApksimDeviceChanged } from "../utils/apksim";
 import {
   detectAgentSocket,
   listAgentReverseSockets,
@@ -658,11 +658,15 @@ export const simulatorServerBlueprint: ServiceBlueprint<SimulatorServerApi, Devi
    * registry's teardown never fires, and every later call gets `ECONNREFUSED`
    * until a human runs `stop-simulator-server`. Calling that recoverable makes
    * the registry dispose the instance and re-spawn. Scoped to connection-refused
-   * only: the request provably never reached the server, so a retry can't
-   * double-apply a gesture, whereas a timeout or reset may have taken effect.
+   * and to apksim's serial now naming another device: the request provably
+   * never reached a device, so a retry can't double-apply a gesture, whereas a
+   * timeout or reset may have taken effect.
    */
   recoverable(error: unknown): boolean {
-    return getFailureSignal(error)?.network_failure === "connection_refused";
+    return (
+      getFailureSignal(error)?.network_failure === "connection_refused" ||
+      isApksimDeviceChanged(error)
+    );
   },
   async factory(_deps, _payload, options) {
     const opts = options as unknown as SimulatorServerFactoryOptions | undefined;

@@ -296,6 +296,10 @@ async function readDisplay(serial: string): Promise<Display> {
   }
 }
 
+async function apksimLeft(serial: string, err: unknown): Promise<boolean> {
+  return isNoAppRunning(err) && !(await isApksim(serial));
+}
+
 /**
  * apksim's serial can come back as an emulator's. When a command finds no app
  * and the serial no longer belongs to apksim, the service ends, so the next
@@ -303,21 +307,35 @@ async function readDisplay(serial: string): Promise<Display> {
  */
 function endWhenApksimLeaves(serial: string, events: TypedEventEmitter<ServiceEvents>) {
   return async (err: unknown): Promise<boolean> => {
-    if (!isNoAppRunning(err) || (await isApksim(serial))) return false;
+    if (!(await apksimLeft(serial, err))) return false;
     events.emit("terminated", err as Error);
     return true;
   };
 }
 
-function controlCommand(serial: string, ended: (err: unknown) => Promise<boolean>) {
+export function isApksimDeviceChanged(err: unknown): boolean {
+  return getFailureSignal(err)?.error_code === FAILURE_CODES.APKSIM_DEVICE_CHANGED;
+}
+
+function deviceChanged(serial: string): FailureError {
+  return new FailureError(
+    `${serial} no longer belongs to apksim. Retry: the next call drives the device now on ${serial}.`,
+    {
+      error_code: FAILURE_CODES.APKSIM_DEVICE_CHANGED,
+      failure_stage: "apksim_control",
+      failure_area: "tool_server",
+      error_kind: "validation",
+    }
+  );
+}
+
+function controlCommand(serial: string, left: (err: unknown) => Promise<boolean>) {
   return async (text: string): Promise<Buffer> => {
     try {
       return await apksimCommand(text);
     } catch (err) {
-      if (!(await ended(err))) throw err;
-      throw controlError(
-        `${serial} no longer belongs to apksim. Retry: the next call drives the device now on ${serial}.`
-      );
+      if (!(await left(err))) throw err;
+      throw deviceChanged(serial);
     }
   };
 }
@@ -420,7 +438,7 @@ export function apksimSimulatorServerInstance(
   device: DeviceInfo
 ): ServiceInstance<SimulatorServerApi> {
   const events = new TypedEventEmitter<ServiceEvents>();
-  const command = controlCommand(device.id, endWhenApksimLeaves(device.id, events));
+  const command = controlCommand(device.id, (err) => apksimLeft(device.id, err));
   const transport = apksimTransport(device.id, command);
   const url = `apksim://${device.id}`;
   const api: SimulatorServerApi = {
