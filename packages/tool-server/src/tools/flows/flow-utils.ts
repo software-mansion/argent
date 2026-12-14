@@ -1147,12 +1147,18 @@ export function appIdForPlatform(launch: Launch | undefined, platform: string): 
  * key, else `native`, as a whole.
  */
 function appLaunchEntry(launch: Exclude<Launch, string>, platform: string): AppLaunch | undefined {
+  const key = launchEntryKey(launch, platform);
+  return key === undefined ? undefined : (launch as Record<string, AppLaunch | undefined>)[key];
+}
+
+/** The key of the entry {@link appLaunchEntry} picks, or undefined for Chromium. */
+function launchEntryKey(launch: Exclude<Launch, string>, platform: string): string | undefined {
   const key = authoringPlatform(platform);
   if (key === "chromium") return undefined;
   const own = Object.hasOwn(launch, key)
     ? (launch as Record<string, AppLaunch | undefined>)[key]
     : undefined;
-  return own ?? launch.native;
+  return own !== undefined ? key : "native";
 }
 
 /**
@@ -4085,6 +4091,8 @@ interface StepField {
    * types, `url` for a launch URL, which needs a scheme.
    */
   required?: "visible" | "nonEmpty" | "url";
+  /** The launch-map key of the entry the field belongs to: a run resolves only the entry its device reads. */
+  launchEntry?: string;
   /**
    * Takes a var that holds a `{{secret:NAME}}` placeholder: text a step types,
    * a tool's arguments and a launch URL, where the tool resolves the
@@ -4385,6 +4393,7 @@ function* outputReferenceFields(step: FlowStep): Generator<StepField> {
           set: (v) => (entry.url = v as string),
           required: "url",
           secretOk: true,
+          launchEntry: key,
         };
       }
       return;
@@ -4417,20 +4426,31 @@ export function holdsReferenceMarker(text: string): boolean {
  * `step` with each var and output reference in its own fields resolved, as a
  * copy; the steps a block holds resolve when they run. Vars resolve first: a
  * var's value holds no reference, and an output's value is never read for one.
- * Throws a {@link StepReferenceError}.
+ * With `platform`, a launch resolves only the entry that platform's device
+ * reads. Throws a {@link StepReferenceError}.
  */
 export function resolveStepReferences<S extends FlowStep>(
   step: S,
   output: FlowOutput,
-  vars: FlowVars
+  vars: FlowVars,
+  platform?: string
 ): S {
   if (![...outputReferenceFields(step)].some((field) => holdsReferenceMarker(field.value))) {
     return step;
   }
   const copy = structuredClone(step);
   const fields = [...outputReferenceFields(copy)];
+  // A launch entry for another platform does not run, so its references
+  // need no value: a script before the launch may produce only this one.
+  const runs =
+    platform !== undefined && copy.kind === "launch" && typeof copy.app !== "string"
+      ? launchEntryKey(copy.app, platform)
+      : undefined;
   for (const field of fields) {
     if (!field.set || !holdsReferenceMarker(field.value)) continue;
+    if (platform !== undefined && field.launchEntry !== undefined && field.launchEntry !== runs) {
+      continue;
+    }
     let value: unknown = field.value;
     if (holdsVarMarker(field.value)) {
       const secret = field.secretOk ? undefined : secretVarNames(field.value, vars)[0];

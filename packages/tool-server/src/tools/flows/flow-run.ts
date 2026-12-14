@@ -2815,7 +2815,12 @@ async function execSteps(state: ExecState, steps: FlowStep[], scope: StepScope):
     if (typesSecret(step)) state.secret.typed = true;
     let leaf: typeof step;
     try {
-      leaf = resolveStepReferences(step, state.output.doc, scopeVars(state, scope));
+      leaf = resolveStepReferences(
+        step,
+        state.output.doc,
+        scopeVars(state, scope),
+        state.device?.platform
+      );
       if (typesSecret(leaf)) state.secret.typed = true;
     } catch (err) {
       if (!(err instanceof StepReferenceError)) throw err;
@@ -3066,7 +3071,12 @@ async function execWhenStep(
   const inner = childScope(scope);
   let step: typeof authored;
   try {
-    step = resolveStepReferences(authored, state.output.doc, scopeVars(state, scope));
+    step = resolveStepReferences(
+      authored,
+      state.output.doc,
+      scopeVars(state, scope),
+      state.device?.platform
+    );
   } catch (err) {
     if (!(err instanceof StepReferenceError)) throw err;
     pushReport(state, { ...unresolved, status: "error", reason: escapeInline(err.message) });

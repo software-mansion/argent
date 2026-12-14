@@ -119,6 +119,27 @@ describe("launch with a url", () => {
     expect(restarts()[0]).not.toHaveProperty("url");
   });
 
+  it.each([
+    ["its own entry", "ios"],
+    ["the native entry it falls back to", "native"],
+  ])("resolves only %s, so a script can produce just this platform's link", async (_n, key) => {
+    // The script is a child process, which a fake timer would time out.
+    vi.useRealTimers();
+    await fs.mkdir(path.join(tmpDir, "scripts"), { recursive: true });
+    await fs.writeFile(
+      path.join(tmpDir, "scripts", "link.mjs"),
+      'output.iosLink = "acme://ios";\n'
+    );
+    const r = await run(
+      `version: 3\nsteps:\n  - script: { path: ../../scripts/link.mjs }\n` +
+        `  - launch:\n      ${key}: { app: ${APP}, url: "{{output:iosLink}}" }\n` +
+        `      android: { app: ${APP}, url: "{{output:androidLink}}" }\n${READY}`
+    );
+
+    expect(statuses(r)).toEqual(["script:pass", "launch:pass", "assert:pass"]);
+    expect(restarts()).toEqual([expect.objectContaining({ url: "acme://ios" })]);
+  });
+
   it("resolves a var in the url, from the file or the run", async () => {
     const yaml = `version: 3\nvars:\n  scenario: split\nsteps:\n  - launch: { ios: { app: ${APP}, url: "acme://scenario/{{var:scenario}}" } }\n${READY}`;
 
