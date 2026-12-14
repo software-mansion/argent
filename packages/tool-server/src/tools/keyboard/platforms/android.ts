@@ -1,6 +1,7 @@
 import type { DeviceInfo, Registry } from "@argent/registry";
 import type { PlatformImpl } from "../../../utils/cross-platform-tool";
 import { isAndroidTv } from "../../../utils/adb";
+import { isApksim, unsupportedOnApksim } from "../../../utils/apksim";
 import {
   assertTypeableAndroidText,
   injectAndroidNamedKey,
@@ -19,6 +20,7 @@ async function typeAndroidPhone(
   device: DeviceInfo,
   params: KeyboardParams
 ): Promise<KeyboardResult> {
+  if (await isApksim(device.id)) throw unsupportedOnApksim("typing");
   if (params.clear) {
     // Validate text up front so un-typeable text does not clear the field before failing.
     if (params.text) assertTypeableAndroidText(params.text);

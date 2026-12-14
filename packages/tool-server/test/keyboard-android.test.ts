@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
-import { Registry, type DeviceInfo } from "@argent/registry";
+import { FAILURE_CODES, Registry, getFailureSignal, type DeviceInfo } from "@argent/registry";
 
 // Capture the adb command strings instead of shelling out to a real device.
 // Keep `shellQuote` real (android-input relies on it) — only stub the transport
@@ -24,6 +24,14 @@ const { typeTv } = vi.hoisted(() => ({
   typeTv: vi.fn(async (): Promise<{ typed: string; keys: number }> => ({ typed: "TV", keys: 0 })),
 }));
 vi.mock("../src/tools/keyboard/platforms/tv", () => ({ typeTv }));
+
+const { isApksim } = vi.hoisted(() => ({
+  isApksim: vi.fn(async (_serial: string): Promise<boolean> => false),
+}));
+vi.mock("../src/utils/apksim", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../src/utils/apksim")>()),
+  isApksim,
+}));
 
 // `dispatchByPlatform` preflights the android branch's declared `requires`
 // (`["adb"]`) via `ensureDeps` BEFORE the handler runs. Stub it so it resolves
@@ -354,6 +362,16 @@ describe("android keyboard impl — routing, keys count, result shape", () => {
     typeTv.mockClear();
     isAndroidTv.mockReset();
     isAndroidTv.mockResolvedValue(false);
+    isApksim.mockResolvedValue(false);
+  });
+
+  it("refuses to type on apksim, where adb input does nothing", async () => {
+    isApksim.mockResolvedValue(true);
+    const err = await impl
+      .handler({}, { udid: SERIAL, text: "hi" } as KeyboardParams, phone)
+      .catch((e: unknown) => e);
+    expect(getFailureSignal(err)?.error_code).toBe(FAILURE_CODES.APKSIM_TOOL_UNSUPPORTED);
+    expect(adbShell).not.toHaveBeenCalled();
   });
 
   it("routes a non-TV android target to the adb phone path (not typeTv)", async () => {

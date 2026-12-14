@@ -4,6 +4,7 @@ import type { DescribeNode, DescribeTreeData } from "../../contract";
 import { adbExecOutBinary, isAndroidTv } from "../../../../utils/adb";
 import { uiautomatorKilledMessage, withUiautomatorLock } from "../../../../utils/uiautomator-lock";
 import { resolveDevice } from "../../../../utils/device-info";
+import { isApksimServiceFailure } from "../../../../utils/apksim";
 import {
   getAndroidScreenSize,
   orientScreenSize,
@@ -38,7 +39,7 @@ const ANDROID_TV_HINT =
 
 /**
  * Tries the `android-devtools` helper, falling back to `uiautomator dump` on any
- * error: the legacy path fails independently (APK install rejection, helper
+ * error but an apksim one: the legacy path fails independently (APK install rejection, helper
  * spawn failure, adb-forward conflict) and still works on locked-down devices
  * that block `adb install -t`.
  */
@@ -82,6 +83,7 @@ export async function describeAndroid(
       );
       return withTabHint(read, "android-devtools", hint);
     } catch (serviceErr) {
+      if (isApksimServiceFailure(serviceErr)) throw serviceErr;
       // Debug level: the legacy path below is expected to recover, so this
       // shouldn't leak into the per-call result.
 

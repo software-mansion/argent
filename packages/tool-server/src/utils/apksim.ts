@@ -34,33 +34,46 @@ export async function isApksim(serial: string): Promise<boolean> {
   return value.trim() === "1";
 }
 
+const launchedApps = new Map<string, string>();
+
+/**
+ * apksim runs every started app at once and brings a running one forward
+ * without restarting it, so Argent drives the app it launched last.
+ */
+export function rememberLaunchedApp(serial: string, bundleId: string): void {
+  launchedApps.set(serial, bundleId);
+}
+
 function runDir(): string {
   return join(process.env.DROIDSIM_ROOT ?? join(homedir(), ".apksim"), "run");
 }
 
-async function controlSockets(): Promise<string[]> {
+async function controlSockets(serial: string): Promise<string[]> {
+  const launched = launchedApps.get(serial);
   const names = await readdir(runDir()).catch(() => []);
   const sockets = await Promise.all(
     names.map(async (name) => {
       const path = join(runDir(), name, "control.sock");
       const info = await stat(path).catch(() => null);
-      return info?.isSocket() ? { path, startedMs: info.mtimeMs } : null;
+      const rank = name === launched ? Infinity : (info?.mtimeMs ?? 0);
+      return info?.isSocket() ? { path, rank } : null;
     })
   );
   return sockets
     .filter((socket) => socket !== null)
-    .sort((a, b) => b.startedMs - a.startedMs)
+    .sort((a, b) => b.rank - a.rank)
     .map((socket) => socket.path);
 }
 
 const CONTROL_TIMEOUT_MS = 10_000;
+const RESTART_APP = "If it repeats, restart the app with `restart-app`.";
 
-function controlError(message: string): FailureError {
+function controlError(message: string, kind: "timeout" | "network" | "unknown"): FailureError {
   return new FailureError(message, {
     error_code: FAILURE_CODES.APKSIM_CONTROL_FAILED,
     failure_stage: "apksim_control",
     failure_area: "tool_server",
-    error_kind: "subprocess",
+    error_kind: kind,
   });
 }
 
@@ -82,7 +95,10 @@ function sendControl(socketPath: string, command: string): Promise<Buffer> {
     let received = Buffer.alloc(0);
     socket.setTimeout(CONTROL_TIMEOUT_MS, () =>
       socket.destroy(
-        controlError(`apksim did not answer '${command}' within ${CONTROL_TIMEOUT_MS} ms.`)
+        controlError(
+          `apksim did not answer '${command}' within ${CONTROL_TIMEOUT_MS} ms. ${RESTART_APP}`,
+          "timeout"
+        )
       )
     );
     socket.on("connect", () => socket.write(`${command}\n`));
@@ -92,11 +108,22 @@ function sendControl(socketPath: string, command: string): Promise<Buffer> {
       if (!reply) return;
       socket.destroy();
       if (reply.ok) resolve(reply.body);
-      else reject(controlError(`apksim refused '${command}': ${reply.error}`));
+      else reject(controlError(`apksim refused '${command}': ${reply.error}`, "unknown"));
     });
-    socket.on("error", reject);
+    socket.on("error", (err: NodeJS.ErrnoException) =>
+      reject(
+        isStaleSocket(err) || err instanceof FailureError
+          ? err
+          : controlError(`apksim connection failed: ${err.message}. ${RESTART_APP}`, "network")
+      )
+    );
     socket.on("close", () =>
-      reject(controlError(`apksim closed the connection before answering '${command}'.`))
+      reject(
+        controlError(
+          `apksim closed the connection before answering '${command}'. ${RESTART_APP}`,
+          "network"
+        )
+      )
     );
   });
 }
@@ -108,7 +135,7 @@ function isStaleSocket(err: unknown): boolean {
 
 function noAppRunning(): FailureError {
   return new FailureError(
-    "No app is running on apksim, which has no home screen. Start one with launch-app.",
+    "No app is running on apksim, which has no home screen. Start one with `launch-app`.",
     {
       error_code: FAILURE_CODES.APKSIM_NO_APP_RUNNING,
       failure_stage: "apksim_control",
@@ -118,8 +145,8 @@ function noAppRunning(): FailureError {
   );
 }
 
-async function apksimCommand(command: string): Promise<Buffer> {
-  for (const socket of await controlSockets()) {
+async function apksimCommand(serial: string, command: string): Promise<Buffer> {
+  for (const socket of await controlSockets(serial)) {
     try {
       return await sendControl(socket, command);
     } catch (err) {
@@ -133,10 +160,12 @@ function isNoAppRunning(err: unknown): boolean {
   return getFailureSignal(err)?.error_code === FAILURE_CODES.APKSIM_NO_APP_RUNNING;
 }
 
-async function installedApk(serial: string, bundleId: string): Promise<string | null> {
+async function apkDevicePath(serial: string, bundleId: string): Promise<string | undefined> {
   const out = await adbShell(serial, `pm path ${shellQuote(bundleId)}`).catch(() => "");
-  const devicePath = /^package:(.+)$/m.exec(out)?.[1]?.trim();
-  if (!devicePath) return null;
+  return /^package:(.+)$/m.exec(out)?.[1]?.trim();
+}
+
+async function hostApk(devicePath: string): Promise<string | null> {
   for (const instance of await readdir(runDir()).catch(() => [])) {
     const hostPath = join(runDir(), instance, devicePath);
     if (
@@ -155,22 +184,34 @@ async function installedApk(serial: string, bundleId: string): Promise<string | 
  * does not resolve intents for `cmd package resolve-activity`.
  */
 export async function apksimLauncherActivity(serial: string, bundleId: string): Promise<string> {
-  const apk = await installedApk(serial, bundleId);
-  const activity = apk
-    ? parseManifestLauncherActivity(await readZipEntry(apk, "AndroidManifest.xml"))
-    : null;
-  if (activity) return activity;
-  throw new FailureError(
-    apk
-      ? `${bundleId} declares no launcher activity: pass an explicit \`activity\`.`
-      : `${bundleId} is not installed on ${serial}: install it with \`reinstall-app\`.`,
-    {
-      error_code: FAILURE_CODES.ANDROID_LAUNCH_ACTIVITY_RESOLVE_FAILED,
-      failure_stage: "android_launch_resolve_activity",
-      failure_area: "tool_server",
-      error_kind: "subprocess",
-    }
-  );
+  const devicePath = await apkDevicePath(serial, bundleId);
+  if (!devicePath) {
+    throw launchResolveFailed(
+      `${bundleId} is not installed on ${serial}: install it with \`reinstall-app\`.`
+    );
+  }
+  const apk = await hostApk(devicePath);
+  if (!apk) {
+    throw launchResolveFailed(
+      `The APK of ${bundleId} is not under ${runDir()}: start the tool server with the DROIDSIM_ROOT that apksim uses.`
+    );
+  }
+  const activity = parseManifestLauncherActivity(await readZipEntry(apk, "AndroidManifest.xml"));
+  if (!activity) {
+    throw launchResolveFailed(
+      `${bundleId} declares no launcher activity: pass an explicit \`activity\`.`
+    );
+  }
+  return activity;
+}
+
+function launchResolveFailed(message: string): FailureError {
+  return new FailureError(message, {
+    error_code: FAILURE_CODES.ANDROID_LAUNCH_ACTIVITY_RESOLVE_FAILED,
+    failure_stage: "android_launch_resolve_activity",
+    failure_area: "tool_server",
+    error_kind: "subprocess",
+  });
 }
 
 interface ViewNode {
@@ -187,6 +228,7 @@ interface ViewNode {
   focusable?: boolean;
   focused?: boolean;
   selected?: boolean;
+  checked?: boolean;
   children?: ViewNode[];
 }
 
@@ -207,6 +249,15 @@ export interface ViewDump {
   windows: ViewWindow[];
 }
 
+/**
+ * apksim writes each window's `WindowManager.LayoutParams` type; the parsers
+ * read `AccessibilityWindowInfo` types, where 2 is the keyboard.
+ */
+function accessibilityWindowType(layoutType = 1): number {
+  if (layoutType < 2000) return 1;
+  return layoutType === 2011 || layoutType === 2012 ? 2 : 3;
+}
+
 /** apksim reports the rotation in degrees, Android's surface rotation counts quarter turns. */
 function surfaceRotation(rotation: number): number {
   return rotation > 3 ? Math.round(rotation / 90) % 4 : rotation;
@@ -220,9 +271,14 @@ function escapeXml(value: string): string {
     .replace(/"/g, "&quot;");
 }
 
-/** A Compose test tag comes as the `id` of an accessibility node. */
+/**
+ * A Compose test tag comes as the `id` of an accessibility node. A view id
+ * without a resource name, such as a React Native tag, comes as `#0x…` and
+ * changes between runs, so it is no identifier.
+ */
 function identifier(node: ViewNode): string {
-  return node.resourceId ?? node.id ?? "";
+  const id = node.resourceId ?? node.id ?? "";
+  return id.startsWith("#0x") ? "" : id;
 }
 
 /**
@@ -255,6 +311,8 @@ function nodeXml(node: ViewNode, pkg: string, windowAttrs: Record<string, string
     "focusable": String(node.focusable === true),
     "focused": String(node.focused === true),
     "selected": String(node.selected === true),
+    "checkable": String(node.checked !== undefined),
+    "checked": String(node.checked === true),
     "bounds": `[${left},${top}][${right},${bottom}]`,
   };
   const attrText = Object.entries(attrs)
@@ -270,12 +328,14 @@ function nodeXml(node: ViewNode, pkg: string, windowAttrs: Record<string, string
  * parsers read it. Window roots come topmost first, as the helper writes them.
  */
 export function viewDumpToUiautomatorXml(dump: ViewDump): string {
+  const activity = dump.windows.find((window) => window.title?.includes("/"));
+  const pkg = activity?.title?.split("/")[0] ?? "";
   const roots = [...dump.windows]
     .reverse()
     .map((window) => {
       if (!window.root) return "";
-      const pkg = window.title?.split("/")[0] ?? "";
-      return nodeXml(window.root, pkg, { "window-type": String(window.type ?? 1) });
+      const windowType = String(accessibilityWindowType(window.type));
+      return nodeXml(window.root, pkg, { "window-type": windowType });
     })
     .join("");
   const rotation = surfaceRotation(dump.display.rotation);
@@ -288,29 +348,39 @@ function emptyDump(display: Display): ViewDump {
 
 async function readDisplay(serial: string): Promise<Display> {
   try {
-    const display = JSON.parse((await apksimCommand("display")).toString("utf8")) as Display;
+    const display = JSON.parse(
+      (await apksimCommand(serial, "display")).toString("utf8")
+    ) as Display;
     return { ...display, rotation: surfaceRotation(display.rotation) };
   } catch (err) {
     if (!isNoAppRunning(err)) throw err;
+    if (await apksimLeft(serial, err)) throw deviceChanged(serial);
     return { ...(await getAndroidScreenSize(serial)), rotation: 0 };
   }
 }
 
 async function apksimLeft(serial: string, err: unknown): Promise<boolean> {
-  return isNoAppRunning(err) && !(await isApksim(serial));
+  return isNoAppRunning(err) && (await otherDeviceOnSerial(serial));
+}
+
+/** False when adb does not answer, so a stalled apksim is not taken for another device. */
+async function otherDeviceOnSerial(serial: string): Promise<boolean> {
+  try {
+    return (await adbShell(serial, "getprop ro.droidsim", { timeoutMs: 5_000 })).trim() !== "1";
+  } catch {
+    return false;
+  }
 }
 
 /**
- * apksim's serial can come back as an emulator's. When a command finds no app
- * and the serial no longer belongs to apksim, the service ends, so the next
- * call builds the emulator's. Resolves true when it ended.
+ * describe must not fall back to uiautomator on these: apksim has none, and a
+ * device change has to fail the call so the registry rebuilds the service.
  */
-function endWhenApksimLeaves(serial: string, events: TypedEventEmitter<ServiceEvents>) {
-  return async (err: unknown): Promise<boolean> => {
-    if (!(await apksimLeft(serial, err))) return false;
-    events.emit("terminated", err as Error);
-    return true;
-  };
+export function isApksimServiceFailure(err: unknown): boolean {
+  const code = getFailureSignal(err)?.error_code;
+  return (
+    code === FAILURE_CODES.APKSIM_CONTROL_FAILED || code === FAILURE_CODES.APKSIM_DEVICE_CHANGED
+  );
 }
 
 export function isApksimDeviceChanged(err: unknown): boolean {
@@ -319,57 +389,95 @@ export function isApksimDeviceChanged(err: unknown): boolean {
 
 function deviceChanged(serial: string): FailureError {
   return new FailureError(
-    `${serial} no longer belongs to apksim. Retry: the next call drives the device now on ${serial}.`,
+    `apksim no longer runs on ${serial}. If another Android emulator now uses ${serial}, retry the call.`,
     {
       error_code: FAILURE_CODES.APKSIM_DEVICE_CHANGED,
       failure_stage: "apksim_control",
       failure_area: "tool_server",
-      error_kind: "validation",
+      error_kind: "not_found",
     }
   );
 }
 
-function controlCommand(serial: string, left: (err: unknown) => Promise<boolean>) {
+/**
+ * apksim's serial can come back as an emulator's. When a command finds no app
+ * and the serial no longer belongs to apksim, the blueprints call the error
+ * recoverable, so the registry builds the emulator's service and retries.
+ */
+function controlCommand(serial: string) {
   return async (text: string): Promise<Buffer> => {
     try {
-      return await apksimCommand(text);
+      return await apksimCommand(serial, text);
     } catch (err) {
-      if (!(await left(err))) throw err;
+      if (!(await apksimLeft(serial, err))) throw err;
       throw deviceChanged(serial);
     }
   };
 }
 
-function unsupportedInput(what: string): FailureError {
-  return new FailureError(`apksim does not support ${what} in Argent yet.`, {
-    error_code: FAILURE_CODES.APKSIM_UNSUPPORTED_INPUT,
-    failure_stage: "apksim_input",
-    failure_area: "tool_server",
-    error_kind: "unsupported",
-  });
+export function unsupportedOnApksim(what: string): FailureError {
+  return new FailureError(
+    `Argent does not support ${what} on apksim. Use an Android emulator for it.`,
+    {
+      error_code: FAILURE_CODES.APKSIM_TOOL_UNSUPPORTED,
+      failure_stage: "apksim_unsupported",
+      failure_area: "tool_server",
+      error_kind: "unsupported",
+    }
+  );
+}
+
+/** The serial may belong to an emulator now, which the retry after a device change drives. */
+export async function refuseOnApksim(serial: string, what: string): Promise<never> {
+  if (await otherDeviceOnSerial(serial)) throw deviceChanged(serial);
+  throw unsupportedOnApksim(what);
 }
 
 export async function pressApksimButton(serial: string, button: string): Promise<void> {
-  if (button !== "back") throw unsupportedInput(`the ${button} button`);
-  await controlCommand(serial, (err) => apksimLeft(serial, err))("back");
+  if (button !== "back") throw unsupportedOnApksim(`the ${button} button`);
+  await controlCommand(serial)("back");
+}
+
+type EndOnDeviceChange = <A extends unknown[], R>(
+  call: (...args: A) => Promise<R>
+) => (...args: A) => Promise<R>;
+
+/**
+ * e2e steps and waits report a failed call instead of throwing it, so the
+ * registry never disposes a service after their device change. The service
+ * then ends itself, on a later tick: a tool that throws the change has its
+ * service disposed and retried by the registry first, which a service that
+ * already ended would skip.
+ */
+function endOnDeviceChange(events: TypedEventEmitter<ServiceEvents>): EndOnDeviceChange {
+  return (call) =>
+    async (...args) => {
+      try {
+        return await call(...args);
+      } catch (err) {
+        if (isApksimDeviceChanged(err)) setImmediate(() => events.emit("terminated"));
+        throw err;
+      }
+    };
 }
 
 export function apksimDevtoolsInstance(serial: string): ServiceInstance<AndroidDevtoolsApi> {
   const events = new TypedEventEmitter<ServiceEvents>();
-  const ended = endWhenApksimLeaves(serial, events);
+  const ended = endOnDeviceChange(events);
+  const command = controlCommand(serial);
 
   const readDump = async (): Promise<ViewDump> => {
     try {
-      return JSON.parse((await apksimCommand("dump-views")).toString("utf8")) as ViewDump;
+      return JSON.parse((await command("dump-views")).toString("utf8")) as ViewDump;
     } catch (err) {
-      if (!isNoAppRunning(err) || (await ended(err))) throw err;
+      if (!isNoAppRunning(err)) throw err;
       return emptyDump(await readDisplay(serial));
     }
   };
 
   const api: AndroidDevtoolsApi = {
     isReady: () => true,
-    getHierarchy: async () => {
+    getHierarchy: ended(async () => {
       const startedMs = Date.now();
       const dump = await readDump();
       const xml = viewDumpToUiautomatorXml(dump);
@@ -381,15 +489,13 @@ export function apksimDevtoolsInstance(serial: string): ServiceInstance<AndroidD
         truncated: false,
         elapsedMs: Date.now() - startedMs,
       };
-    },
-    getScreenSize: () => readDisplay(serial),
-    ping: async () => {
-      await controlCommand(serial, ended)("ping");
+    }),
+    getScreenSize: ended(() => readDisplay(serial)),
+    ping: ended(async () => {
+      await command("ping");
       return { ok: true, idleMs: 0, protocol: "apksim" };
-    },
-    setText: async () => {
-      throw unsupportedInput("setting text in a field");
-    },
+    }),
+    setText: ended(() => refuseOnApksim(serial, "setting text in a field")),
   };
   return { api, dispose: async () => {}, events };
 }
@@ -407,35 +513,25 @@ async function writeScreenshot(
   return { url: pathToFileURL(path).toString(), path };
 }
 
-function apksimTransport(
-  serial: string,
-  command: (text: string) => Promise<Buffer>
-): SimulatorServerTransport {
+function apksimTransport(serial: string, ended: EndOnDeviceChange): SimulatorServerTransport {
+  const command = controlCommand(serial);
   return {
     local: true,
-    async touch({ type, x, y, secondX }) {
-      if (secondX !== undefined) throw unsupportedInput("multi-touch gestures");
+    touch: ended(async ({ type, x, y, secondX }) => {
+      if (secondX !== undefined) await refuseOnApksim(serial, "multi-touch gestures");
       const { width, height } = await readDisplay(serial);
       const px = Math.round(x * (width - 1));
       const py = Math.round(y * (height - 1));
       await command(`input ${TOUCH_PHASES[type]} ${px} ${py}`);
-    },
-    async button({ direction, button }) {
-      if (button !== "back") throw unsupportedInput(`the ${button} button`);
+    }),
+    button: ended(async ({ direction, button }) => {
+      if (button !== "back") await refuseOnApksim(serial, `the ${button} button`);
       if (direction === "Down") await command("back");
-    },
-    rotate: () => {
-      throw unsupportedInput("rotation");
-    },
-    paste: () => {
-      throw unsupportedInput("paste");
-    },
-    pressKey: () => {
-      throw unsupportedInput("key presses");
-    },
-    async screenshot(opts) {
-      return writeScreenshot(await command("screenshot"), opts?.scale);
-    },
+    }),
+    rotate: ended(() => refuseOnApksim(serial, "rotation")),
+    paste: ended(() => refuseOnApksim(serial, "paste")),
+    pressKey: ended(() => refuseOnApksim(serial, "key presses")),
+    screenshot: ended(async (opts) => writeScreenshot(await command("screenshot"), opts?.scale)),
   };
 }
 
@@ -443,17 +539,14 @@ export function apksimSimulatorServerInstance(
   device: DeviceInfo
 ): ServiceInstance<SimulatorServerApi> {
   const events = new TypedEventEmitter<ServiceEvents>();
-  const command = controlCommand(device.id, (err) => apksimLeft(device.id, err));
-  const transport = apksimTransport(device.id, command);
+  const ended = endOnDeviceChange(events);
   const url = `apksim://${device.id}`;
   const api: SimulatorServerApi = {
     apiUrl: url,
     streamUrl: url,
     deviceId: device.id,
-    pressKey: async () => {
-      throw unsupportedInput("key presses");
-    },
-    transport,
+    pressKey: ended(() => refuseOnApksim(device.id, "key presses")),
+    transport: apksimTransport(device.id, ended),
   };
   return { api, dispose: async () => {}, events };
 }

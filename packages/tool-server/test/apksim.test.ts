@@ -1,7 +1,18 @@
-import { describe, expect, it } from "vitest";
-import { parseControlReply, viewDumpToUiautomatorXml, type ViewDump } from "../src/utils/apksim";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, utimesSync } from "node:fs";
+import { createServer, type Server } from "node:net";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import {
+  parseControlReply,
+  pressApksimButton,
+  rememberLaunchedApp,
+  viewDumpToUiautomatorXml,
+  type ViewDump,
+} from "../src/utils/apksim";
 import { parseManifestLauncherActivity } from "../src/utils/apk-package";
 import { parseUiAutomatorDump } from "../src/tools/describe/platforms/android/uiautomator-parser";
+import { adaptFullAndroidHierarchyToDescribeResult } from "../src/tools/flows/flow-android-tree";
 import type { DescribeNode } from "../src/tools/describe/contract";
 
 function flatten(node: DescribeNode): DescribeNode[] {
@@ -38,6 +49,20 @@ const composeScreen: ViewDump = {
               },
               {
                 virtual: true,
+                class: "android.widget.Switch",
+                text: "Dark mode",
+                checked: true,
+                clickable: true,
+                bounds: [63, 2000, 1017, 2100],
+              },
+              {
+                class: "android.widget.TextView",
+                resourceId: "#0x1f",
+                text: "Generated id",
+                bounds: [63, 2150, 1017, 2250],
+              },
+              {
+                virtual: true,
                 class: "android.widget.TextView",
                 text: "Offscreen",
                 shown: false,
@@ -58,7 +83,104 @@ describe("apksim view dump", () => {
     expect(nodes.find((n) => n.label === "Shapes")?.role).toBe("StaticText");
     expect(nodes.find((n) => n.label === "Pick a color")?.identifier).toBe("open_sheet");
     expect(nodes.some((n) => n.label === "Offscreen")).toBe(false);
+    expect(nodes.find((n) => n.label === "Dark mode")).toMatchObject({ checked: true });
+    expect(nodes.find((n) => n.label === "Generated id")?.identifier).toBeFalsy();
     expect(nodes.some((n) => /DecorView|ComposeView/.test(n.role))).toBe(false);
+  });
+});
+
+describe("apksim dialog window", () => {
+  it("reads a dialog over the activity as part of the app, not as the keyboard", () => {
+    const sheet: ViewDump = {
+      display: composeScreen.display,
+      windows: [
+        composeScreen.windows[0]!,
+        {
+          title: "",
+          type: 2,
+          root: {
+            class: "android.view.View",
+            desc: "Lime swatch",
+            clickable: true,
+            bounds: [400, 1600, 680, 1800],
+          },
+        },
+      ],
+    };
+    const tree = adaptFullAndroidHierarchyToDescribeResult(
+      viewDumpToUiautomatorXml(sheet),
+      1080,
+      2400
+    );
+    const swatch = flatten(tree).find((n) => n.label === "Lime swatch");
+    expect(swatch).toBeDefined();
+    expect(swatch?.keyboard).toBeFalsy();
+  });
+});
+
+describe("apksim with two apps running", () => {
+  const droidsimRoot = process.env.DROIDSIM_ROOT;
+  const servers: Server[] = [];
+  let root: string;
+
+  beforeEach(() => {
+    root = mkdtempSync("/tmp/apksim-");
+    process.env.DROIDSIM_ROOT = root;
+  });
+
+  afterEach(async () => {
+    await Promise.all(servers.map((server) => new Promise((resolve) => server.close(resolve))));
+    servers.length = 0;
+    rmSync(root, { recursive: true, force: true });
+    if (droidsimRoot === undefined) delete process.env.DROIDSIM_ROOT;
+    else process.env.DROIDSIM_ROOT = droidsimRoot;
+  });
+
+  async function runApp(bundleId: string, received: string[]): Promise<void> {
+    mkdirSync(join(root, "run", bundleId), { recursive: true });
+    const server = createServer((socket) =>
+      socket.on("data", (data) => {
+        received.push(`${bundleId} ${data.toString().trim()}`);
+        socket.end("OK 0\n");
+      })
+    );
+    servers.push(server);
+    const path = join(root, "run", bundleId, "control.sock");
+    await new Promise<void>((resolve) => server.listen(path, resolve));
+  }
+
+  /** A process that exits without closing its server leaves the socket file behind. */
+  function leaveStaleSocket(bundleId: string): void {
+    mkdirSync(join(root, "run", bundleId), { recursive: true });
+    const path = JSON.stringify(join(root, "run", bundleId, "control.sock"));
+    execFileSync(process.execPath, [
+      "-e",
+      `require("node:net").createServer().listen(${path}, () => process.exit(0))`,
+    ]);
+  }
+
+  it("drives the app launched last, even when another app started after it", async () => {
+    const received: string[] = [];
+    await runApp("dev.example.first", received);
+    await runApp("dev.example.second", received);
+    const past = new Date(Date.now() - 60_000);
+    utimesSync(join(root, "run", "dev.example.first", "control.sock"), past, past);
+
+    rememberLaunchedApp("emulator-5570", "dev.example.first");
+    await pressApksimButton("emulator-5570", "back");
+
+    expect(received).toEqual(["dev.example.first back"]);
+  });
+
+  it("drives another running app once the app launched last has stopped", async () => {
+    const received: string[] = [];
+    await runApp("dev.example.first", received);
+    leaveStaleSocket("dev.example.stopped");
+
+    rememberLaunchedApp("emulator-5571", "dev.example.stopped");
+    await pressApksimButton("emulator-5571", "back");
+
+    expect(received).toEqual(["dev.example.first back"]);
   });
 });
 
@@ -159,12 +281,13 @@ const intentFilter = (action: string, category?: string): Element[] => [
 ];
 
 describe("parseManifestLauncherActivity", () => {
-  it("picks the activity with a MAIN and LAUNCHER filter, not the first activity", () => {
+  it("picks the activity with MAIN and LAUNCHER in one filter, not the first activity", () => {
     const manifest = axml([
       ["start", "manifest", { package: "dev.example" }],
       ["start", "application", {}],
       ["start", "activity", { name: ".SettingsActivity" }],
       ...intentFilter("android.intent.action.MAIN"),
+      ...intentFilter("android.intent.action.VIEW", "android.intent.category.LAUNCHER"),
       ["end", "activity"],
       ["start", "activity", { name: "dev.example.MainActivity" }],
       ...intentFilter("android.intent.action.MAIN", "android.intent.category.LAUNCHER"),

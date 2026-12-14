@@ -137,9 +137,9 @@ export interface SimulatorServerApi {
    */
   pressKey(direction: "Down" | "Up", keyCode: number): Promise<void>;
   /**
-   * Set for ios-remote so the shared `sendCommand` / `httpScreenshot` helpers in
-   * `simulator-client.ts` route through MoQ instead of WebSocket + HTTP.
-   * Undefined for local sims.
+   * Set for ios-remote and apksim so the shared `sendCommand` / `httpScreenshot`
+   * helpers in `simulator-client.ts` route through MoQ or apksim's control
+   * socket instead of WebSocket + HTTP. Undefined for other devices.
    */
   transport?: import("../utils/simulator-client").SimulatorServerTransport;
   /**

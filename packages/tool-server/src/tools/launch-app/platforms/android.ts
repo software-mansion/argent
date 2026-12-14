@@ -1,7 +1,7 @@
 import { FAILURE_CODES, FailureError } from "@argent/registry";
 import type { PlatformImpl } from "../../../utils/cross-platform-tool";
 import { adbShell, shellQuote, isAndroidTv } from "../../../utils/adb";
-import { apksimLauncherActivity, isApksim } from "../../../utils/apksim";
+import { apksimLauncherActivity, isApksim, rememberLaunchedApp } from "../../../utils/apksim";
 import { attachAndroidNetworkInspectorToLaunch } from "../../../blueprints/android-network-inspector";
 import type { LaunchAppParams, LaunchAppResult } from "../types";
 import { similarPackages } from "./similar-packages";
@@ -202,6 +202,7 @@ export const androidImpl: PlatformImpl<
       timeoutMs: 30_000,
     });
     const note = assertAmStartOk(out);
+    rememberLaunchedApp(params.udid, params.bundleId);
     const capture = await followNativeNetworkCapture(params.udid, params.bundleId);
     return { launched: true, bundleId: params.bundleId, ...(note && { note }), ...capture };
   },

@@ -1,6 +1,5 @@
-import { mkdirSync, mkdtempSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { createServer, type Server } from "node:net";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, it, expect, vi } from "vitest";
 
@@ -437,9 +436,10 @@ describe("button tool: apksim", () => {
   const droidsimRoot = process.env.DROIDSIM_ROOT;
   const received: string[] = [];
   let server: Server;
+  let root: string;
 
   beforeEach(async () => {
-    const root = mkdtempSync(join(tmpdir(), "apksim-"));
+    root = mkdtempSync("/tmp/apksim-");
     mkdirSync(join(root, "run", "1"), { recursive: true });
     process.env.DROIDSIM_ROOT = root;
     received.length = 0;
@@ -461,6 +461,7 @@ describe("button tool: apksim", () => {
   afterEach(async () => {
     vi.mocked(adbShell).mockImplementation(async () => "");
     await new Promise((resolve) => server.close(resolve));
+    rmSync(root, { recursive: true, force: true });
     if (droidsimRoot === undefined) delete process.env.DROIDSIM_ROOT;
     else process.env.DROIDSIM_ROOT = droidsimRoot;
   });
