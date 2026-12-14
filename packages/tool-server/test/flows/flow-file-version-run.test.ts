@@ -174,6 +174,8 @@ interface Device {
   services: string[];
   /** Native devtools calls, as `<method>:<arg>`. */
   native: string[];
+  /** The arguments of each `restart-app` call. */
+  restarts: Record<string, unknown>[];
 }
 
 function device(
@@ -183,7 +185,12 @@ function device(
     connectAfterMs?: number;
   } = {}
 ): Device {
-  const d: Device = { services: [], native: [], registry: undefined as unknown as Registry };
+  const d: Device = {
+    services: [],
+    native: [],
+    restarts: [],
+    registry: undefined as unknown as Registry,
+  };
   let foreground = APP;
   let launchedAt = Date.now();
   const since = (ms = 0) => Date.now() - launchedAt >= ms;
@@ -237,6 +244,7 @@ function device(
       if (id === "e2e-execute") {
         return createRunFlowTool(d.registry).execute({}, args as never, options as never);
       }
+      if (id === "restart-app") d.restarts.push(args);
       if ((id === "restart-app" || id === "launch-app") && typeof args.bundleId === "string") {
         foreground = args.bundleId;
         launchedAt = Date.now();
@@ -400,6 +408,26 @@ describe("the launch gate", () => {
     expect(statuses(result)).toEqual(["launch:pass", "assert:pass"]);
     expect(d.native[0]).toBe(`isConnected:${APP}`);
     expect(axGateReads).toBe(0);
+  });
+
+  // A launch url works in every file version, so the runner from before
+  // version 3 passes it too.
+  it.each([
+    [LOCAL, "version-2"],
+    [ANDROID, "current"],
+  ])("starts the app with the url of a version 2 file on %s", async (id, runner) => {
+    const url = "acme://scenario/split?a=1&b=2";
+    await writeFlow("flow", 2, [
+      { kind: "launch", app: { ios: { app: APP, url }, android: { app: APP, url } } },
+      READY,
+    ]);
+    const d = device();
+
+    const result = await run(d, id);
+
+    expect(statuses(result)).toEqual(["launch:pass", "assert:pass"]);
+    expect(runners).toEqual([runner]);
+    expect(d.restarts).toEqual([expect.objectContaining({ bundleId: APP, url })]);
   });
 
   it("waits for the foreground app in a version 3 file", async () => {

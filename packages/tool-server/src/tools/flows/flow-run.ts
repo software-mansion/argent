@@ -36,6 +36,7 @@ import type {
 import {
   appIdForPlatform,
   appLaunchArgs,
+  appLaunchUrl,
   authoringPlatform,
   assertSafeFlowName,
   assertValidProjectRoot,
@@ -661,6 +662,16 @@ async function runLaunch(state: ExecState, app: Launch): Promise<DirectiveOutcom
       reason: `no app id declared for platform "${authoringPlatform(device.platform)}" — add a launch entry for it`,
     };
   }
+  const key = authoringPlatform(device.platform);
+  // A `native` entry can carry a URL to a platform that cannot start an app
+  // with one; nothing is stopped yet.
+  const url = appLaunchUrl(app, device.platform);
+  if (url !== undefined && key !== "ios" && key !== "android") {
+    return {
+      ok: false,
+      reason: `launch with a url is not supported on platform "${key}". Give that platform its own launch entry without url`,
+    };
+  }
   // The previous app is terminating and the new one has not started, so a
   // failed or aborted launch must not leave the old target behind.
   const before = { treeTarget: state.treeTarget, appStarted: state.appStarted };
@@ -668,7 +679,6 @@ async function runLaunch(state: ExecState, app: Launch): Promise<DirectiveOutcom
   state.appStarted = true;
   // An `{ app, args }` entry's args reach only its own platform. A Mac app
   // declared without args gets none, not the arguments of its last start.
-  const key = authoringPlatform(device.platform);
   const launchArgs =
     key === "ios"
       ? appLaunchArgs(app, "ios")
@@ -680,6 +690,7 @@ async function runLaunch(state: ExecState, app: Launch): Promise<DirectiveOutcom
     restart = await invokeOnDevice(env, "restart-app", {
       bundleId,
       ...(launchArgs ? { launchArgs } : {}),
+      ...(url !== undefined ? { url } : {}),
     });
   } catch (err) {
     // A cancellation makes the sub-tool reject; that rejection is the abort,

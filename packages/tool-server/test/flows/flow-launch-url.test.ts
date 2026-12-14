@@ -1,0 +1,181 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import * as fs from "node:fs/promises";
+import * as os from "node:os";
+import * as path from "node:path";
+import type { Registry } from "@argent/registry";
+import type { DescribeNode, DescribeTreeData } from "../../src/tools/describe/contract";
+import type { FlowTreeTarget } from "../../src/tools/flows/flow-actions";
+
+// A `launch` step with a `url` starts the app through `restart-app`, which takes
+// the link. The runner passes the url as the file spells it after vars and
+// outputs resolve, leaves a `{{secret:NAME}}` placeholder for the tool, keeps
+// the pin on the launched app, and refuses a platform that cannot take a url
+// before it stops anything.
+
+let treeTargets: Array<FlowTreeTarget | undefined>;
+let foreground: string | undefined;
+vi.mock("../../src/tools/flows/flow-ios-tree", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../src/tools/flows/flow-ios-tree")>()),
+  queryIosSimulatorFlowTree: vi.fn(
+    async (_r: unknown, _d: unknown, target?: FlowTreeTarget): Promise<DescribeTreeData> => {
+      treeTargets.push(target ? { ...target } : undefined);
+      return { tree: screen(), source: "ax-service" };
+    }
+  ),
+  readIosSimulatorUiTree: vi.fn(async () => ({
+    schemaVersion: 1,
+    source: "ax-service",
+    roots: [],
+    truncated: false,
+    foregroundApp: foreground,
+    unsupportedFields: [],
+    degraded: false,
+  })),
+}));
+
+import { createRunFlowTool, type FlowRunResult } from "../../src/tools/flows/flow-run";
+import { useAutoAdvancingClock } from "../helpers/auto-clock";
+
+useAutoAdvancingClock();
+
+const IOS = "00000000-0000-0000-0000-0000000000ab";
+const VEGA = "amazon-4a27df03c9777152";
+const HARMONY = "harmony-127.0.0.1:5555";
+const APP = "com.acme.app";
+let tmpDir: string;
+
+function screen(): DescribeNode {
+  const frame = { x: 0.1, y: 0.1, width: 0.8, height: 0.1 };
+  return {
+    role: "AXWindow",
+    frame: { x: 0, y: 0, width: 1, height: 1 },
+    children: [{ role: "AXOther", frame, children: [], identifier: "ready", label: "Ready" }],
+  };
+}
+
+/** Every tool call of the run, in order. */
+let calls: Array<{ id: string; args: Record<string, unknown> }>;
+
+function registry(): Registry {
+  return {
+    invokeTool: vi.fn(async (id: string, args: Record<string, unknown>) => {
+      calls.push({ id, args });
+      if (id === "list-devices") return { devices: [] };
+      if (id === "restart-app") foreground = args.bundleId as string;
+      return { ok: true };
+    }),
+    getTool: vi.fn(() => ({ inputSchema: { properties: { udid: {} } } })),
+  } as unknown as Registry;
+}
+
+async function run(yaml: string, device = IOS, vars?: Record<string, string>) {
+  const dir = path.join(tmpDir, ".argent", "flows");
+  await fs.mkdir(dir, { recursive: true });
+  await fs.writeFile(path.join(dir, "link.yaml"), yaml, "utf8");
+  const r = await createRunFlowTool(registry()).execute(
+    {},
+    { name: "link", project_root: tmpDir, device, ...(vars ? { vars } : {}) },
+    { signal: new AbortController().signal } as never
+  );
+  if (!("steps" in r)) throw new Error(`expected a run result, got notice: ${r.notice}`);
+  return r as FlowRunResult;
+}
+
+const restarts = () => calls.filter((c) => c.id === "restart-app").map((c) => c.args);
+const statuses = (r: FlowRunResult) => r.steps.map((s) => `${s.kind}:${s.status}`);
+const READY = "  - assert: { visible: { id: ready } }\n";
+const MISSING = "  - assert: { visible: { id: missing } }\n";
+
+beforeEach(async () => {
+  treeTargets = [];
+  calls = [];
+  foreground = undefined;
+  tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "flow-launch-url-"));
+});
+afterEach(async () => {
+  vi.unstubAllEnvs();
+  await fs.rm(tmpDir, { recursive: true, force: true });
+});
+
+describe("launch with a url", () => {
+  it("passes the url to restart-app and pins later reads to the launched app", async () => {
+    const r = await run(
+      `version: 3\nsteps:\n  - launch: { ios: { app: ${APP}, url: "acme://scenario/split?a=1&b=2" } }\n${READY}`
+    );
+
+    expect(statuses(r)).toEqual(["launch:pass", "assert:pass"]);
+    expect(restarts()).toEqual([
+      expect.objectContaining({ bundleId: APP, url: "acme://scenario/split?a=1&b=2" }),
+    ]);
+    expect(treeTargets.length).toBeGreaterThan(0);
+    expect(treeTargets.every((t) => t?.bundleId === APP)).toBe(true);
+  });
+
+  it("passes no url for an entry without one", async () => {
+    await run(`version: 3\nsteps:\n  - launch: { ios: ${APP} }\n${READY}`);
+
+    expect(restarts()).toHaveLength(1);
+    expect(restarts()[0]).not.toHaveProperty("url");
+  });
+
+  it("resolves a var in the url, from the file or the run", async () => {
+    const yaml = `version: 3\nvars:\n  scenario: split\nsteps:\n  - launch: { ios: { app: ${APP}, url: "acme://scenario/{{var:scenario}}" } }\n${READY}`;
+
+    await run(yaml);
+    await run(yaml, IOS, { scenario: "modal" });
+
+    expect(restarts().map((a) => a.url)).toEqual([
+      "acme://scenario/split",
+      "acme://scenario/modal",
+    ]);
+  });
+
+  it("fails before restart-app when the url resolves to no scheme", async () => {
+    const r = await run(
+      `version: 3\nsteps:\n  - launch: { ios: { app: ${APP}, url: "{{var:link}}" } }\n${READY}`,
+      IOS,
+      { link: "home" }
+    );
+
+    expect(statuses(r)).toEqual(["launch:error", "assert:skip"]);
+    expect(r.steps[0]!.reason).toContain('`launch.ios.url` is "home", which has no scheme');
+    expect(restarts()).toEqual([]);
+  });
+
+  it.each([
+    ["in the file", `"acme://login?token={{secret:TOKEN}}"`, undefined],
+    ["in a var", `"{{var:link}}"`, { link: "acme://login?token={{secret:TOKEN}}" }],
+  ])(
+    "leaves a secret placeholder %s for restart-app and takes no failure screenshot",
+    async (_where, url, vars) => {
+      // Defined, so the run's check of its vars finds it, and still not substituted.
+      vi.stubEnv("ARGENT_SECRET_TOKEN", "t0k3n");
+      const r = await run(
+        `version: 3\nsteps:\n  - launch: { ios: { app: ${APP}, url: ${url} } }\n${MISSING}`,
+        IOS,
+        vars
+      );
+
+      expect(statuses(r)).toEqual(["launch:pass", "assert:fail"]);
+      expect(restarts()[0]).toMatchObject({ url: "acme://login?token={{secret:TOKEN}}" });
+      expect(JSON.stringify(calls)).not.toContain("t0k3n");
+      expect(calls.some((c) => c.id === "screenshot")).toBe(false);
+    }
+  );
+
+  it.each([
+    ["Vega", VEGA, "vega"],
+    ["HarmonyOS", HARMONY, "harmony"],
+  ])("fails a native entry with a url on %s before stopping the app", async (_n, device, key) => {
+    const r = await run(
+      `version: 3\nsteps:\n  - launch: { native: { app: ${APP}, url: acme://home } }\n`,
+      device
+    );
+
+    expect(statuses(r)).toEqual(["launch:error"]);
+    expect(r.steps[0]!.reason).toBe(
+      `launch with a url is not supported on platform "${key}". Give that platform its own launch entry without url`
+    );
+    expect(restarts()).toEqual([]);
+  });
+});

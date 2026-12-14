@@ -91,7 +91,7 @@ Argent reads a file without `version` as version 1. Set `version: 3` in a new fi
 
 ### Repair or update an existing test
 
-On every platform, selector state fields, `has` scopes, `text: { equals: … }`, and `scroll-to.from` require `version: 3`.
+On every platform, selector state fields, `has` scopes, `text: { equals: … }`, and `scroll-to.from` require `version: 3`. A [launch `url`](#launch-with-a-deep-link) works in every version.
 
 On iOS simulators, Argent resolves the selectors of a version 1 or 2 e2e test against the app’s native view hierarchy. A selector from `e2e-tree` can miss in that hierarchy. The runner tree, keyboard, and scroll rules in this reference describe version 3.
 
@@ -442,7 +442,7 @@ Each step contains one directive. See [Shutdown](#shutdown) for cleanup after a 
 
 | Directive         | Shape                                                              | Description                                                                                                                          |
 | ----------------- | ------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------ |
-| `launch`          | `<app id>` or `{ native, ios, android, vega, chromium, macos }`    | Terminate and start the app, then wait until the app is ready                                                                        |
+| `launch`          | `<app id>` or `{ native, ios, android, vega, chromium, macos }`    | Terminate and start the app, optionally with a deep link, then wait until the app is ready                                           |
 | `tap`             | `<selector>`, `{ x, y }`, or `{ on, times, button, modifiers }`    | Tap an element or a point at normalized coordinates. `times: 2` double-taps (double-clicks on Chromium and Mac apps)                 |
 | `long-press`      | `<selector>`, `{ x, y }`, or `{ on, duration }`                    | Press and hold. `duration` in milliseconds, at most 10000                                                                            |
 | `swipe`           | `<direction>` or `{ from, direction, to, by, momentum, duration }` | Move one finger across the screen. `direction` is the travel of the finger. See [Swipe](#swipe)                                      |
@@ -585,7 +585,7 @@ Use the map form for an e2e test that runs on more than one platform:
 - launch: { ios: { app: com.acme.app, args: [-FeatureFlag, YES] }, android: com.acme.app }
 ```
 
-`native` is one id for iOS, Android, Vega, and macOS. A per-platform key replaces it for that platform. `macos` takes the bundle id of a [Mac app](/docs/features/mac-apps). `chromium` accepts a relative or absolute app path, or `{ path, args }`. `ios` and `macos` accept a bundle id, or `{ app, args }`. On an iOS simulator, a physical iPhone, or a Mac app, Argent passes `args` to the app process at launch. A Mac app gets no arguments when the launch step has no `args`. Each arg must be a string, so quote a number or boolean: `"5"`, not `5`. A launch that has no id for the platform of the run is an error.
+`native` is one id for iOS, Android, Vega, and macOS. A per-platform key replaces the whole `native` entry for that platform. `macos` takes the bundle id of a [Mac app](/docs/features/mac-apps). `chromium` accepts a relative or absolute app path, or `{ path, args }`. `ios` accepts a bundle id, or `{ app, args, url }`. `android` and `native` accept an app id, or `{ app, url }`. `macos` accepts a bundle id, or `{ app, args }`. On an iOS simulator, a physical iPhone, or a Mac app, Argent passes `args` to the app process at launch. A Mac app gets no arguments when the launch step has no `args`. Each arg must be a string, so quote a number or boolean: `"5"`, not `5`. A launch that has no id for the platform of the run is an error.
 
 A run on a remote simulator uses the `ios` entry. If the map has no `ios` entry, the run uses the `native` entry.
 
@@ -594,6 +594,27 @@ To record a launch with arguments on iOS, write the `launch` step with an `ios: 
 An Android app that starts from a non-launcher activity has no `launch:` form. Record `restart-app` with `activity` as a `tool` step and keep the e2e test as a fragment.
 
 On Android, a slow cold start can take longer than Android waits for the first screen of the app (10 seconds on most devices). Then the `launch` step passes with a warning, and the app can still be starting. Put an `await` for an element of the first screen after the `launch` step. For details, see [`launch-app` and `restart-app` on Android](/docs/reference/tools#devices-and-apps).
+
+#### Launch with a deep link
+
+Add `url` to an `ios`, `android`, or `native` entry to start the app from a deep link. Argent stops the app, then starts it with the URL as the link that opened it. The app reads the URL as its launch link, for example with `Linking.getInitialURL()` in React Native.
+
+```yaml
+- launch:
+    ios: { app: com.acme.app, url: "acme://scenario/{{var:scenario}}" }
+    android: { app: com.acme.app, url: "acme://scenario/{{var:scenario}}" }
+- await: { visible: { id: scenario-root }, timeout: 30000 }
+```
+
+- The URL needs a scheme, such as `acme://`. Argent checks a URL that holds a reference after the reference resolves.
+- `url` takes [var references](#var-references), [output references](#script-output), and `{{secret:NAME}}` placeholders. The report shows a placeholder, not the secret. The app id and `args` take literal values only.
+- `url` works on iOS and tvOS simulators, physical iPhones, and Android. A `native` entry with `url` fails on a Mac app, Vega, or HarmonyOS before Argent stops the app. Give that platform its own entry without `url`.
+- On an iOS simulator, one entry cannot combine `args` and `url`.
+- The `launch` step waits until the app is in front. Put an `await` for an element of the target screen after it.
+
+On Android, Argent sends the link to the package of the app. An `https` link then reaches the app also when Android has not verified the domain for the app. A test with an `https` link does not prove that App Links verification works.
+
+For how each platform starts the app with the link, see [`restart-app`](/docs/reference/tools#start-and-restart-an-app).
 
 ### Launch a Mac app
 
@@ -973,7 +994,7 @@ If a reference has no value or fallback, Argent rejects the test before the firs
 
 ### Secrets in vars
 
-Use `{{secret:NAME}}` for credentials. Literal credentials in `--var` can appear in shell history and in the `re-run:` command. A var that contains a secret placeholder can go in `type` text, tool arguments, or a [script’s `env`](#script-environment). Argent rejects it in selectors and checks.
+Use `{{secret:NAME}}` for credentials. Literal credentials in `--var` can appear in shell history and in the `re-run:` command. A var that contains a secret placeholder can go in `type` text, tool arguments, a `launch` entry’s `url`, or a [script’s `env`](#script-environment). Argent rejects it in selectors and checks.
 
 Argent reports the placeholder. A step other than a script that contains a secret placeholder suppresses failure screenshots for the rest of the run. Argent also omits that step’s runner tree from the recording result. See [Typed secrets in a report](#typed-secrets-in-a-report).
 
@@ -1199,13 +1220,13 @@ Argent resolves references when the step runs. A missing or `null` value causes 
 
 #### Fields that take a reference
 
-Use references in tool arguments, selectors and their scopes, `type` text, `equals` or `contains` comparisons, and a script step’s `env` values.
+Use references in tool arguments, selectors and their scopes, `type` text, `equals` or `contains` comparisons, a `launch` entry’s `url`, and a script step’s `env` values.
 
 - When a tool argument is exactly one reference, Argent keeps its JSON type. Return a string from the script if the argument requires text. The `vars` argument of `tool: e2e-execute` accepts a reference to a whole map or references in individual values.
 - In text fields, Argent converts numbers and booleans to text. A fallback uses its written form, so `1.10` remains `"1.10"`. Reference a scalar inside an object or list to use it as text.
-- After substitution, each selector value needs a visible character. The `type` text and `contains` value must be non-empty.
+- After substitution, each selector value needs a visible character. The `type` text and `contains` value must be non-empty. A `launch` URL needs a scheme.
 
-Use literal values for `echo`, `launch`, `run`, `snapshot.cropOn`, and `matches` regular expressions. For `tool: e2e-execute`, only `vars` accepts references. The same fields take [var references](#var-references).
+Use literal values for `echo`, the app id and `args` of `launch`, `run`, `snapshot.cropOn`, and `matches` regular expressions. For `tool: e2e-execute`, only `vars` accepts references. The same fields take [var references](#var-references).
 
 #### Check an output
 
