@@ -540,7 +540,7 @@ The `type` step enters text at the cursor. To replace the entire value, add `cle
 - type: { into: { id: name }, text: Ada, clear: true, submit: false }
 ```
 
-`clear` requires `version: 3`. The step fails, without clearing, when another field keeps the focus after the tap on `into`. It reports an error when no field has the focus. HarmonyOS, TV targets, and Vega do not support `clear`. On a physical iPhone, `clear` deletes up to 100 characters before the cursor without verification. Check the value of the field after the step.
+`clear` requires `version: 3`. The step fails, without clearing, when another field keeps the focus after the tap on `into`. It reports an error when no field has the focus. HarmonyOS, TV targets, and Vega do not support `clear`. On a physical iPhone, the step cannot tell which field has the focus, and `clear` deletes up to 100 characters before the cursor without verification. Check the value of the field after the step.
 
 ### Typed secrets in a report
 

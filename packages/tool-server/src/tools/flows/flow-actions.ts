@@ -1339,15 +1339,6 @@ interface StartCandidate {
   blocked: boolean;
 }
 
-/** The frames of the elements that report focus now; undefined when the tree cannot be read. */
-async function focusedFrames(env: ActionEnv): Promise<DescribeFrame[] | undefined> {
-  try {
-    return collectFocused((await readFlowTree(env)).tree, []).map((n) => n.frame);
-  } catch {
-    return undefined;
-  }
-}
-
 function collectFocused(node: DescribeNode, acc: DescribeNode[]): DescribeNode[] {
   if (node.focused) acc.push(node);
   for (const child of node.children) collectFocused(child, acc);
@@ -3529,11 +3520,11 @@ async function runType(
   const resolved = await waitForTouchFrame(env, step.into, "text", true);
   if ("fail" in resolved) return resolved.fail;
   const { frame } = resolved;
-  // What held focus before the tap, so the `clear` guard below can tell a tap
-  // that moved focus (a web `<label for>` moves it to its field, which need not
-  // overlap the label) from one that left it on another field. Undefined when
-  // the read fails, which keeps the guard on.
-  const focusedBefore = step.clear ? await focusedFrames(env) : [];
+  // The tree `into` was resolved on, read before the tap: the `clear` guard
+  // below tells a tap that moved focus (a web `<label for>` moves it to its
+  // field, which need not overlap the label) from one that left it on another
+  // field. No tree keeps the guard on.
+  const before = env.lastRead?.tree;
   const focusTap = await invokeOnDevice(env, "gesture-tap", getDescribeTapPoint(frame));
   // Keys are injected at the HID level and go to whatever holds focus, so the
   // tap→type gap must cover the app's focus round-trip (see the constants).
@@ -3554,8 +3545,8 @@ async function runType(
     if (
       step.clear &&
       elsewhere !== undefined &&
-      (focusedBefore === undefined ||
-        focusedBefore.some((f) => framesOverlap(f, elsewhere.node.frame)))
+      (before === undefined ||
+        collectFocused(before, []).some((n) => framesOverlap(n.frame, elsewhere.node.frame)))
     ) {
       const holder = elementLine(elsewhere.data, env.device.id, elsewhere.node);
       return {
