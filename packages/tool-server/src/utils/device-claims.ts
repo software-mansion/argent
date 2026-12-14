@@ -196,13 +196,22 @@ export class DeviceClaims implements LeaseHolder {
     return undefined;
   }
 
+  /** Checked right before the hold, with no `await` between, so two sessions never both claim a device. */
+  private claimedMeanwhile(session: string, devices: readonly string[]): string | undefined {
+    return devices.find((device) => {
+      const claim = this.liveClaim(device);
+      return claim !== undefined && claim.session !== session;
+    });
+  }
+
   private async claimHere(
     session: string,
     devices: readonly string[],
     toolId?: string,
     args?: unknown
   ): Promise<ClaimResult> {
-    const here = await this.firstHeldHere(session, devices);
+    const here =
+      (await this.firstHeldHere(session, devices)) ?? this.claimedMeanwhile(session, devices);
     if (here !== undefined) return { ok: false, device: here };
 
     const held = devices.map((device) => this.hold(device, session));
