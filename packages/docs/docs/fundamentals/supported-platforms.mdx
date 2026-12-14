@@ -2,7 +2,7 @@
 sidebar_position: 4
 sidebar_label: Supported platforms
 title: Argent supported platforms and devices
-description: The devices Argent drives on iOS, Android, TV, Electron and Chromium, Mac apps, and HarmonyOS, what each one needs, and what does not work there.
+description: The devices Argent drives on iOS, Android, TV, Electron and Chromium, Mac apps, HarmonyOS, and Appium servers, what each one needs, and what does not work there.
 sidebar_custom_props:
   icon: layers
 ---
@@ -19,6 +19,7 @@ Argent drives apps on the platforms in this table. The sections below give the r
 | [Electron and web](#electron-and-web) | Electron apps, and web apps in Chrome or other Chromium browsers   | macOS, Linux, or Windows                                   |
 | [Mac apps](#mac-apps)                 | Your own Mac apps                                                  | macOS 14.4 or later                                        |
 | [HarmonyOS](#harmonyos)               | Phones and DevEco Studio emulators (experimental)                  | A computer with DevEco Studio                              |
+| [Appium servers](#appium-servers)     | Android and iOS devices that an Appium server controls             | Network access to the Appium server                        |
 
 <Video
   src="/video/ios-android-web.mp4"
@@ -141,6 +142,14 @@ On HarmonyOS, the agent reads the screen, takes screenshots, and opens URLs. The
 - Huawei offers the emulator image for download only in mainland China. Outside mainland China, you cannot create an emulator until you get an image.
 
 See [Feature flags](/docs/reference/configuration#feature-flags).
+
+## Appium servers
+
+Argent drives Android and iOS devices that an Appium server controls. The server can run on your computer, in your network, or at a device cloud. Argent needs access to the server only.
+
+On these devices, the agent reads the screen, takes screenshots, taps, swipes, types, and presses buttons. The agent also starts and restarts apps, opens URLs, and runs e2e tests. Other tools do not work (for example, logs, network capture, profiling, screen recording, and JavaScript debugging).
+
+See [Appium](/docs/integrations/appium) for the setup.
 
 ## Frameworks
 

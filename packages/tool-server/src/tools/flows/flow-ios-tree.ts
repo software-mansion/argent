@@ -825,7 +825,16 @@ export async function queryIosDeviceFlowTree(
   registry: Registry,
   device: DeviceInfo
 ): Promise<DescribeTreeData> {
-  const data = await describeIosDevice(registry, device, { markKeyboard: true, unclamped: true });
+  return adaptIosRunnerTreeForFlows(
+    await describeIosDevice(registry, device, { markKeyboard: true, unclamped: true })
+  );
+}
+
+/**
+ * The flow tree of an XCUITest runner read (a physical iPhone, or a WebDriver
+ * device's XCUITest page source) taken with keyboard marks and unclamped frames.
+ */
+export function adaptIosRunnerTreeForFlows(data: DescribeTreeData): DescribeTreeData {
   // Empty children plus a hint is the describe blind-read shape. A quality
   // hint on a non-empty tree still has nodes.
   if (data.tree.children.length === 0 && data.hint) {

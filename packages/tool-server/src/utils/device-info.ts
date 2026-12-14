@@ -79,6 +79,12 @@ export const HARMONY_ID_PREFIX = "harmony-";
  */
 export const HARMONY_EMULATOR_ID_PREFIX = "harmony-emulator-";
 
+/**
+ * A device behind a WebDriver hub: `webdriver-<provider>-<suffix>`, minted when
+ * boot-device opens the session (utils/webdriver/sessions.ts).
+ */
+export const WEBDRIVER_ID_PREFIX = "webdriver-";
+
 export function assertHarmonyEnabled(): void {
   if (isHarmonyEnabled()) return;
   throw new InvalidToolInputError(`${HARMONY_DISABLED_REASON}.`, {
@@ -144,6 +150,7 @@ export function classifyDevice(udid: string): Platform {
   if (udid.startsWith(VEGA_SERIAL_PREFIX)) return "vega";
   if (udid.startsWith(CHROMIUM_ID_PREFIX)) return "chromium";
   if (udid.startsWith(HARMONY_ID_PREFIX)) return "harmony";
+  if (udid.startsWith(WEBDRIVER_ID_PREFIX)) return "webdriver";
   // By the prefix alone, never by the flag: the capability gate refuses an
   // unflagged Mac id with a message that names the flag.
   if (udid.startsWith(MACOS_APP_ID_PREFIX)) return "macos";
@@ -200,7 +207,9 @@ export function resolveDevice(udid: string): DeviceInfo {
                 : "device"
               : platform === "macos"
                 ? macosAppKind(udid)
-                : "app";
+                : platform === "webdriver"
+                  ? "device"
+                  : "app";
   return { id: udid, platform, kind };
 }
 

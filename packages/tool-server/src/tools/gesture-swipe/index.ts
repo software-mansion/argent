@@ -14,6 +14,8 @@ import {
   remainingBudget,
   toDevicePoint,
 } from "../../utils/harmony-uitest";
+import { webDriverStroke } from "../../utils/webdriver/actions";
+import { requireWebDriverDevice } from "../../utils/webdriver/sessions";
 import { ensureDep } from "../../utils/check-deps";
 import { sendCommand } from "../../utils/simulator-client";
 
@@ -60,11 +62,14 @@ interface Result {
 
 // Touch platforms only: on a desktop renderer a mouse drag selects text instead
 // of scrolling, so Chromium callers use `gesture-scroll` (wheel-based) instead.
+const WEBDRIVER_MOMENTUM_FREE_HOLD_MS = 300;
+
 const capability: ToolCapability = {
   apple: { simulator: true, device: true },
   appleRemote: { simulator: true },
   android: { emulator: true, device: true, unknown: true },
   harmony: { device: true },
+  webdriver: { device: true },
 };
 
 const zodSchema = z
@@ -135,8 +140,8 @@ Physical iOS: an edge gesture (back-swipe) needs \`fromX: 0\` exactly; \`duratio
   capability,
   services: (params): Record<string, ServiceRef> => {
     const device = resolveDevice(params.udid);
-    // No simulator-server controller exists for HarmonyOS.
-    if (device.platform === "harmony") return {};
+    // No simulator-server controller exists for HarmonyOS or a WebDriver device.
+    if (device.platform === "harmony" || device.platform === "webdriver") return {};
 
     if (isIosPhysicalDevice(device)) {
       return { iosDeviceRunner: iosDeviceRunnerRef(device) };
@@ -149,6 +154,18 @@ Physical iOS: an edge gesture (back-swipe) needs \`fromX: 0\` exactly; \`duratio
     const momentumFree = params.momentum === false;
     const timestampMs = Date.now();
     const device = resolveDevice(params.udid);
+
+    if (device.platform === "webdriver") {
+      await webDriverStroke(requireWebDriverDevice(device.id), {
+        points: [
+          { x: params.fromX, y: params.fromY },
+          { x: params.toX, y: params.toY },
+        ],
+        durationMs: duration,
+        endHoldMs: momentumFree ? WEBDRIVER_MOMENTUM_FREE_HOLD_MS : 0,
+      });
+      return { swiped: true, timestampMs };
+    }
 
     // HarmonyOS: one `uitest uiInput` call interpolates on-device.
     if (device.platform === "harmony") {

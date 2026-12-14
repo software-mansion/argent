@@ -14,6 +14,7 @@ import { harmonyImpl } from "./platforms/harmony";
 import { iosRemoteImpl } from "./platforms/ios-remote";
 import { chromiumImpl, type OpenUrlChromiumServices } from "./platforms/chromium";
 import { macosImpl } from "./platforms/macos";
+import { webDriverImpl } from "./platforms/webdriver";
 
 // Keep credentials, paths, query parameters, and fragments out of the event log.
 function safeDestination(value: string): string {
@@ -34,6 +35,7 @@ const capability: ToolCapability = {
   chromium: { app: true },
   harmony: { device: true },
   macos: { app: true, catalyst: true },
+  webdriver: { device: true },
 };
 
 const zodSchema = z.object({
@@ -100,5 +102,6 @@ Returns \`{ opened, url, note? }\`. Fails if no handler is registered<flag:harmo
     iosRemote: forgettingUiOrientation(iosRemoteImpl),
     chromium: chromiumImpl,
     macos: macosImpl,
+    webdriver: webDriverImpl,
   }),
 };

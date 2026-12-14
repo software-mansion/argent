@@ -18,6 +18,8 @@ import { sendCommand } from "../../utils/simulator-client";
 import { ANDROID_BUTTON_KEYCODES, injectAndroidKeycode } from "../../utils/android-input";
 import { ensureDep } from "../../utils/check-deps";
 import { isApksim, pressApksimButton } from "../../utils/apksim";
+import { webDriverPressButton } from "../../utils/webdriver/actions";
+import { requireWebDriverDevice } from "../../utils/webdriver/sessions";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -45,6 +47,8 @@ export const BUTTONS_BY_PLATFORM: Record<Platform, ReadonlySet<Params["button"]>
   "harmony": new Set(["home", "back", "power"]),
   // A Mac app has no hardware buttons; the capability omits `macos` as well.
   "macos": new Set([]),
+  // The device's OS narrows it further (iOS: home and volume only).
+  "webdriver": new Set(["home", "back", "power", "volumeUp", "volumeDown", "appSwitch"]),
 };
 
 const capability: ToolCapability = {
@@ -52,6 +56,7 @@ const capability: ToolCapability = {
   appleRemote: { simulator: true },
   android: { emulator: true, device: true, unknown: true },
   harmony: { device: true },
+  webdriver: { device: true },
 };
 
 const HARMONY_BUTTON_KEYS: Partial<Record<Params["button"], string>> = {
@@ -114,7 +119,13 @@ Fails if the device backend is not reachable: the simulator-server for iOS, <fla
   // Declare the runner only for a button this path can press. A rejected button must not pay a runner cold start.
   services: (params): Record<string, ServiceRef> => {
     const device = resolveDevice(params.udid);
-    if (device.platform === "android" || device.platform === "harmony") return {};
+    if (
+      device.platform === "android" ||
+      device.platform === "harmony" ||
+      device.platform === "webdriver"
+    ) {
+      return {};
+    }
     if (isIosPhysicalDevice(device)) {
       return isPhysicalIosButton(params.button)
         ? { iosDeviceRunner: iosDeviceRunnerRef(device) }
@@ -157,6 +168,10 @@ Fails if the device backend is not reachable: the simulator-server for iOS, <fla
         }
         throw error;
       }
+      return { pressed: params.button };
+    }
+    if (device.platform === "webdriver") {
+      await webDriverPressButton(requireWebDriverDevice(device.id), params.button);
       return { pressed: params.button };
     }
     if (device.platform === "android") {

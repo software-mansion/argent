@@ -26,6 +26,8 @@ import { describeAndroid, androidRequires } from "../describe/platforms/android"
 import { describeChromium } from "../describe/platforms/chromium";
 import { describeVega, vegaRequires } from "../describe/platforms/vega";
 import { pollHarmonyTree, harmonyRequires } from "../describe/platforms/harmony";
+import { describeWebDriver } from "../describe/platforms/webdriver";
+import { requireWebDriverDevice } from "../../utils/webdriver/sessions";
 import { describeMacosForJudging } from "../flows/flow-macos-tree";
 import {
   selectorSchema,
@@ -152,6 +154,7 @@ const capability: ToolCapability = {
   vega: { vvd: true },
   harmony: { device: true },
   macos: { app: true, catalyst: true },
+  webdriver: { device: true },
 };
 
 // The matching engine lives in utils/ui-tree-match so the flow directives and
@@ -339,6 +342,9 @@ export function createAwaitUiElementTool(registry: Registry): ToolDefinition<Par
     }
     if (device.platform === "harmony") {
       return pollHarmonyTree(harmonyConnectKey(device.id), budgetMs);
+    }
+    if (device.platform === "webdriver") {
+      return describeWebDriver(requireWebDriverDevice(device.id));
     }
     if (device.platform === "macos") {
       // A read known to miss content (a web view, an element that did not

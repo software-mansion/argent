@@ -110,7 +110,7 @@ export function clampToScreen(frame: DescribeFrame): DescribeFrame {
   };
 }
 
-function adaptRunnerSnapshot(
+export function adaptRunnerSnapshot(
   nodes: RunnerSnapshotNode[],
   markKeyboard: boolean,
   unclamped = false

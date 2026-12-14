@@ -84,6 +84,7 @@ const capability: ToolCapability = {
   harmony: { device: true },
   // A Mac app takes the mouse and keyboard steps; touch-only steps fail at their own gate.
   macos: { app: true, catalyst: true },
+  webdriver: { device: true },
 };
 
 const zodSchema = z.object({

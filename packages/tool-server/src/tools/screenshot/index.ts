@@ -38,6 +38,8 @@ import { RUNNER_COMMAND_TIMEOUT_MS } from "../../utils/ios-device/runner-client"
 import { simctlArgsForUdid } from "../../utils/ios-device-sets";
 import { captureVegaScreenshotPng } from "../../utils/vega-screen";
 import { captureHarmonyScreenshotPng } from "../../utils/harmony-screen";
+import { webDriverScreenshotPng } from "../../utils/webdriver/actions";
+import { requireWebDriverDevice } from "../../utils/webdriver/sessions";
 import { ensureDep } from "../../utils/check-deps";
 import { InvalidToolInputError } from "../../utils/capability";
 import { fitMacosDefaultSize, macosScreenshotPng, resolveMacosApp } from "../../utils/macos-input";
@@ -76,6 +78,7 @@ const capability: ToolCapability = {
   chromium: { app: true },
   vega: { vvd: true },
   harmony: { device: true },
+  webdriver: { device: true },
   macos: { app: true, catalyst: true },
 };
 
@@ -380,6 +383,11 @@ Use when you need a baseline image, visual verification, or the screen state aft
       if (device.platform === "vega") {
         const pngPath = await captureVegaScreenshotPng({ scale: params.scale });
         return registerHostCapture(ctx, params, pngPath, "Vega (Fire TV)");
+      }
+
+      if (device.platform === "webdriver") {
+        const pngPath = await webDriverScreenshotPng(requireWebDriverDevice(device.id), scale);
+        return registerHostCapture(ctx, params, pngPath, "WebDriver device");
       }
 
       // No simulator-server controller exists for HarmonyOS.
