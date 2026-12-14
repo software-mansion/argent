@@ -1,4 +1,5 @@
 import { canonicalDeviceId } from "../debugger/device-alias";
+import { RELEASE_DEVICE_TOOL_ID } from "../device-claims";
 import { noteRemoteAdbCall } from "../remote-adb/leases";
 import { noteCloudAndroidCall } from "./leases";
 
@@ -13,13 +14,18 @@ export function cloudCallTargets(args: unknown): string[] {
   return [...new Set(targets)];
 }
 
+/** A release-device call does not keep the device it stops in use. */
+function noteRemoteCall(tool: string, id: string): () => void {
+  return tool === RELEASE_DEVICE_TOOL_ID ? () => {} : noteRemoteAdbCall(id);
+}
+
 /**
  * Marks the leases a call names as in use until it finishes, so `force` does
  * not replace an emulator under it; returns its end. The Argent Cloud
  * client's daemon keeps the lease alive from its own adb and screen traffic.
  */
 export function startCloudCall(tool: string, targets: string[], _args?: unknown): () => void {
-  const finish = targets.flatMap((id) => [noteCloudAndroidCall(id), noteRemoteAdbCall(id)]);
+  const finish = targets.flatMap((id) => [noteCloudAndroidCall(id), noteRemoteCall(tool, id)]);
   return () => {
     for (const end of finish) end();
   };

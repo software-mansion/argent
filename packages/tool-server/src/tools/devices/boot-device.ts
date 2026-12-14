@@ -24,6 +24,7 @@ import {
   subprocessFailureMetadata,
   type Registry,
   type ToolCapability,
+  type ToolContext,
   type ToolDefinition,
 } from "@argent/registry";
 import { TV_CONTROL_NAMESPACE } from "../../blueprints/tv-control";
@@ -2905,12 +2906,13 @@ async function bootCloudAndroid(
 /** Starts a device on a remote-adb cloud, or reuses the one held for the same target. */
 async function bootRemoteAdb(
   params: BootDeviceParams,
-  signal: AbortSignal | undefined
+  ctx: ToolContext | undefined
 ): Promise<RemoteAdbBootResult | null> {
   const device = await bootRemoteAdbDevice(params.udid!, {
     force: params.force,
     timeoutMs: params.bootTimeoutMs ?? 480_000,
-    signal,
+    signal: ctx?.signal,
+    session: ctx?.session,
   });
   if (!device) return null;
   return {
@@ -3150,7 +3152,7 @@ Returns a platform-tagged payload with the target id (\`udid\` / \`serial\` / \`
         );
       }
       if (hasUdid) {
-        const remote = await bootRemoteAdb(params, ctx?.signal);
+        const remote = await bootRemoteAdb(params, ctx);
         if (remote) return remote;
       }
       const cloudAndroidTarget = hasUdid ? parseCloudAndroidDeviceId(params.udid!) : null;

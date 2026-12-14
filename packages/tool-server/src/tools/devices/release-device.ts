@@ -1,7 +1,14 @@
 import { z } from "zod";
 import type { ToolDefinition } from "@argent/registry";
 import { InvalidToolInputError } from "../../utils/capability";
-import { RELEASE_DEVICE_TOOL_ID, claimKey, deviceClaims } from "../../utils/device-claims";
+import {
+  RELEASE_DEVICE_TOOL_ID,
+  claimKey,
+  deviceClaims,
+  heldByAnotherSession,
+} from "../../utils/device-claims";
+import { REMOTE_ADB_CLOUDS } from "../../utils/remote-adb/clouds";
+import { remoteAdbSerialsHeldBy, stopReleasedRemoteAdbDevice } from "../../utils/remote-adb/leases";
 
 const zodSchema = z
   .object({
@@ -17,11 +24,31 @@ type Params = z.infer<typeof zodSchema>;
 interface ReleaseDeviceResult {
   /** The devices this call released, by their udid or serial. */
   released: string[];
+  /** The cloud devices this call stopped, by serial. */
+  stopped?: string[];
+}
+
+const remoteAdbClouds = REMOTE_ADB_CLOUDS.map((cloud) => cloud.label).join(" or ");
+
+async function stopCloudDevices(
+  session: string,
+  udid: string | undefined,
+  released: readonly string[]
+): Promise<string[]> {
+  const stopped: string[] = [];
+  for (const serial of remoteAdbSerialsHeldBy(session, udid, released)) {
+    if (await heldByAnotherSession(session, serial)) continue;
+    await stopReleasedRemoteAdbDevice(serial);
+    stopped.push(serial);
+  }
+  return stopped;
 }
 
 export const releaseDeviceTool: ToolDefinition<Params, ReleaseDeviceResult> = {
   id: RELEASE_DEVICE_TOOL_ID,
-  description: "Release a device you are done with, so that another Argent session can use it.",
+  description:
+    "Release a device you are done with, so that another Argent session can use it. " +
+    `Also stops a ${remoteAdbClouds} device this session started, which the cloud bills until it stops.`,
   zodSchema,
   interaction: {
     startedMsg: () => "Releasing devices",
@@ -37,6 +64,9 @@ export const releaseDeviceTool: ToolDefinition<Params, ReleaseDeviceResult> = {
       );
     }
     const device = params.udid === undefined ? undefined : claimKey(params.udid);
-    return { released: deviceClaims.release(ctx.session, device) };
+    const released = deviceClaims.release(ctx.session, device);
+    const stopped = await stopCloudDevices(ctx.session, params.udid, released);
+    if (stopped.length === 0) return { released };
+    return { released: [...new Set([...released, ...stopped])], stopped };
   },
 };

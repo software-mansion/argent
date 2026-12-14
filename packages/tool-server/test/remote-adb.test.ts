@@ -10,6 +10,8 @@ import {
   endedRemoteAdbReason,
   noteRemoteAdbCall,
   releaseRemoteAdbLeases,
+  remoteAdbSerialsHeldBy,
+  stopReleasedRemoteAdbDevice,
 } from "../src/utils/remote-adb/leases";
 import { scopeCloudMarkers } from "./helpers/cloud-markers";
 
@@ -129,6 +131,18 @@ describe("remote-adb leases", () => {
     end();
     await until(() => cloud.calls.includes("stop i-1"));
     expect(endedRemoteAdbReason(device!.serial)).toMatch(/without a tool call/);
+  });
+
+  it("stops a released device of the session that booted it, after its running call", async () => {
+    const device = await bootRemoteAdbDevice("fakecloud:phone", { timeoutMs: 5_000, session: "a" });
+    expect(remoteAdbSerialsHeldBy("b", undefined, [])).toEqual([]);
+    expect(remoteAdbSerialsHeldBy("a", "fakecloud:phone", [])).toEqual([device!.serial]);
+    const end = noteRemoteAdbCall(device!.serial);
+    await stopReleasedRemoteAdbDevice(device!.serial);
+    expect(cloud.calls).toEqual(["start phone"]);
+    end();
+    await until(() => cloud.calls.includes("stop i-1"));
+    expect(endedRemoteAdbReason(device!.serial)).toBe("released with release-device");
   });
 
   it("stops its devices when the tool server stops", async () => {
