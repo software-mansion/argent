@@ -312,6 +312,20 @@ export function getAppiumCapabilities(
   return typeof value === "object" && value !== null ? (value as Record<string, unknown>) : null;
 }
 
+/** The `awsDeviceFarm.projectArn` value, or null when unset. */
+export function getAwsDeviceFarmProjectArn(options: ConfigPathOptions = {}): string | null {
+  const value = getConfigValueByKey("awsDeviceFarm.projectArn", options);
+  return typeof value === "string" ? value : null;
+}
+
+/** The `awsDeviceFarm.capabilities` object, or null when unset. */
+export function getAwsDeviceFarmCapabilities(
+  options: ConfigPathOptions = {}
+): Record<string, unknown> | null {
+  const value = getConfigValueByKey("awsDeviceFarm.capabilities", options);
+  return typeof value === "object" && value !== null ? (value as Record<string, unknown>) : null;
+}
+
 const E2E_BASELINES_DIRECTORY_KEY = "e2e.baselinesDirectory";
 
 /**

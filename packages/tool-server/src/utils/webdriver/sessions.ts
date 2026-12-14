@@ -6,7 +6,12 @@ import { homedir } from "node:os";
 import { basename, extname, isAbsolute, join, win32 } from "node:path";
 import { FAILURE_CODES, FailureError } from "@argent/registry";
 import { WEBDRIVER_ID_PREFIX } from "../device-info";
-import type { WebDriverOs, WebDriverProvider, WebDriverSessionLinks } from "./provider";
+import type {
+  WebDriverOs,
+  WebDriverProvider,
+  WebDriverReservation,
+  WebDriverSessionLinks,
+} from "./provider";
 import { fileChangedDuringUpload, uploadAuthRejected } from "./upload-body";
 import {
   hubError,
@@ -33,7 +38,11 @@ const KEEP_ALIVE_LIMIT_MS = 30 * 60_000;
 export interface WebDriverDevice {
   id: string;
   provider: WebDriverProvider;
+  /** What `provider.hub()` returned when the device was opened. */
+  providerHub: WebDriverHub;
+  /** Where the session's commands go. */
   hub: WebDriverHub;
+  reservation?: WebDriverReservation;
   os: WebDriverOs;
   name: string;
   sessionId: string;
@@ -57,7 +66,9 @@ const devices = new Map<string, WebDriverDevice>();
 const opening = new Set<string>();
 /** boot-device calls still waiting for the hub. Shutdown waits for them and ends what they open. */
 const starting = new Set<Promise<WebDriverDevice>>();
-let stopping = false;
+/** Reserved devices whose session is still being opened. Shutdown gives them back. */
+const reservedForStart = new Set<WebDriverReservation>();
+const shutdown = new AbortController();
 
 const RESTART_HINT =
   "After you change an environment variable, run `argent server stop` so the next call " +
@@ -422,7 +433,7 @@ function refuseBusyServer(
   session: string | undefined
 ): void {
   const open = [...devices.values()].filter(
-    (device) => device.provider.id === provider.id && device.hub.url === hub.url
+    (device) => device.provider.id === provider.id && device.providerHub.url === hub.url
   );
   const own = open.find((device) => device.openedBy === session);
   if (own) {
@@ -450,7 +461,7 @@ function refuseBusyServer(
  * Marks the session as being opened. Throws when it may take the device of a
  * session this tool-server has open or is opening.
  */
-function reserveDevice(
+function claimDevice(
   provider: WebDriverProvider,
   hub: WebDriverHub,
   capabilities: Capabilities,
@@ -469,7 +480,13 @@ function newSessionTimeoutMs(provider: WebDriverProvider): number {
   return (provider.newSessionTimeoutSeconds ?? DEFAULT_NEW_SESSION_TIMEOUT_S) * 1000;
 }
 
-function endSession(hub: WebDriverHub, sessionId: string): Promise<unknown> {
+/** Gives back the reserved device, which ends its session, or else ends the session on the hub. */
+function endSession(
+  hub: WebDriverHub,
+  sessionId: string,
+  reservation?: WebDriverReservation
+): Promise<unknown> {
+  if (reservation) return reservation.release();
   return wireCommand(hub, "DELETE", `/session/${sessionId}`, undefined, RELEASE_TIMEOUT_MS);
 }
 
@@ -512,8 +529,8 @@ export async function openWebDriverSession({
   signal,
   session,
 }: OpenWebDriverSessionOptions): Promise<WebDriverDevice> {
-  const hub = provider.hub();
-  if (!hub) {
+  const providerHub = provider.hub();
+  if (!providerHub) {
     throw failure(
       `${provider.name} is not set up. ${provider.setupHint} ${RESTART_HINT}`,
       FAILURE_CODES.WEBDRIVER_NOT_CONFIGURED,
@@ -536,9 +553,9 @@ export async function openWebDriverSession({
       "validation"
     );
   }
-  if (stopping) throw stoppingFailure();
-  const release = reserveDevice(provider, hub, merged, session);
-  const start = startSession(provider, hub, merged, { signal, session });
+  if (shutdown.signal.aborted) throw stoppingFailure();
+  const release = claimDevice(provider, providerHub, merged, session);
+  const start = startSession(provider, providerHub, merged, { signal, session });
   starting.add(start);
   try {
     return await start;
@@ -597,22 +614,68 @@ function refusesApp(provider: WebDriverProvider, app: Capabilities, err: unknown
   return names.some((name) => name && message.includes(name));
 }
 
+interface OpenedSession {
+  hub: WebDriverHub;
+  session: NewSessionResult;
+  reservation?: WebDriverReservation;
+}
+
+/** A session on the provider's hub, or on a device the provider reserves for it. */
+async function openSession(
+  provider: WebDriverProvider,
+  providerHub: WebDriverHub,
+  request: Capabilities,
+  signal?: AbortSignal
+): Promise<OpenedSession> {
+  if (!provider.reserveDevice) {
+    // Not aborted with the call: the hub opens the session anyway, and only its answer has the id to end it.
+    return { hub: providerHub, session: await requestSession(provider, providerHub, request) };
+  }
+  const untilStopped = signal ? AbortSignal.any([signal, shutdown.signal]) : shutdown.signal;
+  const reservation = await provider.reserveDevice(providerHub, request, untilStopped);
+  return { hub: reservation.hub, session: await sessionOn(provider, reservation), reservation };
+}
+
+/** A session on a reserved device. Gives the device back when the session does not open. */
+async function sessionOn(
+  provider: WebDriverProvider,
+  reservation: WebDriverReservation
+): Promise<NewSessionResult> {
+  reservedForStart.add(reservation);
+  try {
+    return await requestSession(provider, reservation.hub, reservation.capabilities);
+  } catch (err) {
+    await reservation.release().catch(() => {});
+    throw err;
+  } finally {
+    reservedForStart.delete(reservation);
+  }
+}
+
+async function linksOf(
+  provider: WebDriverProvider,
+  { hub, session, reservation }: OpenedSession
+): Promise<WebDriverSessionLinks | undefined> {
+  if (reservation) return reservation.links;
+  return provider.sessionLinks?.(hub, session.sessionId).catch(() => undefined);
+}
+
 async function startSession(
   provider: WebDriverProvider,
-  hub: WebDriverHub,
+  providerHub: WebDriverHub,
   merged: Capabilities,
   { signal, session: openedBy }: Pick<OpenWebDriverSessionOptions, "signal" | "session">
 ): Promise<WebDriverDevice> {
-  const app = await uploadLocalApp(provider, hub, merged, signal);
+  const app = await uploadLocalApp(provider, providerHub, merged, signal);
   const request = provider.prepareCapabilities(app.capabilities);
-  // Not aborted with the call: the hub opens the session anyway, and only its answer has the id to end it.
-  const session = await requestSession(provider, hub, request).catch((err: unknown) => {
+  const opened = await openSession(provider, providerHub, request, signal).catch((err: unknown) => {
     if (app.uploadKey && refusesApp(provider, app.capabilities, err)) uploads.delete(app.uploadKey);
     throw err;
   });
-  const links = await provider.sessionLinks?.(hub, session.sessionId).catch(() => undefined);
-  if (signal?.aborted || stopping) {
-    await endSession(hub, session.sessionId).catch(() => {});
+  const { hub, session, reservation } = opened;
+  const links = await linksOf(provider, opened);
+  if (signal?.aborted || shutdown.signal.aborted) {
+    await endSession(hub, session.sessionId, reservation).catch(() => {});
     signal?.throwIfAborted();
     throw stoppingFailure();
   }
@@ -622,7 +685,9 @@ async function startSession(
   const device: WebDriverDevice = {
     id,
     provider,
+    providerHub,
     hub,
+    reservation,
     os,
     name: deviceName(os, effective),
     sessionId: session.sessionId,
@@ -658,19 +723,30 @@ export function requireWebDriverDevice(id: string): WebDriverDevice {
   );
 }
 
+/** A new session on the device the cloud still reserves, or null after giving the device back. */
+async function sessionOnReservedDevice(device: WebDriverDevice): Promise<OpenedSession | null> {
+  const reservation = device.reservation;
+  if (!reservation) return null;
+  if (!(await reservation.ended?.().catch(() => true))) {
+    const session = await sessionOn(device.provider, reservation).catch(() => null);
+    if (session) return { hub: reservation.hub, session, reservation };
+  }
+  await reservation.release().catch(() => {});
+  return null;
+}
+
 async function reopen(device: WebDriverDevice): Promise<void> {
-  const session = await newSession(
-    device.hub,
-    device.request,
-    newSessionTimeoutMs(device.provider)
-  );
-  device.sessionId = session.sessionId;
-  device.capabilities = { ...device.request, ...session.capabilities };
+  const opened =
+    (await sessionOnReservedDevice(device)) ??
+    (await openSession(device.provider, device.providerHub, device.request));
+  device.hub = opened.hub;
+  device.reservation = opened.reservation;
+  device.sessionId = opened.session.sessionId;
+  device.capabilities = { ...device.request, ...opened.session.capabilities };
+  device.name = deviceName(device.os, device.capabilities);
   device.recoveries += 1;
   device.restartUnreported = true;
-  device.links = await device.provider
-    .sessionLinks?.(device.hub, session.sessionId)
-    .catch(() => undefined);
+  device.links = await linksOf(device.provider, opened);
   process.stderr.write(`[webdriver] ${device.id}: the hub lost the session, opened a new one\n`);
 }
 
@@ -699,6 +775,12 @@ function sessionGone(device: WebDriverDevice, err: unknown): boolean {
   if (isSessionGone(err)) return true;
   const answer = hubError(err);
   return answer !== null && device.provider.isSessionGone?.(answer) === true;
+}
+
+/** The hub lost the session, or the cloud ended the reservation its endpoint belonged to. */
+async function sessionLost(device: WebDriverDevice, err: unknown): Promise<boolean> {
+  if (sessionGone(device, err)) return true;
+  return (await device.reservation?.ended?.().catch(() => false)) ?? false;
 }
 
 export interface CommandOptions {
@@ -733,7 +815,7 @@ export async function webDriverCommand(
   try {
     return await send();
   } catch (err) {
-    if (!sessionGone(device, err) || !devices.has(device.id)) throw err;
+    if (!devices.has(device.id) || !(await sessionLost(device, err))) throw err;
     await recover(device);
     return send();
   }
@@ -756,7 +838,7 @@ export async function releaseWebDriverDevice(id: string): Promise<WebDriverRelea
   await device.provider
     .beforeRelease?.(device.hub, device.sessionId)
     .catch((err: unknown) => errors.push(errorMessage(err)));
-  await endSession(device.hub, device.sessionId).catch((err: unknown) => {
+  await endSession(device.hub, device.sessionId, device.reservation).catch((err: unknown) => {
     if (!sessionGone(device, err)) errors.push(errorMessage(err));
   });
   if (errors.length === 0) return { id };
@@ -776,10 +858,11 @@ function waitAtMost(promise: Promise<unknown>, ms: number): Promise<unknown> {
  * opening when the hub answers within the release timeout.
  */
 export async function releaseAllWebDriverDevices(): Promise<void> {
-  stopping = true;
+  shutdown.abort();
   const started = Promise.all([...starting].map((start) => start.catch(() => {})));
   await Promise.all([
     ...[...devices.keys()].map((id) => releaseWebDriverDevice(id)),
+    ...[...reservedForStart].map((reservation) => reservation.release().catch(() => {})),
     waitAtMost(started, RELEASE_TIMEOUT_MS),
   ]);
 }

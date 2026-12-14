@@ -1,0 +1,408 @@
+import { readFile } from "node:fs/promises";
+import { basename, extname } from "node:path";
+import {
+  getAwsDeviceFarmCapabilities,
+  getAwsDeviceFarmProjectArn,
+} from "@argent/configuration-core";
+import { FAILURE_CODES, FailureError, type FailureCode } from "@argent/registry";
+import { sleepOrAbort } from "../../timing";
+import type { WebDriverProvider, WebDriverReservation } from "../provider";
+import { hubFromUrl, type Capabilities, type WebDriverHub } from "../wire";
+import { awsCredentials, signAwsJsonRequest } from "./aws-request";
+
+const REGION = "us-west-2";
+const ENDPOINT_ENV = "AWS_ENDPOINT_URL_DEVICE_FARM";
+const API_TIMEOUT_MS = 60_000;
+const UPLOAD_TIMEOUT_MS = 10 * 60_000;
+const SESSION_START_TIMEOUT_MS = 15 * 60_000;
+const POLL_INTERVAL_MS = 5_000;
+/** Device Farm ends a remote access session after 5 minutes without activity. */
+const IDLE_TIMEOUT_S = 300;
+const NEW_COMMAND_TIMEOUT = "appium:newCommandTimeout";
+const DEVICE_NAME = "appium:deviceName";
+const PLATFORM_VERSION = "appium:platformVersion";
+const APP = "appium:app";
+const ARN_PREFIX = "arn:aws:devicefarm:";
+/** Device Farm refuses a session that names a device itself: the remote access session picks it. */
+const DEVICE_CAPABILITIES = [
+  DEVICE_NAME,
+  PLATFORM_VERSION,
+  "appium:udid",
+  "deviceName",
+  "platformVersion",
+  "udid",
+];
+const APP_TYPES: Record<string, string> = { ".apk": "ANDROID_APP", ".ipa": "IOS_APP" };
+const AVAILABILITY_ORDER = ["HIGHLY_AVAILABLE", "AVAILABLE", "BUSY"];
+
+interface Device {
+  arn: string;
+  name: string;
+  os: string;
+  availability?: string;
+}
+
+interface Upload {
+  arn: string;
+  url?: string;
+  status?: string;
+  message?: string;
+}
+
+interface RemoteAccessSession {
+  arn: string;
+  status?: string;
+  result?: string;
+  message?: string;
+  endpoints?: { remoteDriverEndpoint?: string; interactiveEndpoint?: string };
+}
+
+function failure(message: string, code: FailureCode, stage: string): FailureError {
+  return new FailureError(message, {
+    error_code: code,
+    failure_stage: stage,
+    failure_area: "tool_server",
+    error_kind: "unknown",
+  });
+}
+
+async function deviceFarm<T>(
+  hub: WebDriverHub,
+  action: string,
+  body: unknown,
+  code: FailureCode,
+  signal?: AbortSignal
+): Promise<T> {
+  const credentials = awsCredentials();
+  if (!credentials) {
+    throw failure(
+      "No AWS credentials found. Set AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY, or AWS_PROFILE " +
+        "with keys in ~/.aws/credentials, in the environment of the tool-server.",
+      FAILURE_CODES.WEBDRIVER_NOT_CONFIGURED,
+      "devicefarm_credentials"
+    );
+  }
+  const { headers, payload } = signAwsJsonRequest({
+    endpoint: hub.url,
+    region: REGION,
+    service: "devicefarm",
+    target: `DeviceFarm_20150623.${action}`,
+    body,
+    credentials,
+  });
+  const timeout = AbortSignal.timeout(API_TIMEOUT_MS);
+  let response: Response;
+  try {
+    response = await fetch(`${hub.url}/`, {
+      method: "POST",
+      headers,
+      body: payload,
+      signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+    });
+  } catch (err) {
+    const reason = ((err as Error).cause as Error | undefined)?.message ?? (err as Error).message;
+    throw failure(
+      `Cannot reach AWS Device Farm (${action}): ${reason}`,
+      FAILURE_CODES.WEBDRIVER_HUB_UNREACHABLE,
+      "devicefarm_fetch"
+    );
+  }
+  const json = (await response.json().catch(() => ({}))) as {
+    __type?: string;
+    message?: string;
+    Message?: string;
+  };
+  if (!response.ok) {
+    const type = (json.__type ?? `HTTP ${response.status}`).split("#").pop();
+    const message = json.message ?? json.Message ?? response.statusText;
+    throw failure(`AWS Device Farm ${action} failed (${type}): ${message}`, code, "devicefarm_api");
+  }
+  return json as T;
+}
+
+function platformOf(capabilities: Capabilities): "ANDROID" | "IOS" {
+  return String(capabilities.platformName).toLowerCase() === "ios" ? "IOS" : "ANDROID";
+}
+
+/** `appium:<key>`, or `<key>` without the prefix. */
+function stringCapability(capabilities: Capabilities, key: string): string | undefined {
+  for (const name of [key, key.replace(/^appium:/, "")]) {
+    const value = capabilities[name];
+    if (typeof value === "string" && value.trim() !== "") return value.trim();
+  }
+  return undefined;
+}
+
+async function listRemoteAccessDevices(
+  hub: WebDriverHub,
+  platform: string,
+  signal?: AbortSignal
+): Promise<Device[]> {
+  const devices: Device[] = [];
+  let nextToken: string | undefined;
+  do {
+    const page = await deviceFarm<{ devices?: Device[]; nextToken?: string }>(
+      hub,
+      "ListDevices",
+      {
+        filters: [
+          { attribute: "PLATFORM", operator: "EQUALS", values: [platform] },
+          { attribute: "REMOTE_ACCESS_ENABLED", operator: "EQUALS", values: ["TRUE"] },
+        ],
+        ...(nextToken ? { nextToken } : {}),
+      },
+      FAILURE_CODES.WEBDRIVER_SESSION_START_FAILED,
+      signal
+    );
+    devices.push(...(page.devices ?? []));
+    nextToken = page.nextToken;
+  } while (nextToken);
+  return devices;
+}
+
+function availabilityRank(device: Device): number {
+  const rank = AVAILABILITY_ORDER.indexOf(device.availability ?? "");
+  return rank === -1 ? AVAILABILITY_ORDER.length : rank;
+}
+
+/** The device ARN for `appium:deviceName` (a name or an ARN) and `appium:platformVersion`. */
+async function pickDevice(
+  hub: WebDriverHub,
+  capabilities: Capabilities,
+  signal?: AbortSignal
+): Promise<string> {
+  const name = stringCapability(capabilities, DEVICE_NAME);
+  if (name?.startsWith(ARN_PREFIX)) return name;
+  const version = stringCapability(capabilities, PLATFORM_VERSION);
+  const platform = platformOf(capabilities);
+  const devices = await listRemoteAccessDevices(hub, platform, signal);
+  const matches = devices
+    .filter((device) => !name || device.name.toLowerCase() === name.toLowerCase())
+    .filter((device) => !version || device.os === version || device.os.startsWith(`${version}.`))
+    .filter((device) => availabilityRank(device) < AVAILABILITY_ORDER.length)
+    .sort((a, b) => availabilityRank(a) - availabilityRank(b));
+  if (matches[0]) return matches[0].arn;
+  const offered = [...new Set(devices.map((device) => `${device.name} (${device.os})`))];
+  throw failure(
+    `AWS Device Farm has no available ${platform === "IOS" ? "iOS" : "Android"} device for ` +
+      `remote access that matches ${JSON.stringify({ [DEVICE_NAME]: name, [PLATFORM_VERSION]: version })}. ` +
+      `Devices: ${offered.slice(0, 15).join(", ") || "none"}.`,
+    FAILURE_CODES.WEBDRIVER_SESSION_START_FAILED,
+    "devicefarm_device"
+  );
+}
+
+async function putFile(url: string, data: Buffer, signal?: AbortSignal): Promise<void> {
+  const response = await fetch(url, {
+    method: "PUT",
+    headers: { "Content-Type": "application/octet-stream" },
+    body: data,
+    signal,
+  }).catch((err: Error) => {
+    throw failure(
+      `Cannot upload the app to AWS Device Farm: ${err.message}`,
+      FAILURE_CODES.WEBDRIVER_APP_UPLOAD_FAILED,
+      "devicefarm_upload_put"
+    );
+  });
+  if (!response.ok) {
+    throw failure(
+      `Uploading the app to AWS Device Farm failed with HTTP ${response.status}.`,
+      FAILURE_CODES.WEBDRIVER_APP_UPLOAD_FAILED,
+      "devicefarm_upload_put"
+    );
+  }
+}
+
+async function waitForUpload(hub: WebDriverHub, arn: string, signal?: AbortSignal): Promise<void> {
+  const deadline = Date.now() + UPLOAD_TIMEOUT_MS;
+  while (Date.now() < deadline) {
+    const { upload } = await deviceFarm<{ upload: Upload }>(
+      hub,
+      "GetUpload",
+      { arn },
+      FAILURE_CODES.WEBDRIVER_APP_UPLOAD_FAILED,
+      signal
+    );
+    if (upload.status === "SUCCEEDED") return;
+    if (upload.status === "FAILED") {
+      throw failure(
+        `AWS Device Farm rejected the app: ${upload.message ?? "no reason given"}`,
+        FAILURE_CODES.WEBDRIVER_APP_UPLOAD_FAILED,
+        "devicefarm_upload_processing"
+      );
+    }
+    if (!(await sleepOrAbort(2_000, signal))) break;
+  }
+  throw failure(
+    signal?.aborted
+      ? "Uploading the app to AWS Device Farm was canceled."
+      : "AWS Device Farm did not finish processing the app in time.",
+    FAILURE_CODES.WEBDRIVER_APP_UPLOAD_FAILED,
+    "devicefarm_upload_processing"
+  );
+}
+
+async function getSession(
+  hub: WebDriverHub,
+  arn: string,
+  signal?: AbortSignal
+): Promise<RemoteAccessSession> {
+  const { remoteAccessSession } = await deviceFarm<{ remoteAccessSession: RemoteAccessSession }>(
+    hub,
+    "GetRemoteAccessSession",
+    { arn },
+    FAILURE_CODES.WEBDRIVER_SESSION_START_FAILED,
+    signal
+  );
+  return remoteAccessSession;
+}
+
+function hasEnded(session: RemoteAccessSession): boolean {
+  return session.status === "COMPLETED" || session.status === "STOPPING";
+}
+
+function stopSession(hub: WebDriverHub, arn: string): Promise<unknown> {
+  return deviceFarm(
+    hub,
+    "StopRemoteAccessSession",
+    { arn },
+    FAILURE_CODES.WEBDRIVER_COMMAND_FAILED
+  );
+}
+
+async function waitUntilRunning(
+  hub: WebDriverHub,
+  arn: string,
+  signal?: AbortSignal
+): Promise<RemoteAccessSession> {
+  const deadline = Date.now() + SESSION_START_TIMEOUT_MS;
+  while (Date.now() < deadline) {
+    const session = await getSession(hub, arn, signal);
+    if (session.status === "RUNNING" && session.endpoints?.remoteDriverEndpoint) return session;
+    if (hasEnded(session)) {
+      throw failure(
+        `The AWS Device Farm remote access session ended before it started ` +
+          `(${session.result ?? session.status}): ${session.message ?? "no reason given"}`,
+        FAILURE_CODES.WEBDRIVER_SESSION_START_FAILED,
+        "devicefarm_session_start"
+      );
+    }
+    if (!(await sleepOrAbort(POLL_INTERVAL_MS, signal))) break;
+  }
+  throw failure(
+    signal?.aborted
+      ? "Opening the AWS Device Farm session was canceled."
+      : "AWS Device Farm did not start the remote access session within 15 minutes.",
+    FAILURE_CODES.WEBDRIVER_SESSION_START_FAILED,
+    "devicefarm_session_start"
+  );
+}
+
+/** Without the tool's abort signal: an aborted request could start a session whose ARN never arrives. */
+async function createSession(
+  hub: WebDriverHub,
+  deviceArn: string,
+  appArn: string | undefined
+): Promise<string> {
+  const { remoteAccessSession } = await deviceFarm<{ remoteAccessSession: RemoteAccessSession }>(
+    hub,
+    "CreateRemoteAccessSession",
+    {
+      projectArn: getAwsDeviceFarmProjectArn(),
+      deviceArn,
+      name: "Argent",
+      ...(appArn ? { appArn } : {}),
+      configuration: { parameters: { "appium:version": "2" } },
+    },
+    FAILURE_CODES.WEBDRIVER_SESSION_START_FAILED
+  );
+  return remoteAccessSession.arn;
+}
+
+function withoutKeys(capabilities: Capabilities, keys: string[]): Capabilities {
+  return Object.fromEntries(Object.entries(capabilities).filter(([key]) => !keys.includes(key)));
+}
+
+/** Real phones and tablets of AWS Device Farm, through a remote access session per device. */
+export const awsDeviceFarmProvider: WebDriverProvider = {
+  id: "devicefarm",
+  name: "AWS Device Farm",
+  setupHint:
+    "Set the project with `argent config set awsDeviceFarm.projectArn <project ARN>`, and AWS " +
+    "credentials in the environment of the tool-server.",
+  hub() {
+    if (!getAwsDeviceFarmProjectArn()) return null;
+    const url = process.env[ENDPOINT_ENV]?.trim() || `https://devicefarm.${REGION}.amazonaws.com`;
+    return { url: url.replace(/\/+$/, ""), headers: {} };
+  },
+  defaultCapabilities() {
+    return getAwsDeviceFarmCapabilities() ?? {};
+  },
+  prepareCapabilities(capabilities: Capabilities) {
+    return NEW_COMMAND_TIMEOUT in capabilities
+      ? capabilities
+      : { ...capabilities, [NEW_COMMAND_TIMEOUT]: IDLE_TIMEOUT_S };
+  },
+  idleTimeoutSeconds(capabilities: Capabilities) {
+    const value = capabilities[NEW_COMMAND_TIMEOUT];
+    return typeof value === "number" && value > 0
+      ? Math.min(value, IDLE_TIMEOUT_S)
+      : IDLE_TIMEOUT_S;
+  },
+  async uploadApp(hub: WebDriverHub, localPath: string, signal?: AbortSignal) {
+    const type = APP_TYPES[extname(localPath).toLowerCase()];
+    if (!type) {
+      throw failure(
+        "AWS Device Farm installs an Android `.apk` or a signed iOS `.ipa`. " +
+          `'${basename(localPath)}' is neither.`,
+        FAILURE_CODES.WEBDRIVER_APP_UPLOAD_FAILED,
+        "devicefarm_upload_type"
+      );
+    }
+    const { upload } = await deviceFarm<{ upload: Upload }>(
+      hub,
+      "CreateUpload",
+      {
+        projectArn: getAwsDeviceFarmProjectArn(),
+        name: basename(localPath),
+        type,
+        contentType: "application/octet-stream",
+      },
+      FAILURE_CODES.WEBDRIVER_APP_UPLOAD_FAILED,
+      signal
+    );
+    await putFile(upload.url!, await readFile(localPath), signal);
+    await waitForUpload(hub, upload.arn, signal);
+    return upload.arn;
+  },
+  async reserveDevice(
+    hub: WebDriverHub,
+    capabilities: Capabilities,
+    signal?: AbortSignal
+  ): Promise<WebDriverReservation> {
+    const deviceArn = await pickDevice(hub, capabilities, signal);
+    const app = stringCapability(capabilities, APP);
+    const appArn = app?.startsWith(ARN_PREFIX) ? app : undefined;
+    const arn = await createSession(hub, deviceArn, appArn);
+    const release = () => stopSession(hub, arn).then(() => undefined);
+    let session: RemoteAccessSession;
+    try {
+      session = await waitUntilRunning(hub, arn, signal);
+    } catch (err) {
+      await release().catch(() => {});
+      throw err;
+    }
+    const interactive = session.endpoints?.interactiveEndpoint;
+    return {
+      hub: hubFromUrl(session.endpoints!.remoteDriverEndpoint!),
+      capabilities: withoutKeys(
+        capabilities,
+        appArn ? [...DEVICE_CAPABILITIES, APP] : DEVICE_CAPABILITIES
+      ),
+      ...(interactive ? { links: { dashboard: interactive } } : {}),
+      ended: async () => hasEnded(await getSession(hub, arn)),
+      release,
+    };
+  },
+};

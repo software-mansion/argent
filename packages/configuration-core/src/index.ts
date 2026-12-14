@@ -111,6 +111,8 @@ export {
   getAndroidAdbServerPort,
   getAppiumCapabilities,
   getAppiumUrl,
+  getAwsDeviceFarmCapabilities,
+  getAwsDeviceFarmProjectArn,
   getE2eBaselinesDirectory,
   isAutoUpdateEnabled,
   UnknownConfigKeyError,
