@@ -3,7 +3,7 @@ import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { PNG } from "pngjs";
-import { FAILURE_CODES, getFailureSignal, Registry } from "@argent/registry";
+import { FAILURE_CODES, getFailureSignal, Registry, ToolExecutionError } from "@argent/registry";
 import type { DescribeNode, DescribeTreeData } from "../../src/tools/describe/contract";
 
 // A step line (`e2e-add-step { step }`) runs one YAML step with the runner and
@@ -754,10 +754,12 @@ describe("a step line that fails", () => {
     const reg = registry();
     const invoke = reg.invokeTool;
     reg.invokeTool = vi.fn(async (id: string, args: Record<string, unknown>) => {
+      // As the registry throws it: the tool's error is the cause.
       if (id === "restart-app") {
-        throw new InvalidToolInputError(
+        const refusal = new InvalidToolInputError(
           "com.example.other does not declare the URL scheme 'acme'."
         );
+        throw new ToolExecutionError(id, refusal.message, { cause: refusal });
       }
       return invoke(id, args);
     }) as Registry["invokeTool"];
