@@ -13,6 +13,7 @@ import type { AXForegroundAppResponse } from "../blueprints/ax-service";
 import { awaitIosAppInFront, type IosFrontHold } from "./ios-front-app";
 import { localIosHost, runningAppPid } from "./ios-host";
 import { InvalidToolInputError } from "./capability";
+import { URL_NOT_ACCEPTED_STAGE } from "./launch-url";
 import { XcodeFirstLaunchPendingError } from "./dependency-errors";
 import { simctlArgsForUdid } from "./ios-device-sets";
 import { SIMCTL_KILL_SIGNAL } from "./simctl-config";
@@ -247,7 +248,7 @@ async function assertAppDeclaresScheme(
     `${bundleId} does not declare the URL scheme '${scheme}', so a link with it would not open ` +
       "the app. Add it to CFBundleURLTypes in the app's Info.plist (CFBundleURLSchemes), rebuild, " +
       "and reinstall. The app was not stopped.",
-    { failure_stage: "ios_launch_url_scheme_undeclared" }
+    { failure_stage: URL_NOT_ACCEPTED_STAGE.iosSchemeUndeclared }
   );
 }
 
