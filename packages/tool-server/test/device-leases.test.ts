@@ -153,6 +153,52 @@ describe("device claims across tool-servers", () => {
     endCall();
   });
 
+  it("keeps a device another tool-server took earlier while a call without a session runs on it", async () => {
+    const dir = leaseDir();
+    const a = server(dir);
+    const b = server(dir);
+    expect(await claimAndEnd(b, "b")).toBe(true);
+    b.claims.release("b");
+    const endCall = await a.claims.callWithoutSession([EMU]);
+
+    expect(await b.claims.claim("b2", [EMU])).toMatchObject({ ok: false, hold: { until: "call" } });
+    expect(await b.claims.ownerOf(EMU, "b2")).toBe("another session");
+    expect(b.freed).toEqual([]);
+    endCall();
+    expect(await claimAndEnd(b, "b2")).toBe(true);
+    expect(b.freed).toEqual([]);
+  });
+
+  it("admits one of two sessions that claim a device at once", async () => {
+    const dir = leaseDir();
+    const a = server(dir);
+    const b = server(dir);
+    expect(await claimAndEnd(b, "b")).toBe(true);
+    b.claims.release("b");
+
+    const claims = await Promise.all([a.claims.claim("x", [EMU]), a.claims.claim("y", [EMU])]);
+    expect(claims.filter((claim) => claim.ok)).toHaveLength(1);
+  });
+
+  it("hands no device over for a call on several devices when a call without a session runs on one", async () => {
+    const dir = leaseDir();
+    const idle = server(dir);
+    const a = server(dir);
+    const b = server(dir);
+    expect(await claimAndEnd(idle, "idle")).toBe(true);
+    idle.advance(1_001);
+    expect(await claimAndEnd(b, "b", [OTHER_EMU])).toBe(true);
+    b.claims.release("b");
+    const endCall = await a.claims.callWithoutSession([OTHER_EMU]);
+
+    expect(await b.claims.claim("b2", [EMU, OTHER_EMU])).toMatchObject({
+      ok: false,
+      device: OTHER_EMU,
+    });
+    expect(idle.freed).toEqual([]);
+    endCall();
+  });
+
   it("says a capture holds the device while a call runs", async () => {
     const dir = leaseDir();
     const a = server(dir);

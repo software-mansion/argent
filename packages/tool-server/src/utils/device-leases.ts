@@ -100,10 +100,13 @@ export class DeviceLeases {
   async take(devices: readonly string[]): Promise<{ device: string; hold: Hold } | undefined> {
     this.listenAgainIfRemoved();
     const sorted = [...devices].sort();
-    const refusal = await this.firstHeldElsewhere(sorted);
-    if (refusal) return refusal;
+    const peeked = sorted.length > 1;
+    if (peeked) {
+      const refusal = await this.firstHeldElsewhere(sorted);
+      if (refusal) return refusal;
+    }
     for (const device of sorted) {
-      const hold = await this.takeOne(device);
+      const hold = await this.takeOne(device, peeked);
       if (hold) return { device, hold };
     }
     return undefined;
@@ -113,7 +116,6 @@ export class DeviceLeases {
   private async firstHeldElsewhere(
     devices: readonly string[]
   ): Promise<{ device: string; hold: Hold } | undefined> {
-    if (devices.length < 2) return undefined;
     const holds = await Promise.all(devices.map((device) => this.peek(device)));
     for (const [index, device] of devices.entries()) {
       const hold = holds[index];
@@ -126,9 +128,13 @@ export class DeviceLeases {
    * How another tool-server holds `device`, without asking it to hand the
    * device over. Peeks made in one turn of the event loop share one request
    * per tool-server, so listing many devices stays within each one's queue.
+   * A device this one took is asked about again once nothing here holds it:
+   * a call without a session may run on another tool-server meanwhile.
    */
   peek(device: string): Promise<Hold | undefined> {
-    if (this.states.get(device)?.kind === "held") return Promise.resolve(undefined);
+    if (this.states.get(device)?.kind === "held" && this.holder.holdOf(device)) {
+      return Promise.resolve(undefined);
+    }
     this.peekBatch ??= this.nextPeekBatch();
     this.peekBatch.devices.add(device);
     return this.peekBatch.holds.then((holds) => holds.get(device));
@@ -146,18 +152,26 @@ export class DeviceLeases {
     this.states.clear();
   }
 
-  private async takeOne(device: string): Promise<Hold | undefined> {
+  /** `peeked`: {@link firstHeldElsewhere} has just asked the others about `device`. */
+  private async takeOne(device: string, peeked: boolean): Promise<Hold | undefined> {
     const state = this.states.get(device);
-    if (state?.kind === "held") return undefined;
+    if (state?.kind === "held") return peeked ? undefined : this.recheckHeld(device);
     if (state?.kind === "pending") return state.done;
     if (state?.kind === "releasing") {
       await state.done;
-      return this.takeOne(device);
+      return this.takeOne(device, peeked);
     }
     const pending = { kind: "pending", yielded: false } as Pending;
     this.states.set(device, pending);
     pending.done = this.acquire(device, pending);
     return pending.done;
+  }
+
+  /** Forgets a device another tool-server holds now, so the next claim takes it with a hand-over. */
+  private async recheckHeld(device: string): Promise<Hold | undefined> {
+    const hold = await this.peek(device);
+    if (hold && this.states.get(device)?.kind === "held") this.forgetHeld(device);
+    return hold;
   }
 
   private async acquire(device: string, pending: Pending): Promise<Hold | undefined> {
