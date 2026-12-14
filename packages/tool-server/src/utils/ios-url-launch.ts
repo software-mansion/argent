@@ -92,9 +92,9 @@ export async function launchIosSimulatorAppWithUrl(launch: IosSimulatorUrlLaunch
     if (launched) return;
     if (launch.launchArgs?.length) {
       throw new InvalidToolInputError(
-        "`launchArgs` and `url` cannot be combined here: the launch helper is missing or cannot " +
-          "run with this Xcode or macOS, and the fallback passes no arguments. Nothing was " +
-          "stopped or launched. Pass one of them.",
+        "Launch arguments and a `url` cannot be combined on this simulator: the launch helper " +
+          "is missing or cannot run with this Xcode or macOS, and the fallback passes no " +
+          "arguments. Nothing was stopped or launched. Drop the launch arguments or the `url`.",
         { failure_stage: "ios_launch_url_fallback_with_args" }
       );
     }

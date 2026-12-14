@@ -231,7 +231,7 @@ describe("url on an iOS simulator", () => {
       )
     );
 
-    expect(err.message).toContain("`launchArgs` cannot be combined with an http(s) `url`");
+    expect(err.message).toContain("Launch arguments cannot be combined with an http(s) `url`");
     expect(exec.calls).toEqual([]);
   });
 
@@ -402,7 +402,9 @@ describe("url on an iOS simulator with the launch helper", () => {
       tool.execute!({}, { udid: SIM, bundleId: BUNDLE_ID, url: URL, launchArgs: ["-Flag"] })
     );
 
-    expect(err.message).toContain("`launchArgs` and `url` cannot be combined here");
+    expect(err.message).toContain(
+      "Launch arguments and a `url` cannot be combined on this simulator"
+    );
     expect(simctlSteps().map(([verb]) => verb)).toEqual(["get_app_container"]);
   });
 

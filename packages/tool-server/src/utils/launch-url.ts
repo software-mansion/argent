@@ -77,8 +77,9 @@ export function withLaunchUrl<
       isWebScheme(urlScheme(url) ?? "")
     ) {
       throw new InvalidToolInputError(
-        "`launchArgs` cannot be combined with an http(s) `url` on a simulator: such a link " +
-          "opens through the system, which passes no arguments. Pass one of them.",
+        "Launch arguments cannot be combined with an http(s) `url` on a simulator: such a link " +
+          "opens through the system, which passes no arguments. Nothing was stopped. Drop the " +
+          "launch arguments or the `url`.",
         { failure_stage: "launch_url_with_args" }
       );
     }
