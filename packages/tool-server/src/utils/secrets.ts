@@ -410,10 +410,17 @@ export function redactSecretsFromError(
   err: unknown,
   secrets: ReadonlyArray<{ name: string; value: string }>
 ): unknown {
-  // A shell-quoted command line carries each `'` of a value as `'\''`.
   const forms = secrets.flatMap((secret) => {
-    const quoted = secret.value.replaceAll("'", "'\\''");
-    return quoted === secret.value ? [secret] : [secret, { name: secret.name, value: quoted }];
+    // A shell-quoted command line carries each `'` of a value as `'\''`.
+    const values = new Set([secret.value, secret.value.replaceAll("'", "'\\''")]);
+    try {
+      // A device can print a URL that holds the value with only its spaces and
+      // non-ASCII text escaped.
+      values.add(encodeURI(secret.value));
+    } catch {
+      // A lone surrogate has no URL encoding, so nothing can print one.
+    }
+    return [...values].map((value) => ({ name: secret.name, value }));
   });
   const scrub = (s: string) => redactSecrets(s, forms);
   if (err instanceof Error) {

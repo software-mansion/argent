@@ -362,6 +362,15 @@ describe("redactSecretsFromError", () => {
     }
   });
 
+  it("scrubs a value echoed inside a URL with its spaces and non-ASCII text escaped", () => {
+    const secret = { name: "TOKEN", value: "a bé/c?d" };
+    const err = new Error(
+      `Unable to open myapp://login?t=${encodeURI(secret.value)} on the simulator`
+    );
+    redactSecretsFromError(err, [secret]);
+    expect(err.message).toBe("Unable to open myapp://login?t={{secret:TOKEN}} on the simulator");
+  });
+
   it("skips empty values instead of corrupting the message", () => {
     const err = new Error("boom");
     redactSecretsFromError(err, [{ name: "EMPTY", value: "" }]);
