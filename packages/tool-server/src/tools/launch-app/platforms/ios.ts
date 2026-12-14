@@ -137,8 +137,9 @@ export function makeIosImpl(
           );
         }
       }
+      let note: string | undefined;
       if (params.url !== undefined) {
-        await assertIosUrlLaunchInFront(
+        note = await assertIosUrlLaunchInFront(
           registry,
           device,
           params.bundleId,
@@ -162,6 +163,7 @@ export function makeIosImpl(
       return {
         launched: true,
         bundleId: params.bundleId,
+        ...(note ? { note } : {}),
         ...(networkCapture ? { networkCapture } : {}),
       };
     },

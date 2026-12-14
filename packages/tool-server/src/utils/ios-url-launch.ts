@@ -253,13 +253,14 @@ async function assertAppDeclaresScheme(
 
 /**
  * After the URL was opened: fail unless `bundleId` came to the front. A link
- * can open another app, or wait behind a prompt that names another app, while
- * `simctl openurl` reports success. When the system routed the URL to an app
- * that may have been in front before it (`opened.ranBefore`), the app must
- * stay in front, with no system alert over it, while the system could still
- * bring another app forward. When the accessibility service gives no
- * answer (an Apple TV runs none, and a busy one can miss the wait), the app's
- * process decides: an app that does not run did not open the link.
+ * can open another app while `simctl openurl` reports success. When the system
+ * routed the URL to an app that may have been in front before it
+ * (`opened.ranBefore`), no other app may come forward while the system could
+ * still bring one. Under a system alert, or when the accessibility service
+ * gives no answer (an Apple TV runs none, and a busy one can miss the wait),
+ * the app's process decides: an app that does not run did not open the link.
+ * An alert cannot tell the app's own prompt from one that asks to open the
+ * link in another app, so a running app under one passes with the returned note.
  */
 export async function assertIosUrlLaunchInFront(
   registry: Registry,
@@ -268,7 +269,7 @@ export async function assertIosUrlLaunchInFront(
   url: string,
   signal?: AbortSignal,
   opened?: IosUrlOpened
-): Promise<void> {
+): Promise<string | undefined> {
   const appsBefore = opened?.ranBefore?.apps;
   const hold: IosFrontHold | undefined = opened?.ranBefore && {
     ms: ROUTED_URL_HOLD_MS,
@@ -287,11 +288,17 @@ export async function assertIosUrlLaunchInFront(
     URL_IN_FRONT_TIMEOUT_MS,
     hold
   );
-  if (verdict === "in-front" || signal?.aborted) return;
+  if (verdict === "in-front" || signal?.aborted) return undefined;
   const byHelper = opened?.byHelper ?? false;
-  if (verdict !== "unknown") throw notInFront(bundleId, url, verdict.other, byHelper);
+  if (typeof verdict === "object" && "other" in verdict) {
+    throw notInFront(bundleId, url, verdict.other, byHelper);
+  }
   const pid = await runningAppPid(device.id, bundleId).catch(() => undefined);
-  if (pid !== null) return;
+  if (verdict !== "unknown") {
+    if (pid !== null) return COVERED_NOTE;
+    throw notRunningCovered(bundleId, url, verdict.covered, byHelper);
+  }
+  if (pid !== null) return undefined;
   throw new FailureError(
     `${bundleId} was not running after opening the URL, and Argent could not read which app ` +
       `is in front. ${byHelper ? "" : "A system alert may be asking to open the URL. "}` +
@@ -314,6 +321,36 @@ function whyNotOpened(url: string, byHelper: boolean): string {
     : `If another installed app declares the scheme '${scheme}', the system may have opened that one.`;
 }
 
+const COVERED_NOTE =
+  "A system alert may be showing over the app: the app's own prompt, or one that asks to " +
+  "open the URL in another app while the link waits behind it. Read the screen with describe.";
+
+/** The app does not run, and a system alert, the system app, or no app is in front. */
+function notRunningCovered(
+  bundleId: string,
+  url: string,
+  front: AXForegroundAppResponse,
+  byHelper: boolean
+): FailureError {
+  const alert = front.alertVisible || front.bundleId !== undefined;
+  const inFront = alert
+    ? "a system alert or the home screen is in front"
+    : "no app is named in front";
+  return new FailureError(
+    `${bundleId} was not running after opening the URL: ${inFront}. ` +
+      (alert
+        ? "Read the screen with describe: an alert may ask to open the URL in another app."
+        : whyNotOpened(url, byHelper)),
+    {
+      error_code: FAILURE_CODES.IOS_LAUNCH_URL_NOT_IN_FRONT,
+      failure_stage: "ios_launch_url_not_running",
+      failure_area: "tool_server",
+      error_kind: "not_found",
+    }
+  );
+}
+
+/** Another app than `bundleId` is in front. */
 function notInFront(
   bundleId: string,
   url: string,
@@ -321,10 +358,7 @@ function notInFront(
   byHelper: boolean
 ): FailureError {
   const inFront =
-    front.bundleId === bundleId
-      ? "a system alert is showing over it"
-      : `${front.bundleId ? `${front.bundleId} is in front` : "no app is named in front"}` +
-        (front.alertVisible ? ", and a system alert is showing" : "");
+    `${front.bundleId} is in front` + (front.alertVisible ? ", and a system alert is showing" : "");
   return new FailureError(
     `${bundleId} was not in front after opening the URL: ${inFront}. ${whyNotOpened(url, byHelper)}`,
     {

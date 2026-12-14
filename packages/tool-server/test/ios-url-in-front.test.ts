@@ -28,6 +28,7 @@ import { assertIosUrlLaunchInFront } from "../src/utils/ios-url-launch";
 const SIM = "AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA";
 const BUNDLE_ID = "dev.example.app";
 const SAFARI = "com.apple.mobilesafari";
+const SPRINGBOARD = "com.apple.springboard";
 const device: DeviceInfo = { id: SIM, platform: "ios", kind: "simulator" };
 
 function launchctl(...bundleIds: string[]): string {
@@ -36,30 +37,33 @@ function launchctl(...bundleIds: string[]): string {
     .join("\n");
 }
 
-/**
- * An accessibility service that names `bundleId` in front from `at` ms on, the
- * app before that; with `alert`, the app stays named under a system alert.
- */
-function frontSwitchesAt(at: number, bundleId: string, alert = false) {
+type Front = { alertVisible: boolean; bundleId?: string };
+
+/** An accessibility service that answers `first`, then `then` from `at` ms on. */
+function fronts(first: Front, at = Number.POSITIVE_INFINITY, then: Front = first) {
   const start = Date.now();
   const service = {
-    foregroundApp: async () => {
-      const switched = Date.now() - start >= at;
-      return {
-        alertVisible: switched && alert,
-        bundleId: switched && !alert ? bundleId : BUNDLE_ID,
-      };
-    },
+    foregroundApp: async () => (Date.now() - start >= at ? then : first),
   };
   return { resolveService: vi.fn(async () => service) } as any;
 }
 
-/** Runs `call` on fake time: what it threw, and how long it took. */
-async function run(call: Promise<void>): Promise<{ err?: Error; ms: number }> {
+/** The app in front, and `bundleId` named in front from `at` ms on. */
+function frontSwitchesAt(at: number, bundleId: string) {
+  return fronts({ alertVisible: false, bundleId: BUNDLE_ID }, at, {
+    alertVisible: false,
+    bundleId,
+  });
+}
+
+/** Runs `call` on fake time: what it threw or returned, and how long it took. */
+async function run(
+  call: Promise<string | undefined>
+): Promise<{ err?: Error; note?: string; ms: number }> {
   const start = Date.now();
-  let result: { err?: Error; ms: number } | undefined;
+  let result: { err?: Error; note?: string; ms: number } | undefined;
   call.then(
-    () => (result = { ms: Date.now() - start }),
+    (note) => (result = { note, ms: Date.now() - start }),
     (err: Error) => (result = { err, ms: Date.now() - start })
   );
   while (!result && Date.now() - start < 20_000) await vi.advanceTimersByTimeAsync(50);
@@ -105,18 +109,74 @@ describe("a routed link to an app already in front", () => {
     expect(err?.message).toContain(`${SAFARI} is in front`);
   });
 
-  it("fails when a system alert shows over the app after the link", async () => {
-    const registry = frontSwitchesAt(800, SAFARI, true);
+  it.each([
+    ["over the app", { alertVisible: true, bundleId: BUNDLE_ID }],
+    ["named as the system app's", { alertVisible: false, bundleId: SPRINGBOARD }],
+    ["with no app named", { alertVisible: true }],
+  ])(
+    "passes with a note when a system alert shows %s after the link and the app runs",
+    async (_case, alert) => {
+      const registry = fronts({ alertVisible: false, bundleId: BUNDLE_ID }, 300, alert);
 
-    const { err, ms } = await run(
+      const { err, note, ms } = await run(
+        assertIosUrlLaunchInFront(registry, device, BUNDLE_ID, "myapp://x", undefined, {
+          byHelper: false,
+          ranBefore: { apps: new Set([BUNDLE_ID, SAFARI]) },
+        })
+      );
+
+      expect(err).toBeUndefined();
+      expect(note).toContain("system alert");
+      expect(ms).toBeLessThan(3_000);
+    }
+  );
+
+  it("fails when a system alert shows and the app does not run, without naming an app in front", async () => {
+    apps.launchctl = launchctl(SAFARI);
+    const registry = fronts({ alertVisible: true });
+
+    const { err } = await run(
       assertIosUrlLaunchInFront(registry, device, BUNDLE_ID, "myapp://x", undefined, {
         byHelper: false,
         ranBefore: { apps: new Set([BUNDLE_ID, SAFARI]) },
       })
     );
 
-    expect(err?.message).toContain("a system alert is showing over it");
-    expect(ms).toBeLessThan(2_000);
+    expect(err?.message).toContain("was not running after opening the URL");
+    expect(err?.message).not.toContain("no app is named in front");
+    expect(getFailureSignal(err)?.error_code).toBe("IOS_LAUNCH_URL_NOT_IN_FRONT");
+  });
+
+  it("passes without waiting longer when the simulator could not list the apps before the link", async () => {
+    const registry = frontSwitchesAt(Number.POSITIVE_INFINITY, SAFARI);
+
+    const { err, note, ms } = await run(
+      assertIosUrlLaunchInFront(registry, device, BUNDLE_ID, url, undefined, {
+        byHelper: false,
+        ranBefore: { apps: undefined },
+      })
+    );
+
+    expect(err).toBeUndefined();
+    expect(note).toBeUndefined();
+    expect(ms).toBeLessThan(3_000);
+  });
+
+  it("passes when the app comes forward too late in the wait to finish the hold", async () => {
+    const registry = fronts({ alertVisible: false, bundleId: SAFARI }, 14_000, {
+      alertVisible: false,
+      bundleId: BUNDLE_ID,
+    });
+
+    const { err, note } = await run(
+      assertIosUrlLaunchInFront(registry, device, BUNDLE_ID, url, undefined, {
+        byHelper: false,
+        ranBefore: { apps: new Set([BUNDLE_ID, SAFARI]) },
+      })
+    );
+
+    expect(err).toBeUndefined();
+    expect(note).toBeUndefined();
   });
 
   it("passes after a bounded wait when an app that started since the link stays in the background", async () => {
