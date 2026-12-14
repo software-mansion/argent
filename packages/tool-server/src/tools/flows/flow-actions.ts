@@ -2836,11 +2836,19 @@ function ambiguousReason(
         ? `use a scope that leaves one element, such as next.`
         : `add within, next, has, or a role.`) +
       (places ? indexSentence(selector, pick) : "") +
-      (indexed
-        ? " Or add a step before this one that waits until the smaller one shows, " +
-          "and keep index."
+      (indexed && waitsForCover(matches)
+        ? " Or add an await step before this one for the covered match, with a selector " +
+          "that does not match the larger one (such as its role), then send this step again."
         : ""),
   ].join("\n");
+}
+
+/**
+ * Whether the refused matches of a place a cover decides can take the action
+ * after a wait: a cover can go, while Android can keep a hidden match hidden.
+ */
+function waitsForCover(matches: readonly DescribeNode[]): boolean {
+  return matches.some((m) => m.coveredBy !== undefined) && !matches.some((m) => m.hidden === true);
 }
 
 /**

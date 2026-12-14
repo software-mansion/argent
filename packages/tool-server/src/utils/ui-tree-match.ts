@@ -1360,8 +1360,9 @@ export interface IndexPlace {
   matches: DescribeNode[];
   /**
    * With every match of the place shown, the selector would take another one:
-   * `node` takes the action only because that one is covered or hidden, and it
-   * takes the action once it shows. No number tells the two apart.
+   * `node` takes the action only because that one is covered, hidden, or
+   * behind a Mac app's menu or dialog, and it takes the action once it shows.
+   * No number tells the two apart.
    */
   coverDecides: boolean;
 }
@@ -1385,7 +1386,7 @@ export function indexPlaces(
     const exact = (n: DescribeNode) => tied.get(n) ?? 0;
     const node = bestTarget(members, byFields, exact) ?? at;
     const alone = new Map(members.map((n) => [n, exact(n)]));
-    const shown = members.map(({ coveredBy: _cover, hidden: _hidden, ...m }) => m);
+    const shown = members.map(({ coveredBy: _cover, hidden: _hidden, layer: _layer, ...m }) => m);
     const ifShown = bestTarget(shown, byFields, (m) => exact(members[shown.indexOf(m)]!));
     return {
       at,

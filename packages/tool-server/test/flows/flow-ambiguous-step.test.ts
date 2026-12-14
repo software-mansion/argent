@@ -721,6 +721,25 @@ describe("indexPlaces", () => {
     expect([button, text]).toContain(places[0]!.node);
   });
 
+  it("says a Mac menu decides the place of a menu item over a window button of its text", () => {
+    const item = n({
+      role: "AXMenuItem",
+      label: "Copy",
+      layer: 1,
+      frame: { x: 0.1, y: 0.2, width: 0.4, height: 0.05 },
+    });
+    const button = n({
+      role: "AXButton",
+      label: "Copy",
+      frame: { x: 0.12, y: 0.205, width: 0.1, height: 0.04 },
+    });
+    const { places } = placesOf([button, item], { text: "Copy" });
+
+    expect(places).toEqual([
+      { at: button, node: item, matches: [item, button], coverDecides: true },
+    ]);
+  });
+
   it("follows the pick's tier when only a hidden match names the text whole, as the action does", () => {
     const hiddenJoin = n({
       label: "Join",
@@ -1230,8 +1249,9 @@ describe("a selector's index on a place where a cover decides the match", () => 
       "The step takes the larger match only while the smaller one is covered or hidden, so " +
         "index cannot tell them apart.",
       "Send the step again with a selector that matches only the one you mean: add within, " +
-        "next, has, or a role. Or add a step before this one that waits until the smaller one " +
-        "shows, and keep index. The e2e test file did not change.",
+        "next, has, or a role. Or add an await step before this one for the covered match, with " +
+        "a selector that does not match the larger one (such as its role), then send this step " +
+        "again. The e2e test file did not change.",
     ]);
     expect(past.message).toContain('text="Like" matches one element, so index 1 names none');
     for (const step of [indexed, past]) {
@@ -1239,6 +1259,57 @@ describe("a selector's index on a place where a cover decides the match", () => 
       expect(step.changed).toBe(false);
     }
     expect(taps).toEqual([]);
+  });
+
+  it.each([
+    ["the button is hidden", { hidden: true }],
+    ["the covered button is hidden too", { hidden: true, coveredBy: 'Toast "Saved"' }],
+  ] as const)("offers no wait when %s, which a wait cannot end", async (_what, patch) => {
+    const [row, like] = likeRow(0.2);
+    serve([row!, { ...like!, ...patch }]);
+
+    const { message } = await record("tap: { text: Like, index: 0 }");
+
+    expect(message).toMatch(/index=0 names a place with 2 matches/);
+    expect(message).not.toContain("await");
+    expect(taps).toEqual([]);
+  });
+
+  it("records an index once the await it names for the covered match ends", async () => {
+    const steps = [
+      "await: { visible: { role: Button, text: Like, index: 1 } }",
+      "tap: { text: Like, index: 1 }",
+    ];
+    // Row 1's button is covered until a tree read after the wait starts.
+    let reads = 0;
+    currentTree = () => root(ROW_Y.flatMap((y, i) => likeRow(y, i === 1 && reads++ < 2)));
+
+    const refused = await record(steps[1]!, "covered");
+    reads = 0;
+    const waited = await record(steps[0]!);
+    const readsWaited = reads;
+    const tapped = await record(steps[1]!);
+
+    expect(refused.message).toMatch(/index=1 names a place with 2 matches/);
+    expect(waited.message).toBe("Recorded step 1.");
+    expect(readsWaited).toBeGreaterThan(2);
+    expect(tapped.message).toBe("Recorded step 1.");
+    expect(taps).toEqual([likeCenter(0.4)]);
+  });
+
+  it("offers an index for same-id cells whose buttons are covered, where each cell takes the tap", async () => {
+    const cells = [0.2, 0.5].flatMap((y) => {
+      const [cell, button] = buyCell(y);
+      return [cell!, { ...button!, coveredBy: 'Toast "Saved"' }];
+    });
+    serve(cells);
+
+    const plain = await record("tap: { id: item }");
+    const indexed = await record("tap: { id: item, index: 1 }", "indexed");
+
+    expect(plain.message).toContain("add index with the number");
+    expect(indexed.message).toBe("Recorded step 1.");
+    expect(taps).toEqual([{ x: expect.closeTo(0.5, 9), y: expect.closeTo(0.55, 9) }]);
   });
 
   it("takes the button once nothing covers it, and saves the step without the index", async () => {
