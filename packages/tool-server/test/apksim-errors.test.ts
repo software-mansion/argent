@@ -3,6 +3,10 @@ import { createServer, type Server } from "node:net";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { FAILURE_CODES, Registry, getFailureSignal, type DeviceInfo } from "@argent/registry";
+import { ANDROID_DEVTOOLS_NAMESPACE } from "../src/blueprints/android-devtools";
+import { describeAndroid } from "../src/tools/describe/platforms/android";
+import { apksimDevtoolsInstance, apksimSimulatorServerInstance } from "../src/utils/apksim";
+import { sendCommand } from "../src/utils/simulator-client";
 
 const adbShell = vi.hoisted(() => vi.fn(async (_serial: string, _command: string) => ""));
 const adbExecOutBinary = vi.hoisted(() => vi.fn(async () => Buffer.alloc(0)));
@@ -12,13 +16,16 @@ vi.mock("../src/utils/adb", async (importOriginal) => ({
   adbExecOutBinary,
 }));
 
-const { apksimDevtoolsInstance, apksimSimulatorServerInstance } =
-  await import("../src/utils/apksim");
-const { sendCommand } = await import("../src/utils/simulator-client");
-const { describeAndroid } = await import("../src/tools/describe/platforms/android");
-const { ANDROID_DEVTOOLS_NAMESPACE } = await import("../src/blueprints/android-devtools");
-
 const device: DeviceInfo = { id: "emulator-5554", platform: "android", kind: "emulator" };
+
+async function errorOf(run: () => unknown): Promise<unknown> {
+  try {
+    await run();
+  } catch (err) {
+    return err;
+  }
+  return undefined;
+}
 
 describe("on apksim", () => {
   const droidsimRoot = process.env.DROIDSIM_ROOT;
@@ -52,9 +59,9 @@ describe("on apksim", () => {
     adbShell.mockRejectedValueOnce(new Error("adb timed out"));
     const { api } = apksimSimulatorServerInstance(device);
 
-    const failure = await api
-      .transport!.button({ direction: "Down", button: "back" })
-      .catch((err: unknown) => err);
+    const failure = await errorOf(() =>
+      api.transport!.button({ direction: "Down", button: "back" })
+    );
 
     expect(getFailureSignal(failure)?.error_code).toBe(FAILURE_CODES.APKSIM_NO_APP_RUNNING);
   });
@@ -72,9 +79,7 @@ describe("on apksim", () => {
       factory: async () => apksimDevtoolsInstance(device.id),
     });
 
-    const failure = await describeAndroid(registry, device.id, undefined, false).catch(
-      (err: unknown) => err
-    );
+    const failure = await errorOf(() => describeAndroid(registry, device.id, undefined, false));
 
     expect(getFailureSignal(failure)?.error_code).toBe(FAILURE_CODES.APKSIM_CONTROL_FAILED);
     expect(adbExecOutBinary).not.toHaveBeenCalled();

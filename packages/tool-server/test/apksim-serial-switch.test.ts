@@ -9,15 +9,16 @@ import {
   type ServiceBlueprint,
   type ServiceEvents,
 } from "@argent/registry";
-import type { SimulatorServerApi } from "../src/blueprints/simulator-server";
+import {
+  simulatorServerBlueprint,
+  type SimulatorServerApi,
+} from "../src/blueprints/simulator-server";
+import { apksimSimulatorServerInstance } from "../src/utils/apksim";
 
 vi.mock("../src/utils/adb", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../src/utils/adb")>()),
   adbShell: async () => "",
 }));
-
-const { simulatorServerBlueprint } = await import("../src/blueprints/simulator-server");
-const { apksimSimulatorServerInstance } = await import("../src/utils/apksim");
 
 const device: DeviceInfo = { id: "emulator-5554", platform: "android", kind: "emulator" };
 
@@ -90,10 +91,12 @@ describe("apksim serial taken over by an emulator", () => {
       services: () => ({ server: "switching-sim:emulator-5554" }),
       async execute(services) {
         const server = services.server as SimulatorServerApi;
-        return server.transport?.button({ direction: "Down", button: "back" }).then(
-          () => server.apiUrl,
-          () => "failed"
-        );
+        try {
+          await server.transport?.button({ direction: "Down", button: "back" });
+          return server.apiUrl;
+        } catch {
+          return "failed";
+        }
       },
     });
 
