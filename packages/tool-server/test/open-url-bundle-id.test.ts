@@ -92,6 +92,7 @@ import { iosRemoteImpl } from "../src/tools/open-url/platforms/ios-remote";
 import { assertIosUrlLaunchInFront } from "../src/utils/ios-url-launch";
 import { __primeDepCacheForTests, __resetDepCacheForTests } from "../src/utils/check-deps";
 import { __resetLaunchHelperForTests } from "../src/utils/ios-launch-helper";
+import { URL_NOT_ACCEPTED_STAGE } from "../src/utils/launch-url";
 
 const SIM = "AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA";
 const EMULATOR = "emulator-5554";
@@ -175,7 +176,7 @@ describe("open-url with bundleId on an iOS simulator", () => {
 
     const err = await failure(open({ udid: SIM, url: "myapp://a b", bundleId: APP }));
 
-    expect(getFailureSignal(err)?.failure_stage).toBe("ios_launch_url_helper_invalid_url");
+    expect(getFailureSignal(err)?.failure_stage).toBe(URL_NOT_ACCEPTED_STAGE.iosHelperInvalidUrl);
     expect(simctl()).toEqual(["get_app_container"]);
   });
 
@@ -199,13 +200,27 @@ describe("open-url with bundleId on an iOS simulator", () => {
     expect(holdGiven()).toEqual({ byHelper: false, ranBefore: { apps: new Set([APP]) } });
   });
 
+  it("returns the in-front check's note, when a system alert may cover the app", async () => {
+    helper.present = true;
+    exec.schemes = ["myapp"];
+    vi.mocked(assertIosUrlLaunchInFront).mockResolvedValueOnce("A system alert covers the app.");
+
+    const res = await open({ udid: SIM, url: "myapp://orders/7", bundleId: APP });
+
+    expect(res).toEqual({
+      opened: true,
+      url: "myapp://orders/7",
+      note: "A system alert covers the app.",
+    });
+  });
+
   it("refuses an app that does not declare the scheme before opening anything", async () => {
     exec.schemes = ["other"];
 
     const err = await failure(open({ udid: SIM, url: "myapp://orders/7", bundleId: APP }));
 
     expect(err.message).toContain(`${APP} does not declare the URL scheme 'myapp'`);
-    expect(getFailureSignal(err)?.failure_stage).toBe("ios_launch_url_scheme_undeclared");
+    expect(getFailureSignal(err)?.failure_stage).toBe(URL_NOT_ACCEPTED_STAGE.iosSchemeUndeclared);
     expect(simctl()).toEqual(["get_app_container"]);
     expect(assertIosUrlLaunchInFront).not.toHaveBeenCalled();
   });
@@ -231,6 +246,29 @@ describe("open-url with bundleId on Android", () => {
     ]);
   });
 
+  it("passes with a note when Android only brought the app's task to the front", async () => {
+    adb.reply =
+      "Warning: Activity not started, its current task has been brought to the front\nStatus: ok\n";
+
+    const res = await open({ udid: EMULATOR, url: "myapp://orders/7", bundleId: APP });
+
+    expect(res).toMatchObject({
+      opened: true,
+      note: expect.stringContaining("without giving it the URL"),
+    });
+  });
+
+  it("fails with open-url's own code when Android shows a chooser", async () => {
+    adb.reply = "Status: ok\nActivity: android/com.android.internal.app.ResolverActivity\n";
+
+    const err = await failure(open({ udid: EMULATOR, url: "myapp://orders/7", bundleId: APP }));
+
+    expect(getFailureSignal(err)).toMatchObject({
+      error_code: FAILURE_CODES.ANDROID_OPEN_URL_FAILED,
+      failure_stage: "android_launch_url_chooser",
+    });
+  });
+
   it("fails when the package has no activity for the URL", async () => {
     adb.reply =
       "Error: Activity not started, unable to resolve Intent { act=android.intent.action.VIEW }\n";
@@ -240,7 +278,7 @@ describe("open-url with bundleId on Android", () => {
     expect(err.message).toContain(`${APP} has no activity that accepts the URL`);
     expect(getFailureSignal(err)).toMatchObject({
       error_code: FAILURE_CODES.ANDROID_OPEN_URL_FAILED,
-      failure_stage: "android_launch_url_unresolved",
+      failure_stage: URL_NOT_ACCEPTED_STAGE.androidUnresolved,
     });
   });
 });

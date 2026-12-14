@@ -6,6 +6,7 @@ import { FAILURE_CODES, FailureError, type DeviceInfo, type Registry } from "@ar
 import type { DescribeNode, DescribeTreeData } from "../../src/tools/describe/contract";
 import type { FlowTreeTarget } from "../../src/tools/flows/flow-actions";
 import { InvalidToolInputError } from "../../src/utils/capability";
+import { URL_NOT_ACCEPTED_STAGE } from "../../src/utils/launch-url";
 
 // A `tool: open-url` step that names no `bundleId` sends a custom-scheme link
 // to the app `launch` pinned, as `launch` with `url` would minus the restart.
@@ -71,6 +72,8 @@ let controller: AbortController;
 let abortOnRefusal: boolean;
 /** What open-url returns when a call names an app, in place of opening it. */
 let blocked: unknown;
+/** The note open-url returns when a call names an app. */
+let appNote: string | undefined;
 
 function registry(): Registry {
   return {
@@ -83,6 +86,8 @@ function registry(): Registry {
           throw refusal;
         }
         if (args.bundleId !== undefined && blocked) return blocked;
+        if (args.bundleId !== undefined && appNote)
+          return { opened: true, url: args.url, note: appNote };
         return { opened: true, url: args.url };
       }
       return { ok: true };
@@ -125,6 +130,7 @@ beforeEach(async () => {
   controller = new AbortController();
   abortOnRefusal = false;
   blocked = undefined;
+  appNote = undefined;
   tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "flow-open-url-pin-"));
 });
 afterEach(async () => {
@@ -181,14 +187,14 @@ describe("tool: open-url after a launch", () => {
       "an iOS app that does not declare the scheme",
       IOS,
       new InvalidToolInputError("com.acme.app does not declare the URL scheme 'other'.", {
-        failure_stage: "ios_launch_url_scheme_undeclared",
+        failure_stage: URL_NOT_ACCEPTED_STAGE.iosSchemeUndeclared,
       }),
     ],
     [
       "an iOS link the launch helper does not take as a URL",
       IOS,
       new InvalidToolInputError("The simulator does not accept `url` as a URL.", {
-        failure_stage: "ios_launch_url_helper_invalid_url",
+        failure_stage: URL_NOT_ACCEPTED_STAGE.iosHelperInvalidUrl,
       }),
     ],
     [
@@ -196,7 +202,7 @@ describe("tool: open-url after a launch", () => {
       ANDROID,
       new FailureError("com.acme.app has no activity that accepts the URL.", {
         error_code: FAILURE_CODES.ANDROID_OPEN_URL_FAILED,
-        failure_stage: "android_launch_url_unresolved",
+        failure_stage: URL_NOT_ACCEPTED_STAGE.androidUnresolved,
         failure_area: "tool_server",
         error_kind: "subprocess",
       }),
@@ -214,19 +220,43 @@ describe("tool: open-url after a launch", () => {
     expect(r.steps[1]!.args).not.toHaveProperty("bundleId");
   });
 
-  it("fails the step on any other error of the pinned app, without a second open", async () => {
-    refusal = new FailureError("Failed to open the URL in com.acme.app.", {
-      error_code: FAILURE_CODES.IOS_OPEN_URL_FAILED,
-      failure_stage: "ios_launch_url_simctl_openurl",
-      failure_area: "tool_server",
-      error_kind: "subprocess",
-    });
+  it.each([
+    [IOS, FAILURE_CODES.IOS_OPEN_URL_FAILED, "ios_launch_url_simctl_openurl"],
+    // A chooser is on screen: the system would show one again.
+    [ANDROID, FAILURE_CODES.ANDROID_OPEN_URL_FAILED, "android_launch_url_chooser"],
+  ])(
+    "fails the step on any other error of the pinned app, without a second open (%s, %s)",
+    async (device, code, stage) => {
+      refusal = new FailureError("Failed to open the URL in com.acme.app.", {
+        error_code: code,
+        failure_stage: stage,
+        failure_area: "tool_server",
+        error_kind: "subprocess",
+      });
+
+      const r = await run(openStep("acme://home"), device);
+
+      expect(statuses(r)).toEqual(["launch:pass", "tool:error", "assert:skip"]);
+      expect(r.steps[1]!.reason).toContain("Failed to open the URL in com.acme.app.");
+      expect(opens).toHaveLength(1);
+    }
+  );
+
+  it("passes with the app's note as the step warning when an alert may cover the app", async () => {
+    appNote = "A system alert shows over com.acme.app. Read the screen with describe.";
 
     const r = await run(openStep("acme://home"));
 
-    expect(statuses(r)).toEqual(["launch:pass", "tool:error", "assert:skip"]);
-    expect(r.steps[1]!.reason).toContain("Failed to open the URL in com.acme.app.");
-    expect(opens).toHaveLength(1);
+    expect(statuses(r)).toEqual(["launch:pass", "tool:pass", "assert:pass"]);
+    expect(r.steps[1]!.warning).toBe(appNote);
+  });
+
+  it("does not show the web-link advice of an open-url step it did not route", async () => {
+    appNote = "advice";
+
+    const r = await run(openStep("https://acme.com/x"));
+
+    expect(r.steps[1]!.warning).toBeUndefined();
   });
 
   it("fails the step with its own message when the app's URL schemes cannot be read", async () => {
@@ -265,7 +295,7 @@ describe("tool: open-url after a launch", () => {
 
   it("does not run the step again when the run is aborted during the first open", async () => {
     refusal = new InvalidToolInputError("com.acme.app does not declare the URL scheme 'other'.", {
-      failure_stage: "ios_launch_url_scheme_undeclared",
+      failure_stage: URL_NOT_ACCEPTED_STAGE.iosSchemeUndeclared,
     });
     abortOnRefusal = true;
 

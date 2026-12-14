@@ -174,6 +174,7 @@ import type { ArtifactHandle } from "../../artifacts";
 import { SECRET_PLACEHOLDER_MARKER } from "../../utils/secrets";
 import { describeVega } from "../describe/platforms/vega";
 import { isWebScheme, urlScheme } from "../../utils/url-schemes";
+import { URL_NOT_ACCEPTED_STAGES } from "../../utils/launch-url";
 import { holdStatusBar, reassertStatusBar } from "../../utils/status-bar-pins";
 import { claimKey, claimPickedDevice, deviceClaims } from "../../utils/device-claims";
 
@@ -506,17 +507,18 @@ export function pinnedUrlReceiver(
 const IOS_SYSTEM_SCHEMES = new Set(["mailto", "tel", "sms", "facetime", "facetime-audio", "maps"]);
 
 /**
- * Stages of the `open-url` refusals, raised before anything reaches the app,
- * after which the step as written can still open the link: the app does not
- * declare the scheme, no activity of it takes the intent, or the launch helper
- * does not take the URL as written (the system opens a link with a space). The
- * step then runs as written.
+ * The note of a tool step that started or reached a named app: `launch-app`,
+ * `restart-app`, or `open-url` with `bundleId`. Without `bundleId`, the note of
+ * `open-url` is advice on web links, not news about the app.
  */
-const URL_NOT_ACCEPTED_STAGES = new Set([
-  "ios_launch_url_scheme_undeclared",
-  "ios_launch_url_helper_invalid_url",
-  "android_launch_url_unresolved",
-]);
+function appNote(toolName: string, args: unknown, result: unknown): string | undefined {
+  const named =
+    toolName === "launch-app" ||
+    toolName === "restart-app" ||
+    (toolName === "open-url" && typeof (args as { bundleId?: unknown }).bundleId === "string");
+  const note = (result as { note?: unknown } | null)?.note;
+  return named && typeof note === "string" && note ? note : undefined;
+}
 
 /**
  * Poll until the Vega automation toolkit — the only tree source on Vega —
@@ -3759,6 +3761,10 @@ async function execLeafStep(
           // A launch in the nested run updates the record, not this run's device.
           refreshMacosDeviceKind(state);
         }
+        // The app's note, as `launch` reports it: for a link, a system alert
+        // may cover the app that got it.
+        const note = appNote(step.name, args, result);
+        if (note) warning = warning ? `${note} ${warning}` : note;
         return {
           ...base,
           status: "pass",

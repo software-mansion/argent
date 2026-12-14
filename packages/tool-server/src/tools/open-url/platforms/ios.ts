@@ -41,7 +41,7 @@ export function makeIosImpl(
           launchEnv: prepared.launch.launchEnv,
           errorCode: FAILURE_CODES.IOS_OPEN_URL_FAILED,
         });
-        await assertIosUrlLaunchInFront(
+        const note = await assertIosUrlLaunchInFront(
           registry,
           device,
           params.bundleId,
@@ -53,7 +53,12 @@ export function makeIosImpl(
           params.bundleId,
           options?.signal
         );
-        return { opened: true, url: params.url, ...(networkCapture ? { networkCapture } : {}) };
+        return {
+          opened: true,
+          url: params.url,
+          ...(note ? { note } : {}),
+          ...(networkCapture ? { networkCapture } : {}),
+        };
       }
       await armSimulator(params.udid);
       try {
