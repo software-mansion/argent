@@ -10,7 +10,7 @@ import {
   type Registry,
 } from "@argent/registry";
 import type { AXForegroundAppResponse } from "../blueprints/ax-service";
-import { awaitIosAppInFront, type IosFrontHold } from "./ios-front-app";
+import { awaitIosAppInFront, SYSTEM_APP, type IosFrontHold } from "./ios-front-app";
 import { localIosHost, runningAppPid } from "./ios-host";
 import { InvalidToolInputError } from "./capability";
 import { URL_NOT_ACCEPTED_STAGE } from "./launch-url";
@@ -257,11 +257,12 @@ async function assertAppDeclaresScheme(
  * can open another app while `simctl openurl` reports success. When the system
  * routed the URL to an app that may have been in front before it
  * (`opened.ranBefore`), no other app may come forward while the system could
- * still bring one. Under a system alert, or when the accessibility service
- * gives no answer (an Apple TV runs none, and a busy one can miss the wait),
- * the app's process decides: an app that does not run did not open the link.
- * An alert cannot tell the app's own prompt from one that asks to open the
- * link in another app, so a running app under one passes with the returned note.
+ * still bring one. When the home screen or no app is in front at the end, or
+ * the accessibility service gives no answer (an Apple TV runs none, and a busy
+ * one can miss the wait), the app's process tells a crash from an app left in
+ * the background. A system alert over the app cannot tell the app's own prompt
+ * from one that asks to open the link in another app, so a running app under
+ * one passes with the returned note.
  */
 export async function assertIosUrlLaunchInFront(
   registry: Registry,
@@ -291,31 +292,26 @@ export async function assertIosUrlLaunchInFront(
   );
   if (verdict === "in-front" || signal?.aborted) return undefined;
   const byHelper = opened?.byHelper ?? false;
-  if (typeof verdict === "object" && "other" in verdict) {
+  const front =
+    verdict === "unknown" ? undefined : "other" in verdict ? verdict.other : verdict.covered;
+  // Another app in front says enough; the home screen or no app does not.
+  const otherApp = front?.bundleId !== undefined && front.bundleId !== SYSTEM_APP;
+  if (typeof verdict === "object" && "other" in verdict && otherApp) {
     throw notInFront(bundleId, url, verdict.other, byHelper);
   }
   const pid = await runningAppPid(device.id, bundleId).catch(() => undefined);
-  if (verdict !== "unknown") {
-    if (pid !== null) return COVERED_NOTE;
-    throw notRunningCovered(bundleId, url, verdict.covered, byHelper);
-  }
-  if (pid !== null) return undefined;
-  throw new FailureError(
-    `${bundleId} was not running after opening the URL, and Argent could not read which app ` +
-      `is in front. ${byHelper ? "" : "A system alert may be asking to open the URL. "}` +
-      whyNotOpened(url, byHelper),
-    {
-      error_code: FAILURE_CODES.IOS_LAUNCH_URL_NOT_IN_FRONT,
-      failure_stage: "ios_launch_url_not_running",
-      failure_area: "tool_server",
-      error_kind: "not_found",
-    }
-  );
+  if (pid === null) throw notRunning(bundleId, url, front, byHelper);
+  if (verdict === "unknown") return undefined;
+  if ("covered" in verdict) return byHelper ? HELPER_COVERED_NOTE : COVERED_NOTE;
+  throw notInFront(bundleId, url, verdict.other, byHelper);
 }
 
-function whyNotOpened(url: string, byHelper: boolean): string {
-  if (byHelper)
-    return "Argent gave the URL to the app itself, so the app may have exited at start.";
+function whyNotOpened(url: string, byHelper: boolean, running = false): string {
+  if (byHelper) {
+    return running
+      ? "Argent gave the URL to the app itself, but the app did not come to the front."
+      : "Argent gave the URL to the app itself, so the app may have exited at start.";
+  }
   const scheme = urlScheme(url) ?? "";
   return isWebScheme(scheme)
     ? "An http(s) link opens the app only when the app is associated with the link's domain; otherwise the system opens it elsewhere."
@@ -323,25 +319,52 @@ function whyNotOpened(url: string, byHelper: boolean): string {
 }
 
 const COVERED_NOTE =
-  "A system alert may be showing over the app: the app's own prompt, or one that asks to " +
-  "open the URL in another app while the link waits behind it. Read the screen with describe.";
+  "A system alert is showing over the app: the app's own prompt, or one that asks to open " +
+  "the URL in another app while the link waits behind it. Read the screen with describe.";
+/** The launch helper gives the URL to the app itself, so no prompt to open it elsewhere shows. */
+const HELPER_COVERED_NOTE =
+  "A system alert is showing over the app, such as a prompt of the app. Read the screen with describe.";
 
-/** The app does not run, and a system alert, the system app, or no app is in front. */
-function notRunningCovered(
+/** What is in front, for an error. */
+function frontText(bundleId: string, front: AXForegroundAppResponse): string {
+  const app =
+    front.bundleId === bundleId
+      ? "a system alert is showing over it"
+      : front.bundleId === SYSTEM_APP
+        ? "the home screen is in front"
+        : front.bundleId
+          ? `${front.bundleId} is in front`
+          : "no app is named in front";
+  return front.alertVisible && front.bundleId !== bundleId
+    ? `${app}, and a system alert is showing`
+    : app;
+}
+
+/** What to look at: an alert not of the app may ask to open the URL in another app. */
+function advice(
+  url: string,
+  front: AXForegroundAppResponse | undefined,
+  byHelper: boolean,
+  running: boolean
+): string {
+  if (byHelper || !front?.alertVisible) return whyNotOpened(url, byHelper, running);
+  return "Read the screen with describe: the alert may ask to open the URL in another app.";
+}
+
+/** The app does not run after the URL was opened. */
+function notRunning(
   bundleId: string,
   url: string,
-  front: AXForegroundAppResponse,
+  front: AXForegroundAppResponse | undefined,
   byHelper: boolean
 ): FailureError {
-  const alert = front.alertVisible || front.bundleId !== undefined;
-  const inFront = alert
-    ? "a system alert or the home screen is in front"
-    : "no app is named in front";
+  const inFront = front
+    ? frontText(bundleId, front)
+    : "Argent could not read which app is in front";
+  const unread = !front && !byHelper ? "A system alert may be asking to open the URL. " : "";
   return new FailureError(
-    `${bundleId} was not running after opening the URL: ${inFront}. ` +
-      (alert
-        ? "Read the screen with describe: an alert may ask to open the URL in another app."
-        : whyNotOpened(url, byHelper)),
+    `${bundleId} was not running after opening the URL: ${inFront}. ${unread}` +
+      advice(url, front, byHelper, false),
     {
       error_code: FAILURE_CODES.IOS_LAUNCH_URL_NOT_IN_FRONT,
       failure_stage: "ios_launch_url_not_running",
@@ -351,17 +374,16 @@ function notRunningCovered(
   );
 }
 
-/** Another app than `bundleId` is in front. */
+/** The app runs, but another app, the home screen, or no app is in front. */
 function notInFront(
   bundleId: string,
   url: string,
   front: AXForegroundAppResponse,
   byHelper: boolean
 ): FailureError {
-  const inFront =
-    `${front.bundleId} is in front` + (front.alertVisible ? ", and a system alert is showing" : "");
   return new FailureError(
-    `${bundleId} was not in front after opening the URL: ${inFront}. ${whyNotOpened(url, byHelper)}`,
+    `${bundleId} was not in front after opening the URL: ${frontText(bundleId, front)}. ` +
+      advice(url, front, byHelper, true),
     {
       error_code: FAILURE_CODES.IOS_LAUNCH_URL_NOT_IN_FRONT,
       failure_stage: "ios_launch_url_not_in_front",

@@ -559,15 +559,18 @@ describe("url on an iOS simulator with the launch helper", () => {
     expect(simctlSteps().map(([verb]) => verb)).toEqual(["get_app_container"]);
   });
 
-  it("does not blame another app's scheme when the helper gave the URL to the app", async () => {
+  it("says the app may have exited at start when the helper gave it the URL and it is gone", async () => {
     withHelper();
+    // The home screen at the end of the wait, and no process of the app.
     front.verdict = { other: { bundleId: "com.apple.springboard", alertVisible: false } };
     const tool = createRestartAppTool(makeRegistry());
 
     const err = await failure(tool.execute!({}, { udid: SIM, bundleId: BUNDLE_ID, url: URL }));
 
-    expect(err.message).toContain("Argent gave the URL to the app itself");
-    expect(err.message).not.toContain("declares the scheme");
+    expect(err.message).toBe(
+      `${BUNDLE_ID} was not running after opening the URL: the home screen is in front. ` +
+        "Argent gave the URL to the app itself, so the app may have exited at start."
+    );
   });
 
   it("names a secret by its placeholder and quotes no URL in a helper failure", async () => {
@@ -757,7 +760,6 @@ describe("url on Android", () => {
     [
       "an app's own activity named like the chooser",
       amStart("Status: ok", `Activity: ${BUNDLE_ID}/.ResolverActivity`),
-      undefined,
     ],
     [
       "a link given to the running top activity",
@@ -766,18 +768,17 @@ describe("url on Android", () => {
         "Status: ok",
         `Activity: ${BUNDLE_ID}/.MainActivity`
       ),
-      undefined,
     ],
     [
-      "a task brought to the front without the link",
+      // A singleTask or singleTop activity still gets the link in onNewIntent.
+      "a task brought to the front by the link that started it",
       amStart(
         "Warning: Activity not started, its current task has been brought to the front",
         "Status: ok",
         `Activity: ${BUNDLE_ID}/.MainActivity`
       ),
-      "without giving it the URL",
     ],
-  ])("launch-app passes for %s", async (_case, out, note) => {
+  ])("launch-app passes without a note for %s", async (_case, out) => {
     adb.reply = (cmd) => (cmd.startsWith("am start") ? out : "");
     const tool = createLaunchAppTool(makeRegistry());
 
@@ -786,8 +787,7 @@ describe("url on Android", () => {
       { udid: EMULATOR, bundleId: BUNDLE_ID, url: "myapp://x" }
     )) as { note?: string };
 
-    if (note) expect(result.note).toContain(note);
-    else expect(result.note).toBeUndefined();
+    expect(result).toEqual({ launched: true, bundleId: BUNDLE_ID });
   });
 
   it.each([

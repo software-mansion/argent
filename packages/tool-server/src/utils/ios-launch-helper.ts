@@ -184,8 +184,7 @@ function helperFailure(err: unknown, request: LaunchHelperRequest): Error {
     case 2:
       if (report.code === "invalid_url") {
         return new InvalidToolInputError(
-          "The simulator does not accept `url` as a URL. Percent-encode spaces and other " +
-            "characters a URL cannot hold.",
+          "The simulator does not accept `url` as a URL. Check its syntax.",
           { failure_stage: URL_NOT_ACCEPTED_STAGE.iosHelperInvalidUrl }
         );
       }

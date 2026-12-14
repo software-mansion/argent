@@ -2947,7 +2947,8 @@ async function execRunStep(
   const unsetVar = fragmentUnsetVarProblem(
     fragment,
     target,
-    mergeScriptEnv(fileVars, state.runVars)
+    mergeScriptEnv(fileVars, state.runVars),
+    state.device?.platform
   );
   if (unsetVar) return fail(unsetVar);
 

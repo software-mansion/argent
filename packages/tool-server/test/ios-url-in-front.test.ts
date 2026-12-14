@@ -39,13 +39,29 @@ function launchctl(...bundleIds: string[]): string {
 
 type Front = { alertVisible: boolean; bundleId?: string };
 
-/** An accessibility service that answers `first`, then `then` from `at` ms on. */
-function fronts(first: Front, at = Number.POSITIVE_INFINITY, then: Front = first) {
+// The reads the accessibility service gives on iOS 27.
+const APP: Front = { alertVisible: false, bundleId: BUNDLE_ID };
+const APP_UNDER_ALERT: Front = { alertVisible: true, bundleId: BUNDLE_ID };
+const HOME: Front = { alertVisible: false, bundleId: SPRINGBOARD };
+const SWITCHING: Front = { alertVisible: false };
+const ALERT_OVER_HOME: Front = { alertVisible: true, bundleId: SPRINGBOARD };
+const SAFARI_FRONT: Front = { alertVisible: false, bundleId: SAFARI };
+
+/** An accessibility service that answers each read from its `[from ms, read]` step on. */
+function readsFrom(...steps: Array<[number, Front]>) {
   const start = Date.now();
   const service = {
-    foregroundApp: async () => (Date.now() - start >= at ? then : first),
+    foregroundApp: async () => {
+      const elapsed = Date.now() - start;
+      return steps.filter(([from]) => elapsed >= from).at(-1)![1];
+    },
   };
   return { resolveService: vi.fn(async () => service) } as any;
+}
+
+/** An accessibility service that answers `first`, then `then` from `at` ms on. */
+function fronts(first: Front, at = Number.POSITIVE_INFINITY, then: Front = first) {
+  return readsFrom([0, first], [at, then]);
 }
 
 /** The app in front, and `bundleId` named in front from `at` ms on. */
@@ -110,13 +126,12 @@ describe("a routed link to an app already in front", () => {
   });
 
   it.each([
-    ["over the app", { alertVisible: true, bundleId: BUNDLE_ID }],
-    ["named as the system app's", { alertVisible: false, bundleId: SPRINGBOARD }],
+    ["over the app", APP_UNDER_ALERT],
     ["with no app named", { alertVisible: true }],
   ])(
     "passes with a note when a system alert shows %s after the link and the app runs",
     async (_case, alert) => {
-      const registry = fronts({ alertVisible: false, bundleId: BUNDLE_ID }, 300, alert);
+      const registry = readsFrom([0, APP], [300, alert]);
 
       const { err, note, ms } = await run(
         assertIosUrlLaunchInFront(registry, device, BUNDLE_ID, "myapp://x", undefined, {
@@ -126,12 +141,74 @@ describe("a routed link to an app already in front", () => {
       );
 
       expect(err).toBeUndefined();
-      expect(note).toContain("system alert");
+      expect(note).toContain("open the URL in another app");
       expect(ms).toBeLessThan(3_000);
     }
   );
 
-  it("fails when a system alert shows and the app does not run, without naming an app in front", async () => {
+  it.each([
+    ["the home screen", HOME],
+    ["an app switch", SWITCHING],
+  ])(
+    "fails when %s is in front until another app comes forward after the hold",
+    async (_case, first) => {
+      // Safari starts after the link, so the hold would be 6 s: it is named later.
+      const registry = readsFrom([0, first], [1_000, SWITCHING], [7_000, SAFARI_FRONT]);
+
+      const { err } = await run(
+        assertIosUrlLaunchInFront(registry, device, BUNDLE_ID, url, undefined, {
+          byHelper: false,
+          ranBefore: { apps: new Set([BUNDLE_ID]) },
+        })
+      );
+
+      expect(err?.message).toContain(`${SAFARI} is in front`);
+    }
+  );
+
+  it("fails when the home screen stays in front", async () => {
+    const registry = readsFrom([0, APP], [300, HOME]);
+
+    const { err } = await run(
+      assertIosUrlLaunchInFront(registry, device, BUNDLE_ID, "myapp://x", undefined, {
+        byHelper: false,
+        ranBefore: { apps: new Set([BUNDLE_ID, SAFARI]) },
+      })
+    );
+
+    expect(err?.message).toContain("the home screen is in front");
+  });
+
+  it("fails when a system alert shows over the home screen", async () => {
+    const registry = readsFrom([0, HOME], [300, ALERT_OVER_HOME]);
+
+    const { err } = await run(
+      assertIosUrlLaunchInFront(registry, device, BUNDLE_ID, "myapp://x", undefined, {
+        byHelper: false,
+        ranBefore: { apps: new Set([BUNDLE_ID, SAFARI]) },
+      })
+    );
+
+    expect(err?.message).toContain("the home screen is in front, and a system alert is showing");
+    expect(err?.message).toContain("the alert may ask to open the URL in another app");
+  });
+
+  it("passes once the app is named again after a switch at the end of the hold", async () => {
+    const registry = readsFrom([0, APP], [1_800, SWITCHING], [2_600, APP]);
+
+    const { err, note, ms } = await run(
+      assertIosUrlLaunchInFront(registry, device, BUNDLE_ID, url, undefined, {
+        byHelper: false,
+        ranBefore: { apps: new Set([BUNDLE_ID, SAFARI]) },
+      })
+    );
+
+    expect(err).toBeUndefined();
+    expect(note).toBeUndefined();
+    expect(ms).toBeGreaterThanOrEqual(2_600);
+  });
+
+  it("fails when a system alert shows and the app does not run, without blaming the scheme", async () => {
     apps.launchctl = launchctl(SAFARI);
     const registry = fronts({ alertVisible: true });
 
@@ -143,7 +220,7 @@ describe("a routed link to an app already in front", () => {
     );
 
     expect(err?.message).toContain("was not running after opening the URL");
-    expect(err?.message).not.toContain("no app is named in front");
+    expect(err?.message).not.toContain("declares the scheme");
     expect(getFailureSignal(err)?.error_code).toBe("IOS_LAUNCH_URL_NOT_IN_FRONT");
   });
 
@@ -205,5 +282,48 @@ describe("a routed link to an app already in front", () => {
 
     expect(err).toBeUndefined();
     expect(ms).toBeLessThan(3_000);
+  });
+});
+
+describe("a link the launch helper gave to the app", () => {
+  const url = "myapp://x";
+
+  it("passes with a note that names no other app when a prompt of the app shows at start", async () => {
+    const registry = readsFrom([0, HOME], [1_000, SWITCHING], [3_000, APP_UNDER_ALERT]);
+
+    const { err, note } = await run(
+      assertIosUrlLaunchInFront(registry, device, BUNDLE_ID, url, undefined, { byHelper: true })
+    );
+
+    expect(err).toBeUndefined();
+    expect(note).toContain("system alert");
+    expect(note).not.toContain("another app");
+  });
+
+  it("says the app may have exited at start when it is gone and the home screen stays", async () => {
+    apps.launchctl = launchctl(SAFARI);
+    const registry = fronts(HOME);
+
+    const { err, ms } = await run(
+      assertIosUrlLaunchInFront(registry, device, BUNDLE_ID, url, undefined, { byHelper: true })
+    );
+
+    expect(err?.message).toContain(
+      "Argent gave the URL to the app itself, so the app may have exited at start."
+    );
+    expect(err?.message).not.toContain("alert");
+    expect(ms).toBeGreaterThanOrEqual(15_000);
+  });
+
+  it("passes with the note after the whole wait when no app is named under an alert", async () => {
+    const registry = fronts({ alertVisible: true });
+
+    const { err, note, ms } = await run(
+      assertIosUrlLaunchInFront(registry, device, BUNDLE_ID, url, undefined, { byHelper: true })
+    );
+
+    expect(err).toBeUndefined();
+    expect(note).toContain("system alert");
+    expect(ms).toBeGreaterThanOrEqual(15_000);
   });
 });

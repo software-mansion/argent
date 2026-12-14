@@ -140,6 +140,26 @@ describe("launch with a url", () => {
     expect(restarts()).toEqual([expect.objectContaining({ url: "acme://ios" })]);
   });
 
+  describe("needs the vars of the entry the device reads only", () => {
+    const yaml = (key: string) =>
+      `version: 3\nsteps:\n  - launch:\n      ${key}: { app: ${APP}, url: "acme://{{var:IOSV}}" }\n` +
+      `      android: { app: ${APP}, url: "acme://{{var:ANDV}}" }\n${READY}`;
+
+    it.each(["ios", "native"])("runs a %s entry without the android entry's var", async (key) => {
+      const r = await run(yaml(key), IOS, { IOSV: "home" });
+
+      expect(statuses(r)).toEqual(["launch:pass", "assert:pass"]);
+      expect(restarts()).toEqual([expect.objectContaining({ url: "acme://home" })]);
+    });
+
+    it("refuses a run without the var of its own entry before step 1", async () => {
+      await expect(run(yaml("ios"), IOS, { ANDV: "home" })).rejects.toThrow(
+        "`launch.ios.url` takes {{var:IOSV}}, but the run sets no var IOSV (vars: ANDV)"
+      );
+      expect(restarts()).toEqual([]);
+    });
+  });
+
   it("resolves a var in the url, from the file or the run", async () => {
     const yaml = `version: 3\nvars:\n  scenario: split\nsteps:\n  - launch: { ios: { app: ${APP}, url: "acme://scenario/{{var:scenario}}" } }\n${READY}`;
 
