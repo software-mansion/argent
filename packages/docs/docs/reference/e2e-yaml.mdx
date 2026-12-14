@@ -608,7 +608,7 @@ Add `url` to an `ios`, `android`, or `native` entry to start the app from a deep
 
 - The URL needs a scheme, such as `acme://`. Argent checks a URL that holds a reference after the reference resolves.
 - `url` takes [var references](#var-references), [output references](#script-output), and `{{secret:NAME}}` placeholders. The report shows a placeholder, not the secret. The app id and `args` take literal values only.
-- `url` works on iOS and tvOS simulators, physical iPhones, and Android. A `url` fails on a Mac app, Vega, HarmonyOS, or an Argent Cloud simulator before Argent stops the app. Give that platform its own entry without `url`. An Argent Cloud simulator reads the `ios` entry, so run such an e2e test on a local simulator.
+- `url` works on iOS and tvOS simulators, physical iPhones, and Android. A `url` fails on a Mac app, Vega, HarmonyOS, or a remote simulator before Argent stops the app. Give that platform its own entry without `url`. A remote simulator reads the `ios` entry, so run such an e2e test on a local simulator.
 - On an iOS simulator, one entry can combine `args` with a `url` that has a custom scheme. With an `http` or `https` URL, or when the Argent launch helper cannot run with the installed Xcode or macOS, the step fails before it stops the app. See [`url` on `restart-app`](/docs/reference/tools#devices-and-apps).
 - The `launch` step waits until the app is in front. Put an `await` for an element of the target screen after it.
 
@@ -628,9 +628,9 @@ Use `url` on `launch` to start the test at a screen. Use a `tool: open-url` step
 - await: { visible: { id: order-42 } }
 ```
 
-The two reach the app in different ways. A launch link is the link the app started with, for example from `Linking.getInitialURL()` in React Native. A running app gets the link as an event, for example the `url` event of `Linking`, so a test of that path needs the app to keep running.
+The two reach the app in different ways. A launch link is the link the app started with, which React Native reads with `Linking.getInitialURL()`. A running app gets the link as an event, such as the `url` event of `Linking`, so a test of that path needs the app to keep running.
 
-When the step names no `bundleId`, Argent sends a custom-scheme link to the app that `launch` started, as `launch` with `url` does but without the restart. On iOS and tvOS simulators and on Android, this happens when the app accepts the link: on a simulator the app declares the scheme in `CFBundleURLTypes`, and on Android an activity of the app takes the intent. The app keeps running, and a simulator shows no prompt. On a physical iPhone, where `open-url` needs the receiving app for a custom scheme, Argent passes the launched app. Otherwise the step runs as written, and the system picks the app. This includes an `http` or `https` link, a link the app does not accept, and a step that names its own `bundleId`. Later steps still read the app that `launch` started.
+When the step names no `bundleId`, Argent sends a custom-scheme link to the app that `launch` started, as `launch` with `url` does but without the restart. On iOS and tvOS simulators and on Android, this happens when the app accepts the link: on a simulator the app declares the scheme in `CFBundleURLTypes`, and on Android an activity of the app takes the intent. The app keeps running, and a simulator shows no prompt. On a physical iPhone, where `open-url` needs the receiving app for a custom scheme, Argent passes the launched app. Otherwise the step runs as written, and the system picks the app, as for an `http` or `https` link or a link the app does not accept. A step that names its own `bundleId` sends the link to that app. Later steps still read the app that `launch` started. A version 1 or 2 file on an iOS simulator always runs the step as written.
 
 ### Launch a Mac app
 

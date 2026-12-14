@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import { FAILURE_CODES, FailureError, type Registry } from "@argent/registry";
+import { FAILURE_CODES, FailureError, type DeviceInfo, type Registry } from "@argent/registry";
 import type { DescribeNode, DescribeTreeData } from "../../src/tools/describe/contract";
 import type { FlowTreeTarget } from "../../src/tools/flows/flow-actions";
 import { InvalidToolInputError } from "../../src/utils/capability";
@@ -39,7 +39,11 @@ vi.mock("../../src/tools/flows/flow-android-tree", async (importOriginal) => ({
   })),
 }));
 
-import { createRunFlowTool, type FlowRunResult } from "../../src/tools/flows/flow-run";
+import {
+  createRunFlowTool,
+  pinnedUrlReceiver,
+  type FlowRunResult,
+} from "../../src/tools/flows/flow-run";
 import { useAutoAdvancingClock } from "../helpers/auto-clock";
 
 useAutoAdvancingClock();
@@ -62,6 +66,9 @@ function screen(): DescribeNode {
 let opens: Array<Record<string, unknown>>;
 /** What open-url throws when a call names an app. */
 let refusal: Error | undefined;
+/** The run's signal; a test can abort it during the call that names an app. */
+let controller: AbortController;
+let abortOnRefusal: boolean;
 
 function registry(): Registry {
   return {
@@ -69,7 +76,10 @@ function registry(): Registry {
       if (id === "list-devices") return { devices: [] };
       if (id === "open-url") {
         opens.push(args);
-        if (args.bundleId !== undefined && refusal) throw refusal;
+        if (args.bundleId !== undefined && refusal) {
+          if (abortOnRefusal) controller.abort();
+          throw refusal;
+        }
         return { opened: true, url: args.url };
       }
       return { ok: true };
@@ -94,7 +104,7 @@ async function run(steps: string, device = IOS, launch = true) {
   const r = await createRunFlowTool(registry()).execute(
     {},
     { name: "link", project_root: tmpDir, device },
-    { signal: new AbortController().signal } as never
+    { signal: controller.signal } as never
   );
   if (!("steps" in r)) throw new Error(`expected a run result, got notice: ${r.notice}`);
   return r as FlowRunResult;
@@ -108,6 +118,8 @@ beforeEach(async () => {
   treeTargets = [];
   opens = [];
   refusal = undefined;
+  controller = new AbortController();
+  abortOnRefusal = false;
   tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "flow-open-url-pin-"));
 });
 afterEach(async () => {
@@ -210,5 +222,44 @@ describe("tool: open-url after a launch", () => {
     expect(statuses(r)).toEqual(["launch:pass", "tool:error", "assert:skip"]);
     expect(r.steps[1]!.reason).toContain("Failed to open the URL in com.acme.app.");
     expect(opens).toHaveLength(1);
+  });
+
+  it("does not run the step again when the run is aborted during the first open", async () => {
+    refusal = new InvalidToolInputError("com.acme.app does not declare the URL scheme 'other'.", {
+      failure_stage: "ios_launch_url_scheme_undeclared",
+    });
+    abortOnRefusal = true;
+
+    const r = await run(openStep("other://x"));
+
+    expect(opens).toHaveLength(1);
+    expect(r.steps[1]?.status).not.toBe("pass");
+  });
+});
+
+describe("the app a tool: open-url step sends its link to", () => {
+  const device = (platform: DeviceInfo["platform"], kind: DeviceInfo["kind"]): DeviceInfo => ({
+    id: "X",
+    platform,
+    kind,
+  });
+  const args = { url: "acme://orders/7" };
+
+  it.each([
+    ["an iOS simulator", device("ios", "simulator")],
+    ["a physical iPhone", device("ios", "device")],
+    ["Android", device("android", "emulator")],
+  ])("is the pinned app on %s", (_n, d) => {
+    expect(pinnedUrlReceiver("open-url", args, d, APP)).toBe(APP);
+  });
+
+  it.each([
+    ["an Argent Cloud simulator", device("ios-remote", "simulator")],
+    ["HarmonyOS", device("harmony", "device")],
+    ["a Mac app", device("macos", "app")],
+    ["Chromium", device("chromium", "app")],
+    ["Vega", device("vega", "vvd")],
+  ])("is not set on %s", (_n, d) => {
+    expect(pinnedUrlReceiver("open-url", args, d, APP)).toBeUndefined();
   });
 });

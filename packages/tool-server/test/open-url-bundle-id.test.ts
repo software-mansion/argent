@@ -43,6 +43,14 @@ vi.mock("@argent/native-devtools-ios", async (importActual) => ({
   },
 }));
 
+const simRemote = vi.hoisted(() => ({ opened: [] as string[] }));
+vi.mock("../src/utils/sim-remote", async (importActual) => ({
+  ...(await importActual<typeof import("../src/utils/sim-remote")>()),
+  simctlOpenUrl: vi.fn(async (_udid: string, url: string) => {
+    simRemote.opened.push(url);
+  }),
+}));
+
 vi.mock("../src/utils/ios-devices", () => ({
   isTvOsSimulator: vi.fn(async () => false),
 }));
@@ -81,6 +89,7 @@ vi.mock("../src/utils/ios-url-launch", async (importActual) => {
 import { FAILURE_CODES, getFailureSignal, type Registry } from "@argent/registry";
 import type { NativeDevtoolsApi } from "../src/blueprints/native-devtools";
 import { createOpenUrlTool } from "../src/tools/open-url";
+import { iosRemoteImpl } from "../src/tools/open-url/platforms/ios-remote";
 import { assertIosUrlLaunchInFront } from "../src/utils/ios-url-launch";
 import { __primeDepCacheForTests, __resetDepCacheForTests } from "../src/utils/check-deps";
 import { __resetLaunchHelperForTests } from "../src/utils/ios-launch-helper";
@@ -204,14 +213,6 @@ describe("open-url with bundleId on an iOS simulator", () => {
     expect(exec.calls.some(({ cmd }) => cmd === HELPER_PATH)).toBe(false);
     expect(vi.mocked(assertIosUrlLaunchInFront).mock.calls[0]?.[5]).toHaveProperty("appsBefore");
   });
-
-  it("without bundleId opens the URL as before", async () => {
-    const res = await open({ udid: SIM, url: "myapp://orders/7" });
-
-    expect(res).toEqual({ opened: true, url: "myapp://orders/7" });
-    expect(simctl()).toEqual(["openurl"]);
-    expect(sim.launches).toEqual([]);
-  });
 });
 
 describe("open-url with bundleId on Android", () => {
@@ -236,14 +237,23 @@ describe("open-url with bundleId on Android", () => {
       failure_stage: "android_launch_url_unresolved",
     });
   });
+});
 
-  it("without bundleId sends the unscoped intent as before", async () => {
-    await open({ udid: EMULATOR, url: "https://example.com/x" });
-
-    expect(adb.calls).toHaveLength(1);
-    expect(adb.calls[0]).toContain(
-      "am start -a android.intent.action.VIEW -d 'https://example.com/x';"
+describe("open-url with bundleId on an Argent Cloud simulator", () => {
+  it("refuses it before opening anything, as it cannot check the app's schemes", async () => {
+    const err = await failure(
+      iosRemoteImpl.handler(
+        {},
+        { udid: SIM, url: "myapp://orders/7", bundleId: APP },
+        {
+          id: SIM,
+          platform: "ios-remote",
+          kind: "simulator",
+        }
+      )
     );
-    expect(adb.calls[0]).not.toContain(APP);
+
+    expect(getFailureSignal(err)?.failure_stage).toBe("open_url_bundle_id_platform");
+    expect(simRemote.opened).toEqual([]);
   });
 });

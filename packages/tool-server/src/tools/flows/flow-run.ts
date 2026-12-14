@@ -485,8 +485,9 @@ const FOREGROUND_CHANGING_TOOLS = new Set([
  * iPhone, or Android. The link then goes as `launch` with `url` sends it,
  * minus the restart: no system prompt, and the running app receives it. An
  * `http(s)` link is left to the system's routing, as a link a user opens.
+ * Exported for tests.
  */
-function pinnedUrlReceiver(
+export function pinnedUrlReceiver(
   toolName: string,
   args: Record<string, unknown>,
   device: DeviceInfo | null | undefined,
