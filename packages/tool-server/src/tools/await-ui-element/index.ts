@@ -266,7 +266,7 @@ const zodSchema = z
       .enum(["contains", "equals"])
       .optional()
       .describe(
-        "Condition `text` only: compare expectedText case-insensitively, `contains` (default) or `equals`."
+        "`condition: text` only. Compare `expectedText` case-insensitively (default `contains`)."
       ),
     bundleId: z
       .string()
