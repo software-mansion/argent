@@ -14,6 +14,11 @@ const device = {
   installed: new Map<string, string>(),
   installs: 0,
   calls: [] as string[],
+  /** The package service fails on this `pm path` call, counted from 1. */
+  pathFailsAt: 0,
+  pathCalls: 0,
+  /** Runs during this `pm path` call, counted from 1. */
+  onPath: null as null | ((call: number) => void),
 };
 
 function installOnDevice(pkg: string): void {
@@ -35,14 +40,26 @@ function fakeAdb(args: readonly string[]): AdbResult | Error {
     });
   }
   if (kind === "shell") {
-    const path = /^pm path '(.+)' \|\| true$/.exec(rest[0]!);
+    const serviceDown = () =>
+      Object.assign(new Error(`Command failed: adb shell ${rest[0]}`), {
+        code: 20,
+        stdout: "",
+        stderr: "cmd: Can't find service: package\n",
+      });
+    const path = /^pm path '(.+)'$/.exec(rest[0]!);
     if (path) {
+      const call = ++device.pathCalls;
+      device.onPath?.(call);
+      if (call === device.pathFailsAt) return serviceDown();
       const dir = device.installed.get(path[1]!);
-      return { stdout: dir ? `package:${dir}\n` : "", stderr: "" };
+      // As `pm path` answers for a package that is not installed.
+      if (!dir)
+        return Object.assign(new Error("Command failed"), { code: 1, stdout: "", stderr: "" });
+      return { stdout: `package:${dir}\n`, stderr: "" };
     }
-    const list = /^pm list packages -u '(.+)'$/.exec(rest[0]!);
+    const list = /^pm list packages (-u )?'(.+)'$/.exec(rest[0]!);
     if (list) {
-      const lines = [...device.installed.keys()].filter((pkg) => pkg.includes(list[1]!));
+      const lines = [...device.installed.keys()].filter((pkg) => pkg.includes(list[2]!));
       return { stdout: lines.map((pkg) => `package:${pkg}\n`).join(""), stderr: "" };
     }
   }
@@ -105,8 +122,14 @@ const refused = (output: string, message = "the package manager refused the app"
   message,
 });
 
-const reinstall = (params: Record<string, unknown>) =>
-  reinstallAppTool.execute!({}, { udid: serial, bundleId: PKG, ...params } as never, {} as never);
+const reinstall = (params: Record<string, unknown>, signal?: AbortSignal) =>
+  reinstallAppTool.execute!(
+    {},
+    { udid: serial, bundleId: PKG, ...params } as never,
+    {
+      signal,
+    } as never
+  );
 
 const uninstalls = () => device.calls.filter((call) => call.startsWith("uninstall"));
 const installs = () => client.calls.filter((call) => call.startsWith("install lease-1"));
@@ -136,6 +159,9 @@ beforeEach(async () => {
   device.installed.clear();
   device.installs = 0;
   device.calls = [];
+  device.pathFailsAt = 0;
+  device.pathCalls = 0;
+  device.onPath = null;
 });
 
 afterEach(async () => {
@@ -173,8 +199,9 @@ describe("reinstall-app from a URL on an Argent Cloud Android instance", () => {
     expect(uninstalls()).toEqual([`uninstall ${PKG}`]);
     // One `pm path` before the trial install and one after it precede the uninstall.
     expect(device.calls.slice(0, firstUninstall)).toEqual([
-      `shell pm path '${PKG}' || true`,
-      `shell pm path '${PKG}' || true`,
+      `shell pm list packages '${PKG}'`,
+      `shell pm path '${PKG}'`,
+      `shell pm path '${PKG}'`,
     ]);
   });
 
@@ -216,6 +243,50 @@ describe("reinstall-app from a URL on an Argent Cloud Android instance", () => {
     expect(String(err)).toContain("Nothing was uninstalled");
     expect(uninstalls()).toEqual([]);
     expect(installs()).toHaveLength(1);
+  });
+
+  it.each([1, 2])(
+    "keeps the installed app when the package manager fails on `pm path` call %i",
+    async (call) => {
+      installOnDevice(PKG);
+      apkPackage = "com.example.other";
+      device.pathFailsAt = call;
+      const err = await reinstall({ appUrl: URL_OK }).catch((e: unknown) => e);
+      expect(String(err)).toContain("Can't find service: package");
+      expect(String(err)).toContain("Nothing was uninstalled");
+      expect(uninstalls()).toEqual([]);
+      expect(device.installed.has(PKG)).toBe(true);
+    }
+  );
+
+  it("does not uninstall for a call cancelled while the trial install is checked", async () => {
+    installOnDevice(PKG);
+    const controller = new AbortController();
+    device.onPath = (call) => {
+      if (call === 2) controller.abort(new Error("caller cancelled"));
+    };
+    const err = await reinstall({ appUrl: URL_OK }, controller.signal).catch((e: unknown) => e);
+    expect(String(err)).toContain("caller cancelled");
+    expect(uninstalls()).toEqual([]);
+    expect(device.installed.has(PKG)).toBe(true);
+  });
+
+  it("says the app was uninstalled when the install after the uninstall throws", async () => {
+    installOnDevice(PKG);
+    let attempts = 0;
+    const timeout = new Error("`argent cloud install` timed out");
+    client.installUrlHandler = () => {
+      if (++attempts === 2) throw timeout;
+      installOnDevice(PKG);
+      return { installed: true, output: "Success" };
+    };
+    const err = await reinstall({ appUrl: URL_OK }).catch((e: unknown) => e);
+    expect(getFailureSignal(err)?.error_code).toBe(FAILURE_CODES.ANDROID_REINSTALL_INSTALL_FAILED);
+    expect(String(err)).toContain("timed out");
+    expect(String(err)).toContain(
+      `${PKG} was uninstalled before this install, and whether it is on the device now is unknown`
+    );
+    expect((err as Error).cause).toBe(timeout);
   });
 
   it("uninstalls a build whose signature alone keeps the new one out, then installs", async () => {

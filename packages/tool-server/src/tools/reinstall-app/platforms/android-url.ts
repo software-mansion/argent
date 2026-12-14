@@ -42,13 +42,17 @@ function assertFetchableUrl(appUrl: string): void {
   if (problem) throw new InvalidToolInputError(`appUrl ${problem}. ${NOTHING_UNINSTALLED}`);
 }
 
-function installFailed(message: string, stage: string): FailureError {
-  return new FailureError(message, {
-    error_code: FAILURE_CODES.ANDROID_REINSTALL_INSTALL_FAILED,
-    failure_stage: stage,
-    failure_area: "tool_server",
-    error_kind: "subprocess",
-  });
+function installFailed(message: string, stage: string, cause?: unknown): FailureError {
+  return new FailureError(
+    message,
+    {
+      error_code: FAILURE_CODES.ANDROID_REINSTALL_INSTALL_FAILED,
+      failure_stage: stage,
+      failure_area: "tool_server",
+      error_kind: "subprocess",
+    },
+    cause instanceof Error ? { cause } : undefined
+  );
 }
 
 /** The client's refusal, the package manager's output and the client's hint, as one sentence. */
@@ -59,19 +63,45 @@ function refusal(result: Extract<UrlInstall, { installed: false }>): string {
 }
 
 /**
- * Where the installed `bundleId` lives, or null when it is not installed.
- * Every install moves the app to a new directory, so a path that did not
- * change means the package was not installed again.
+ * Whether `bundleId` is installed for the current user. `pm list packages`
+ * exits 0 for a package that is absent and fails when the package manager
+ * does, so an empty listing is never a lookup that went wrong.
  */
-async function installedPath(udid: string, bundleId: string): Promise<string | null> {
-  const out = await adbShell(udid, `pm path ${shellQuote(bundleId)} || true`, {
+async function isListed(udid: string, bundleId: string): Promise<boolean> {
+  const out = await adbShell(udid, `pm list packages ${shellQuote(bundleId)}`, {
     timeoutMs: 15_000,
   });
+  return out.split("\n").some((line) => line.trim() === `package:${bundleId}`);
+}
+
+/**
+ * Where the installed `bundleId` lives. Every install moves the app to a new
+ * directory, so a path that did not change means the package was not
+ * installed again. Throws when the package manager names no path: that is a
+ * failed lookup, not an absent app.
+ */
+async function installedPath(udid: string, bundleId: string): Promise<string> {
+  const out = await adbShell(udid, `pm path ${shellQuote(bundleId)}`, { timeoutMs: 15_000 });
   const paths = out
     .split("\n")
     .map((line) => line.trim())
     .filter((line) => line.startsWith("package:"));
-  return paths.length > 0 ? paths.join("\n") : null;
+  if (paths.length === 0) throw new Error(`\`pm path ${bundleId}\` printed no path`);
+  return paths.join("\n");
+}
+
+/** A lookup that must succeed before the uninstall may run. */
+async function beforeUninstall<T>(bundleId: string, lookup: Promise<T>): Promise<T> {
+  try {
+    return await lookup;
+  } catch (err) {
+    throw installFailed(
+      `Could not read the state of ${bundleId} on the emulator: ${err instanceof Error ? err.message : String(err)}. ` +
+        `${NOTHING_UNINSTALLED} Try again.`,
+      "android_reinstall_url_lookup",
+      err
+    );
+  }
 }
 
 /** A refusal that only says the new build cannot replace the installed `bundleId`: an uninstall resolves it. */
@@ -119,11 +149,12 @@ export async function reinstallFromUrl(
   }
   const install = () => installer.install(appUrl, { sha256, signal });
 
-  const before = await installedPath(udid, bundleId);
-  if (before !== null) {
+  const wasInstalled = await beforeUninstall(bundleId, isListed(udid, bundleId));
+  if (wasInstalled) {
+    const before = await beforeUninstall(bundleId, installedPath(udid, bundleId));
     const trial = await install();
     if (trial.installed) {
-      if ((await installedPath(udid, bundleId)) === before) {
+      if ((await beforeUninstall(bundleId, installedPath(udid, bundleId))) === before) {
         throw new InvalidToolInputError(
           `The APK at appUrl is not ${bundleId}: the emulator installed it, and ${bundleId} did not change. ` +
             `It is on the device under its own package name. Pass that name as bundleId. ${NOTHING_UNINSTALLED}`
@@ -138,17 +169,30 @@ export async function reinstallFromUrl(
     }
   }
 
+  // A cancelled call would uninstall and then never start the install.
+  signal?.throwIfAborted();
   await uninstallForReinstall(udid, bundleId);
 
-  const result = await install();
+  const gone = wasInstalled ? ` ${bundleId} was uninstalled before this install` : "";
+  let result: UrlInstall;
+  try {
+    result = await install();
+  } catch (err) {
+    throw installFailed(
+      `The install of the APK at appUrl did not finish: ${err instanceof Error ? err.message : String(err)}.` +
+        (gone ? `${gone}, and whether it is on the device now is unknown.` : ""),
+      "android_reinstall_url_install",
+      err
+    );
+  }
   if (!result.installed) {
     throw installFailed(
       `The emulator did not install the APK at appUrl: ${refusal(result)}.` +
-        (before !== null ? ` ${bundleId} was uninstalled before this install and is gone.` : ""),
+        (gone ? `${gone} and is gone.` : ""),
       "android_reinstall_url_install"
     );
   }
-  if ((await installedPath(udid, bundleId)) === null) {
+  if (!(await isListed(udid, bundleId))) {
     throw new InvalidToolInputError(
       `The APK at appUrl is not ${bundleId}: the emulator installed it, and ${bundleId} is not on the device. ` +
         `It is on the device under its own package name. Pass that name as bundleId.`
