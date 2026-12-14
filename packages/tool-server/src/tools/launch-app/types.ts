@@ -11,6 +11,8 @@ export interface LaunchAppParams {
   activity?: string;
   /** Apple-only: appended to the simctl / devicectl launch argv after the bundle id. */
   launchArgs?: string[];
+  /** Deep link to open in the app, placeholders resolved. */
+  url?: string;
 }
 
 export type LaunchAppResult =

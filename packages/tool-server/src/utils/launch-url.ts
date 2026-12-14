@@ -1,0 +1,92 @@
+import type { DeviceInfo, InvokeToolOptions } from "@argent/registry";
+import { InvalidToolInputError } from "./capability";
+import { isIosPhysicalDevice, resolveDevice } from "./device-info";
+import { redactSecretsFromError, resolveSecretPlaceholders } from "./secrets";
+import { noteTypedSecrets } from "./typed-secrets";
+import { urlScheme } from "./url-schemes";
+
+/**
+ * The `url` parameter of `restart-app` and `launch-app`: the app starts with a
+ * deep link, or receives it while running.
+ */
+
+const UNSUPPORTED: Partial<Record<DeviceInfo["platform"], string>> = {
+  "macos": "Mac apps",
+  "vega": "Vega",
+  "chromium": "Chromium",
+  "harmony": "HarmonyOS",
+  // Its client cannot read the installed app's Info.plist, which the scheme check needs.
+  "ios-remote": "Argent Cloud simulators",
+};
+
+function assertUrlSupported(device: DeviceInfo): void {
+  const name = UNSUPPORTED[device.platform];
+  if (!name) return;
+  throw new InvalidToolInputError(
+    `Launching with \`url\` is not supported on ${name}. It works on iOS and tvOS simulators, ` +
+      "physical iPhones, and Android. Launch without `url`.",
+    { failure_stage: "launch_url_platform", error_kind: "unsupported" }
+  );
+}
+
+/** `url` with no scheme. `shown` is the value as the caller wrote it, placeholders unresolved. */
+function assertHasScheme(url: string, shown: string): void {
+  if (urlScheme(url)) return;
+  throw new InvalidToolInputError(
+    `\`url\` '${shown}' has no scheme. A URL needs one, such as myapp://path or https://.`,
+    { failure_stage: "launch_url_scheme" }
+  );
+}
+
+/**
+ * Wrap a tool's `execute` so `url` is checked, and its `{{secret:NAME}}`
+ * placeholders resolved, before the platform code runs. The placeholder form
+ * is what every log and recording sees; the value exists only from here to the
+ * device command. An error that quotes the value names the placeholder instead,
+ * along its whole cause chain, since the agent sees the causes too.
+ *
+ * Simulators take launch arguments only through `simctl launch`, which has no
+ * URL, so the two are refused together there.
+ */
+export function withLaunchUrl<
+  Params extends { udid: string; url?: string; launchArgs?: string[] },
+  Result,
+>(
+  execute: (
+    services: Record<string, unknown>,
+    params: Params,
+    options?: InvokeToolOptions
+  ) => Promise<Result>
+): (
+  services: Record<string, unknown>,
+  params: Params,
+  options?: InvokeToolOptions
+) => Promise<Result> {
+  return async (services, params, options) => {
+    if (params.url === undefined) return execute(services, params, options);
+    const device = resolveDevice(params.udid);
+    assertUrlSupported(device);
+    if (device.platform === "ios" && !isIosPhysicalDevice(device) && params.launchArgs?.length) {
+      throw new InvalidToolInputError(
+        "`launchArgs` and `url` cannot be combined on a simulator yet. Pass one of them.",
+        { failure_stage: "launch_url_with_args" }
+      );
+    }
+    const { text: url, secrets } = resolveSecretPlaceholders(params.url, {
+      clientSecrets: options?.clientSecrets,
+    });
+    assertHasScheme(url, params.url);
+    if (secrets.length === 0) return execute(services, params, options);
+    // Before the device sees it: the app can show the value on screen.
+    noteTypedSecrets(params.udid, secrets);
+    try {
+      return await execute(services, { ...params, url }, options);
+    } catch (err) {
+      for (let e: unknown = err, depth = 0; e instanceof Error && depth < 8; depth++) {
+        redactSecretsFromError(e, secrets);
+        e = e.cause;
+      }
+      throw err;
+    }
+  };
+}
