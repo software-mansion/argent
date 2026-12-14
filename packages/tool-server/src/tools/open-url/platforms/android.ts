@@ -1,7 +1,10 @@
 import { FAILURE_CODES, FailureError } from "@argent/registry";
 import type { PlatformImpl } from "../../../utils/cross-platform-tool";
 import { runAdb } from "../../../utils/adb";
-import { startAndroidAppWithUrl } from "../../launch-app/platforms/android";
+import {
+  followNativeNetworkCapture,
+  startAndroidAppWithUrl,
+} from "../../launch-app/platforms/android";
 import type { OpenUrlParams, OpenUrlResult, OpenUrlServices } from "../types";
 import { httpDeepLinkNote } from "../deep-link-note";
 
@@ -21,7 +24,8 @@ export const androidImpl: PlatformImpl<OpenUrlServices, OpenUrlParams, OpenUrlRe
         undefined,
         FAILURE_CODES.ANDROID_OPEN_URL_FAILED
       );
-      return { opened: true, url: params.url, ...(note && { note }) };
+      const capture = await followNativeNetworkCapture(params.udid, params.bundleId);
+      return { opened: true, url: params.url, ...(note && { note }), ...capture };
     }
     // `adb shell` re-parses the command in the device's shell, where `&`, `?`,
     // `#` and whitespace are metachars.

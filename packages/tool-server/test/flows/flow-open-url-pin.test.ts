@@ -69,6 +69,8 @@ let refusal: Error | undefined;
 /** The run's signal; a test can abort it during the call that names an app. */
 let controller: AbortController;
 let abortOnRefusal: boolean;
+/** What open-url returns when a call names an app, in place of opening it. */
+let blocked: unknown;
 
 function registry(): Registry {
   return {
@@ -80,6 +82,7 @@ function registry(): Registry {
           if (abortOnRefusal) controller.abort();
           throw refusal;
         }
+        if (args.bundleId !== undefined && blocked) return blocked;
         return { opened: true, url: args.url };
       }
       return { ok: true };
@@ -91,14 +94,15 @@ function registry(): Registry {
   } as unknown as Registry;
 }
 
-async function run(steps: string, device = IOS, launch = true) {
+async function run(steps: string, device = IOS, launch = true, shutdown = "") {
   const dir = path.join(tmpDir, ".argent", "flows");
   await fs.mkdir(dir, { recursive: true });
   const key = device === ANDROID ? "android" : "ios";
   const first = launch ? `  - launch: { ${key}: ${APP} }\n` : "";
   await fs.writeFile(
     path.join(dir, "link.yaml"),
-    `version: 3\nsteps:\n${first}${steps}  - assert: { visible: { id: ready } }\n`,
+    `version: 3\nsteps:\n${first}${steps}  - assert: { visible: { id: ready } }\n` +
+      (shutdown ? `shutdown:\n${shutdown}` : ""),
     "utf8"
   );
   const r = await createRunFlowTool(registry()).execute(
@@ -120,6 +124,7 @@ beforeEach(async () => {
   refusal = undefined;
   controller = new AbortController();
   abortOnRefusal = false;
+  blocked = undefined;
   tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "flow-open-url-pin-"));
 });
 afterEach(async () => {
@@ -190,7 +195,7 @@ describe("tool: open-url after a launch", () => {
       "an Android package with no activity for the link",
       ANDROID,
       new FailureError("com.acme.app has no activity that accepts the URL.", {
-        error_code: FAILURE_CODES.ANDROID_LAUNCH_AM_START_FAILED,
+        error_code: FAILURE_CODES.ANDROID_OPEN_URL_FAILED,
         failure_stage: "android_launch_url_unresolved",
         failure_area: "tool_server",
         error_kind: "subprocess",
@@ -242,6 +247,22 @@ describe("tool: open-url after a launch", () => {
     expect(opens).toHaveLength(1);
   });
 
+  it("fails the step when native devtools blocks the open, and keeps the pin", async () => {
+    blocked = { status: "init_failed", message: "native devtools could not start" };
+
+    const r = await run(
+      openStep("acme://home"),
+      IOS,
+      true,
+      "  - assert: { visible: { id: ready } }\n"
+    );
+
+    expect(statuses(r)).toEqual(["launch:pass", "tool:fail", "assert:skip", "assert:pass"]);
+    expect(r.steps[1]!.reason).toContain("open-url did not run (init_failed)");
+    expect(opens).toHaveLength(1);
+    expect(treeTargets.at(-1)).toMatchObject({ bundleId: APP });
+  });
+
   it("does not run the step again when the run is aborted during the first open", async () => {
     refusal = new InvalidToolInputError("com.acme.app does not declare the URL scheme 'other'.", {
       failure_stage: "ios_launch_url_scheme_undeclared",
@@ -269,6 +290,19 @@ describe("the app a tool: open-url step sends its link to", () => {
     ["Android", device("android", "emulator")],
   ])("is the pinned app on %s", (_n, d) => {
     expect(pinnedUrlReceiver("open-url", args, d, APP)).toBe(APP);
+  });
+
+  it.each([
+    ["mailto", device("ios", "simulator")],
+    ["tel", device("ios", "device")],
+  ])("leaves the Apple app scheme %s to the system on iOS", (scheme, d) => {
+    expect(pinnedUrlReceiver("open-url", { url: `${scheme}:x` }, d, APP)).toBeUndefined();
+  });
+
+  it("sends a tel link to the pinned app on Android, which checks that the app takes it", () => {
+    expect(
+      pinnedUrlReceiver("open-url", { url: "tel:123" }, device("android", "emulator"), APP)
+    ).toBe(APP);
   });
 
   it.each([

@@ -22,7 +22,12 @@ vi.mock("node:child_process", async () => {
       const callback = (typeof opts === "function" ? opts : cb) as ExecCallback;
       exec.calls.push({ cmd, args });
       if (cmd === HELPER_PATH) {
-        callback(null, { stdout: '{"ok":true,"pid":42}\n', stderr: "" });
+        if (helper.refusal)
+          callback(Object.assign(new Error("exit 2"), { code: 2, stdout: helper.refusal }), {
+            stdout: helper.refusal,
+            stderr: "",
+          });
+        else callback(null, { stdout: '{"ok":true,"pid":42}\n', stderr: "" });
         return;
       }
       let stdout = "";
@@ -37,7 +42,7 @@ vi.mock("node:child_process", async () => {
 
 const HELPER_PATH = "/fake/sim-launcher";
 // Missing by default, so the simctl path runs; the launch helper test sets it.
-const helper = vi.hoisted(() => ({ present: false }));
+const helper = vi.hoisted(() => ({ present: false, refusal: "" }));
 
 vi.mock("@argent/native-devtools-ios", async (importActual) => ({
   ...(await importActual<typeof import("@argent/native-devtools-ios")>()),
@@ -74,22 +79,11 @@ vi.mock("../src/utils/adb", async (importActual) => ({
   }),
 }));
 
-// The simulator delivery is launch-app's; record how open-url calls it.
-const sim = vi.hoisted(() => ({ launches: [] as Array<Record<string, unknown>> }));
-
-vi.mock("../src/utils/ios-url-launch", async (importActual) => {
-  const actual = await importActual<typeof import("../src/utils/ios-url-launch")>();
-  return {
-    ...actual,
-    launchIosSimulatorAppWithUrl: vi.fn(async (launch: Record<string, unknown>) => {
-      sim.launches.push(launch);
-      return actual.launchIosSimulatorAppWithUrl(
-        launch as unknown as Parameters<typeof actual.launchIosSimulatorAppWithUrl>[0]
-      );
-    }),
-    assertIosUrlLaunchInFront: vi.fn(async () => {}),
-  };
-});
+// The in-front check reads the accessibility service; record the hold it is given.
+vi.mock("../src/utils/ios-url-launch", async (importActual) => ({
+  ...(await importActual<typeof import("../src/utils/ios-url-launch")>()),
+  assertIosUrlLaunchInFront: vi.fn(async () => {}),
+}));
 
 import { FAILURE_CODES, getFailureSignal, type Registry } from "@argent/registry";
 import type { NativeDevtoolsApi } from "../src/blueprints/native-devtools";
@@ -124,6 +118,9 @@ function simctl(): string[] {
     .filter((sub) => sub !== "list" && sub !== "spawn");
 }
 
+/** How the URL reached the app, as the in-front check got it: it decides the hold. */
+const holdGiven = () => vi.mocked(assertIosUrlLaunchInFront).mock.calls[0]?.[5];
+
 async function failure(call: Promise<unknown>): Promise<Error> {
   try {
     await call;
@@ -139,8 +136,8 @@ beforeEach(() => {
   exec.running = false;
   adb.calls.length = 0;
   adb.reply = "Status: ok\n";
-  sim.launches.length = 0;
   helper.present = false;
+  helper.refusal = "";
   __resetLaunchHelperForTests();
   vi.mocked(assertIosUrlLaunchInFront).mockClear();
   __resetDepCacheForTests();
@@ -168,36 +165,38 @@ describe("open-url with bundleId on an iOS simulator", () => {
     );
     expect(simctl()).toEqual(["get_app_container"]);
     // The helper got the app's bundle id: nothing routed, so no hold.
-    expect(assertIosUrlLaunchInFront).toHaveBeenCalledWith(
-      expect.anything(),
-      expect.objectContaining({ id: SIM }),
-      APP,
-      "myapp://orders/7",
-      undefined,
-      { byHelper: true }
-    );
+    expect(holdGiven()).toEqual({ byHelper: true });
   });
 
-  it("without the launch helper approves the scheme, opens the URL with no stop, and holds the running app in front", async () => {
+  it("refuses a URL the launch helper does not take, as an input error the e2e runner can run as written", async () => {
+    helper.present = true;
+    helper.refusal = '{"code":"invalid_url","message":"not a URL","ok":false}\n';
+    exec.schemes = ["myapp"];
+
+    const err = await failure(open({ udid: SIM, url: "myapp://a b", bundleId: APP }));
+
+    expect(getFailureSignal(err)?.failure_stage).toBe("ios_launch_url_helper_invalid_url");
+    expect(simctl()).toEqual(["get_app_container"]);
+  });
+
+  it("without the launch helper approves the scheme for the app, opens the URL with no stop, and holds the running app in front", async () => {
     exec.schemes = ["myapp"];
     exec.running = true;
 
     const res = await open({ udid: SIM, url: "myapp://orders/7", bundleId: APP });
 
     expect(res).toEqual({ opened: true, url: "myapp://orders/7" });
-    expect(sim.launches).toEqual([
-      expect.objectContaining({ udid: SIM, bundleId: APP, url: "myapp://orders/7" }),
-    ]);
-    expect(sim.launches[0]).not.toHaveProperty("stop");
-    expect(simctl()).toEqual(["get_app_container", "openurl"]);
-    expect(assertIosUrlLaunchInFront).toHaveBeenCalledWith(
-      expect.anything(),
-      expect.objectContaining({ id: SIM }),
+    // The approval names the app, so the system shows no "Open in" prompt.
+    const approval =
+      exec.calls.find(({ args }) => args.includes("com.apple.launchservices.schemeapproval"))
+        ?.args ?? [];
+    expect(approval.slice(-3)).toEqual([
+      "com.apple.CoreSimulator.CoreSimulatorBridge-->myapp",
+      "-string",
       APP,
-      "myapp://orders/7",
-      undefined,
-      { byHelper: false, ranBefore: { apps: new Set([APP]) } }
-    );
+    ]);
+    expect(simctl()).toEqual(["get_app_container", "openurl"]);
+    expect(holdGiven()).toEqual({ byHelper: false, ranBefore: { apps: new Set([APP]) } });
   });
 
   it("refuses an app that does not declare the scheme before opening anything", async () => {
@@ -218,7 +217,7 @@ describe("open-url with bundleId on an iOS simulator", () => {
 
     expect(simctl()).toEqual(["get_app_container", "openurl"]);
     expect(exec.calls.some(({ cmd }) => cmd === HELPER_PATH)).toBe(false);
-    expect(vi.mocked(assertIosUrlLaunchInFront).mock.calls[0]?.[5]).toEqual({ byHelper: false });
+    expect(holdGiven()).toEqual({ byHelper: false });
   });
 });
 

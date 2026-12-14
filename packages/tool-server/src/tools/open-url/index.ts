@@ -49,7 +49,7 @@ const zodSchema = z.object({
     .regex(BUNDLE_ID_PATTERN, BUNDLE_ID_MESSAGE)
     .optional()
     .describe(
-      "Receiving app. iOS/tvOS simulator and Android: the URL goes straight to it, with no prompt and no restart; fails if the app does not accept the URL. Physical iOS: required except for http/https (default Safari)."
+      "Receiving app. iOS/tvOS simulator and Android: a custom-scheme URL goes straight to it, with no prompt and no restart; an http/https URL goes through system routing and must leave the app in front; fails if the app does not accept the URL. Physical iOS: required except for http/https (default Safari). Not on Argent Cloud simulators."
     ),
 });
 
@@ -65,7 +65,7 @@ export function createOpenUrlTool(registry: Registry): ToolDefinition<Params, Op
     longRunning: true,
     description: `Open a URL or deep-link scheme on the device.
 Use when navigating to a web page or deep-linking into an app (prefer custom schemes or \`launch-app\` over \`https://\` Universal/App Links). On Chromium, navigates the primary page (non-page schemes like \`tel:\`/\`mailto:\` fail). On physical iOS, the receiving app becomes active for automation.<flag:harmonyos> HarmonyOS opens URIs via \`aa start -U\`.</flag:harmonyos>
-Returns \`{ opened, url, note? }\`. Fails if no handler is registered<flag:harmonyos> (iOS/Android/HarmonyOS)</flag:harmonyos> or Chromium rejects navigation.`,
+Returns \`{ opened, url, note?, networkCapture? }\`. Fails if no handler is registered<flag:harmonyos> (iOS/Android/HarmonyOS)</flag:harmonyos> or Chromium rejects navigation.`,
     zodSchema,
     openWorld: true,
     interaction: {

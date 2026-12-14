@@ -484,8 +484,10 @@ const FOREGROUND_CHANGING_TOOLS = new Set([
  * the launch pin, for a custom scheme, on an iOS or tvOS simulator, a physical
  * iPhone, or Android. The link then goes as `launch` with `url` sends it,
  * minus the restart: no system prompt, and the running app receives it. An
- * `http(s)` link is left to the system's routing, as a link a user opens.
- * Exported for tests.
+ * `http(s)` link is left to the system's routing, as a link a user opens. So
+ * is, on iOS, a scheme of Apple's own apps (Mail, Phone, Messages, FaceTime,
+ * Maps): a physical iPhone cannot check that the pinned app takes it, and
+ * would start that app with the link. Exported for tests.
  */
 export function pinnedUrlReceiver(
   toolName: string,
@@ -496,8 +498,12 @@ export function pinnedUrlReceiver(
   if (!pinned || toolName !== "open-url" || args.bundleId !== undefined) return undefined;
   if (device?.platform !== "ios" && device?.platform !== "android") return undefined;
   const scheme = typeof args.url === "string" ? urlScheme(args.url) : undefined;
-  return scheme && !isWebScheme(scheme) ? pinned : undefined;
+  if (!scheme || isWebScheme(scheme)) return undefined;
+  if (device.platform === "ios" && IOS_SYSTEM_SCHEMES.has(scheme)) return undefined;
+  return pinned;
 }
+
+const IOS_SYSTEM_SCHEMES = new Set(["mailto", "tel", "sms", "facetime", "facetime-audio", "maps"]);
 
 /**
  * Stages of the `open-url` refusals, raised before anything reaches the app,
