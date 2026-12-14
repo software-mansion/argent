@@ -74,6 +74,7 @@ import { ArtifactStore, getFailureSignal, type ClientSecrets } from "@argent/reg
 import type { NativeDevtoolsApi } from "../src/blueprints/native-devtools";
 import { createLaunchAppTool } from "../src/tools/launch-app";
 import { createRestartAppTool } from "../src/tools/restart-app";
+import { InvalidToolInputError } from "../src/utils/capability";
 import { __primeDepCacheForTests, __resetDepCacheForTests } from "../src/utils/check-deps";
 import { rememberDeviceSet } from "../src/utils/ios-device-sets";
 import { awaitIosAppInFront } from "../src/utils/ios-front-app";
@@ -468,8 +469,13 @@ describe("url on an iOS simulator with the launch helper", () => {
     expect(simctlSteps().map(([verb]) => verb)).toEqual(["get_app_container"]);
   });
 
-  it("skips the helper once it reported it cannot work here, unless the call has launch arguments", async () => {
-    withHelper(() => helperExit(6));
+  it("skips the helper once it could not start, unless the call has launch arguments", async () => {
+    withHelper(() => ({
+      error: Object.assign(new Error(`spawn ${HELPER} EACCES`), {
+        code: "EACCES",
+        syscall: `spawn ${HELPER}`,
+      }),
+    }));
     const tool = createRestartAppTool(makeRegistry());
 
     await tool.execute!({}, { udid: SIM, bundleId: BUNDLE_ID, url: URL });
@@ -481,18 +487,20 @@ describe("url on an iOS simulator with the launch helper", () => {
     expect(helperCalls()).toHaveLength(2);
   });
 
-  it("does not remember a spawn failure from a lack of processes", async () => {
+  it.each([
+    [
+      "a lack of processes",
+      {
+        error: Object.assign(new Error(`spawn ${HELPER} EAGAIN`), {
+          code: "EAGAIN",
+          syscall: `spawn ${HELPER}`,
+        }),
+      },
+    ],
+    ["the helper's unavailable exit", helperExit(6)],
+  ])("does not remember %s: the next launch tries the helper again", async (_case, failed) => {
     let busy = true;
-    withHelper(() =>
-      busy
-        ? {
-            error: Object.assign(new Error(`spawn ${HELPER} EAGAIN`), {
-              code: "EAGAIN",
-              syscall: `spawn ${HELPER}`,
-            }),
-          }
-        : { stdout: '{"ok":true,"pid":42}\n' }
-    );
+    withHelper(() => (busy ? failed : { stdout: '{"ok":true,"pid":42}\n' }));
     const tool = createRestartAppTool(makeRegistry());
 
     await tool.execute!({}, { udid: SIM, bundleId: BUNDLE_ID, url: URL });
@@ -575,6 +583,85 @@ describe("url on an iOS simulator with the launch helper", () => {
       SECRET
     );
   });
+});
+
+// The e2e runner keeps its pin on the app when restart-app refuses its input
+// (an InvalidToolInputError in the cause chain): such a refusal must come
+// before the app was stopped, by Argent or by the launch helper's terminate.
+describe("a refused url launch on an iOS simulator", () => {
+  function refused(err: unknown): boolean {
+    for (let e = err; e instanceof Error; e = e.cause) {
+      if (e instanceof InvalidToolInputError) return true;
+    }
+    return false;
+  }
+
+  /** The app declares myapp; the launch helper exits with `exit` and `stdout`. */
+  function helperExits(exit: number, stdout = "") {
+    helper.path = HELPER;
+    declares("myapp");
+    const base = exec.reply;
+    exec.reply = (cmd, args) => (cmd === HELPER ? helperExit(exit, stdout) : base(cmd, args));
+  }
+
+  it.each([
+    ["an undeclared scheme", () => declares("other"), "myapp://x", undefined],
+    [
+      "an https url for an app that is not installed",
+      () => {
+        exec.reply = (_cmd, args) =>
+          args.includes("get_app_container")
+            ? { error: Object.assign(new Error("No such file or directory"), { stderr: "" }) }
+            : {};
+      },
+      "https://example.com/a",
+      undefined,
+    ],
+    ["launch arguments with an https url", () => {}, "https://example.com/a", ["-Flag"]],
+    [
+      "launch arguments when the helper is missing",
+      () => declares("myapp"),
+      "myapp://x",
+      ["-Flag"],
+    ],
+    [
+      "a url the simulator rejects (helper exit 2)",
+      () => helperExits(2, '{"ok":false,"code":"invalid_url","message":"bad"}\n'),
+      "myapp://x",
+      undefined,
+    ],
+    [
+      "an app that is not installed (helper exit 5)",
+      () => helperExits(5, '{"ok":false,"code":"app_not_installed","message":"gone"}\n'),
+      "myapp://x",
+      undefined,
+    ],
+  ])("refuses %s before the app is stopped", async (_case, setup, url, launchArgs) => {
+    setup();
+    const tool = createRestartAppTool(makeRegistry());
+
+    const err = await failure(
+      tool.execute!({}, { udid: SIM, bundleId: BUNDLE_ID, url, ...(launchArgs && { launchArgs }) })
+    );
+
+    expect(refused(err)).toBe(true);
+    expect(simctlSteps().map(([verb]) => verb)).not.toContain("terminate");
+    expect(simctlSteps().map(([verb]) => verb)).not.toContain("openurl");
+  });
+
+  it.each([1, 8])(
+    "does not refuse input when the helper exits %i after it may have stopped the app",
+    async (exit) => {
+      helperExits(exit);
+      const tool = createRestartAppTool(makeRegistry());
+
+      const err = await failure(
+        tool.execute!({}, { udid: SIM, bundleId: BUNDLE_ID, url: "myapp://x" })
+      );
+
+      expect(refused(err)).toBe(false);
+    }
+  );
 });
 
 describe("url on Android", () => {
