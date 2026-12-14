@@ -9,7 +9,7 @@ sidebar_custom_props:
 
 # TestMu AI
 
-Argent drives real Android phones and iPhones on the [TestMu AI](https://www.testmuai.com) real device cloud. TestMu AI was formerly LambdaTest. Argent starts an Appium session on the TestMu AI hub and sends each action of the agent to the phone.
+Argent drives real Android phones and iPhones on the [TestMu AI](https://www.testmuai.com) real device cloud. TestMu AI was formerly LambdaTest.
 
 ## Prerequisites
 
@@ -18,59 +18,39 @@ Argent drives real Android phones and iPhones on the [TestMu AI](https://www.tes
 
 ## Connect Argent to TestMu AI
 
-Set your user name and access key in the environment of the tool-server:
+Set your user name and access key in the environment of the tool-server. For an editor, put the two variables in the `env` of the Argent MCP server.
 
 ```bash
 export LT_USERNAME=<user name>
 export LT_ACCESS_KEY=<access key>
 ```
 
-The tool-server gets its environment from the editor or the terminal that starts it. For an editor, put the two variables in the `env` of the Argent MCP server. After you set the variables, run `argent server stop`. The next tool call starts the tool-server again with the variables.
+Then restart the tool-server with `argent server stop`.
 
-Set the capabilities that every session gets with `testmuai.capabilities`:
+Set the capabilities that every session gets with `testmuai.capabilities`. See [Configuration keys](/docs/reference/configuration#available-keys).
 
-```bash
-argent config set testmuai.capabilities '{"platformName":"Android","LT:Options":{"deviceName":"Galaxy S24","platformVersion":"14"}}'
-```
+## Open a phone
 
-See [Configuration keys](/docs/reference/configuration#available-keys).
-
-## Open a device
-
-When `LT_USERNAME` and `LT_ACCESS_KEY` are set, `list-devices` shows TestMu AI as an entry with kind `hub` and `udid` `webdriver:testmuai`. Ask the agent to open a phone on TestMu AI. The agent calls `boot-device` with this `udid`, and Argent starts a session.
-
-`boot-device` returns the id of the device, for example `webdriver-testmuai-3fbe75`. The agent gives this id to the other tools. `list-devices` shows the device with kind `device` and state `connected` until the agent releases it.
-
-The `capabilities` parameter of `boot-device` adds capabilities to the configured capabilities. A capability in the parameter replaces the configured capability with the same name. Thus, an `LT:Options` object in the parameter replaces the configured `LT:Options` object.
-
-Put `platformName` (`Android` or `iOS`) at the top level. Put the other options in `LT:Options`, with the names from the [TestMu AI capabilities](https://www.testmuai.com/support/docs/desired-capabilities-in-appium/):
+Ask the agent to open a phone on TestMu AI. The agent can give capabilities that replace the configured capabilities with the same name. Put `platformName` at the top level and the other options in `LT:Options`, with the names from the [TestMu AI capabilities](https://www.testmuai.com/support/docs/desired-capabilities-in-appium/):
 
 ```json
 {
   "platformName": "iOS",
   "LT:Options": {
     "deviceName": "iPhone 16",
-    "platformVersion": "18",
-    "build": "Checkout",
-    "name": "Sign in"
+    "platformVersion": "18"
   }
 }
 ```
 
-Argent sets `isRealMobile` and `w3c` to `true` in `LT:Options` when the capabilities do not set them.
+To install your app, set `appium:app` to the path of the `.apk`, `.aab`, or `.ipa` file on your computer. Argent uploads the file to TestMu AI. To use an app that is already on TestMu AI, set `appium:app` to its `lt://` app URL.
 
-To install your app at the start of the session, set `appium:app` to the path of the `.apk`, `.aab`, or `.ipa` file on your computer. Argent uploads the file to TestMu AI and starts the session with the app. To use an app that is already on TestMu AI, set `appium:app` to its `lt://` app URL.
+To change how long TestMu AI keeps an unused session, set `idleTimeout` in `LT:Options`, in seconds. The default is 120 seconds.
 
 ## What the agent can do
 
-The agent uses the same tools as on an [Appium server](/docs/integrations/appium#what-the-agent-can-do), with the same limits. TestMu AI records a video and logs of each session. See them on the App Automation dashboard of TestMu AI.
+The agent uses the same tools as on an [Appium server](/docs/integrations/appium#what-the-agent-can-do), with the same limits. TestMu AI shows a video and logs of each session on its App Automation dashboard.
 
-## Session life
+## Release the phone
 
-TestMu AI ends a session after 120 seconds without a command. Set `idleTimeout` in `LT:Options` to change this time, in seconds. Argent keeps the session open while the agent works.
-
-After 30 minutes without a tool call on the device, Argent stops keeping the session open. TestMu AI then ends the session when its idle timeout ends. At the next tool call, Argent starts a new session with the same capabilities. The device id does not change, but the new session starts the app again. TestMu AI can give a different phone of the same model.
-
-`release-device` ends the session on TestMu AI. Argent also ends all its sessions when the tool-server stops.
-
-See the [tools reference](/docs/reference/tools#devices-and-apps) for the parameters of each tool.
+Ask the agent to release the phone, or stop the tool-server.
