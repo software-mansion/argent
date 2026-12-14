@@ -1292,12 +1292,12 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
           return;
         }
         endClaim = claim.done;
-        if (callerGone) {
-          endClaim(false, undefined);
-          return;
-        }
       } else if (!session) {
         endClaim = await deviceClaims.callWithoutSession(claimTargets(parsedData));
+      }
+      if (callerGone) {
+        endClaim?.(false, undefined);
+        return;
       }
 
       const controller = new AbortController();
