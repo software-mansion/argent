@@ -4130,8 +4130,6 @@ interface StepField {
 }
 
 /** A selector's own string leaves, addressed by their YAML spellings. */
-// The plain `text` a selector had in the file, by the selector with its vars
-// and outputs filled in (see resolveStepReferences).
 function* selectorFields(sel: FlowSelector, where: string): Generator<StepField> {
   if (sel.text !== undefined) {
     yield {

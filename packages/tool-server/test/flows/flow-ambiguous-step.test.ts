@@ -3,10 +3,14 @@ import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import type { DeviceInfo, Registry } from "@argent/registry";
-import type { DescribeNode, DescribeTreeData } from "../../src/tools/describe/contract";
+import type {
+  DescribeNode,
+  DescribeTreeData,
+  HitCheckMissing,
+} from "../../src/tools/describe/contract";
 import {
   countedMatches,
-  indexedMatch,
+  indexPlaces,
   selectorToNode,
   type Selector,
 } from "../../src/utils/ui-tree-match";
@@ -15,12 +19,14 @@ import {
 // and lists them. A replay, and a `run:` fragment of a recording, pick as always.
 let currentTree: () => DescribeNode;
 let truncated = false;
+let hitCheckMissing: HitCheckMissing | undefined;
 vi.mock("../../src/tools/flows/flow-tree", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../src/tools/flows/flow-tree")>()),
   fetchFlowTree: vi.fn(async (): Promise<DescribeTreeData> => ({
     tree: currentTree(),
     source: "android-devtools",
     ...(truncated ? { truncated } : {}),
+    ...(hitCheckMissing ? { hitCheckMissing } : {}),
   })),
 }));
 
@@ -43,6 +49,8 @@ const FULL = { x: 0, y: 0, width: 1, height: 1 };
 
 let tmpDir: string;
 let taps: Array<{ x: number; y: number }>;
+// Where each swipe starts.
+let swipes: Array<{ x: number; y: number }>;
 // Each device call a step sends, by tool, for a tree that changes after one.
 let sent: string[];
 
@@ -82,7 +90,10 @@ function registry(): Registry {
         taps.push({ x: args.x as number, y: args.y as number });
         return { tapped: true };
       }
-      if (id === "gesture-swipe") return { swiped: true };
+      if (id === "gesture-swipe") {
+        swipes.push({ x: args.fromX as number, y: args.fromY as number });
+        return { swiped: true };
+      }
       if (id === "keyboard") return { typed: true };
       if (id === "list-devices" || id === "screenshot") return {};
       throw new Error(`Tool "${id}" not found`);
@@ -130,8 +141,10 @@ async function replay(yaml: string) {
 beforeEach(async () => {
   tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "flow-ambiguous-"));
   taps = [];
+  swipes = [];
   sent = [];
   truncated = false;
+  hitCheckMissing = undefined;
   __resetRecordingsForTesting();
 });
 afterEach(async () => {
@@ -579,12 +592,12 @@ describe("countedMatches", () => {
   });
 });
 
-describe("indexedMatch", () => {
-  const places = (children: DescribeNode[], selector: Selector) => {
+describe("indexPlaces", () => {
+  const placesOf = (children: DescribeNode[], selector: Selector) => {
     const tree = root(children);
     const pick = selectorToNode(tree, selector);
     if (!pick) throw new Error("no pick");
-    return (index: number) => indexedMatch(tree, selector, pick, index);
+    return { tree, pick, places: indexPlaces(tree, selector, pick) };
   };
   const row = (y: number) =>
     n({ role: "Row", label: "Delete", frame: { x: 0, y, width: 1, height: 0.1 } });
@@ -596,22 +609,30 @@ describe("indexedMatch", () => {
       ...more,
     });
 
-  it("counts each row once when the pick is a row that holds a covered label", () => {
+  it("counts each row once when the pick is a row that holds a covered label, and says the cover decides", () => {
     const rows = [row(0.1), row(0.4)];
     const labels = [label(0.1, { coveredBy: "Toast" }), label(0.4, { coveredBy: "Toast" })];
-    const at = places([rows[0]!, labels[0]!, rows[1]!, labels[1]!], { text: "Delete" });
+    const { places } = placesOf([rows[0]!, labels[0]!, rows[1]!, labels[1]!], { text: "Delete" });
 
-    expect(at(0).places).toEqual(labels);
-    expect(at(1).node).toBe(rows[1]);
+    expect(places).toEqual(
+      [0, 1].map((i) => ({
+        at: labels[i],
+        node: rows[i],
+        matches: [rows[i], labels[i]],
+        coverDecides: true,
+      }))
+    );
   });
 
   it("names a row's free label, and leaves out a container that holds several rows", () => {
     const all = n({ role: "List", label: "Delete", frame: { x: 0, y: 0, width: 1, height: 1 } });
     const labels = [label(0.1), label(0.4)];
-    const at = places([all, row(0.1), labels[0]!, row(0.4), labels[1]!], { text: "Delete" });
+    const { places } = placesOf([all, row(0.1), labels[0]!, row(0.4), labels[1]!], {
+      text: "Delete",
+    });
 
-    expect(at(0).places).toEqual(labels);
-    expect(at(1).node).toBe(labels[1]);
+    expect(places.map((p) => p.at)).toEqual(labels);
+    expect(places[1]).toMatchObject({ node: labels[1], coverDecides: false });
   });
 
   it("counts what the refusal counts in a same-id cell, and presses its control", () => {
@@ -632,11 +653,72 @@ describe("indexedMatch", () => {
       label: "Buy",
       frame: { x: 0.05, y: 0.12, width: 0.3, height: 0.05 },
     });
-    const at = places([cell, button, text], { text: "Buy" });
+    const { places } = placesOf([cell, button, text], { text: "Buy" });
 
-    expect(at(0).places).toEqual(count([cell, button, text], { text: "Buy" }));
-    expect(at(0).node).toBe(button);
-    expect(at(1).node).toBe(text);
+    expect(places.map((p) => p.at)).toEqual(count([cell, button, text], { text: "Buy" }));
+    expect(places.map((p) => p.node)).toEqual([button, text]);
+  });
+
+  it("counts a same-id row once when a labelled view without the id sits between, as the refusal does", () => {
+    // A group with an id, a cell without one, and a button with the group's id.
+    const buyRow = (y: number) => [
+      n({ label: "Buy", identifier: "item", frame: { x: 0, y, width: 1, height: 0.1 } }),
+      n({ label: "Buy", frame: { x: 0.01, y: y + 0.01, width: 0.97, height: 0.08 } }),
+      n({
+        role: "Button",
+        label: "Buy",
+        identifier: "item",
+        frame: { x: 0.7, y: y + 0.02, width: 0.2, height: 0.05 },
+      }),
+    ];
+    const rows = [buyRow(0.1), buyRow(0.4)];
+    const { tree, pick, places } = placesOf(rows.flat(), { text: "Buy" });
+
+    expect(places.map((p) => p.at)).toEqual([rows[0]![0], rows[1]![0]]);
+    expect(places.map((p) => p.node)).toEqual([rows[0]![2], rows[1]![2]]);
+    expect(countedMatches(tree, { text: "Buy" }, pick)).toEqual([rows[0]![0], rows[1]![0]]);
+  });
+
+  it("counts a row once when its id is on a small view beside another match in it", () => {
+    const rowWithId = n({
+      label: "Play",
+      identifier: "track",
+      frame: { x: 0, y: 0.1, width: 1, height: 0.1 },
+    });
+    const title = n({
+      role: "Text",
+      label: "Play",
+      identifier: "track",
+      frame: { x: 0.05, y: 0.12, width: 0.3, height: 0.05 },
+    });
+    const button = n({
+      role: "Button",
+      label: "Play",
+      frame: { x: 0.8, y: 0.12, width: 0.1, height: 0.05 },
+    });
+    const { places } = placesOf([rowWithId, title, button], { text: "Play" });
+
+    expect(places.map((p) => p.at)).toEqual([button]);
+  });
+
+  it.each([
+    ["before", true],
+    ["after", false],
+  ])("names an element when a label %s its control shares the control's frame", (_where, first) => {
+    const group = n({
+      label: "Save",
+      identifier: "row",
+      frame: { x: 0, y: 0.1, width: 1, height: 0.1 },
+    });
+    const frame = { x: 0.7, y: 0.12, width: 0.2, height: 0.05 };
+    const button = n({ role: "Button", label: "Save", identifier: "row", frame });
+    const text = n({ role: "TextView", label: "Save", frame });
+    const { places } = placesOf(first ? [group, text, button] : [group, button, text], {
+      text: "Save",
+    });
+
+    expect(places).toHaveLength(1);
+    expect([button, text]).toContain(places[0]!.node);
   });
 
   it("follows the pick's tier when only a hidden match names the text whole, as the action does", () => {
@@ -655,9 +737,12 @@ describe("indexedMatch", () => {
       label: "Join later",
       frame: { x: 0.1, y: 0.7, width: 0.3, height: 0.05 },
     });
-    const at = places([hiddenJoin, joinNow, joinLater], { text: "Join" });
+    const { places } = placesOf([hiddenJoin, joinNow, joinLater], { text: "Join" });
 
-    expect(at(0)).toEqual({ places: [joinNow, joinLater], node: joinNow });
+    expect(places.map((p) => [p.at, p.node])).toEqual([
+      [joinNow, joinNow],
+      [joinLater, joinLater],
+    ]);
   });
 });
 
@@ -994,23 +1079,34 @@ describe("a selector's index on a place of several matches", () => {
     expect(taps[0]).toEqual(taps[1]);
   });
 
-  it("keeps each row's number when a cover hides the labels, and judges the row", async () => {
+  it("offers no index when a cover decides each row's match, and a replay judges the row", async () => {
     serve(labelledRows({ coveredBy: 'Toast "Saved"' }));
 
     const refused = await record(`tap: { text: ${STATION} }`);
+    const indexed = await record(`tap: { text: ${STATION}, index: 1 }`, "indexed");
     const hidden = await replay(v3(`  - assert: { hidden: { text: ${STATION}, index: 1 } }\n`));
     const tapped = await replay(v3(`  - tap: { text: ${STATION}, index: 1 }\n`));
 
-    const lines = refused.message.split("\n");
-    expect(lines[0]).toContain("matches 3 elements");
-    expect(lines.slice(1, 4)).toEqual(
-      ROW_Y.map(
-        (y, i) => ` ${i}. TextView "${STATION}" covered  (0.03,${+(y + 0.03).toFixed(2)},0.3,0.04)`
-      )
-    );
+    expect(refused.message).toMatch(/matches 4 elements/);
+    expect(refused.message).not.toContain("index");
+    expect(indexed.message).toMatch(/index=1 names a place with 2 matches/);
     expect(hidden.steps[0]).toMatchObject({ status: "fail" });
     expect(tapped.ok).toBe(true);
     expect(taps).toEqual([{ x: expect.closeTo(0.47, 9), y: expect.closeTo(0.45, 9) }]);
+  });
+
+  it("presses the row of each number, not a container that holds two rows", async () => {
+    const twoRows = n({ role: "Group", frame: { x: 0.01, y: 0.19, width: 0.95, height: 0.33 } });
+    serve([LIST, twoRows, ...labelledRows()]);
+
+    await replay(
+      v3(
+        "  - tap: { any: true, within: { id: list }, index: 0 }\n" +
+          "  - tap: { any: true, within: { id: list }, index: 1 }\n"
+      )
+    );
+
+    expect(taps).toEqual([rowCenter(ROW_Y[0]!), rowCenter(ROW_Y[1]!)]);
   });
 
   it("offers no index when a bare-string scope's id and text lookups both fill the list", async () => {
@@ -1100,6 +1196,105 @@ describe("a selector's index on a place of several matches", () => {
   });
 });
 
+// A row that holds a Like button, as a feed shows a post.
+function likeRow(y: number, covered = false): DescribeNode[] {
+  return [
+    n({ role: "Row", label: "Like", frame: { x: 0.02, y, width: 0.9, height: 0.1 } }),
+    n({
+      role: "Button",
+      label: "Like",
+      frame: { x: 0.03, y: y + 0.02, width: 0.15, height: 0.05 },
+      ...(covered ? { coveredBy: 'Toast "Saved"' } : {}),
+    }),
+  ];
+}
+const rowCenter = (y: number) => ({ x: expect.closeTo(0.47, 9), y: expect.closeTo(y + 0.05, 9) });
+const likeCenter = (y: number) => ({
+  x: expect.closeTo(0.105, 9),
+  y: expect.closeTo(y + 0.045, 9),
+});
+
+describe("a selector's index on a place where a cover decides the match", () => {
+  it("refuses an index on one row as the selector without it is refused", async () => {
+    serve(likeRow(0.2, true));
+
+    const plain = await record("tap: { text: Like }");
+    const indexed = await record("tap: { text: Like, index: 0 }", "indexed");
+    const past = await record("tap: { text: Like, index: 1 }", "past");
+
+    expect(plain.message).toMatch(/^Not recorded: text="Like" matches 2 elements/);
+    expect(indexed.message.split("\n")).toEqual([
+      'Not recorded: text="Like" index=0 names a place with 2 matches, so no tap was sent. The matches:',
+      ' 0. Row "Like"  (0.02,0.2,0.9,0.1)',
+      ' 1. Button "Like" covered  (0.03,0.22,0.15,0.05)',
+      "The step takes the larger match only while the smaller one is covered or hidden, so " +
+        "index cannot tell them apart.",
+      "Send the step again with a selector that matches only the one you mean: add within, " +
+        "next, has, or a role. Or add a step before this one that waits until the smaller one " +
+        "shows, and keep index. The e2e test file did not change.",
+    ]);
+    expect(past.message).toContain('text="Like" matches one element, so index 1 names none');
+    for (const step of [indexed, past]) {
+      expect(step.warning).toBeUndefined();
+      expect(step.changed).toBe(false);
+    }
+    expect(taps).toEqual([]);
+  });
+
+  it("takes the button once nothing covers it, and saves the step without the index", async () => {
+    serve(likeRow(0.2));
+
+    const { warning } = await record("tap: { text: Like, index: 0 }");
+
+    expect(warning).toMatch(/index was not needed/);
+    expect(taps).toEqual([likeCenter(0.2)]);
+  });
+
+  it("takes a same-id cell whose button is covered, as the selector without index does", async () => {
+    const [cell, button] = buyCell(0.2);
+    serve([
+      cell!,
+      { ...button!, coveredBy: 'Toast "Saved"' },
+      n({ role: "Text", label: "Buy", frame: { x: 0.05, y: 0.22, width: 0.3, height: 0.05 } }),
+    ]);
+
+    const { message } = await record("tap: { text: Buy, index: 0 }");
+
+    expect(message).toBe("Recorded step 1.");
+    expect(taps).toEqual([{ x: expect.closeTo(0.5, 9), y: expect.closeTo(0.25, 9) }]);
+  });
+
+  it("offers no index when a cover decides every row, and refuses each number", async () => {
+    serve(ROW_Y.flatMap((y) => likeRow(y, true)));
+
+    const plain = await record("tap: { text: Like }");
+    const indexed = await record("tap: { text: Like, index: 1 }", "indexed");
+    await replay(v3("  - tap: { text: Like, index: 1 }\n"));
+    serve(ROW_Y.flatMap((y) => likeRow(y)));
+    await replay(v3("  - tap: { text: Like, index: 1 }\n"));
+
+    expect(plain.message).toMatch(/matches 4 elements/);
+    expect(plain.message).not.toContain("index");
+    expect(indexed.message).toMatch(/index=1 names a place with 2 matches/);
+    expect(indexed.message).toContain(' 0. Row "Like"  (0.02,0.4,0.9,0.1)');
+    expect(indexed.changed).toBe(false);
+    expect(taps).toEqual([rowCenter(0.4), likeCenter(0.4)]);
+  });
+
+  it("offers an index when a cover decides only some rows, and takes a row it does not decide", async () => {
+    serve(ROW_Y.flatMap((y, i) => likeRow(y, i === 0)));
+
+    const plain = await record("tap: { text: Like }");
+    const free = await record("tap: { text: Like, index: 1 }", "free");
+    const covered = await record("tap: { text: Like, index: 0 }", "covered");
+
+    expect(plain.message).toContain("add index with the number");
+    expect(free.message).toBe("Recorded step 1.");
+    expect(covered.message).toMatch(/index=0 names a place with 2 matches/);
+    expect(taps).toEqual([likeCenter(0.4)]);
+  });
+});
+
 describe("a selector's index on a scroll-to", () => {
   const scroller = (y: number, rows: string[]) =>
     n({
@@ -1135,6 +1330,43 @@ describe("a selector's index on a scroll-to", () => {
     ).not.toHaveProperty("index");
   });
 
+  it("swipes in the container it took when a second one shows after a swipe", async () => {
+    const swiped = () => sent.filter((id) => id === "gesture-swipe").length;
+    currentTree = () =>
+      root(
+        swiped() === 0
+          ? [scroller(0.1, ["A"])]
+          : swiped() === 1
+            ? [scroller(0.1, ["A"]), scroller(0.5, ["B"])]
+            : [scroller(0.1, ["A", "Zed"]), scroller(0.5, ["B"])]
+      );
+
+    const { message } = await record(
+      "scroll-to: { target: { text: Zed }, direction: down, within: { role: ScrollView, index: 1 } }"
+    );
+
+    expect(message).toBe("Recorded step 1.");
+    expect(swipes).toHaveLength(2);
+    for (const { y } of swipes) expect(y).toBeLessThan(0.4);
+  });
+
+  it("keeps a container index it kept on the first read, also when one container is left", async () => {
+    currentTree = () =>
+      root(
+        sent.includes("gesture-swipe")
+          ? [scroller(0.5, ["B"])]
+          : [scroller(0.1, ["A"]), scroller(0.5, ["B"])]
+      );
+
+    const { message, changed } = await record(
+      "scroll-to: { target: { text: Zed }, direction: down, within: { role: ScrollView, index: 1 } }"
+    );
+
+    expect(message).toContain('role="ScrollView" matches one element, so index 1 names none');
+    expect(changed).toBe(false);
+    expect(swipes).toHaveLength(1);
+  });
+
   it("fails a container index past the end with the count", async () => {
     serve([scroller(0.1, ["A"]), scroller(0.5, ["B"])]);
 
@@ -1143,6 +1375,30 @@ describe("a selector's index on a scroll-to", () => {
     );
 
     expect(message).toContain('role="ScrollView" matches 2 elements, so index 5 names none');
+  });
+
+  it("says a container or from count holds only the matches before the cut", async () => {
+    const handle = (x: number) =>
+      n({ identifier: "handle", frame: { x, y: 0.85, width: 0.2, height: 0.05 } });
+    serve([scroller(0.1, ["A"]), scroller(0.5, ["B"]), handle(0.1), handle(0.6)]);
+    truncated = true;
+
+    const within = await record(
+      "scroll-to: { target: { text: Zed }, direction: down, within: { role: ScrollView, index: 5 } }",
+      "within"
+    );
+    const from = await record(
+      "scroll-to: { target: { text: Zed }, direction: down, from: { id: handle, index: 7 } }",
+      "from"
+    );
+
+    const cut = ": the UI tree was cut at a size limit";
+    expect(within.message).toContain(
+      `role="ScrollView" matches 2 elements before the cut, so index 5 names none${cut}`
+    );
+    expect(from.message).toContain(
+      `scroll-to.from: id="handle" matches 2 elements before the cut, so index 7 names none${cut}`
+    );
   });
 
   it("checks a from index while recording, also when the target shows", async () => {
@@ -1205,6 +1461,20 @@ describe("a selector's index on a cut tree", () => {
     expect(result.steps[0]!.warning).toContain(counted);
     expect(result.steps[1]!.warning).toContain(counted);
     expect(taps).toEqual([]);
+  });
+});
+
+describe("a selector's index on a miss", () => {
+  it("adds the library note to the count on a read without the app's library", async () => {
+    serve(stations());
+    hitCheckMissing = { cause: "not-connected", bundleId: "com.example.app" };
+
+    const result = await replay(v3(`  - tap: { text: ${STATION}, index: 5 }\n`));
+
+    expect(result.steps[0]!.reason).toContain(
+      `text="${STATION}" matches 3 elements, so index 5 names none. The Argent library in ` +
+        "com.example.app is not connected"
+    );
   });
 });
 

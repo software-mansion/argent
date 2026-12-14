@@ -170,6 +170,16 @@ describe.concurrent("the text a filled field holds on an iOS simulator", () => {
     expect(result.steps[0].reason).toContain("only a text field holds this text");
   }, 20_000);
 
+  it("names the field on a miss of an index too", async ({ expect }) => {
+    const sim = device("Paris", ["Berlin"]);
+    const result = await run(sim, "00000000-0000-0000-0000-0000000000e1", [
+      { kind: "tap", selector: { text: "Paris", index: 1 } },
+    ]);
+
+    expect(result.steps[0].status).toBe("fail");
+    expect(result.steps[0].reason).toContain("only a text field holds this text");
+  }, 20_000);
+
   it("passes a hidden check on that text while the field still holds it", async ({ expect }) => {
     const sim = device("Paris", ["Berlin"]);
     const result = await run(sim, "00000000-0000-0000-0000-0000000000d7", [

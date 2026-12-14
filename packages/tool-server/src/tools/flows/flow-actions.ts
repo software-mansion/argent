@@ -13,7 +13,8 @@ import { isBlindRead } from "../describe/blind-read";
 import {
   selectorToNode,
   countedMatches,
-  indexedMatch,
+  indexPlaces,
+  type IndexPlace,
   findAll,
   evaluateCondition,
   textCheckTarget,
@@ -568,11 +569,11 @@ function flowSelectorToNode(
 
 /**
  * {@link flowSelectorToNode}'s pick, with the strict selector alternative that
- * gave it. With `index`, the element {@link indexedMatch} names at that
- * position, and none past the end. `soleMatch`: while recording an action
- * ({@link namesOneElement}), a selector with `index` that matches one element
- * takes what it takes without the index, whatever the number: the step is
- * saved without it.
+ * gave it. With `index`, the element of the place at that position
+ * ({@link indexPlaces}), and none past the end. `soleMatch`: while recording
+ * an action ({@link namesOneElement}), a selector with `index` that the
+ * selector without it names alone takes what it takes without the index,
+ * whatever the number: the step is saved without it.
  */
 function flowSelectorPick(
   tree: DescribeNode,
@@ -595,16 +596,19 @@ function indexedPick(
 ): { pick?: SelectorPick; count: number } {
   const pick = lookupPick(tree, sel, matchFieldValues);
   if (pick === undefined || sel.index === undefined) return { pick, count: 0 };
-  const { places, node } = indexedMatch(
-    tree,
-    pick.alt,
-    pick.node,
-    sel.index,
-    matchFieldValues,
-    pick.passed
-  );
-  if (soleMatch && places.length === 1) return { pick: { ...pick, sole: true }, count: 1 };
-  return { pick: node && { ...pick, node }, count: places.length };
+  const places = indexPlaces(tree, pick.alt, pick.node, matchFieldValues, pick.passed);
+  if (soleMatch && places.length === 1 && places[0]!.matches.length === 1) {
+    return { pick: { ...pick, sole: true }, count: 1 };
+  }
+  const place = places[sel.index];
+  return {
+    pick: place && {
+      ...pick,
+      node: place.node,
+      ...(place.coverDecides ? { place: place.matches } : {}),
+    },
+    count: places.length,
+  };
 }
 
 /**
@@ -620,16 +624,22 @@ function indexMissReason(sel: FlowSelector, count: number, cut = false): string 
 
 /**
  * While recording, an action's selector (`acts`) must name one element:
- * without `index` several matches refuse the step ({@link severalMatches}),
- * and with `index` one match takes the action and the step is saved without
- * the index (see {@link SelectorResolution.indexNotNeeded}).
+ * several matches refuse the step ({@link severalMatches}). With `index`, a
+ * selector that names one element without it takes the action, and the step
+ * is saved without the index (see {@link SelectorResolution.indexNotNeeded}).
  */
 function namesOneElement(env: ActionEnv, acts: boolean): boolean {
   return env.recording === true && acts;
 }
 
-/** The matches a selector without `index` names as well as its pick ({@link countedMatches}). */
-function severalMatches(pick: SelectorPick): DescribeNode[] {
+/**
+ * The matches that make a recorded action name several elements when there
+ * are more than one. Without `index`: those the selector names as well as its
+ * pick ({@link countedMatches}). With `index`: those of the place it names,
+ * which no number tells apart ({@link SelectorPick.place}).
+ */
+function severalMatches(pick: SelectorPick, sel: FlowSelector): DescribeNode[] {
+  if (sel.index !== undefined) return pick.place ?? [];
   return countedMatches(pick.tree, pick.alt, pick.node, pick.matchFieldValues, pick.passed);
 }
 
@@ -683,6 +693,11 @@ interface SelectorPick {
   passed: { node: DescribeNode; selector: Selector }[];
   /** The selector has an `index` and matched one element, which `soleMatch` took. */
   sole?: true;
+  /**
+   * With `index`: the matches of the place it names when a cover or a hidden
+   * state decides which of them takes the action (see {@link indexPlaces}).
+   */
+  place?: DescribeNode[];
 }
 
 /**
@@ -1206,9 +1221,7 @@ async function waitForFrames(
         for (const { i, selector } of pending) {
           const pick = picks[i];
           if (!soleMatch(i) || pick === undefined) continue;
-          // An index names one of the matches.
-          if (selector.index !== undefined) continue;
-          const matches = severalMatches(pick);
+          const matches = severalMatches(pick, selector);
           if (matches.length > 1) {
             return {
               unresolved: selector,
@@ -2003,7 +2016,8 @@ async function scrollToVisible(
       if (fromSelector?.index !== undefined && fromPick) {
         const { pick, count } = fromPick;
         if (pick?.sole) {
-          env.onResolve?.({ selector: fromSelector, data: settled, node: pick.node, indexNotNeeded: true });
+          const node = pick.node;
+          env.onResolve?.({ selector: fromSelector, data: settled, node, indexNotNeeded: true });
         } else if (!pick && count > 0) {
           const missed = indexMissReason(fromSelector, count, cutRead);
           return {
@@ -2013,9 +2027,8 @@ async function scrollToVisible(
         }
       }
       for (const [selector, pick] of scopes) {
-        // An index names one of the matches.
-        if (!selector || !pick || selector.index !== undefined) continue;
-        const matches = severalMatches(pick);
+        if (!selector || !pick) continue;
+        const matches = severalMatches(pick, selector);
         if (matches.length > 1) {
           if (selector === fromSelector) {
             env.onResolve?.({ selector, data: settled, node: pick.node });
@@ -2787,44 +2800,64 @@ const AMBIGUOUS_LISTED = 10;
  * Why a recorded action did not run: its selector names several elements.
  * The matches as `e2e-tree` lines, in reading order, with no selector for
  * them: the agent writes the scope. When `index` can tell them apart, the
- * list is the one it counts ({@link indexPlaces}), numbered as it counts.
+ * list is the one it counts ({@link offeredPlaces}), numbered as it counts.
+ * With `index`, the matches are those of the place it names, which no number
+ * tells apart.
  */
 function ambiguousReason(
   env: ActionEnv,
   selector: FlowSelector,
   { gesture, data, matches, pick }: NonNullable<FramesMiss["ambiguous"]>
 ): string {
-  const places = indexPlaces(pick);
+  const indexed = selector.index !== undefined;
+  const places = indexed ? undefined : offeredPlaces(pick);
   const shown = places ?? matches;
   const listed = shown.slice(0, AMBIGUOUS_LISTED);
   const more = shown.length - listed.length;
   const quote = textQuoter(data, env.device.id);
+  const head = indexed
+    ? `${describeSelector(selector)} names a place with ${shown.length} matches`
+    : `${describeSelector(selector)} matches ${shown.length} elements`;
   return [
-    `${describeSelector(selector)} matches ${shown.length} elements, so no ${gesture} was sent. The matches:`,
+    `${head}, so no ${gesture} was sent. The matches:`,
     ...listed.map(
       (node, k) => `${String(k).padStart(2)}. ${elementLine(data, env.device.id, node, quote)}`
     ),
     ...(more > 0 ? [`and ${more} more.`] : []),
     ...(data.truncated ? [`${TREE_CUT}, so more elements past the cut can match.`] : []),
+    ...(indexed
+      ? [
+          "The step takes the larger match only while the smaller one is covered or hidden, " +
+            "so index cannot tell them apart.",
+        ]
+      : []),
     `Send the step again with a selector that matches only the one you mean: ` +
       (selector.any
         ? `use a scope that leaves one element, such as next.`
         : `add within, next, has, or a role.`) +
-      (places ? indexSentence(selector, pick) : ""),
+      (places ? indexSentence(selector, pick) : "") +
+      (indexed
+        ? " Or add a step before this one that waits until the smaller one shows, " +
+          "and keep index."
+        : ""),
   ].join("\n");
 }
 
 /**
- * The list a selector's `index` counts ({@link indexedMatch}) for the refused
+ * The list a selector's `index` counts ({@link indexPlaces}) for the refused
  * selector, or its map form for a bare string, when that list holds several
  * places and only the lookup of `pick`. Undefined when a lookup passed over
  * (`passed`: a bare string's id and text, or those of a bare-string scope)
- * adds its matches: such a list changes when a cover goes.
+ * adds its matches: such a list changes when a cover goes. Undefined too when
+ * no place has one element that takes the action: an index there is refused
+ * as well (see {@link severalMatches}).
  */
-function indexPlaces(pick: SelectorPick): DescribeNode[] | undefined {
+function offeredPlaces(pick: SelectorPick): DescribeNode[] | undefined {
   if (pick.passed.length > 0) return undefined;
-  const { places } = indexedMatch(pick.tree, pick.alt, pick.node, 0, pick.matchFieldValues);
-  return places.length > 1 ? places : undefined;
+  const places = indexPlaces(pick.tree, pick.alt, pick.node, pick.matchFieldValues);
+  const named = (p: IndexPlace) => !p.coverDecides || p.matches.length === 1;
+  if (places.length < 2 || !places.some(named)) return undefined;
+  return places.map((p) => p.at);
 }
 
 /**

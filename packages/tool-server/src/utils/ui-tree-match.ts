@@ -1322,14 +1322,14 @@ function bestTarget(
  * A match counts when it has a frame and ties `pick` on the rules a test does
  * state: as many of the selector's fields matched exactly (`{ text: Task }`
  * names "Task", not "Tasks" beside it), a key of the keyboard only beside a
- * key, and an element of a notification banner only beside one. Covered and hidden matches count: they take the action when the one
- * shown goes. Matches that hold one another are one place (a row and its
- * button, or an element the tree lists two times): of each nest only the
- * smallest counts, and nothing that holds `pick`. A smaller match inside
- * `pick` counts: `pick` is the larger one only because the smaller one is
- * covered or hidden, and the smaller one takes the action once it shows. A match inside a
- * larger one with its id is that one (SwiftUI gives a row's id to the views
- * inside it), and counts as it. `matchFieldValues` is as in {@link findAll}.
+ * key, and an element of a notification banner only beside one. Covered and
+ * hidden matches count: they take the action when the one shown goes. Matches
+ * that hold one another are one place (a row and its button, or an element
+ * the tree lists two times), and each place counts once ({@link matchPlaces}).
+ * Nothing that holds `pick` counts. A smaller match inside `pick` counts:
+ * `pick` is the larger one only because the smaller one is covered or hidden,
+ * and the smaller one takes the action once it shows. `matchFieldValues` is
+ * as in {@link findAll}.
  *
  * `others`: the picks of a bare string's other lookups that the action passed
  * over because they were covered or hidden (see `flowSelectorPick`). Their
@@ -1343,56 +1343,89 @@ export function countedMatches(
   others: readonly { selector: Selector; node: DescribeNode }[] = []
 ): DescribeNode[] {
   const tied = tiedMatches(root, [{ selector, node: pick }, ...others], matchFieldValues);
-  const owner = (n: DescribeNode) => sameIdOwner(tied.keys(), n);
-  const counted = [owner(pick)];
-  const rest = [...tied.keys()]
-    .filter((n) => n !== pick)
-    .sort((a, b) => frameArea(a.frame) - frameArea(b.frame));
-  for (const n of rest) {
-    const o = owner(n);
-    if (!counted.some((c) => c === o || holdsMatch(o, c))) counted.push(o);
-  }
-  return readingRows(counted).flat();
+  return matchPlaces(tied, pick).map((p) => p.at);
+}
+
+/** One place on the screen that a selector's `index` (flow YAML) counts. */
+export interface IndexPlace {
+  /** The match that stands for the place in a list. */
+  at: DescribeNode;
+  /**
+   * What an action at this place acts on: the best match of the place as
+   * {@link selectorToNode} ranks them, so the element the selector takes when
+   * only this place matches.
+   */
+  node: DescribeNode;
+  /** The place's matches as {@link countedMatches} counts them for `node` when only this place matches. */
+  matches: DescribeNode[];
+  /**
+   * With every match of the place shown, the selector would take another one:
+   * `node` takes the action only because that one is covered or hidden, and it
+   * takes the action once it shows. No number tells the two apart.
+   */
+  coverDecides: boolean;
 }
 
 /**
- * What a selector's `index` (flow YAML) counts and names. `places`: the
- * matches {@link countedMatches} ties with `pick`, one for each place on the
- * screen whichever of them is the pick, in reading order: the list
- * {@link countedMatches} gives when the pick is the smallest match of its
- * nest. A place is the smallest match of a nest (as its larger match with its
- * id, if any); a match that holds one place is that place, and one that holds
- * several is none.
- * `node`: what the selector acts on at position `index` of `places`, the best
- * match of that place as {@link selectorToNode} ranks them, so the same
- * element the selector takes when only that place matches. Undefined past the
- * end. `pick`, `matchFieldValues` and `others` are as in {@link countedMatches}.
+ * What a selector's `index` (flow YAML) counts: the matches that
+ * {@link countedMatches} ties with `pick`, one for each place on the screen
+ * whichever of them is the pick, in reading order. `pick`,
+ * `matchFieldValues` and `others` are as in {@link countedMatches}.
  */
-export function indexedMatch(
+export function indexPlaces(
   root: DescribeNode,
   selector: Selector,
   pick: DescribeNode,
-  index: number,
   matchFieldValues = false,
   others: readonly { selector: Selector; node: DescribeNode }[] = []
-): { places: DescribeNode[]; node: DescribeNode | undefined } {
+): IndexPlace[] {
   const tied = tiedMatches(root, [{ selector, node: pick }, ...others], matchFieldValues);
-  const unordered: DescribeNode[] = [];
-  const smallestFirst = [...tied.keys()].sort((a, b) => frameArea(a.frame) - frameArea(b.frame));
-  for (const n of smallestFirst) {
-    const o = sameIdOwner(tied.keys(), n);
-    if (!unordered.some((c) => c === o || holdsMatch(o, c))) unordered.push(o);
+  const byFields = hasOwnConstraint(selector);
+  return matchPlaces(tied).map(({ at, members }) => {
+    const exact = (n: DescribeNode) => tied.get(n) ?? 0;
+    const node = bestTarget(members, byFields, exact) ?? at;
+    const alone = new Map(members.map((n) => [n, exact(n)]));
+    const shown = members.map(({ coveredBy: _cover, hidden: _hidden, ...m }) => m);
+    const ifShown = bestTarget(shown, byFields, (m) => exact(members[shown.indexOf(m)]!));
+    return {
+      at,
+      node,
+      matches: matchPlaces(alone, node).map((p) => p.at),
+      coverDecides: ifShown !== undefined && members[shown.indexOf(ifShown)] !== node,
+    };
+  });
+}
+
+/**
+ * The tied matches (see {@link tiedMatches}) as places on the screen, in
+ * reading order. From the smallest match up, a match joins the place whose
+ * match it holds, or that its larger match with its id holds (SwiftUI gives a
+ * row's id to the views inside it). A match that holds none starts a place,
+ * as that larger match. A match that holds matches of several places, such as
+ * a list around its rows, is in none. `seed` starts the first place whatever
+ * its size: {@link countedMatches}'s pick, which a smaller match inside it
+ * does not join.
+ */
+function matchPlaces(
+  tied: ReadonlyMap<DescribeNode, number>,
+  seed?: DescribeNode
+): { at: DescribeNode; members: DescribeNode[] }[] {
+  const owner = (n: DescribeNode) => sameIdOwner(tied.keys(), n);
+  const places = seed ? [{ at: owner(seed), members: [seed] }] : [];
+  const rest = [...tied.keys()]
+    .filter((n) => n !== seed)
+    .sort((a, b) => frameArea(a.frame) - frameArea(b.frame));
+  for (const n of rest) {
+    const o = owner(n);
+    const own = places.find((p) => p.at === o);
+    const held = own ? [own] : places.filter((p) => p.members.some((m) => holdsMatch(o, m)));
+    if (held.length === 0) places.push({ at: o, members: [n] });
+    else if (held.length === 1) held[0]!.members.push(n);
   }
-  const places = readingRows(unordered).flat();
-  const place = places[index];
-  if (place === undefined) return { places, node: undefined };
-  const members = [...tied.keys()].filter(
-    (n) =>
-      (n === place || holdsMatch(place, n) || holdsMatch(n, place)) &&
-      !places.some((q) => q !== place && holdsMatch(n, q))
-  );
-  const node = bestTarget(members, hasOwnConstraint(selector), (n) => tied.get(n) ?? 0);
-  return { places, node };
+  const byAt = new Map(places.map((p) => [p.at, p]));
+  return readingRows(places.map((p) => p.at))
+    .flat()
+    .map((at) => byAt.get(at)!);
 }
 
 /**
