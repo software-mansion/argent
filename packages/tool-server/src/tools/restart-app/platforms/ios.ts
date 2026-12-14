@@ -23,6 +23,7 @@ import { settleWithin } from "../../../utils/timing";
 import {
   assertIosUrlLaunchInFront,
   launchIosSimulatorAppWithUrl,
+  type IosUrlOpened,
 } from "../../../utils/ios-url-launch";
 import type { RestartAppParams, RestartAppResult } from "../types";
 
@@ -83,8 +84,9 @@ export function makeIosImpl(
           }
         }
       };
+      let opened: IosUrlOpened | undefined;
       if (params.url !== undefined) {
-        await launchIosSimulatorAppWithUrl({
+        opened = await launchIosSimulatorAppWithUrl({
           udid,
           bundleId,
           url: params.url,
@@ -127,7 +129,14 @@ export function makeIosImpl(
         }
       }
       if (params.url !== undefined) {
-        await assertIosUrlLaunchInFront(registry, device, bundleId, params.url, options?.signal);
+        await assertIosUrlLaunchInFront(
+          registry,
+          device,
+          bundleId,
+          params.url,
+          options?.signal,
+          opened
+        );
       } else {
         await awaitIosAppInFront(registry, device, bundleId, options?.signal);
       }

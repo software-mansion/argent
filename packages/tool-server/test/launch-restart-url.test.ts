@@ -76,6 +76,7 @@ import { createLaunchAppTool } from "../src/tools/launch-app";
 import { createRestartAppTool } from "../src/tools/restart-app";
 import { __primeDepCacheForTests, __resetDepCacheForTests } from "../src/utils/check-deps";
 import { rememberDeviceSet } from "../src/utils/ios-device-sets";
+import { awaitIosAppInFront } from "../src/utils/ios-front-app";
 import { __resetLaunchHelperForTests } from "../src/utils/ios-launch-helper";
 import { __resetTypedSecretsForTesting, typedSecrets } from "../src/utils/typed-secrets";
 
@@ -202,6 +203,7 @@ describe("url on an iOS simulator", () => {
     await tool.execute!({}, { udid: SIM, bundleId: BUNDLE_ID, url: "https://example.com/a" });
 
     expect(simctlSteps()).toEqual([
+      ["get_app_container", SIM, BUNDLE_ID, "app"],
       ["terminate", SIM, BUNDLE_ID],
       ["openurl", SIM, "https://example.com/a"],
     ]);
@@ -277,6 +279,64 @@ describe("url on an iOS simulator", () => {
     const tool = createRestartAppTool(makeRegistry());
 
     await tool.execute!({}, { udid: SIM, bundleId: BUNDLE_ID, url: "myapp://x" });
+  });
+});
+
+describe("url on an iOS simulator, before the URL is opened", () => {
+  it.each([
+    ["running", "4242", true],
+    ["not running", null, false],
+  ])("launch-app holds the front check only when the app was %s", async (_state, pid, held) => {
+    declares("myapp");
+    const reply = exec.reply;
+    exec.reply = (cmd, args) =>
+      args.includes("launchctl")
+        ? { stdout: pid ? `${pid}\t0\tUIKitApplication:${BUNDLE_ID}[a1b2][rb-legacy]\n` : "" }
+        : reply(cmd, args);
+    const tool = createLaunchAppTool(makeRegistry());
+
+    await tool.execute!({}, { udid: SIM, bundleId: BUNDLE_ID, url: "myapp://x" });
+
+    const hold = vi.mocked(awaitIosAppInFront).mock.calls.at(-1)?.[5];
+    expect(hold !== undefined).toBe(held);
+  });
+
+  it("reports a scheme list it cannot read, not a missing scheme", async () => {
+    exec.reply = (cmd, args) => {
+      if (args.includes("get_app_container")) return { stdout: `${APP_PATH}\n` };
+      if (cmd === "plutil") {
+        return {
+          error: Object.assign(new Error("Command failed: plutil"), {
+            stderr: "Info.plist: (The file couldn't be opened because you don't have permission.)",
+          }),
+        };
+      }
+      return {};
+    };
+    const tool = createRestartAppTool(makeRegistry());
+
+    const err = await failure(
+      tool.execute!({}, { udid: SIM, bundleId: BUNDLE_ID, url: "myapp://x" })
+    );
+
+    expect(err.message).toContain(`Could not read the URL schemes of ${BUNDLE_ID}`);
+    expect(getFailureSignal(err)?.error_code).toBe("IOS_RESTART_LAUNCH_FAILED");
+    expect(simctlSteps().map(([verb]) => verb)).toEqual(["get_app_container"]);
+  });
+
+  it("refuses an https URL for an app that is not installed before anything is stopped", async () => {
+    exec.reply = (_cmd, args) =>
+      args.includes("get_app_container")
+        ? { error: Object.assign(new Error("No such file or directory"), { stderr: "" }) }
+        : {};
+    const tool = createRestartAppTool(makeRegistry());
+
+    const err = await failure(
+      tool.execute!({}, { udid: SIM, bundleId: BUNDLE_ID, url: "https://example.com/a" })
+    );
+
+    expect(err.message).toContain(`${BUNDLE_ID} is not installed`);
+    expect(simctlSteps().map(([verb]) => verb)).toEqual(["get_app_container"]);
   });
 });
 
@@ -481,6 +541,17 @@ describe("url on an iOS simulator with the launch helper", () => {
     expect(simctlSteps().map(([verb]) => verb)).toEqual(["get_app_container"]);
   });
 
+  it("does not blame another app's scheme when the helper gave the URL to the app", async () => {
+    withHelper();
+    front.verdict = { other: { bundleId: "com.apple.springboard", alertVisible: false } };
+    const tool = createRestartAppTool(makeRegistry());
+
+    const err = await failure(tool.execute!({}, { udid: SIM, bundleId: BUNDLE_ID, url: URL }));
+
+    expect(err.message).toContain("Argent gave the URL to the app itself");
+    expect(err.message).not.toContain("declares the scheme");
+  });
+
   it("names a secret by its placeholder and quotes no URL in a helper failure", async () => {
     const secretUrl = `myapp://login?t=${SECRET}`;
     withHelper(() =>
@@ -544,7 +615,9 @@ describe("url on Android", () => {
       cmd.startsWith("am start")
         ? "Starting: Intent { act=android.intent.action.VIEW dat=myapp://x }\n" +
           "Error: Activity not started, unable to resolve Intent { act=android.intent.action.VIEW dat=myapp://x }\n"
-        : "";
+        : cmd.startsWith("pm path")
+          ? `package:/data/app/${BUNDLE_ID}/base.apk\n`
+          : "";
     const tool = createLaunchAppTool(makeRegistry());
 
     const err = await failure(
@@ -552,6 +625,21 @@ describe("url on Android", () => {
     );
 
     expect(err.message).toContain(`${BUNDLE_ID} has no activity that accepts the URL`);
+  });
+
+  it("says the app is not installed, under restart-app's code", async () => {
+    adb.reply = (cmd) =>
+      cmd.startsWith("am start")
+        ? "Error: Activity not started, unable to resolve Intent { dat=myapp://x }\n"
+        : "";
+    const tool = createRestartAppTool(makeRegistry());
+
+    const err = await failure(
+      tool.execute!({}, { udid: EMULATOR, bundleId: BUNDLE_ID, url: "myapp://x" })
+    );
+
+    expect(err.message).toContain(`It is not installed on ${EMULATOR}`);
+    expect(getFailureSignal(err)?.error_code).toBe("ANDROID_RESTART_FAILED");
   });
 });
 
@@ -632,7 +720,9 @@ describe("a secret in url", () => {
     adb.reply = (cmd) =>
       cmd.startsWith("am start")
         ? `Error: Activity not started, unable to resolve Intent { dat=myapp://login?t=${SECRET} }\n`
-        : "";
+        : cmd.startsWith("pm path")
+          ? `package:/data/app/${BUNDLE_ID}/base.apk\n`
+          : "";
     const tool = createRestartAppTool(makeRegistry());
 
     const err = await failure(
