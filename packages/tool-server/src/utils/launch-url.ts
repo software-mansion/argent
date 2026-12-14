@@ -10,6 +10,23 @@ import { isWebScheme, urlScheme } from "./url-schemes";
  * deep link, or receives it while running.
  */
 
+/**
+ * Failure stages of a URL launch refused before anything reached the app,
+ * because the named app does not take the link as written: the app does not
+ * declare the scheme, the launch helper does not take the URL, or no activity
+ * of the app accepts the intent.
+ */
+export const URL_NOT_ACCEPTED_STAGE = {
+  iosSchemeUndeclared: "ios_launch_url_scheme_undeclared",
+  iosHelperInvalidUrl: "ios_launch_url_helper_invalid_url",
+  androidUnresolved: "android_launch_url_unresolved",
+} as const;
+
+/** Every {@link URL_NOT_ACCEPTED_STAGE}. */
+export const URL_NOT_ACCEPTED_STAGES: ReadonlySet<string> = new Set(
+  Object.values(URL_NOT_ACCEPTED_STAGE)
+);
+
 const UNSUPPORTED: Partial<Record<DeviceInfo["platform"], string>> = {
   "macos": "Mac apps",
   "vega": "Vega",

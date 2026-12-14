@@ -62,7 +62,8 @@ export function makeIosImpl(
       const withArgs = Boolean(params.launchArgs?.length);
       let opened: IosUrlOpened | undefined;
       if (params.url !== undefined) {
-        // The URL launch stops the app itself, after its checks pass.
+        // The URL launch stops the app itself, after its checks pass. With launch
+        // arguments only the launch helper runs, and `stop` makes it stop the app.
         opened = await launchIosSimulatorAppWithUrl({
           udid: params.udid,
           bundleId: params.bundleId,
@@ -110,8 +111,9 @@ export function makeIosImpl(
           );
         }
       }
+      let note: string | undefined;
       if (params.url !== undefined) {
-        await assertIosUrlLaunchInFront(
+        note = await assertIosUrlLaunchInFront(
           registry,
           device,
           params.bundleId,
@@ -129,6 +131,7 @@ export function makeIosImpl(
       return {
         launched: true,
         bundleId: params.bundleId,
+        ...(note ? { note } : {}),
         ...(networkCapture ? { networkCapture } : {}),
       };
     },
