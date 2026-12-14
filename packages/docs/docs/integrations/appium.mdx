@@ -9,7 +9,7 @@ sidebar_custom_props:
 
 # Appium
 
-Argent drives Android and iOS devices that an [Appium](https://appium.io) server controls. The server can run on your computer, on another computer in your network, or at a device cloud. Argent sends each action of the agent to the server. Thus, Argent needs no direct connection to the device.
+Argent drives Android and iOS devices that an [Appium](https://appium.io) server controls. The server can run on your computer, in your network, or at a device cloud.
 
 ## Prerequisites
 
@@ -19,33 +19,19 @@ Argent drives Android and iOS devices that an [Appium](https://appium.io) server
 
 ## Connect Argent to the server
 
-Give Argent the URL of the server:
+Give Argent the URL of the server, with its base path:
 
 ```bash
 argent config set appium.url http://127.0.0.1:4723
 ```
 
-Include the base path when the server has one (for example, `http://127.0.0.1:4723/wd/hub`). When the server asks for a user name and a key, put them in the URL: `https://<user>:<key>@<host>/wd/hub`. Argent sends them as basic authentication.
+When the server asks for a user name and a key, put them in the URL: `https://<user>:<key>@<host>/wd/hub`. The `ARGENT_APPIUM_URL` environment variable of the tool-server replaces `appium.url`.
 
-The `ARGENT_APPIUM_URL` environment variable replaces `appium.url`. The variable must be in the environment of the tool-server.
-
-Set the capabilities that every session gets with `appium.capabilities`:
-
-```bash
-argent config set appium.capabilities '{"platformName":"Android","appium:automationName":"UiAutomator2"}'
-```
-
-See [Configuration keys](/docs/reference/configuration#available-keys).
+Set the capabilities that every session gets with `appium.capabilities`. See [Configuration keys](/docs/reference/configuration#available-keys).
 
 ## Open a device
 
-When `appium.url` is set, `list-devices` shows the server as an entry with kind `hub` and `udid` `webdriver:appium`. Ask the agent to open a device on the server. The agent calls `boot-device` with this `udid`, and Argent starts an Appium session.
-
-`boot-device` returns the id of the device, for example `webdriver-appium-3fbe75`. The agent gives this id to the other tools. `list-devices` shows the device with kind `device` and state `connected` until the agent releases it.
-
-The `capabilities` parameter of `boot-device` adds capabilities to the configured capabilities. A capability in the parameter replaces the configured capability with the same name. Each session needs `platformName`, `Android` or `iOS`.
-
-These capabilities open an Android emulator:
+Ask the agent to open a device on the Appium server. The agent can give capabilities that replace the configured capabilities with the same name. Each session needs `platformName`. These capabilities open an Android emulator:
 
 ```json
 {
@@ -55,47 +41,20 @@ These capabilities open an Android emulator:
 }
 ```
 
-These capabilities open an iOS simulator:
+For an iOS simulator, use `"platformName": "iOS"`, `"appium:automationName": "XCUITest"`, and the UDID of the simulator. The first iOS session can take about one minute.
 
-```json
-{
-  "platformName": "iOS",
-  "appium:automationName": "XCUITest",
-  "appium:udid": "<UDID>",
-  "appium:isHeadless": true
-}
-```
-
-With `appium:isHeadless`, the XCUITest driver starts the simulator without the Simulator window. The first iOS session can take about one minute, because the driver builds and starts WebDriverAgent.
-
-To install your app at the start of the session, set `appium:app` to the path of the `.apk` or `.app` file. The path is on the computer of the Appium server.
+To install your app at the start of the session, set `appium:app` to the path of the `.apk` or `.app` file on the computer of the Appium server.
 
 ## What the agent can do
 
-| Task                | Tools                                                             |
-| ------------------- | ----------------------------------------------------------------- |
-| Read the screen     | `describe`, `screenshot`, `await-ui-element`, `await-screen-idle` |
-| Touch the screen    | `gesture-tap`, `gesture-swipe`                                    |
-| Type                | `keyboard`                                                        |
-| Press buttons       | `button`                                                          |
-| Start apps          | `launch-app`, `restart-app`                                       |
-| Open links          | `open-url`                                                        |
-| Run steps and tests | `run-sequence`, [e2e tests](/docs/reference/e2e-yaml)             |
-| End the session     | `release-device`                                                  |
+The agent reads the screen, takes screenshots, taps, swipes, types, and presses buttons. The agent also starts and restarts apps, opens URLs, and runs [e2e tests](/docs/reference/e2e-yaml). These limits apply:
 
-These limits apply:
+- Logs, network capture, profiling, screen recording, JavaScript debugging, pinch, and rotation do not work.
+- On iOS, `button` presses only `home`, `volumeUp`, and `volumeDown`.
+- On iOS, the agent taps a text field before it types.
 
-- Other tools do not work on a device of an Appium server. Examples are logs, network capture, profiling, screen recording, JavaScript debugging, pinch, and rotation. Argent refuses these tools with a message.
-- On Android, `button` presses `home`, `back`, `power`, `volumeUp`, `volumeDown`, and `appSwitch`. On iOS, `button` presses `home`, `volumeUp`, and `volumeDown`.
-- On iOS, the agent types only into a text field that has focus. The agent taps the field first.
-- The [Argent SDK](/docs/reference/node-client) can also stop an app with `terminate-app`.
+## Release the device
 
-## Session life
-
-Argent keeps the session open while the agent works. After 30 minutes without a tool call on the device, Argent stops keeping it open. The server then ends the session when its own idle timeout ends. When the capabilities do not set `appium:newCommandTimeout`, Argent sets it to 120 seconds.
-
-When the server ends the session for a different reason (for example, after a crash of the driver), Argent starts a new session with the same capabilities at the next tool call. The device id does not change. The new session starts the device again as the capabilities specify.
-
-`release-device` ends the session on the server. Argent also ends all its sessions when the tool-server stops. After a restart of the tool-server, the old device ids are not valid. Open the device again with `boot-device`.
+Ask the agent to release the device, or stop the tool-server.
 
 See the [tools reference](/docs/reference/tools#devices-and-apps) for the parameters of each tool.
