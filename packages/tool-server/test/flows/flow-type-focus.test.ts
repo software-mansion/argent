@@ -191,6 +191,45 @@ describe("type directive focus wait", () => {
     expect(calls.filter((c) => c.id === "keyboard")).toEqual([]);
   });
 
+  it("clears the field the tap moved focus to, even when it is not under the tap", async () => {
+    // A web `<label for>`: the tap lands on the label and focus moves to its
+    // field, which the label does not overlap. Focus moved, so it is the field
+    // the step means, unlike a field that kept focus through the tap.
+    let reads = 0;
+    const xml = (emailFocused: boolean) => `<?xml version='1.0' encoding='UTF-8' standalone='yes' ?>
+<hierarchy rotation="0">
+  <node index="0" class="android.widget.FrameLayout" package="com.acme.app" bounds="[0,0][1080,1920]">
+    <node index="0" class="android.widget.TextView" resource-id="label" text="Email" package="com.acme.app" bounds="[40,100][1040,180]" />
+    <node index="1" class="android.widget.EditText" resource-id="email" text="old@b.com" focused="${emailFocused}" package="com.acme.app" bounds="[40,200][1040,280]" />
+  </node>
+</hierarchy>`;
+    const calls: Call[] = [];
+    const registry = mockRegistry(calls, () => {
+      reads++;
+      // Unfocused until the focus tap has been sent.
+      return { xml: xml(calls.some((c) => c.id === "gesture-tap")) };
+    });
+    await writeFlow("label-for", {
+      executionPrerequisite: "",
+      steps: [
+        { kind: "type", into: { identifier: "label" }, text: "Ada", clear: true, submit: false },
+      ],
+    });
+
+    const result = asRun(
+      await createRunFlowTool(registry).execute(
+        {},
+        { name: "label-for", project_root: tmpDir, device: ANDROID_DEVICE }
+      )
+    );
+
+    expect(result.steps.map((s) => `${s.kind}:${s.status}`)).toEqual(["type:pass"]);
+    expect(calls.filter((c) => c.id === "keyboard").map((c) => c.args)).toEqual([
+      { text: "Ada", clear: true, udid: ANDROID_DEVICE },
+    ]);
+    expect(reads).toBeGreaterThan(3);
+  });
+
   /** An iOS screen with one email field, focused once `focusedFrom` reads have happened. */
   function stubIosTree(source: DescribeSource, focusedFrom: number): () => number {
     let reads = 0;

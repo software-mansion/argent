@@ -1339,6 +1339,15 @@ interface StartCandidate {
   blocked: boolean;
 }
 
+/** The frames of the elements that report focus now; undefined when the tree cannot be read. */
+async function focusedFrames(env: ActionEnv): Promise<DescribeFrame[] | undefined> {
+  try {
+    return collectFocused((await readFlowTree(env)).tree, []).map((n) => n.frame);
+  } catch {
+    return undefined;
+  }
+}
+
 function collectFocused(node: DescribeNode, acc: DescribeNode[]): DescribeNode[] {
   if (node.focused) acc.push(node);
   for (const child of node.children) collectFocused(child, acc);
@@ -1357,16 +1366,16 @@ function collectFocused(node: DescribeNode, acc: DescribeNode[]): DescribeNode[]
  * didn't make it into the tree.
  *
  * Returns the element that still held focus elsewhere when the wait timed out,
- * as a line of the tree it was read from; undefined when focus landed, the
- * source cannot tell, no element reported focus, or the run was aborted.
+ * with the tree it was read from; undefined when focus landed, the source
+ * cannot tell, no element reported focus, or the run was aborted.
  */
 async function waitForFocus(
   env: ActionEnv,
   into: FlowSelector,
   tappedFrame: DescribeFrame
-): Promise<string | undefined> {
+): Promise<{ data: DescribeTreeData; node: DescribeNode } | undefined> {
   const deadline = Date.now() + TYPE_FOCUS_TIMEOUT_MS;
-  let elsewhere: string | undefined;
+  let elsewhere: { data: DescribeTreeData; node: DescribeNode } | undefined;
   for (;;) {
     if (env.signal?.aborted) return undefined;
     try {
@@ -1375,7 +1384,7 @@ async function waitForFocus(
       const target = flowSelectorToNode(data.tree, into, true)?.frame ?? tappedFrame;
       const focused = collectFocused(data.tree, []);
       if (focused.some((n) => framesOverlap(n.frame, target))) return undefined;
-      elsewhere = focused[0] && elementLine(data, env.device.id, focused[0]);
+      elsewhere = focused[0] && { data, node: focused[0] };
     } catch {
       // transient describe failure — retry until the deadline
     }
@@ -3520,6 +3529,11 @@ async function runType(
   const resolved = await waitForTouchFrame(env, step.into, "text", true);
   if ("fail" in resolved) return resolved.fail;
   const { frame } = resolved;
+  // What held focus before the tap, so the `clear` guard below can tell a tap
+  // that moved focus (a web `<label for>` moves it to its field, which need not
+  // overlap the label) from one that left it on another field. Undefined when
+  // the read fails, which keeps the guard on.
+  const focusedBefore = step.clear ? await focusedFrames(env) : [];
   const focusTap = await invokeOnDevice(env, "gesture-tap", getDescribeTapPoint(frame));
   // Keys are injected at the HID level and go to whatever holds focus, so the
   // tap→type gap must cover the app's focus round-trip (see the constants).
@@ -3534,13 +3548,20 @@ async function runType(
     // its own), so a cancelled run can never type into whatever the app has
     // focused after the caller gave up.
     if (env.signal?.aborted) return ABORTED_OUTCOME;
-    // `clear` empties whichever field has focus. When another field kept it,
-    // clearing would destroy that field's value while the step passed.
-    if (step.clear && elsewhere !== undefined) {
+    // `clear` empties whichever field has focus. When the tap left focus on
+    // another field, clearing would destroy that field's value while the step
+    // passed.
+    if (
+      step.clear &&
+      elsewhere !== undefined &&
+      (focusedBefore === undefined ||
+        focusedBefore.some((f) => framesOverlap(f, elsewhere.node.frame)))
+    ) {
+      const holder = elementLine(elsewhere.data, env.device.id, elsewhere.node);
       return {
         ok: false,
         reason:
-          `the tap on ${describeSelector(step.into)} left focus on ${elsewhere}, so nothing ` +
+          `the tap on ${describeSelector(step.into)} left focus on ${holder}, so nothing ` +
           "was cleared or typed. Point `into` at the editable field itself",
         acted,
       };
