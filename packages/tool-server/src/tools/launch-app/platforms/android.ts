@@ -178,8 +178,9 @@ export function launcherStartArgs(category: string | null): string {
  * a link a user opens is: the app's intent filter must accept it. No
  * `BROWSABLE` category, which a filter with only `VIEW` and `DEFAULT` would
  * reject. An `activity` targets that component and skips the filter. A running
- * activity that takes the intent receives it in `onNewIntent`. Returns the
- * note of {@link assertAmStartOk}. A failed start reports `errorCode`.
+ * activity that takes the intent receives it in `onNewIntent`. Returns a note
+ * when the start did not deliver the URL, or the note of {@link assertAmStartOk}.
+ * A failed start reports `errorCode`.
  */
 export async function startAndroidAppWithUrl(
   udid: string,
@@ -223,8 +224,22 @@ export async function startAndroidAppWithUrl(
       }
     );
   }
+  // More than one of the app's activities accepts the intent: the system's chooser is up.
+  if (/^Activity:\s*android\/\S*(Resolver|Chooser)Activity\s*$/m.test(out)) {
+    throw new FailureError(
+      `Android shows a chooser, because more than one activity of ${bundleId} accepts the URL, ` +
+        "so the link did not reach the app. Close it with the back button, then pass `activity` to pick one.",
+      {
+        error_code: errorCode,
+        failure_stage: "android_launch_url_chooser",
+        failure_area: "tool_server",
+        error_kind: "validation",
+      }
+    );
+  }
+  let note: string | undefined;
   try {
-    return assertAmStartOk(out);
+    note = assertAmStartOk(out);
   } catch (err) {
     if (errorCode === FAILURE_CODES.ANDROID_LAUNCH_AM_START_FAILED) throw err;
     throw new FailureError((err as Error).message, {
@@ -234,6 +249,14 @@ export async function startAndroidAppWithUrl(
       error_kind: "subprocess",
     });
   }
+  // Android prints this when the same intent started the task: nothing reaches the app.
+  if (/its current task has been brought to the front/i.test(out)) {
+    return (
+      "Android brought the app to the front without giving it the URL, as the same link " +
+      "started its task. Use restart-app to give the app the link again."
+    );
+  }
+  return note;
 }
 
 export const androidImpl: PlatformImpl<

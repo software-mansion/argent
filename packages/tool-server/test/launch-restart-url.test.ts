@@ -714,6 +714,72 @@ describe("url on Android", () => {
     expect(err.message).toContain(`${BUNDLE_ID} has no activity that accepts the URL`);
   });
 
+  /** `am start -W` output for a VIEW intent, with `lines` between the banner and the times. */
+  const amStart = (...lines: string[]) =>
+    [
+      `Starting: Intent { act=android.intent.action.VIEW dat=myapp://x/... pkg=${BUNDLE_ID} }`,
+      ...lines,
+      "WaitTime: 312",
+      "Complete",
+    ].join("\n") + "\n";
+
+  it("fails when the system chooser opened, because two activities of the app accept the URL", async () => {
+    adb.reply = (cmd) =>
+      cmd.startsWith("am start")
+        ? amStart(
+            "Status: ok",
+            "LaunchState: COLD",
+            "Activity: android/com.android.internal.app.ResolverActivity",
+            "TotalTime: 290"
+          )
+        : "";
+    const tool = createLaunchAppTool(makeRegistry());
+
+    const err = await failure(
+      tool.execute!({}, { udid: EMULATOR, bundleId: BUNDLE_ID, url: "myapp://x" })
+    );
+
+    expect(err.message).toContain("chooser");
+    expect(getFailureSignal(err)?.failure_stage).toBe("android_launch_url_chooser");
+  });
+
+  it.each([
+    [
+      "an app's own activity named like the chooser",
+      amStart("Status: ok", `Activity: ${BUNDLE_ID}/.ResolverActivity`),
+      undefined,
+    ],
+    [
+      "a link given to the running top activity",
+      amStart(
+        "Warning: Activity not started, intent has been delivered to currently running top-most instance.",
+        "Status: ok",
+        `Activity: ${BUNDLE_ID}/.MainActivity`
+      ),
+      undefined,
+    ],
+    [
+      "a task brought to the front without the link",
+      amStart(
+        "Warning: Activity not started, its current task has been brought to the front",
+        "Status: ok",
+        `Activity: ${BUNDLE_ID}/.MainActivity`
+      ),
+      "without giving it the URL",
+    ],
+  ])("launch-app passes for %s", async (_case, out, note) => {
+    adb.reply = (cmd) => (cmd.startsWith("am start") ? out : "");
+    const tool = createLaunchAppTool(makeRegistry());
+
+    const result = (await tool.execute!(
+      {},
+      { udid: EMULATOR, bundleId: BUNDLE_ID, url: "myapp://x" }
+    )) as { note?: string };
+
+    if (note) expect(result.note).toContain(note);
+    else expect(result.note).toBeUndefined();
+  });
+
   it("says the app is not installed, under restart-app's code", async () => {
     adb.reply = (cmd) =>
       cmd.startsWith("am start")
