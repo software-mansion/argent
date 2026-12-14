@@ -10,7 +10,8 @@ import {
   type Registry,
 } from "@argent/registry";
 import type { AXForegroundAppResponse } from "../blueprints/ax-service";
-import { awaitIosAppInFront } from "./ios-front-app";
+import { awaitIosAppInFront, type IosFrontHold } from "./ios-front-app";
+import { localIosHost } from "./ios-host";
 import { InvalidToolInputError } from "./capability";
 import { XcodeFirstLaunchPendingError } from "./dependency-errors";
 import { simctlArgsForUdid } from "./ios-device-sets";
@@ -27,6 +28,24 @@ const execFileAsync = promisify(execFile);
  * so here the wait decides the result, and a slow cold start must not fail it.
  */
 const URL_IN_FRONT_TIMEOUT_MS = 15_000;
+
+/**
+ * How long an app that may have been in front before the system routed the
+ * link must stay in front. An https link to a running app took 0.8 s to bring
+ * Safari forward when Safari ran in the background (iOS 27.0, host load average
+ * 20 to 40). When Safari had to start, it took 3.8 s, but its process ran within
+ * 0.5 s, and a new process extends the wait.
+ */
+const ROUTED_URL_HOLD_MS = 2_000;
+
+/**
+ * A link the system routed to an app it did not stop first, which may already
+ * have been in front: pass it to {@link assertIosUrlLaunchInFront}. Holds the
+ * apps that ran before the link, undefined when the simulator could not list them.
+ */
+export interface IosRoutedUrl {
+  appsBefore: ReadonlySet<string> | undefined;
+}
 
 export interface IosSimulatorUrlLaunch {
   udid: string;
@@ -66,8 +85,14 @@ export interface IosSimulatorUrlLaunch {
  * fallback when the helper cannot run on this Mac, and it cannot pass
  * arguments, so a call with them fails there instead of starting the app
  * without them.
+ *
+ * Returns what {@link assertIosUrlLaunchInFront} needs when the system routed
+ * the link to an app that was not stopped; undefined when the app was stopped
+ * first or the launch helper got the app's bundle id.
  */
-export async function launchIosSimulatorAppWithUrl(launch: IosSimulatorUrlLaunch): Promise<void> {
+export async function launchIosSimulatorAppWithUrl(
+  launch: IosSimulatorUrlLaunch
+): Promise<IosRoutedUrl | undefined> {
   const { udid, bundleId, url } = launch;
   const scheme = urlScheme(url);
   if (!scheme) throw new InvalidToolInputError("`url` has no scheme, such as myapp://.");
@@ -89,7 +114,7 @@ export async function launchIosSimulatorAppWithUrl(launch: IosSimulatorUrlLaunch
       appEnv: appEnvFromSimctlEnv(launch.launchEnv),
       errorCode: launch.errorCode,
     });
-    if (launched) return;
+    if (launched) return undefined;
     if (launch.launchArgs?.length) {
       throw new InvalidToolInputError(
         "Launch arguments and a `url` cannot be combined on this simulator: the launch helper " +
@@ -122,7 +147,10 @@ export async function launchIosSimulatorAppWithUrl(launch: IosSimulatorUrlLaunch
     });
   }
   await launch.stop?.();
-  await (prepared ?? prepare());
+  const [, appsBefore] = await Promise.all([
+    prepared ?? prepare(),
+    launch.stop ? undefined : localIosHost.listRunningBundleIds(udid).catch(() => undefined),
+  ]);
   try {
     await simctl(udid, ["openurl", udid, url], 30_000);
   } catch (err) {
@@ -142,6 +170,7 @@ export async function launchIosSimulatorAppWithUrl(launch: IosSimulatorUrlLaunch
       { cause: err instanceof Error ? err : new Error(String(err)) }
     );
   }
+  return launch.stop ? undefined : { appsBefore };
 }
 
 async function simctl(udid: string, args: string[], timeout = 15_000): Promise<string> {
@@ -193,7 +222,9 @@ async function assertAppDeclaresScheme(
 /**
  * After the URL was opened: fail unless `bundleId` came to the front. A link
  * can open another app, or wait behind a prompt that names another app, while
- * `simctl openurl` reports success. When the accessibility service gives no
+ * `simctl openurl` reports success. With `routed`, the app may have been in
+ * front before the link, so it must stay in front while the system could
+ * still bring another app forward. When the accessibility service gives no
  * answer (an Apple TV runs none, and a busy one can miss the wait), the app's
  * process decides: an app that does not run did not open the link.
  */
@@ -202,14 +233,25 @@ export async function assertIosUrlLaunchInFront(
   device: DeviceInfo,
   bundleId: string,
   url: string,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  routed?: IosRoutedUrl
 ): Promise<void> {
+  const appsBefore = routed?.appsBefore;
+  const hold: IosFrontHold | undefined = routed && {
+    ms: ROUTED_URL_HOLD_MS,
+    otherAppStarting: async () => {
+      if (!appsBefore) return false;
+      const apps = await localIosHost.listRunningBundleIds(device.id);
+      return [...apps].some((app) => app !== bundleId && !appsBefore.has(app));
+    },
+  };
   const verdict = await awaitIosAppInFront(
     registry,
     device,
     bundleId,
     signal,
-    URL_IN_FRONT_TIMEOUT_MS
+    URL_IN_FRONT_TIMEOUT_MS,
+    hold
   );
   if (verdict === "in-front" || signal?.aborted) return;
   if (verdict !== "unknown") throw notInFront(bundleId, url, verdict.other);

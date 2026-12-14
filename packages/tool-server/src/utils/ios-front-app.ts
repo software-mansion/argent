@@ -35,6 +35,18 @@ export function startIosFrontAppReader(registry: Registry, device: DeviceInfo): 
 export type IosFrontVerdict = "in-front" | "unknown" | { other: AXForegroundAppResponse };
 
 /**
+ * For a link the system routes to an app that may already be in front: the app
+ * named in front then proves nothing until the system had time to bring
+ * another app forward. The app must stay named for `ms`, and past that while
+ * `otherAppStarting` says another app started since the link, until that app
+ * comes forward or the wait runs out.
+ */
+export interface IosFrontHold {
+  ms: number;
+  otherAppStarting: () => Promise<boolean>;
+}
+
+/**
  * Wait until the accessibility service names `bundleId` as the app in front of
  * an iOS simulator, for at most `timeoutMs` ({@link IN_FRONT_TIMEOUT_MS} by default).
  *
@@ -50,14 +62,16 @@ export type IosFrontVerdict = "in-front" | "unknown" | { other: AXForegroundAppR
  * after it report that failure themselves. The verdict: the app came to the
  * front, the service named another app (or none) in front until the wait ran
  * out, or no answer (an Apple TV, a service that could not answer in time, a
- * cancelled call).
+ * cancelled call). With `hold`, the app must also stay in front (see
+ * {@link IosFrontHold}); another app named in front after it ends the wait.
  */
 export async function awaitIosAppInFront(
   registry: Registry,
   device: DeviceInfo,
   bundleId: string,
   signal?: AbortSignal,
-  timeoutMs = IN_FRONT_TIMEOUT_MS
+  timeoutMs = IN_FRONT_TIMEOUT_MS,
+  hold?: IosFrontHold
 ): Promise<IosFrontVerdict> {
   const deadline = Date.now() + timeoutMs;
   const remaining = () => deadline - Date.now();
@@ -78,15 +92,31 @@ export async function awaitIosAppInFront(
   if (service.type !== "value") return "unknown";
   const readFront = async () => service.value.foregroundApp();
   let last: AXForegroundAppResponse | undefined;
+  let inFrontSince: number | undefined;
+  let awaitingOther = false;
   while (remaining() > 0) {
     const front = await settleWithin(readFront(), remaining(), signal);
     if (front.type === "error" || front.type === "aborted") return "unknown";
     if (front.type === "timeout") break;
-    if (front.value.bundleId === bundleId) return "in-front";
-    last = front.value;
+    if (front.value.bundleId === bundleId) {
+      if (!hold) return "in-front";
+      last = undefined;
+      inFrontSince ??= Date.now();
+      if (!awaitingOther && Date.now() - inFrontSince >= hold.ms) {
+        const starting = await settleWithin(hold.otherAppStarting(), remaining(), signal);
+        if (starting.type === "aborted") return "unknown";
+        if (starting.type !== "value" || !starting.value) return "in-front";
+        awaitingOther = true;
+      }
+    } else {
+      if (hold && inFrontSince !== undefined && front.value.bundleId) return { other: front.value };
+      inFrontSince = undefined;
+      last = front.value;
+    }
     const delay = Math.min(IN_FRONT_POLL_MS, remaining());
     if (delay <= 0) break;
     if (!(await sleepOrAbort(delay, signal))) return "unknown";
   }
+  if (inFrontSince !== undefined) return "in-front";
   return last ? { other: last } : "unknown";
 }

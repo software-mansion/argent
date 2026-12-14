@@ -23,6 +23,7 @@ import { settleWithin } from "../../../utils/timing";
 import {
   assertIosUrlLaunchInFront,
   launchIosSimulatorAppWithUrl,
+  type IosRoutedUrl,
 } from "../../../utils/ios-url-launch";
 import type { LaunchAppParams, LaunchAppResult } from "../types";
 
@@ -86,9 +87,10 @@ export function makeIosImpl(
         }
       };
       const withArgs = Boolean(params.launchArgs?.length);
+      let routed: IosRoutedUrl | undefined;
       if (params.url !== undefined) {
         // The URL launch stops the app itself, after its checks pass.
-        await launchIosSimulatorAppWithUrl({
+        routed = await launchIosSimulatorAppWithUrl({
           udid: params.udid,
           bundleId: params.bundleId,
           url: params.url,
@@ -141,7 +143,8 @@ export function makeIosImpl(
           device,
           params.bundleId,
           params.url,
-          options?.signal
+          options?.signal,
+          routed
         );
       } else {
         await awaitIosAppInFront(registry, device, params.bundleId, options?.signal);
