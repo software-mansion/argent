@@ -104,7 +104,7 @@ Specify exactly one of `direction`, `by` (signed screen fractions), or `to`. `mo
 
 ### Replace text in a field
 
-`clear: true` empties the `into` field after focusing it, then types. It needs `version: 3`.
+`clear: true` empties the `into` field after focusing it, then types. It needs `version: 3`. The step fails without clearing if another field keeps focus.
 
 ```yaml
 - type: { into: { id: search }, text: Notes, clear: true, submit: false }

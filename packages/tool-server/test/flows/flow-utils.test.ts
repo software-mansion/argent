@@ -634,6 +634,7 @@ describe("parseFlow", () => {
     for (const steps of [
       '  - type: { into: email, text: "x", clear: true }\n',
       '  - when: { visible: Title }\n    steps:\n      - type: { into: email, text: "x", clear: true }\n',
+      '  - echo: hi\nshutdown:\n  - type: { into: email, text: "x", clear: true }\n',
     ]) {
       for (const header of ["", "version: 2\n"]) {
         expect(() => parseFlow(`${header}steps:\n${steps}`)).toThrow(

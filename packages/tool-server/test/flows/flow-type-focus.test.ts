@@ -114,6 +114,7 @@ describe("type directive focus wait", () => {
     expect(tap).toBeDefined();
     // Text first, then the submitting Enter as a separate call.
     expect(keys.map((c) => c.args.text ?? c.args.key)).toEqual(["a@b.com", "enter"]);
+    expect(keys[0]!.args).not.toHaveProperty("clear");
     // The gap covers the fixed settle (500ms) plus at least one poll interval
     // (300ms) before read 4 confirmed focus. Lower bound only (an upper one
     // would price CI jitter), 10% under the sum because a setTimeout measured
@@ -123,6 +124,8 @@ describe("type directive focus wait", () => {
   });
 
   it("clears and types in one keyboard call after focus lands when clear is set", async () => {
+    // As above: read 4 is the first to report focus, so exactly 4 reads mean
+    // the clear waited for it.
     let hierarchyReads = 0;
     const calls: Call[] = [];
     const registry = mockRegistry(calls, () => {
@@ -133,8 +136,13 @@ describe("type directive focus wait", () => {
     await writeFlow("replace", {
       executionPrerequisite: "",
       steps: [
-        { kind: "type", into: { identifier: "email" }, text: "a@b.com", clear: true },
-        { kind: "type", into: { identifier: "email" }, text: "c@d.com", submit: false },
+        {
+          kind: "type",
+          into: { identifier: "email" },
+          text: "a@b.com",
+          clear: true,
+          submit: false,
+        },
       ],
     });
 
@@ -146,15 +154,41 @@ describe("type directive focus wait", () => {
     );
 
     expect(result.ok).toBe(true);
-    // One call that both clears and types, so the app never sees the field
-    // empty between two calls; a step without `clear` sends no `clear` key.
+    expect(hierarchyReads).toBe(4);
+    // One call, so no later step or app reaction can move focus between the
+    // clear and the typing.
     expect(calls.filter((c) => c.id === "keyboard").map((c) => c.args)).toEqual([
       { text: "a@b.com", clear: true, udid: ANDROID_DEVICE },
-      { key: "enter", udid: ANDROID_DEVICE },
-      { text: "c@d.com", udid: ANDROID_DEVICE },
     ]);
-    // The clear waits for the field's focus like the typing does.
-    expect(hierarchyReads).toBeGreaterThanOrEqual(4);
+  });
+
+  it("fails without clearing when another field keeps focus", async () => {
+    // `clear` empties whichever field has focus: tapping a label leaves it on
+    // the email field, whose value the step must not destroy.
+    const xml = `<?xml version='1.0' encoding='UTF-8' standalone='yes' ?>
+<hierarchy rotation="0">
+  <node index="0" class="android.widget.FrameLayout" package="com.acme.app" bounds="[0,0][1080,1920]">
+    <node index="0" class="android.widget.EditText" resource-id="email" text="old@b.com" focused="true" package="com.acme.app" bounds="[40,200][1040,280]" />
+    <node index="1" class="android.widget.TextView" resource-id="hint" text="Your name" package="com.acme.app" bounds="[40,400][1040,480]" />
+  </node>
+</hierarchy>`;
+    const calls: Call[] = [];
+    await writeFlow("wrong-field", {
+      executionPrerequisite: "",
+      steps: [{ kind: "type", into: { identifier: "hint" }, text: "Ada", clear: true }],
+    });
+
+    const result = asRun(
+      await createRunFlowTool(mockRegistry(calls, () => ({ xml }))).execute(
+        {},
+        { name: "wrong-field", project_root: tmpDir, device: ANDROID_DEVICE }
+      )
+    );
+
+    expect(result.steps.map((s) => `${s.kind}:${s.status}`)).toEqual(["type:fail"]);
+    expect(result.steps[0]!.reason).toMatch(/left focus on TextField "old@b.com" id=email/);
+    expect(calls.some((c) => c.id === "gesture-tap")).toBe(true);
+    expect(calls.filter((c) => c.id === "keyboard")).toEqual([]);
   });
 
   /** An iOS screen with one email field, focused once `focusedFrom` reads have happened. */

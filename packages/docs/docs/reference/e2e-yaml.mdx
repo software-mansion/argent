@@ -446,7 +446,7 @@ Each step contains one directive. See [Shutdown](#shutdown) for cleanup after a 
 | `tap`             | `<selector>`, `{ x, y }`, or `{ on, times, button, modifiers }`    | Tap an element or a point at normalized coordinates. `times: 2` double-taps (double-clicks on Chromium and Mac apps)                 |
 | `long-press`      | `<selector>`, `{ x, y }`, or `{ on, duration }`                    | Press and hold. `duration` in milliseconds, at most 10000                                                                            |
 | `swipe`           | `<direction>` or `{ from, direction, to, by, momentum, duration }` | Move one finger across the screen. `direction` is the travel of the finger. See [Swipe](#swipe)                                      |
-| `type`            | `{ into: <selector>, text, clear, submit }`                        | Focus a field and type. Use `clear: true` to [replace its text](#replace-text-in-a-field). Use `submit: false` to skip Enter.        |
+| `type`            | `{ into: <selector>, text, clear, submit }`                        | Focus a field and type. Use `clear: true` to [replace its text](#replace-text-in-a-field). Use `submit: false` to skip Enter         |
 | `scroll-to`       | `{ target: <selector>, direction, within, from }`                  | Scroll until the target is visible and no other element covers its center. `direction` is `down` (default), `up`, `left`, or `right` |
 | `pinch`           | `{ on: <selector>, scale }`                                        | Pinch around the element, or the screen center when `on` is absent. `scale` > 1 zooms in                                             |
 | `rotate`          | `{ on: <selector>, by }`                                           | Two-finger rotation in degrees, clockwise positive. This is a gesture, not the device orientation                                    |
@@ -540,7 +540,7 @@ The `type` step enters text at the cursor. To replace the entire value, add `cle
 - type: { into: { id: name }, text: Ada, clear: true, submit: false }
 ```
 
-`clear` requires `version: 3`. The step fails when `into` does not focus an editable field. HarmonyOS, TV targets, and Vega do not support `clear`. On a physical iPhone, `clear` deletes up to 100 characters before the cursor without verification. Check the value of the field after the step.
+`clear` requires `version: 3`. The step fails, without clearing, when another field keeps the focus after the tap on `into`. It reports an error when no field has the focus. HarmonyOS, TV targets, and Vega do not support `clear`. On a physical iPhone, `clear` deletes up to 100 characters before the cursor without verification. Check the value of the field after the step.
 
 ### Typed secrets in a report
 

@@ -4939,7 +4939,8 @@ function fromYamlStep(
  *   only for a landscape or upside-down UI on an iOS simulator.
  * - 3: its points are as in version 2. On an iOS simulator, its selectors
  *   resolve against the accessibility tree `describe` shows, not the UIView
- *   hierarchy. Selector states, `has`, `scroll-to.from`, and `type.clear` need it.
+ *   hierarchy. Selector states, `has`, `text.equals`, `scroll-to.from`, and
+ *   `type.clear` need it.
  *
  * An older file still runs as it was recorded. On an iOS simulator, a version 1
  * or 2 e2e test runs on the runner from before version 3

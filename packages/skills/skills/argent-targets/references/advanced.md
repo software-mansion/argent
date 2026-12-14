@@ -44,7 +44,6 @@ After a network test, call `network-conditions` with the same target and omit th
 Use `run-sequence` when every step is known in advance; if a step depends on what the previous one shows, use separate calls. Typical batches:
 
 - Scroll to bottom / until X: 3–5 swipes
-- Replace a field's text: tap the field, then one `keyboard` step with `clear: true` and `text`
 - Type then submit: a `keyboard` text step, then a `keyboard` `enter` step
 - Submit form: fill every field, then tap submit
 - Known tap path: e.g. navigating back through screens

@@ -2910,9 +2910,9 @@ async function execRunStep(
   // part-executed up to the offending step.
   const refusal = await fragmentLoadRefusal(toolSchemas(state.registry), fragment, target);
   if (refusal !== undefined) return fail(refusal);
-  // This runner has no selector states, no `has`, no `scroll-to.from`, and no
-  // `type.clear`: it would match another element, scroll from another point, or
-  // type beside the old text.
+  // This runner has no selector states, no `has`, no `text.equals`, no
+  // `scroll-to.from`, and no `type.clear`: it would match another element,
+  // scroll from another point, or type beside the old text.
   const version3Use = version3StepUse(fragment) ?? version3SelectorUse(fragment);
   if (version3Use !== undefined) {
     return fail(

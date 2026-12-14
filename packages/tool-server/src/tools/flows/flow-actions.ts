@@ -1355,26 +1355,33 @@ function collectFocused(node: DescribeNode, acc: DescribeNode[]): DescribeNode[]
  * returns immediately, and an unconfirmed poll falls through to typing rather
  * than failing the step, since "no focus seen" can also mean the focused view
  * didn't make it into the tree.
+ *
+ * Returns the element that still held focus elsewhere when the wait timed out,
+ * as a line of the tree it was read from; undefined when focus landed, the
+ * source cannot tell, no element reported focus, or the run was aborted.
  */
 async function waitForFocus(
   env: ActionEnv,
   into: FlowSelector,
   tappedFrame: DescribeFrame
-): Promise<void> {
+): Promise<string | undefined> {
   const deadline = Date.now() + TYPE_FOCUS_TIMEOUT_MS;
+  let elsewhere: string | undefined;
   for (;;) {
-    if (env.signal?.aborted) return;
+    if (env.signal?.aborted) return undefined;
     try {
-      const { tree, source } = await readFlowTree(env);
-      if (!FOCUS_REPORTING_SOURCES.has(source)) return;
-      const target = flowSelectorToNode(tree, into, true)?.frame ?? tappedFrame;
-      if (collectFocused(tree, []).some((n) => framesOverlap(n.frame, target))) return;
+      const data = await readFlowTree(env);
+      if (!FOCUS_REPORTING_SOURCES.has(data.source)) return undefined;
+      const target = flowSelectorToNode(data.tree, into, true)?.frame ?? tappedFrame;
+      const focused = collectFocused(data.tree, []);
+      if (focused.some((n) => framesOverlap(n.frame, target))) return undefined;
+      elsewhere = focused[0] && elementLine(data, env.device.id, focused[0]);
     } catch {
       // transient describe failure — retry until the deadline
     }
-    if (Date.now() >= deadline) return;
+    if (Date.now() >= deadline) return elsewhere;
     const sleepMs = Math.min(POLL_INTERVAL_MS, Math.max(0, deadline - Date.now()));
-    if (!(await sleepOrAbort(sleepMs, env.signal))) return;
+    if (!(await sleepOrAbort(sleepMs, env.signal))) return undefined;
   }
 }
 
@@ -3500,7 +3507,8 @@ function markActed(err: unknown, acted: string): unknown {
 /**
  * Resolve `into` → tap to focus → wait for focus to land → type text via the
  * keyboard tool. With `clear: true`, the same keyboard call first empties the
- * field, so the text replaces the old value instead of joining it. Unless
+ * field, so the text replaces the old value instead of joining it; the step
+ * fails instead when focus stayed on another field. Unless
  * `submit` is explicitly `false`, a trailing Enter commits the value and
  * dismisses the keyboard so it can't obscure later steps (chained form fields
  * ending in an explicit submit `tap` should pass `submit: false`).
@@ -3520,15 +3528,25 @@ async function runType(
   }
   let acted = "tapped its field";
   try {
-    await waitForFocus(env, step.into, frame);
-    // waitForFocus returns void on abort as well as on focus/timeout — re-check
+    const elsewhere = await waitForFocus(env, step.into, frame);
+    // waitForFocus returns undefined on abort as well as on focus — re-check
     // before every keyboard dispatch (the keyboard tool has no abort handling of
     // its own), so a cancelled run can never type into whatever the app has
     // focused after the caller gave up.
     if (env.signal?.aborted) return ABORTED_OUTCOME;
-    // One call, not a clear and then a type: the keyboard tool replaces the
-    // value as one edit where the platform allows, so the app never reacts to
-    // an empty field in between.
+    // `clear` empties whichever field has focus. When another field kept it,
+    // clearing would destroy that field's value while the step passed.
+    if (step.clear && elsewhere !== undefined) {
+      return {
+        ok: false,
+        reason:
+          `the tap on ${describeSelector(step.into)} left focus on ${elsewhere}, so nothing ` +
+          "was cleared or typed. Point `into` at the editable field itself",
+        acted,
+      };
+    }
+    // One call, not a clear and then a type: no gap between two calls where a
+    // later step or the app could move focus.
     acted = step.clear
       ? "may have cleared its field or typed a part of its text"
       : "may have typed a part of its text";
