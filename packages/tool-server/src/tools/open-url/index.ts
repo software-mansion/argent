@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { ServiceRef, ToolCapability, ToolDefinition } from "@argent/registry";
+import type { Registry, ServiceRef, ToolCapability, ToolDefinition } from "@argent/registry";
 import { dispatchByPlatform } from "../../utils/cross-platform-tool";
 import { forgettingUiOrientation } from "../../utils/ios-ui-orientation";
 import { resolveDevice } from "../../utils/device-info";
@@ -7,7 +7,7 @@ import { chromiumCdpRef } from "../../blueprints/chromium-cdp";
 import { macosAppRef } from "../../blueprints/macos-app";
 import { BUNDLE_ID_MESSAGE, BUNDLE_ID_PATTERN } from "../../utils/bundle-id";
 import type { OpenUrlResult, OpenUrlServices } from "./types";
-import { iosImpl } from "./platforms/ios";
+import { makeIosImpl } from "./platforms/ios";
 import { iosDeviceImpl } from "./platforms/ios-device";
 import { androidImpl } from "./platforms/android";
 import { harmonyImpl } from "./platforms/harmony";
@@ -49,56 +49,60 @@ const zodSchema = z.object({
     .regex(BUNDLE_ID_PATTERN, BUNDLE_ID_MESSAGE)
     .optional()
     .describe(
-      "Physical iOS only: receiving app (defaults to Safari for http/https; required otherwise)."
+      "Receiving app. iOS/tvOS simulator and Android: the URL goes straight to it, with no prompt and no restart; fails if the app does not accept the URL. Physical iOS: required except for http/https (default Safari)."
     ),
 });
 
 type Params = z.infer<typeof zodSchema>;
 
-export const openUrlTool: ToolDefinition<Params, OpenUrlResult> = {
-  id: "open-url",
-  // On iOS it first waits up to 15s for its simulator to be armed, so a slow
-  // openurl can pass the MCP fetch timeout, whose replay would open the URL twice.
-  longRunning: true,
-  description: `Open a URL or deep-link scheme on the device.
+// The simulator branch with `bundleId` resolves the accessibility service
+// through `registry` to check the app came to the front.
+export function createOpenUrlTool(registry: Registry): ToolDefinition<Params, OpenUrlResult> {
+  return {
+    id: "open-url",
+    // On iOS it first waits up to 15s for its simulator to be armed, so a slow
+    // openurl can pass the MCP fetch timeout, whose replay would open the URL twice.
+    longRunning: true,
+    description: `Open a URL or deep-link scheme on the device.
 Use when navigating to a web page or deep-linking into an app (prefer custom schemes or \`launch-app\` over \`https://\` Universal/App Links). On Chromium, navigates the primary page (non-page schemes like \`tel:\`/\`mailto:\` fail). On physical iOS, the receiving app becomes active for automation.<flag:harmonyos> HarmonyOS opens URIs via \`aa start -U\`.</flag:harmonyos>
 Returns \`{ opened, url, note? }\`. Fails if no handler is registered<flag:harmonyos> (iOS/Android/HarmonyOS)</flag:harmonyos> or Chromium rejects navigation.`,
-  zodSchema,
-  openWorld: true,
-  interaction: {
-    startedMsg: ({ params }) => `Opening ${safeDestination(params.url)}`,
-    completedMsg: ({ params }) => `Opened ${safeDestination(params.url)}`,
-    failedMsg: ({ params, failureSignal }) =>
-      `Failed to open ${safeDestination(params.url)}: ${failureSignal.error_code}`,
-  },
-  capability,
-  services: (params): Record<string, ServiceRef> => {
-    const device = resolveDevice(params.udid);
-    if (device.platform === "chromium") {
-      const ref = chromiumCdpRef(device);
-      return { chromium: { ...ref, options: { ...ref.options, openTabIfNone: true } } };
-    }
-    if (device.platform === "macos") return { macosApp: macosAppRef(device) };
-    return {};
-  },
-  execute: dispatchByPlatform<
-    OpenUrlServices,
-    OpenUrlServices,
-    Params,
-    OpenUrlResult,
-    OpenUrlChromiumServices,
-    OpenUrlServices,
-    OpenUrlServices,
-    OpenUrlServices
-  >({
-    toolId: "open-url",
+    zodSchema,
+    openWorld: true,
+    interaction: {
+      startedMsg: ({ params }) => `Opening ${safeDestination(params.url)}`,
+      completedMsg: ({ params }) => `Opened ${safeDestination(params.url)}`,
+      failedMsg: ({ params, failureSignal }) =>
+        `Failed to open ${safeDestination(params.url)}: ${failureSignal.error_code}`,
+    },
     capability,
-    ios: forgettingUiOrientation(iosImpl),
-    iosDevice: iosDeviceImpl,
-    android: androidImpl,
-    harmony: harmonyImpl,
-    iosRemote: forgettingUiOrientation(iosRemoteImpl),
-    chromium: chromiumImpl,
-    macos: macosImpl,
-  }),
-};
+    services: (params): Record<string, ServiceRef> => {
+      const device = resolveDevice(params.udid);
+      if (device.platform === "chromium") {
+        const ref = chromiumCdpRef(device);
+        return { chromium: { ...ref, options: { ...ref.options, openTabIfNone: true } } };
+      }
+      if (device.platform === "macos") return { macosApp: macosAppRef(device) };
+      return {};
+    },
+    execute: dispatchByPlatform<
+      OpenUrlServices,
+      OpenUrlServices,
+      Params,
+      OpenUrlResult,
+      OpenUrlChromiumServices,
+      OpenUrlServices,
+      OpenUrlServices,
+      OpenUrlServices
+    >({
+      toolId: "open-url",
+      capability,
+      ios: forgettingUiOrientation(makeIosImpl(registry)),
+      iosDevice: iosDeviceImpl,
+      android: androidImpl,
+      harmony: harmonyImpl,
+      iosRemote: forgettingUiOrientation(iosRemoteImpl),
+      chromium: chromiumImpl,
+      macos: macosImpl,
+    }),
+  };
+}

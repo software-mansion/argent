@@ -29,8 +29,8 @@ vi.mock("../src/utils/simctl-exec", async () => {
   };
 });
 
-import { ServiceState, type DeviceInfo } from "@argent/registry";
-import { iosImpl as openUrlIos } from "../src/tools/open-url/platforms/ios";
+import { ServiceState, type DeviceInfo, type Registry } from "@argent/registry";
+import { makeIosImpl } from "../src/tools/open-url/platforms/ios";
 import { dispatchByPlatform } from "../src/utils/cross-platform-tool";
 import { armSimulator, startSimulatorWatcher } from "../src/utils/simulator-watcher";
 import { targetSimulators, watcherRegistry } from "./helpers/watcher-registry";
@@ -150,7 +150,12 @@ describe("armSimulator", () => {
     ({ stop } = startSimulatorWatcher(watcherRegistry({ resolveService })));
     execFileMock.mockClear();
 
-    const opened = openUrlIos.handler({}, { udid: UDID, url: "myapp://home" }, IOS_DEVICE, {});
+    const opened = makeIosImpl({} as Registry).handler(
+      {},
+      { udid: UDID, url: "myapp://home" },
+      IOS_DEVICE,
+      {}
+    );
     opened.catch(() => {});
     await vi.advanceTimersByTimeAsync(0);
     expect(execFileMock).not.toHaveBeenCalled();

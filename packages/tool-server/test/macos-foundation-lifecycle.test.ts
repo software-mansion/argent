@@ -114,7 +114,7 @@ import { createListDevicesTool } from "../src/tools/devices/list-devices";
 import { createBootDeviceTool } from "../src/tools/devices/boot-device";
 import { createLaunchAppTool } from "../src/tools/launch-app";
 import { createRestartAppTool } from "../src/tools/restart-app";
-import { openUrlTool } from "../src/tools/open-url";
+import { createOpenUrlTool } from "../src/tools/open-url";
 import { createNativeNetworkLogsTool } from "../src/tools/native-devtools/native-network-logs";
 import { createNetworkCaptureStartTool } from "../src/tools/network/network-capture-start";
 import { createNetworkCaptureStopTool } from "../src/tools/network/network-capture-stop";
@@ -338,7 +338,7 @@ describe.skipIf(process.platform !== "darwin")("Mac app lifecycle (fake library)
       "boot-device": createBootDeviceTool(registry),
       "launch-app": createLaunchAppTool(registry),
       "restart-app": createRestartAppTool(registry),
-      "open-url": openUrlTool,
+      "open-url": createOpenUrlTool(registry),
       "native-network-logs": createNativeNetworkLogsTool(registry),
       "network-capture-start": createNetworkCaptureStartTool(registry),
       "network-capture-stop": createNetworkCaptureStopTool(registry),

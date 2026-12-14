@@ -616,6 +616,22 @@ On Android, Argent sends the link to the package of the app. An `https` link the
 
 For how each platform starts the app with the link, see [`url` on `restart-app`](/docs/reference/tools#devices-and-apps).
 
+#### Send a link to the running app
+
+Use `url` on `launch` to start the test at a screen. Use a `tool: open-url` step to send a link to the app while it runs:
+
+```yaml
+- launch: { ios: com.acme.app, android: com.acme.app }
+- await: { visible: { id: home } }
+- tool: open-url
+  args: { url: "acme://orders/42" }
+- await: { visible: { id: order-42 } }
+```
+
+The two reach the app in different ways. A launch link is the link the app started with, for example from `Linking.getInitialURL()` in React Native. A running app gets the link as an event, for example the `url` event of `Linking`, so a test of that path needs the app to keep running.
+
+When the step names no `bundleId`, Argent sends a custom-scheme link to the app that `launch` started, as `launch` with `url` does but without the restart. On iOS and tvOS simulators and on Android, this happens when the app accepts the link: on a simulator the app declares the scheme in `CFBundleURLTypes`, and on Android an activity of the app takes the intent. The app keeps running, and a simulator shows no prompt. On a physical iPhone, where `open-url` needs the receiving app for a custom scheme, Argent passes the launched app. Otherwise the step runs as written, and the system picks the app. This includes an `http` or `https` link, a link the app does not accept, and a step that names its own `bundleId`. Later steps still read the app that `launch` started.
+
 ### Launch a Mac app
 
 Use the bundle identifier in `launch.macos`. Start your intended `.app` through Argent once before the first test. Later launches reuse that build path. Without a saved path, Argent uses the newest matching build found by Spotlight.

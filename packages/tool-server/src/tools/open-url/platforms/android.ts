@@ -1,6 +1,7 @@
 import { FAILURE_CODES, FailureError } from "@argent/registry";
 import type { PlatformImpl } from "../../../utils/cross-platform-tool";
 import { runAdb } from "../../../utils/adb";
+import { startAndroidAppWithUrl } from "../../launch-app/platforms/android";
 import type { OpenUrlParams, OpenUrlResult, OpenUrlServices } from "../types";
 import { httpDeepLinkNote } from "../deep-link-note";
 
@@ -10,6 +11,12 @@ const EXIT_STATUS = new RegExp(`${EXIT_MARKER}(\\d+)\\s*$`);
 export const androidImpl: PlatformImpl<OpenUrlServices, OpenUrlParams, OpenUrlResult> = {
   requires: ["adb"],
   handler: async (_services, params) => {
+    if (params.bundleId !== undefined) {
+      // The intent `launch-app` with `url` sends, without stopping the app: a
+      // running activity that takes it receives it in `onNewIntent`.
+      const note = await startAndroidAppWithUrl(params.udid, params.bundleId, params.url);
+      return { opened: true, url: params.url, ...(note && { note }) };
+    }
     // `adb shell` re-parses the command in the device's shell, where `&`, `?`,
     // `#` and whitespace are metachars.
     const quoted = `'${params.url.replace(/'/g, "'\\''")}'`;

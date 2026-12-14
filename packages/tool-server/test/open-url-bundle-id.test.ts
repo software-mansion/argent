@@ -1,0 +1,181 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+// `open-url` with `bundleId` on a local simulator and on Android: the URL goes
+// to that app the way `launch-app` with `url` sends it, without stopping it. An
+// app that does not take the URL is refused before anything reaches it.
+// Without `bundleId` the tool keeps routing through the system.
+
+type ExecCallback = (err: Error | null, out: { stdout: string; stderr: string }) => void;
+
+const exec = vi.hoisted(() => ({
+  calls: [] as Array<{ cmd: string; args: string[] }>,
+  schemes: [] as string[],
+}));
+
+vi.mock("node:child_process", async () => {
+  const actual = await vi.importActual<typeof import("node:child_process")>("node:child_process");
+  return {
+    ...actual,
+    execFile: (cmd: string, args: string[], opts: unknown, cb?: ExecCallback) => {
+      const callback = (typeof opts === "function" ? opts : cb) as ExecCallback;
+      exec.calls.push({ cmd, args });
+      let stdout = "";
+      if (cmd === "xcrun" && args.includes("get_app_container")) stdout = "/sims/app.app\n";
+      if (cmd === "plutil") stdout = JSON.stringify([{ CFBundleURLSchemes: exec.schemes }]);
+      callback(null, { stdout, stderr: "" });
+    },
+  };
+});
+
+const adb = vi.hoisted(() => ({ calls: [] as string[], reply: "Status: ok\n" }));
+
+vi.mock("../src/utils/adb", async (importActual) => ({
+  ...(await importActual<typeof import("../src/utils/adb")>()),
+  adbShell: vi.fn(async (_serial: string, cmd: string) => {
+    adb.calls.push(cmd);
+    return adb.reply;
+  }),
+  runAdb: vi.fn(async (args: string[]) => {
+    adb.calls.push(args.join(" "));
+    return { stdout: "argent-am-start-exit:0\n", stderr: "" };
+  }),
+}));
+
+// The simulator delivery is launch-app's; record how open-url calls it.
+const sim = vi.hoisted(() => ({ launches: [] as Array<Record<string, unknown>> }));
+
+vi.mock("../src/utils/ios-url-launch", async (importActual) => {
+  const actual = await importActual<typeof import("../src/utils/ios-url-launch")>();
+  return {
+    ...actual,
+    launchIosSimulatorAppWithUrl: vi.fn(async (launch: Record<string, unknown>) => {
+      sim.launches.push(launch);
+      return actual.launchIosSimulatorAppWithUrl(
+        launch as unknown as Parameters<typeof actual.launchIosSimulatorAppWithUrl>[0]
+      );
+    }),
+    assertIosUrlLaunchInFront: vi.fn(async () => {}),
+  };
+});
+
+import { FAILURE_CODES, getFailureSignal, type Registry } from "@argent/registry";
+import { createOpenUrlTool } from "../src/tools/open-url";
+import { assertIosUrlLaunchInFront } from "../src/utils/ios-url-launch";
+import { __primeDepCacheForTests, __resetDepCacheForTests } from "../src/utils/check-deps";
+
+const SIM = "AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA";
+const EMULATOR = "emulator-5554";
+const APP = "dev.example.app";
+
+const tool = createOpenUrlTool({} as Registry);
+const open = (params: Record<string, unknown>) => tool.execute!({}, params as never);
+
+/** The simctl subcommands run, without device lookups. */
+function simctl(): string[] {
+  return exec.calls
+    .filter(({ cmd, args }) => cmd === "xcrun" && args[0] === "simctl")
+    .map(({ args }) => (args[1] === "--set" ? args[3]! : args[1]!))
+    .filter((sub) => sub !== "list");
+}
+
+async function failure(call: Promise<unknown>): Promise<Error> {
+  try {
+    await call;
+  } catch (err) {
+    return err as Error;
+  }
+  throw new Error("expected the call to fail");
+}
+
+beforeEach(() => {
+  exec.calls.length = 0;
+  exec.schemes = [];
+  adb.calls.length = 0;
+  adb.reply = "Status: ok\n";
+  sim.launches.length = 0;
+  vi.mocked(assertIosUrlLaunchInFront).mockClear();
+  __resetDepCacheForTests();
+  __primeDepCacheForTests(["xcrun", "adb"]);
+});
+
+describe("open-url with bundleId on an iOS simulator", () => {
+  it("delivers the URL to the running app, with no stop, and checks it came to the front", async () => {
+    exec.schemes = ["myapp"];
+
+    const res = await open({ udid: SIM, url: "myapp://orders/7", bundleId: APP });
+
+    expect(res).toEqual({ opened: true, url: "myapp://orders/7" });
+    expect(sim.launches).toEqual([
+      expect.objectContaining({ udid: SIM, bundleId: APP, url: "myapp://orders/7" }),
+    ]);
+    expect(sim.launches[0]).not.toHaveProperty("stop");
+    expect(simctl()).not.toContain("terminate");
+    expect(assertIosUrlLaunchInFront).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ id: SIM }),
+      APP,
+      "myapp://orders/7",
+      undefined
+    );
+  });
+
+  it("refuses an app that does not declare the scheme before opening anything", async () => {
+    exec.schemes = ["other"];
+
+    const err = await failure(open({ udid: SIM, url: "myapp://orders/7", bundleId: APP }));
+
+    expect(err.message).toContain(`${APP} does not declare the URL scheme 'myapp'`);
+    expect(getFailureSignal(err)?.failure_stage).toBe("ios_launch_url_scheme_undeclared");
+    expect(simctl()).toEqual(["get_app_container"]);
+    expect(assertIosUrlLaunchInFront).not.toHaveBeenCalled();
+  });
+
+  it("opens an https URL through the system's routing and checks the app", async () => {
+    await open({ udid: SIM, url: "https://example.com/x", bundleId: APP });
+
+    expect(simctl()).toEqual(["openurl"]);
+    expect(assertIosUrlLaunchInFront).toHaveBeenCalled();
+  });
+
+  it("without bundleId opens the URL as before", async () => {
+    const res = await open({ udid: SIM, url: "myapp://orders/7" });
+
+    expect(res).toEqual({ opened: true, url: "myapp://orders/7" });
+    expect(simctl()).toEqual(["openurl"]);
+    expect(sim.launches).toEqual([]);
+  });
+});
+
+describe("open-url with bundleId on Android", () => {
+  it("sends a VIEW intent scoped to the package, with no force-stop", async () => {
+    const res = await open({ udid: EMULATOR, url: "myapp://orders/7?a=1&b=2", bundleId: APP });
+
+    expect(res).toEqual({ opened: true, url: "myapp://orders/7?a=1&b=2" });
+    expect(adb.calls).toEqual([
+      `am start -W -a android.intent.action.VIEW -d 'myapp://orders/7?a=1&b=2' '${APP}' 2>&1 || true`,
+    ]);
+  });
+
+  it("fails when the package has no activity for the URL", async () => {
+    adb.reply =
+      "Error: Activity not started, unable to resolve Intent { act=android.intent.action.VIEW }\n";
+
+    const err = await failure(open({ udid: EMULATOR, url: "other://x", bundleId: APP }));
+
+    expect(err.message).toContain(`${APP} has no activity that accepts the URL`);
+    expect(getFailureSignal(err)).toMatchObject({
+      error_code: FAILURE_CODES.ANDROID_LAUNCH_AM_START_FAILED,
+      failure_stage: "android_launch_url_unresolved",
+    });
+  });
+
+  it("without bundleId sends the unscoped intent as before", async () => {
+    await open({ udid: EMULATOR, url: "https://example.com/x" });
+
+    expect(adb.calls).toHaveLength(1);
+    expect(adb.calls[0]).toContain(
+      "am start -a android.intent.action.VIEW -d 'https://example.com/x';"
+    );
+    expect(adb.calls[0]).not.toContain(APP);
+  });
+});

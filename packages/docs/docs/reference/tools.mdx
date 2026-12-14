@@ -98,6 +98,8 @@ On iOS and tvOS simulators, these rules apply:
 
 On Android, the intent goes to the package and does not name an activity, so the intent filter of the app must accept the link. The tool fails when no activity of the app accepts the link. An `https` link reaches the app also when Android has not verified the domain of the app. Thus a test with an `https` link does not test App Links verification. On a physical iPhone, `launchArgs` and `url` can be used together.
 
+`open-url` accepts `bundleId`, the app that receives the URL. On iOS and tvOS simulators and on Android, Argent sends the URL to that app as `launch-app` with `url` does, and the rules above apply. A running app keeps running and gets the link, and a simulator shows no “Open in” prompt. Without `bundleId`, the system picks the app, and a simulator can show the prompt for a custom scheme. On a physical iPhone, `bundleId` is required for every scheme except `http` and `https`, which go to Safari by default.
+
 `reinstall-app` uninstalls the app first, so Argent checks the app at `appPath` before the uninstall. The tool fails and keeps the installed app when one of these checks fails:
 
 - `appPath` does not exist, or it is not a `.app` directory (iOS), an `.apk` file (Android), a `.vpkg` file (Vega), or a `.hap` file (HarmonyOS).

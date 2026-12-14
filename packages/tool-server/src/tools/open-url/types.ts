@@ -1,7 +1,7 @@
 export interface OpenUrlParams {
   udid: string;
   url: string;
-  /** Physical iOS only. The app that receives the URL. */
+  /** The app that receives the URL (iOS, tvOS, Android). */
   bundleId?: string;
 }
 

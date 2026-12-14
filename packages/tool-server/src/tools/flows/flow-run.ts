@@ -173,6 +173,7 @@ import {
 import type { ArtifactHandle } from "../../artifacts";
 import { SECRET_PLACEHOLDER_MARKER } from "../../utils/secrets";
 import { describeVega } from "../describe/platforms/vega";
+import { isWebScheme, urlScheme } from "../../utils/url-schemes";
 import { holdStatusBar, reassertStatusBar } from "../../utils/status-bar-pins";
 import { claimKey, claimPickedDevice, deviceClaims } from "../../utils/device-claims";
 
@@ -476,6 +477,35 @@ const FOREGROUND_CHANGING_TOOLS = new Set([
   "reinstall-app",
   "open-url",
   "button",
+]);
+
+/**
+ * The app a `tool: open-url` step that names no `bundleId` sends its link to:
+ * the launch pin, for a custom scheme, on an iOS or tvOS simulator, a physical
+ * iPhone, or Android. The link then goes as `launch` with `url` sends it,
+ * minus the restart: no system prompt, and the running app receives it. An
+ * `http(s)` link is left to the system's routing, as a link a user opens.
+ */
+function pinnedUrlReceiver(
+  toolName: string,
+  args: Record<string, unknown>,
+  device: DeviceInfo | null | undefined,
+  pinned: string | undefined
+): string | undefined {
+  if (!pinned || toolName !== "open-url" || args.bundleId !== undefined) return undefined;
+  if (device?.platform !== "ios" && device?.platform !== "android") return undefined;
+  const scheme = typeof args.url === "string" ? urlScheme(args.url) : undefined;
+  return scheme && !isWebScheme(scheme) ? pinned : undefined;
+}
+
+/**
+ * Stages of the `open-url` refusals that mean the named app does not accept the
+ * link (it does not declare the scheme, or no activity of it takes the intent),
+ * raised before anything reaches the app. The step then runs as written.
+ */
+const URL_NOT_ACCEPTED_STAGES = new Set([
+  "ios_launch_url_scheme_undeclared",
+  "android_launch_url_unresolved",
 ]);
 
 /**
@@ -3563,7 +3593,7 @@ async function execLeafStep(
       // the cleanup-flow case `bindDeviceArgs` guards by keeping whatever the
       // recording scoped — as it does with a device resolved, unless the caller
       // named it.
-      const args = bindDeviceArgs(
+      let args = bindDeviceArgs(
         registry,
         step.name,
         device?.id ?? "",
@@ -3624,14 +3654,39 @@ async function execLeafStep(
           nestedRunArgs(state, step.name, args)
         );
         invoked = true;
-        const result = await invokeSubTool(registry, ctx, step.name, prepared.args, {
+        const invokeExtra = {
           ...(prepared.fileInputs ? { fileInputs: prepared.fileInputs } : {}),
           // The two tools that can start a nested run continue this run's
           // stack, so a flow that runs itself stops at the cycle guard.
           ...(FLOW_STARTING_TOOLS.has(canonicalToolId(step.name))
             ? { flowStack: scope.runStack, flowSecret: state.secret }
             : {}),
-        });
+        };
+        const receiver = pinnedUrlReceiver(
+          step.name,
+          prepared.args,
+          device,
+          state.treeTarget?.bundleId
+        );
+        let result: unknown;
+        if (receiver) {
+          try {
+            result = await invokeSubTool(
+              registry,
+              ctx,
+              step.name,
+              { ...prepared.args, bundleId: receiver },
+              invokeExtra
+            );
+            args = { ...args, bundleId: receiver };
+          } catch (err) {
+            const stage = getFailureSignal(err)?.failure_stage;
+            if (signal?.aborted || !stage || !URL_NOT_ACCEPTED_STAGES.has(stage)) throw err;
+            result = await invokeSubTool(registry, ctx, step.name, prepared.args, invokeExtra);
+          }
+        } else {
+          result = await invokeSubTool(registry, ctx, step.name, prepared.args, invokeExtra);
+        }
         // A tool that reports its failure in a result it returns instead of
         // throwing would otherwise count as a passing step (#606).
         const verdict = toolResultVerdict(step.name, result);

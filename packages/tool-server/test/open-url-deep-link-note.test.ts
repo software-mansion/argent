@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import type { DeviceInfo } from "@argent/registry";
+import type { DeviceInfo, Registry } from "@argent/registry";
 
-// iosImpl shells out via execFileAsync(promisify(execFile)). Stub the round-trip
+// The iOS handler shells out via execFileAsync(promisify(execFile)). Stub the round-trip
 // so the handler resolves without a real `xcrun simctl openurl`, letting us
 // assert the returned result shape (the note) rather than the subprocess.
 const execFileMock = vi.fn();
@@ -37,11 +37,12 @@ vi.mock("../src/utils/sim-remote", async () => {
 });
 
 import { httpDeepLinkNote } from "../src/tools/open-url/deep-link-note";
-import { iosImpl } from "../src/tools/open-url/platforms/ios";
+import { makeIosImpl } from "../src/tools/open-url/platforms/ios";
 import { androidImpl } from "../src/tools/open-url/platforms/android";
 import { iosRemoteImpl } from "../src/tools/open-url/platforms/ios-remote";
 
 const device = { platform: "ios", udid: "SIM" } as unknown as DeviceInfo;
+const iosImpl = makeIosImpl({} as Registry);
 const androidDevice = { platform: "android", udid: "emulator-5554" } as unknown as DeviceInfo;
 
 beforeEach(() => {

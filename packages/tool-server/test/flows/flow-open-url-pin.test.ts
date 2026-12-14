@@ -1,0 +1,207 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import * as fs from "node:fs/promises";
+import * as os from "node:os";
+import * as path from "node:path";
+import { FAILURE_CODES, FailureError, type Registry } from "@argent/registry";
+import type { DescribeNode, DescribeTreeData } from "../../src/tools/describe/contract";
+import type { FlowTreeTarget } from "../../src/tools/flows/flow-actions";
+import { InvalidToolInputError } from "../../src/utils/capability";
+
+// A `tool: open-url` step that names no `bundleId` sends a custom-scheme link
+// to the app `launch` pinned, as `launch` with `url` would minus the restart.
+// An `http(s)` link, a step that names its own app, a run with no pin, and a
+// link the pinned app turns out not to accept run as written. The pin holds.
+
+let treeTargets: Array<FlowTreeTarget | undefined>;
+vi.mock("../../src/tools/flows/flow-ios-tree", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../src/tools/flows/flow-ios-tree")>()),
+  queryIosSimulatorFlowTree: vi.fn(
+    async (_r: unknown, _d: unknown, target?: FlowTreeTarget): Promise<DescribeTreeData> => {
+      treeTargets.push(target ? { ...target } : undefined);
+      return { tree: screen(), source: "ax-service" };
+    }
+  ),
+  readIosSimulatorUiTree: vi.fn(async () => ({
+    schemaVersion: 1,
+    source: "ax-service",
+    roots: [],
+    truncated: false,
+    foregroundApp: APP,
+    unsupportedFields: [],
+    degraded: false,
+  })),
+}));
+vi.mock("../../src/tools/flows/flow-android-tree", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../src/tools/flows/flow-android-tree")>()),
+  queryAndroidFullHierarchy: vi.fn(async (): Promise<DescribeTreeData> => ({
+    tree: screen(),
+    source: "android-devtools",
+  })),
+}));
+
+import { createRunFlowTool, type FlowRunResult } from "../../src/tools/flows/flow-run";
+import { useAutoAdvancingClock } from "../helpers/auto-clock";
+
+useAutoAdvancingClock();
+
+const IOS = "00000000-0000-0000-0000-0000000000ab";
+const ANDROID = "emulator-5554";
+const APP = "com.acme.app";
+let tmpDir: string;
+
+function screen(): DescribeNode {
+  const frame = { x: 0.1, y: 0.1, width: 0.8, height: 0.1 };
+  return {
+    role: "AXWindow",
+    frame: { x: 0, y: 0, width: 1, height: 1 },
+    children: [{ role: "AXOther", frame, children: [], identifier: "ready", label: "Ready" }],
+  };
+}
+
+/** Every open-url call of the run, in order. */
+let opens: Array<Record<string, unknown>>;
+/** What open-url throws when a call names an app. */
+let refusal: Error | undefined;
+
+function registry(): Registry {
+  return {
+    invokeTool: vi.fn(async (id: string, args: Record<string, unknown>) => {
+      if (id === "list-devices") return { devices: [] };
+      if (id === "open-url") {
+        opens.push(args);
+        if (args.bundleId !== undefined && refusal) throw refusal;
+        return { opened: true, url: args.url };
+      }
+      return { ok: true };
+    }),
+    resolveService: vi.fn(async (urn: string) =>
+      urn.startsWith("AndroidDevtools") ? { isReady: () => true } : {}
+    ),
+    getTool: vi.fn(() => ({ inputSchema: { properties: { udid: {} } } })),
+  } as unknown as Registry;
+}
+
+async function run(steps: string, device = IOS, launch = true) {
+  const dir = path.join(tmpDir, ".argent", "flows");
+  await fs.mkdir(dir, { recursive: true });
+  const key = device === ANDROID ? "android" : "ios";
+  const first = launch ? `  - launch: { ${key}: ${APP} }\n` : "";
+  await fs.writeFile(
+    path.join(dir, "link.yaml"),
+    `version: 3\nsteps:\n${first}${steps}  - assert: { visible: { id: ready } }\n`,
+    "utf8"
+  );
+  const r = await createRunFlowTool(registry()).execute(
+    {},
+    { name: "link", project_root: tmpDir, device },
+    { signal: new AbortController().signal } as never
+  );
+  if (!("steps" in r)) throw new Error(`expected a run result, got notice: ${r.notice}`);
+  return r as FlowRunResult;
+}
+
+const statuses = (r: FlowRunResult) => r.steps.map((s) => `${s.kind}:${s.status}`);
+const openStep = (url: string, extra = "") =>
+  `  - tool: open-url\n    args: { url: "${url}"${extra} }\n`;
+
+beforeEach(async () => {
+  treeTargets = [];
+  opens = [];
+  refusal = undefined;
+  tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "flow-open-url-pin-"));
+});
+afterEach(async () => {
+  await fs.rm(tmpDir, { recursive: true, force: true });
+});
+
+describe("tool: open-url after a launch", () => {
+  it.each([
+    ["an iOS simulator", IOS],
+    ["Android", ANDROID],
+  ])("sends a custom-scheme link to the pinned app on %s", async (_n, device) => {
+    const r = await run(openStep("acme://orders/7?a=1&b=2"), device);
+
+    expect(statuses(r)).toEqual(["launch:pass", "tool:pass", "assert:pass"]);
+    expect(opens).toEqual([
+      expect.objectContaining({ url: "acme://orders/7?a=1&b=2", bundleId: APP }),
+    ]);
+    // The report says which app got the link.
+    expect(r.steps[1]!.args).toMatchObject({ bundleId: APP });
+  });
+
+  it("keeps the pin for the reads after it", async () => {
+    await run(openStep("acme://home"));
+
+    expect(treeTargets.length).toBeGreaterThan(0);
+    expect(treeTargets.every((t) => t?.bundleId === APP)).toBe(true);
+  });
+
+  it.each([["https://acme.example/orders/7"], ["HTTP://acme.example/x"]])(
+    "leaves %s to the system's routing",
+    async (url) => {
+      const r = await run(openStep(url));
+
+      expect(statuses(r)).toEqual(["launch:pass", "tool:pass", "assert:pass"]);
+      expect(opens).toEqual([expect.not.objectContaining({ bundleId: expect.anything() })]);
+    }
+  );
+
+  it("keeps the app a step names", async () => {
+    await run(openStep("acme://home", ", bundleId: com.other.app"));
+
+    expect(opens).toEqual([expect.objectContaining({ bundleId: "com.other.app" })]);
+  });
+
+  it("names no app when no launch pinned one", async () => {
+    const r = await run(openStep("acme://home"), IOS, false);
+
+    expect(statuses(r)).toEqual(["tool:pass", "assert:pass"]);
+    expect(opens).toEqual([expect.not.objectContaining({ bundleId: expect.anything() })]);
+  });
+
+  it.each([
+    [
+      "an iOS app that does not declare the scheme",
+      IOS,
+      new InvalidToolInputError("com.acme.app does not declare the URL scheme 'other'.", {
+        failure_stage: "ios_launch_url_scheme_undeclared",
+      }),
+    ],
+    [
+      "an Android package with no activity for the link",
+      ANDROID,
+      new FailureError("com.acme.app has no activity that accepts the URL.", {
+        error_code: FAILURE_CODES.ANDROID_LAUNCH_AM_START_FAILED,
+        failure_stage: "android_launch_url_unresolved",
+        failure_area: "tool_server",
+        error_kind: "subprocess",
+      }),
+    ],
+  ])("runs the step as written for %s", async (_n, device, err) => {
+    refusal = err;
+
+    const r = await run(openStep("other://x"), device);
+
+    expect(statuses(r)).toEqual(["launch:pass", "tool:pass", "assert:pass"]);
+    expect(opens).toEqual([
+      expect.objectContaining({ bundleId: APP }),
+      expect.not.objectContaining({ bundleId: expect.anything() }),
+    ]);
+    expect(r.steps[1]!.args).not.toHaveProperty("bundleId");
+  });
+
+  it("fails the step on any other error of the pinned app, without a second open", async () => {
+    refusal = new FailureError("Failed to open the URL in com.acme.app.", {
+      error_code: FAILURE_CODES.IOS_OPEN_URL_FAILED,
+      failure_stage: "ios_launch_url_simctl_openurl",
+      failure_area: "tool_server",
+      error_kind: "subprocess",
+    });
+
+    const r = await run(openStep("acme://home"));
+
+    expect(statuses(r)).toEqual(["launch:pass", "tool:error", "assert:skip"]);
+    expect(r.steps[1]!.reason).toContain("Failed to open the URL in com.acme.app.");
+    expect(opens).toHaveLength(1);
+  });
+});

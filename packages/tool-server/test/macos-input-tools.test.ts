@@ -30,7 +30,7 @@ import { createAwaitUiElementTool } from "../src/tools/await-ui-element";
 import { createAwaitScreenIdleTool } from "../src/tools/await-screen-idle";
 import { createLaunchAppTool } from "../src/tools/launch-app";
 import { createRestartAppTool } from "../src/tools/restart-app";
-import { openUrlTool } from "../src/tools/open-url";
+import { createOpenUrlTool } from "../src/tools/open-url";
 import { nativeDescribeScreenTool } from "../src/tools/native-devtools/native-describe-screen";
 import { nativeFindViewsTool } from "../src/tools/native-devtools/native-find-views";
 import { nativeFullHierarchyTool } from "../src/tools/native-devtools/native-full-hierarchy";
@@ -80,7 +80,7 @@ function harness(handlers: Parameters<typeof fakeMacosApp>[0] = {}) {
     createAwaitScreenIdleTool(registry),
     createLaunchAppTool(registry),
     createRestartAppTool(registry),
-    openUrlTool,
+    createOpenUrlTool(registry),
     nativeDescribeScreenTool,
     nativeFindViewsTool,
     nativeFullHierarchyTool,

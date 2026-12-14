@@ -66,7 +66,7 @@ import { createRestartAppTool } from "../src/tools/restart-app/index";
 
 import { createLaunchAppTool } from "../src/tools/launch-app/index";
 
-import { openUrlTool } from "../src/tools/open-url/index";
+import { createOpenUrlTool } from "../src/tools/open-url/index";
 
 // No client timeout backs these, and a wedged simctl ignores SIGTERM.
 describe("iOS simctl calls of longRunning app tools are SIGKILL-bounded", () => {
@@ -102,7 +102,7 @@ describe("iOS simctl calls of longRunning app tools are SIGKILL-bounded", () => 
     ],
     [
       "open-url",
-      () => openUrlTool.execute!({}, { udid: UDID, url: "myapp://x" }),
+      () => createOpenUrlTool(fakeRegistry).execute!({}, { udid: UDID, url: "myapp://x" }),
       { openurl: 30_000 },
     ],
   ])("%s", async (_id, run, limits) => {
@@ -231,7 +231,7 @@ describe("iOS app tools report a timed-out launch, install or openurl as a timeo
     },
     {
       id: "open-url",
-      run: () => openUrlTool.execute!({}, { udid: UDID, url: "myapp://x" }),
+      run: () => createOpenUrlTool(fakeRegistry).execute!({}, { udid: UDID, url: "myapp://x" }),
       sub: "openurl",
       message: `Opening the URL on iOS simulator ${UDID} did not finish within 30s.`,
       code: "IOS_OPEN_URL_FAILED",
