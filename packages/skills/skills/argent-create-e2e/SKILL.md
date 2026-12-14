@@ -5,7 +5,7 @@ description: Record, replay, or repair reusable Argent e2e tests. Use when verif
 
 # Record and replay an Argent e2e test
 
-[Upgrade older recordings](references/reliability-and-recovery.md#repair-or-update-an-existing-test) to `version: 3` before editing or replaying them.
+Replay existing recordings as written. When editing or repairing an older recording, [upgrade it to `version: 3`](references/reliability-and-recovery.md#repair-or-update-an-existing-test).
 
 Replay with `e2e-execute` by name from the project root or by absolute `e2e_test_path`. From a terminal, use `argent e2e run <name>`. Select the intended target. For a fragment, establish its entry state before setting `prerequisiteAcknowledged: true`.
 
