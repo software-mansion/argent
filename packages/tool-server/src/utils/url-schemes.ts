@@ -13,6 +13,13 @@ export function isWebScheme(scheme: string): boolean {
   return scheme === "http" || scheme === "https";
 }
 
+const IOS_SYSTEM_SCHEMES = new Set(["mailto", "tel", "sms", "facetime", "facetime-audio", "maps"]);
+
+/** A scheme of Apple's own iOS apps: Mail, Phone, Messages, FaceTime, and Maps. */
+export function isIosSystemScheme(scheme: string): boolean {
+  return IOS_SYSTEM_SCHEMES.has(scheme);
+}
+
 /**
  * The URL schemes an app bundle's Info.plist declares in CFBundleURLTypes,
  * lowercased. Throws when the file cannot be read, so a read failure is not

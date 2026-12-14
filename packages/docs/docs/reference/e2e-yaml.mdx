@@ -595,6 +595,8 @@ An Android app that starts from a non-launcher activity has no `launch:` form. R
 
 On Android, a slow cold start can take longer than Android waits for the first screen of the app (10 seconds on most devices). Then the `launch` step passes with a warning, and the app can still be starting. Put an `await` for an element of the first screen after the `launch` step. For details, see [`launch-app` and `restart-app` on Android](/docs/reference/tools#devices-and-apps).
 
+A `launch` step and a `tool: restart-app` step pass with the tool’s note as their warning, such as this Android note or a note that a system alert may cover the app. A `tool: launch-app` step and a `tool: open-url` step that sends a link to an app show the note as a warning only for a link on an iOS or tvOS simulator or on Android. Their other notes, such as an app that was already running or the signing of a physical iPhone, stay in the result of the step.
+
 #### Launch with a deep link
 
 Add `url` to an `ios`, `android`, or `native` entry to start the app from a deep link. Argent stops the app, then starts it with the URL as the link that opened it. The app reads the URL as its launch link, for example with `Linking.getInitialURL()` in React Native.

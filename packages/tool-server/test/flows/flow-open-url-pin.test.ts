@@ -42,6 +42,7 @@ vi.mock("../../src/tools/flows/flow-android-tree", async (importOriginal) => ({
 
 import {
   createRunFlowTool,
+  launchNoteWarning,
   pinnedUrlReceiver,
   type FlowRunResult,
 } from "../../src/tools/flows/flow-run";
@@ -74,11 +75,21 @@ let abortOnRefusal: boolean;
 let blocked: unknown;
 /** The note open-url returns when a call names an app. */
 let appNote: string | undefined;
+/** The note open-url returns when a call names no app: advice on web links. */
+let webNote: string | undefined;
+/** The note launch-app and restart-app return. */
+let launchNote: string | undefined;
+/** A tool that aborts the run during its call, then resolves, as a check cut short does. */
+let abortDuring: string | undefined;
 
 function registry(): Registry {
   return {
     invokeTool: vi.fn(async (id: string, args: Record<string, unknown>) => {
       if (id === "list-devices") return { devices: [] };
+      if (id === abortDuring) controller.abort();
+      if (id === "launch-app" || id === "restart-app") {
+        return { [id === "launch-app" ? "launched" : "restarted"]: true, note: launchNote };
+      }
       if (id === "open-url") {
         opens.push(args);
         if (args.bundleId !== undefined && refusal) {
@@ -88,7 +99,7 @@ function registry(): Registry {
         if (args.bundleId !== undefined && blocked) return blocked;
         if (args.bundleId !== undefined && appNote)
           return { opened: true, url: args.url, note: appNote };
-        return { opened: true, url: args.url };
+        return { opened: true, url: args.url, ...(webNote ? { note: webNote } : {}) };
       }
       return { ok: true };
     }),
@@ -131,6 +142,9 @@ beforeEach(async () => {
   abortOnRefusal = false;
   blocked = undefined;
   appNote = undefined;
+  webNote = undefined;
+  launchNote = undefined;
+  abortDuring = undefined;
   tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "flow-open-url-pin-"));
 });
 afterEach(async () => {
@@ -252,10 +266,11 @@ describe("tool: open-url after a launch", () => {
   });
 
   it("does not show the web-link advice of an open-url step it did not route", async () => {
-    appNote = "advice";
+    webNote = "Opening the link through the system can show a browser.";
 
     const r = await run(openStep("https://acme.com/x"));
 
+    expect(r.steps[1]!.result).toMatchObject({ note: webNote });
     expect(r.steps[1]!.warning).toBeUndefined();
   });
 
@@ -303,6 +318,131 @@ describe("tool: open-url after a launch", () => {
 
     expect(opens).toHaveLength(1);
     expect(r.steps[1]?.status).not.toBe("pass");
+  });
+});
+
+describe("a run aborted while a step's tool still runs", () => {
+  it.each([
+    ["a tool: open-url step routed to the pinned app", "open-url", openStep("acme://home")],
+    [
+      "a tool: launch-app step",
+      "launch-app",
+      "  - tool: launch-app\n    args: { bundleId: com.acme.app }\n",
+    ],
+  ])("does not report %s as passed when the tool resolves", async (_n, tool, step) => {
+    abortDuring = tool;
+
+    const r = await run(step);
+
+    expect(r.steps[1]?.status).toBe("skip");
+  });
+
+  it("does not report the launch as passed when restart-app resolves", async () => {
+    abortDuring = "restart-app";
+
+    const r = await run("");
+
+    expect(r.steps[0]?.status).toBe("skip");
+  });
+});
+
+describe("the app's note on a launch step", () => {
+  const COVERED = "A system alert may be showing over the app. Read the screen with describe.";
+  const launchAppStep = (extra = "") =>
+    `  - tool: launch-app\n    args: { bundleId: com.acme.app${extra} }\n`;
+
+  it("shows a covered note of a launch entry as its warning", async () => {
+    launchNote = COVERED;
+
+    const r = await run("");
+
+    expect(r.steps[0]!.warning).toBe(COVERED);
+  });
+
+  it.each([
+    ["an iOS simulator", IOS],
+    ["Android", ANDROID],
+  ])("shows a covered note of tool: launch-app with a url as its warning on %s", async (_n, d) => {
+    const r0 = await run(launchAppStep(', url: "acme://x"'), d);
+    expect(r0.steps[1]!.warning).toBeUndefined();
+    launchNote = COVERED;
+
+    const r = await run(launchAppStep(', url: "acme://x"'), d);
+
+    expect(statuses(r)).toEqual(["launch:pass", "tool:pass", "assert:pass"]);
+    expect(r.steps[1]!.warning).toBe(COVERED);
+  });
+
+  it("keeps the advice of tool: launch-app without a url in the result only", async () => {
+    launchNote = "The app was already running; use restart-app for a new process.";
+
+    const r = await run(launchAppStep(), ANDROID);
+
+    expect(r.steps[1]!.result).toMatchObject({ note: launchNote });
+    expect(r.steps[1]!.warning).toBeUndefined();
+  });
+
+  it("shows the note of tool: restart-app as launch shows it", async () => {
+    launchNote = "Android stopped waiting before the app drew its first frame.";
+
+    const r = await run("  - tool: restart-app\n    args: { bundleId: com.acme.app }\n", ANDROID);
+
+    expect(r.steps[0]!.warning).toBe(launchNote);
+    expect(r.steps[1]!.warning).toBe(launchNote);
+  });
+});
+
+describe("the launch notes a step shows as its warning", () => {
+  const device = (platform: DeviceInfo["platform"], kind: DeviceInfo["kind"]): DeviceInfo => ({
+    id: "X",
+    platform,
+    kind,
+  });
+  const note = { note: "n" };
+  const withUrl = { bundleId: APP, url: "acme://x" };
+
+  it.each([
+    ["restart-app on a Mac app", "restart-app", { bundleId: APP }, device("macos", "app")],
+    [
+      "launch-app with a url on an iOS simulator",
+      "launch-app",
+      withUrl,
+      device("ios", "simulator"),
+    ],
+    ["open-url with bundleId on Android", "open-url", withUrl, device("android", "emulator")],
+  ])("include %s", (_n, tool, args, d) => {
+    expect(launchNoteWarning(tool, args, note, d)).toBe("n");
+  });
+
+  it.each([
+    [
+      "launch-app on a Mac app (already running)",
+      "launch-app",
+      { bundleId: APP },
+      device("macos", "app"),
+    ],
+    [
+      "launch-app with a url on a physical iPhone (signing)",
+      "launch-app",
+      withUrl,
+      device("ios", "device"),
+    ],
+    [
+      "open-url with bundleId on a physical iPhone (Safari)",
+      "open-url",
+      withUrl,
+      device("ios", "device"),
+    ],
+    [
+      "launch-app without a url on an iOS simulator",
+      "launch-app",
+      { bundleId: APP },
+      device("ios", "simulator"),
+    ],
+    ["open-url without bundleId", "open-url", { url: "https://x" }, device("ios", "simulator")],
+    ["a tool that starts no app", "describe", withUrl, device("ios", "simulator")],
+  ])("leave out %s", (_n, tool, args, d) => {
+    expect(launchNoteWarning(tool, args, note, d)).toBeUndefined();
   });
 });
 

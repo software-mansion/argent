@@ -173,7 +173,7 @@ import {
 import type { ArtifactHandle } from "../../artifacts";
 import { SECRET_PLACEHOLDER_MARKER } from "../../utils/secrets";
 import { describeVega } from "../describe/platforms/vega";
-import { isWebScheme, urlScheme } from "../../utils/url-schemes";
+import { isIosSystemScheme, isWebScheme, urlScheme } from "../../utils/url-schemes";
 import { URL_NOT_ACCEPTED_STAGES } from "../../utils/launch-url";
 import { holdStatusBar, reassertStatusBar } from "../../utils/status-bar-pins";
 import { claimKey, claimPickedDevice, deviceClaims } from "../../utils/device-claims";
@@ -500,24 +500,35 @@ export function pinnedUrlReceiver(
   if (device?.platform !== "ios" && device?.platform !== "android") return undefined;
   const scheme = typeof args.url === "string" ? urlScheme(args.url) : undefined;
   if (!scheme || isWebScheme(scheme)) return undefined;
-  if (device.platform === "ios" && IOS_SYSTEM_SCHEMES.has(scheme)) return undefined;
+  if (device.platform === "ios" && isIosSystemScheme(scheme)) return undefined;
   return pinned;
 }
 
-const IOS_SYSTEM_SCHEMES = new Set(["mailto", "tel", "sms", "facetime", "facetime-audio", "maps"]);
-
 /**
- * The note of a tool step that started or reached a named app: `launch-app`,
- * `restart-app`, or `open-url` with `bundleId`. Without `bundleId`, the note of
- * `open-url` is advice on web links, not news about the app.
+ * The note of an app start or link that a step shows as its warning, for the
+ * `launch` directive and for `tool:` steps alike: news about this start, not
+ * advice. A `restart-app` note always tells how the start went (a system alert
+ * may cover the app, Android did not deliver the link or wait for the first
+ * frame, a Mac app showed no window). `launch-app` and `open-url` with
+ * `bundleId` bring news only for a link on an iOS or tvOS simulator or
+ * Android, where they check its delivery. Their other notes are advice: the
+ * app already ran, a physical iPhone's signing, a link that opens in Safari.
+ * Exported for tests.
  */
-function appNote(toolName: string, args: unknown, result: unknown): string | undefined {
-  const named =
-    toolName === "launch-app" ||
-    toolName === "restart-app" ||
-    (toolName === "open-url" && typeof (args as { bundleId?: unknown }).bundleId === "string");
+export function launchNoteWarning(
+  toolName: string,
+  args: unknown,
+  result: unknown,
+  device: DeviceInfo | null | undefined
+): string | undefined {
   const note = (result as { note?: unknown } | null)?.note;
-  return named && typeof note === "string" && note ? note : undefined;
+  if (typeof note !== "string" || !note) return undefined;
+  if (toolName === "restart-app") return note;
+  if (toolName !== "launch-app" && toolName !== "open-url") return undefined;
+  const { bundleId, url } = (args ?? {}) as { bundleId?: unknown; url?: unknown };
+  if (typeof bundleId !== "string" || typeof url !== "string" || !device) return undefined;
+  if (isIosPhysicalDevice(device)) return undefined;
+  return device.platform === "ios" || device.platform === "android" ? note : undefined;
 }
 
 /**
@@ -804,7 +815,7 @@ async function runLaunch(state: ExecState, app: Launch): Promise<DirectiveOutcom
   // showed no window in time. An Android app's note: Android stopped waiting
   // before the app drew its first frame. The launch worked either way.
   const warnings = [
-    (restart as { note?: string } | null)?.note,
+    launchNoteWarning("restart-app", { bundleId, url }, restart, device),
     networkCaptureWarning(state, bundleId, restart),
   ];
   // Host mode only: in client mode `projectRoot` is a path on the client, which
@@ -3726,6 +3737,12 @@ async function execLeafStep(
         } else {
           result = await invokeSubTool(registry, ctx, step.name, prepared.args, invokeExtra);
         }
+        // A tool may resolve once the run is cancelled, with its check cut
+        // short: the in-front wait of a link returns without a verdict. That
+        // is the abort, as the catch below reports it, not a pass.
+        if (signal?.aborted) {
+          return { ...base, status: "skip", tool: step.name, reason: ABORTED_OUTCOME.reason };
+        }
         // A tool that reports its failure in a result it returns instead of
         // throwing would otherwise count as a passing step (#606).
         const verdict = toolResultVerdict(step.name, result);
@@ -3761,9 +3778,8 @@ async function execLeafStep(
           // A launch in the nested run updates the record, not this run's device.
           refreshMacosDeviceKind(state);
         }
-        // The app's note, as `launch` reports it: for a link, a system alert
-        // may cover the app that got it.
-        const note = appNote(step.name, args, result);
+        // The app's news, by the rule `launch` uses.
+        const note = launchNoteWarning(step.name, args, result, device);
         if (note) warning = warning ? `${note} ${warning}` : note;
         return {
           ...base,
