@@ -15,7 +15,7 @@ A session is one of the four isolated parts of a dedicated simulator host. See [
 
 | Event        | Trigger                                             | Effect                                                                                                                             |
 | ------------ | --------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
-| Login        | `argent cloud login`                                | The server checks your account sign-in or API key and returns a login token. The daemon holds the token in memory                  |
+| Login        | `argent cloud login`                                | The CLI saves your account sign-in. For an API key, the daemon keeps the login token in memory                                     |
 | Acquire      | `argent cloud acquire --platform ios`               | The server reserves an available session for you from your team’s allocation                                                       |
 | Attach       | `argent cloud attach <MACHINE_ID>`                  | The daemon switches to another session that you already hold. The daemon releases its previous session and closes the open tunnels |
 | Release      | `argent cloud release`                              | The daemon releases the session. You stay logged in                                                                                |
@@ -27,15 +27,15 @@ A session returns to your team when the last daemon that holds it releases it. A
 
 ## Limits
 
-| Limit                       | Value                                                      | Notes                                                                                                                                                   |
-| --------------------------- | ---------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Idle release                | 900 seconds (15 minutes)                                   | Set `ARGENT_CLOUD_IDLE_TIMEOUT_SECS` to change it. The server has its own 16-minute limit                                                               |
-| Maximum time on one session | 24 hours                                                   | The server enforces it                                                                                                                                  |
-| Login token                 | 24 hours for an API-key login, 1 hour for an account login | Run `argent cloud login` again after an API-key login expires. The daemon renews an account login itself                                                |
-| Saved sign-in               | 30 days without renewal                                    | A running daemon renews the saved sign-in every hour. Each renewal extends it. After the saved sign-in ends, run `argent cloud login` and sign in again |
-| Wait for a free session     | 1800 seconds by default, 3600 seconds maximum              | `--timeout` sets the client value. The server caps it                                                                                                   |
-| Upload size                 | 1 GiB                                                      | Applies to every file that the CLI uploads                                                                                                              |
-| Sessions per user           | More than one                                              | One daemon holds one iOS session. See [Several sessions on one computer](#several-sessions-on-one-computer)                                             |
+| Limit                       | Value                                                      | Notes                                                                                                                                                                   |
+| --------------------------- | ---------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Idle release                | 900 seconds (15 minutes)                                   | Set `ARGENT_CLOUD_IDLE_TIMEOUT_SECS` to change it. The server has its own 16-minute limit                                                                               |
+| Maximum time on one session | 24 hours                                                   | The server enforces it                                                                                                                                                  |
+| Login token                 | 24 hours for an API-key login, 1 hour for an account login | Run `argent cloud login` again after an API-key login expires. The daemon renews an account login itself                                                                |
+| Saved sign-in               | 30 days without renewal                                    | The CLI renews the saved sign-in when it uses it. The daemon renews it during active sessions. After the saved sign-in ends, run `argent cloud login` and sign in again |
+| Wait for a free session     | 1800 seconds by default, 3600 seconds maximum              | `--timeout` sets the client value. The server caps it                                                                                                                   |
+| Upload size                 | 1 GiB                                                      | Applies to every file that the CLI uploads                                                                                                                              |
+| Sessions per user           | More than one                                              | One daemon holds one iOS session. See [Several sessions on one computer](#several-sessions-on-one-computer)                                                             |
 
 ## Simulators per session
 
@@ -53,13 +53,15 @@ With more than two booted simulators, the session can stop starting new processe
 
 ## The daemon
 
-The CLI runs a background daemon on your computer. The daemon holds the login token in memory, sends a heartbeat to the server every 60 seconds, and keeps the tunnels open. Any command that needs a login starts the daemon.
+The CLI runs a background daemon on your computer. The daemon holds the login token in memory, sends heartbeats to the server, and keeps the tunnels open.
+
+Account sign-in in a terminal and the `status`, `list`, and `configs` commands work without a daemon. The CLI starts the daemon for `acquire`, `attach`, and background sign-in. After a minute without a client connection, the daemon can stop if it has no sessions, tunnels, or pending work. The CLI restores your saved account sign-in automatically. For an API-key login, the daemon stays running to keep the login token.
 
 | Item             | Value                                                                                                                                                                                                                                                                                                                                                                              |
 | ---------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Socket           | `$HOME/.sim-remote-daemon.sock`, or `$HOME/.sim-remote-daemon-<NAME>.sock` for a named daemon                                                                                                                                                                                                                                                                                      |
 | Idle check       | Every 60 seconds                                                                                                                                                                                                                                                                                                                                                                   |
-| Stop             | `argent cloud daemon stop`. The command releases every session of the daemon and logs you out                                                                                                                                                                                                                                                                                      |
+| Stop             | `argent cloud daemon stop`. The command releases every session of the daemon and keeps your saved account sign-in                                                                                                                                                                                                                                                                  |
 | Version mismatch | A CLI version 1.6.0 or later can take over a daemon that an older CLI version 1.6.0 or later started. The daemon keeps its login and sessions. A daemon that a CLI version before 1.6.0 started refuses a newer CLI. Run `argent cloud daemon stop` to stop that daemon. The command releases its session. Then run `argent cloud login` and `argent cloud acquire --platform ios` |
 
 ## Several sessions on one computer

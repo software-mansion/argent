@@ -251,7 +251,7 @@ export function argentCloudChecks(
     checks.push({
       status: "info",
       label: "Argent Cloud login: not checked",
-      detail: `The client is not running. \`${ARGENT_CLOUD_COMMAND} status\` starts it and shows the login`,
+      detail: `The daemon is not running. Run \`${ARGENT_CLOUD_COMMAND} status\` to check your sign-in`,
     });
   } else if (login?.state === "bad-session") {
     checks.push({

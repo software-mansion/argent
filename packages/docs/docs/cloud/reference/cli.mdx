@@ -38,7 +38,7 @@ Argent includes the Argent Cloud CLI. Run it as `argent cloud`. Without Argent, 
 | `argent cloud status`              | Print the server URL, the account, the expiration time of a saved sign-in, and the sessions of the current daemon. With `--json`, the output also lists the platforms that your account can use                                               |
 | `argent cloud stream-info [UDID]`  | Print the screen-stream endpoint, certificate fingerprint, token, and WebSocket URL when available. Pass `<UDID>` for an iOS simulator. The command accepts `--lease <LEASE>` and `--json`                                                    |
 | `argent cloud keepalive [TIME]`    | Reset the idle timeout of the daemon. Without `TIME`, the CLI sends one ping and exits. With `TIME` (`90s`, `30m`, `2h`, or a number of seconds), the CLI sends a ping every 5 seconds for that duration. The CLI rejects `0` and other units |
-| `argent cloud daemon stop`         | Stop the background daemon. The command releases every session of the daemon and logs you out. It keeps a saved sign-in and prints `Daemon stopped.`                                                                                          |
+| `argent cloud daemon stop`         | Stop the background daemon. The command releases every session of the daemon. It keeps a saved sign-in and prints `Daemon stopped.`                                                                                                           |
 
 `login` accepts these options:
 
@@ -46,7 +46,9 @@ Argent includes the Argent Cloud CLI. Run it as `argent cloud`. Without Argent, 
 | ----------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `--api-key <KEY>` | The API key. Without the option, `login` reads `ARGENT_CLOUD_API_KEY`. The shell history keeps the key, so prefer the variable. A bare `--api-key` asks for the key and hides the input |
 
-Without `--api-key` and without `ARGENT_CLOUD_API_KEY`, `login` in a terminal signs you in with your dashboard account through the browser, or uses the saved sign-in from an earlier `login`. See [Sign in with your account](/docs/cloud/fundamentals/installation#sign-in-with-your-account). In CI (`CI` set) or without a terminal—for example, in a script or an agent—`login` never opens the browser. With no other credential, it exits with a usage error.
+Without an API key or another credential, `login` uses your saved account sign-in. If necessary, the CLI asks you to [sign in with your account](/docs/cloud/fundamentals/installation#sign-in-with-your-account). In CI (`CI` set), the CLI requires a separate credential.
+
+In a terminal, `login` waits for approval. Without a terminal, the daemon waits for approval in the background. The CLI prints the link and confirmation code and exits with code `3`. Run `argent cloud status` after approval. Use `--wait` to wait in the foreground or `--background` to return immediately. Use `--no-browser` to prevent the CLI from opening the link.
 
 `acquire` accepts these options:
 
