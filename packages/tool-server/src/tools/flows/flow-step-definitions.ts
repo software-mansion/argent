@@ -111,6 +111,9 @@ function selectorLabel(sel: FlowSelector): string {
   // from its neighbours.
   if (sel.text !== undefined) parts.push(escapeInline(JSON.stringify(sel.text)));
   if (sel.textMatches !== undefined) parts.push(`/${escapeInline(sel.textMatches)}/`);
+  // An exact text prints as a text condition's `equals` does, apart from a substring.
+  if (sel.textEquals !== undefined)
+    parts.push(`== ${escapeInline(JSON.stringify(sel.textEquals))}`);
   if (sel.identifier) parts.push(`id=${escapeInline(sel.identifier)}`);
   if (sel.role) parts.push(`role=${escapeInline(sel.role)}`);
   for (const state of SELECTOR_STATES) {

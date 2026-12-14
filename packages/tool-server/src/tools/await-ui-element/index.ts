@@ -289,6 +289,13 @@ const zodSchema = z
   .refine((p) => p.condition !== "text" || p.expectedText !== undefined, {
     message: "condition `text` requires expectedText",
     path: ["expectedText"],
+  })
+  // Dropping it would let an agent believe a `visible` check matched exactly.
+  .refine((p) => p.textMatch === undefined || p.condition === "text", {
+    message:
+      "textMatch applies only to condition `text`, where it compares expectedText; " +
+      "selector.text is always a case-insensitive substring",
+    path: ["textMatch"],
   });
 
 type Params = z.infer<typeof zodSchema>;

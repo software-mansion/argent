@@ -1478,6 +1478,28 @@ describe("await-ui-element tool", () => {
       ).toBe(true);
     });
 
+    it.each(["visible", "exists", "hidden"])(
+      "refuses textMatch with condition %s, where a selector's text is a substring",
+      (condition) => {
+        const result = schema.safeParse({
+          condition,
+          udid: IOS_UDID,
+          selector: { text: "Sam Tester" },
+          textMatch: "equals",
+        });
+
+        expect(result.success).toBe(false);
+        if (!result.success) {
+          expect(result.error.issues).toContainEqual(
+            expect.objectContaining({
+              path: ["textMatch"],
+              message: expect.stringMatching(/applies only to condition `text`/),
+            })
+          );
+        }
+      }
+    );
+
     it.each([
       { text: "Order" },
       { identifier: "order-row" },

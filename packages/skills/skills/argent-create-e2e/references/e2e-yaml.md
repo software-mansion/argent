@@ -28,10 +28,13 @@ For Vega, use `tool: tv-remote` and `tool: keyboard`, with focus or navigation c
 
 ## Selectors
 
-Use explicit maps. All supplied fields must match. `id` is an exact, case-insensitive match. `text` and `role` match substrings without regard to case. Whitespace runs fold to one space in IDs and text. An unqualified Android ID can match a qualified resource ID. Prefer stable app IDs or labels that identify the control across the test's data and locales.
+Use explicit maps. All supplied fields must match. `id` is an exact, case-insensitive match. `role` and a plain `text` match substrings without regard to case. `text: { equals: Follow }` matches the whole label or value without regard to case, and takes a var. `text: { matches: '^Order #\d+$' }` is a case-sensitive regex. Whitespace runs fold to one space in IDs and text. An unqualified Android ID can match a qualified resource ID. Prefer stable app IDs or labels that identify the control across the test's data and locales.
+
+A substring check also passes on a longer text: `visible: { text: Follow }` passes on "Following", and `hidden: { text: Follow }` then never passes. Use `equals` when the screen can show a longer text that contains the expected one, such as a toggled label or an edited name.
 
 ```yaml
 - tap: { id: save-button }
+- assert: { visible: { text: { equals: "{{var:NAME}}" } } }
 - tap: { text: Delete, within: { id: profile-card } }
 - tap: { id: row-delete, within: { id: task-row, has: { text: Fix login } } }
 - assert: { visible: { role: Button, after: { text: Danger zone } } }

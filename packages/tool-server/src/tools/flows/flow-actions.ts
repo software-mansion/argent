@@ -190,6 +190,12 @@ export interface SelectorResolution {
   data: DescribeTreeData;
   /** The element of `data.tree` it matched, absent when none did. */
   node?: DescribeNode;
+  /**
+   * A `visible` or `exists` condition only: the whole text of a match that the
+   * selector's plain `text` named only a part of, when no match it judged holds
+   * that text whole (see {@link partTextOf}).
+   */
+  partText?: string;
 }
 
 /** Outcome of a selector directive: ok, or a machine-readable reason it failed. */
@@ -657,11 +663,42 @@ function partMatchWarning(
 
 /** The field a selector's text matched in, label first as matching tries it. */
 function matchedField(sel: Selector): (n: DescribeNode) => string {
-  const textOnly: Selector = { text: sel.text, textMatches: sel.textMatches };
+  const textOnly: Selector = {
+    text: sel.text,
+    textMatches: sel.textMatches,
+    textEquals: sel.textEquals,
+  };
   return (n) =>
     n.label !== undefined && matchNode({ ...n, value: undefined }, textOnly)
       ? n.label
       : (n.value ?? n.label ?? "");
+}
+
+/**
+ * For a `visible` or `exists` condition: the whole text, quoted as a reason
+ * quotes it, of the first match whose label or value the selector's plain
+ * `text` named only a part of ("Follow" in "Following"), when no match the
+ * condition reads holds the text whole. `visible` reads the shown matches,
+ * `exists` every match. A loose bare string that a match carries as its id
+ * names it whole. Undefined for an exact or a regex text, and for a selector
+ * with no text: the substring check is the one that passes on a longer text.
+ */
+function partTextOf(
+  env: ActionEnv,
+  data: DescribeTreeData,
+  sel: FlowSelector,
+  condition: WaitCondition,
+  matches: DescribeNode[]
+): string | undefined {
+  const text = sel.text;
+  if (text === undefined || (condition !== "visible" && condition !== "exists")) return undefined;
+  const read = condition === "visible" ? matches.filter(isShown) : matches;
+  const textOnly: Selector = { text };
+  const whole = (n: DescribeNode): boolean =>
+    matchesWholeText(n, textOnly) || (sel.loose === true && identifierMatches(n.identifier, text));
+  if (read.length === 0 || read.some(whole)) return undefined;
+  const node = firstInReadingOrder(read.filter((n) => matchNode(n, textOnly)));
+  return node && quotedText(data, env.device.id, node, matchedField(textOnly));
 }
 
 /**
@@ -3664,7 +3701,15 @@ async function waitForCondition(
           step.condition === "text"
             ? textCheckTarget(matches, macos)
             : (firstInReadingOrder(matches.filter(isShown)) ?? firstInReadingOrder(matches));
-        env.onResolve?.({ selector: step.selector, data, node });
+        const partText = env.onResolve
+          ? partTextOf(env, data, step.selector, step.condition, matches)
+          : undefined;
+        env.onResolve?.({
+          selector: step.selector,
+          data,
+          node,
+          ...(partText !== undefined ? { partText } : {}),
+        });
       }
       lastReadTrusted = !blind;
       fallbackHint =
