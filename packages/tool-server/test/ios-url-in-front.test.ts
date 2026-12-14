@@ -36,14 +36,20 @@ function launchctl(...bundleIds: string[]): string {
     .join("\n");
 }
 
-/** An accessibility service that names `bundleId` in front from `at` ms on, the app before that. */
-function frontSwitchesAt(at: number, bundleId: string) {
+/**
+ * An accessibility service that names `bundleId` in front from `at` ms on, the
+ * app before that; with `alert`, the app stays named under a system alert.
+ */
+function frontSwitchesAt(at: number, bundleId: string, alert = false) {
   const start = Date.now();
   const service = {
-    foregroundApp: async () => ({
-      alertVisible: false,
-      bundleId: Date.now() - start >= at ? bundleId : BUNDLE_ID,
-    }),
+    foregroundApp: async () => {
+      const switched = Date.now() - start >= at;
+      return {
+        alertVisible: switched && alert,
+        bundleId: switched && !alert ? bundleId : BUNDLE_ID,
+      };
+    },
   };
   return { resolveService: vi.fn(async () => service) } as any;
 }
@@ -77,7 +83,8 @@ describe("a routed link to an app already in front", () => {
 
     const { err } = await run(
       assertIosUrlLaunchInFront(registry, device, BUNDLE_ID, url, undefined, {
-        appsBefore: new Set([BUNDLE_ID, SAFARI]),
+        byHelper: false,
+        ranBefore: { apps: new Set([BUNDLE_ID, SAFARI]) },
       })
     );
 
@@ -90,11 +97,40 @@ describe("a routed link to an app already in front", () => {
 
     const { err } = await run(
       assertIosUrlLaunchInFront(registry, device, BUNDLE_ID, url, undefined, {
-        appsBefore: new Set([BUNDLE_ID]),
+        byHelper: false,
+        ranBefore: { apps: new Set([BUNDLE_ID]) },
       })
     );
 
     expect(err?.message).toContain(`${SAFARI} is in front`);
+  });
+
+  it("fails when a system alert shows over the app after the link", async () => {
+    const registry = frontSwitchesAt(800, SAFARI, true);
+
+    const { err, ms } = await run(
+      assertIosUrlLaunchInFront(registry, device, BUNDLE_ID, "myapp://x", undefined, {
+        byHelper: false,
+        ranBefore: { apps: new Set([BUNDLE_ID, SAFARI]) },
+      })
+    );
+
+    expect(err?.message).toContain("a system alert is showing over it");
+    expect(ms).toBeLessThan(2_000);
+  });
+
+  it("passes after a bounded wait when an app that started since the link stays in the background", async () => {
+    const registry = frontSwitchesAt(Number.POSITIVE_INFINITY, SAFARI);
+
+    const { err, ms } = await run(
+      assertIosUrlLaunchInFront(registry, device, BUNDLE_ID, url, undefined, {
+        byHelper: false,
+        ranBefore: { apps: new Set([BUNDLE_ID]) },
+      })
+    );
+
+    expect(err).toBeUndefined();
+    expect(ms).toBeLessThan(7_000);
   });
 
   it("passes once the app stayed in front and no other app started", async () => {
@@ -102,7 +138,8 @@ describe("a routed link to an app already in front", () => {
 
     const { err, ms } = await run(
       assertIosUrlLaunchInFront(registry, device, BUNDLE_ID, url, undefined, {
-        appsBefore: new Set([BUNDLE_ID, SAFARI]),
+        byHelper: false,
+        ranBefore: { apps: new Set([BUNDLE_ID, SAFARI]) },
       })
     );
 

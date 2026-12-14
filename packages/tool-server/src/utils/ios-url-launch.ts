@@ -11,7 +11,7 @@ import {
 } from "@argent/registry";
 import type { AXForegroundAppResponse } from "../blueprints/ax-service";
 import { awaitIosAppInFront, type IosFrontHold } from "./ios-front-app";
-import { localIosHost } from "./ios-host";
+import { localIosHost, runningAppPid } from "./ios-host";
 import { InvalidToolInputError } from "./capability";
 import { XcodeFirstLaunchPendingError } from "./dependency-errors";
 import { simctlArgsForUdid } from "./ios-device-sets";
@@ -34,17 +34,22 @@ const URL_IN_FRONT_TIMEOUT_MS = 15_000;
  * link must stay in front. An https link to a running app took 0.8 s to bring
  * Safari forward when Safari ran in the background (iOS 27.0, host load average
  * 20 to 40). When Safari had to start, it took 3.8 s, but its process ran within
- * 0.5 s, and a new process extends the wait.
+ * 0.5 s: an app process that started after the link extends the wait to
+ * {@link ROUTED_URL_NEW_APP_HOLD_MS}.
  */
 const ROUTED_URL_HOLD_MS = 2_000;
+const ROUTED_URL_NEW_APP_HOLD_MS = 6_000;
 
-/**
- * A link the system routed to an app it did not stop first, which may already
- * have been in front: pass it to {@link assertIosUrlLaunchInFront}. Holds the
- * apps that ran before the link, undefined when the simulator could not list them.
- */
-export interface IosRoutedUrl {
-  appsBefore: ReadonlySet<string> | undefined;
+/** How the URL reached the app: pass it to {@link assertIosUrlLaunchInFront}. */
+export interface IosUrlOpened {
+  /** The launch helper gave the URL to the app by its bundle id. Otherwise the system routed it. */
+  byHelper: boolean;
+  /**
+   * Set when the system routed the URL to an app that was not stopped and ran,
+   * or may have run, so it may already have been in front: the apps that ran
+   * before the URL, undefined when the simulator could not list them.
+   */
+  ranBefore?: { apps: ReadonlySet<string> | undefined };
 }
 
 export interface IosSimulatorUrlLaunch {
@@ -86,13 +91,11 @@ export interface IosSimulatorUrlLaunch {
  * arguments, so a call with them fails there instead of starting the app
  * without them.
  *
- * Returns what {@link assertIosUrlLaunchInFront} needs when the system routed
- * the link to an app that was not stopped; undefined when the app was stopped
- * first or the launch helper got the app's bundle id.
+ * Returns how the URL reached the app, for {@link assertIosUrlLaunchInFront}.
  */
 export async function launchIosSimulatorAppWithUrl(
   launch: IosSimulatorUrlLaunch
-): Promise<IosRoutedUrl | undefined> {
+): Promise<IosUrlOpened> {
   const { udid, bundleId, url } = launch;
   const scheme = urlScheme(url);
   if (!scheme) throw new InvalidToolInputError("`url` has no scheme, such as myapp://.");
@@ -102,8 +105,11 @@ export async function launchIosSimulatorAppWithUrl(
     await armSimulator(udid);
   };
   let prepared: Promise<void> | undefined;
-  if (!isWebScheme(scheme)) {
-    await assertAppDeclaresScheme(udid, bundleId, scheme);
+  if (isWebScheme(scheme)) {
+    // Else a link for an app that is not installed waits for it and blames the domain.
+    await appBundlePath(udid, bundleId, launch.errorCode);
+  } else {
+    await assertAppDeclaresScheme(udid, bundleId, scheme, launch.errorCode);
     await (prepared = prepare());
     const launched = await launchWithHelper({
       udid,
@@ -114,7 +120,7 @@ export async function launchIosSimulatorAppWithUrl(
       appEnv: appEnvFromSimctlEnv(launch.launchEnv),
       errorCode: launch.errorCode,
     });
-    if (launched) return undefined;
+    if (launched) return { byHelper: true };
     if (launch.launchArgs?.length) {
       throw new InvalidToolInputError(
         "Launch arguments and a `url` cannot be combined on this simulator: the launch helper " +
@@ -170,7 +176,8 @@ export async function launchIosSimulatorAppWithUrl(
       { cause: err instanceof Error ? err : new Error(String(err)) }
     );
   }
-  return launch.stop ? undefined : { appsBefore };
+  if (launch.stop || appsBefore?.has(bundleId) === false) return { byHelper: false };
+  return { byHelper: false, ranBefore: { apps: appsBefore } };
 }
 
 async function simctl(udid: string, args: string[], timeout = 15_000): Promise<string> {
@@ -181,14 +188,14 @@ async function simctl(udid: string, args: string[], timeout = 15_000): Promise<s
   return stdout;
 }
 
-async function assertAppDeclaresScheme(
+/** The app's bundle on the simulator; fails when it is not installed. */
+async function appBundlePath(
   udid: string,
   bundleId: string,
-  scheme: string
-): Promise<void> {
-  let appPath: string;
+  errorCode: FailureCode
+): Promise<string> {
   try {
-    appPath = (await simctl(udid, ["get_app_container", udid, bundleId, "app"])).trim();
+    return (await simctl(udid, ["get_app_container", udid, bundleId, "app"])).trim();
   } catch (err) {
     if (err instanceof XcodeFirstLaunchPendingError) throw err;
     const detail = err instanceof Error ? err.message : String(err);
@@ -199,9 +206,9 @@ async function assertAppDeclaresScheme(
       );
     }
     throw new FailureError(
-      `Could not read the URL schemes of ${bundleId} on ${udid}, so the URL was not opened.`,
+      `Could not find ${bundleId} on ${udid}, so the URL was not opened.`,
       {
-        error_code: FAILURE_CODES.IOS_LAUNCH_SIMCTL_FAILED,
+        error_code: errorCode,
         failure_stage: "ios_launch_url_app_container",
         failure_area: "tool_server",
         error_kind: "subprocess",
@@ -210,7 +217,32 @@ async function assertAppDeclaresScheme(
       { cause: err instanceof Error ? err : new Error(String(err)) }
     );
   }
-  if ((await declaredUrlSchemes(path.join(appPath, "Info.plist"))).includes(scheme)) return;
+}
+
+async function assertAppDeclaresScheme(
+  udid: string,
+  bundleId: string,
+  scheme: string,
+  errorCode: FailureCode
+): Promise<void> {
+  const appPath = await appBundlePath(udid, bundleId, errorCode);
+  let schemes: string[];
+  try {
+    schemes = await declaredUrlSchemes(path.join(appPath, "Info.plist"));
+  } catch (err) {
+    throw new FailureError(
+      `Could not read the URL schemes of ${bundleId} on ${udid}, so the URL was not opened.`,
+      {
+        error_code: errorCode,
+        failure_stage: "ios_launch_url_info_plist",
+        failure_area: "tool_server",
+        error_kind: "subprocess",
+        ...subprocessFailureMetadata(err, "unknown"),
+      },
+      { cause: err instanceof Error ? err : new Error(String(err)) }
+    );
+  }
+  if (schemes.includes(scheme)) return;
   throw new InvalidToolInputError(
     `${bundleId} does not declare the URL scheme '${scheme}', so a link with it would not open ` +
       "the app. Add it to CFBundleURLTypes in the app's Info.plist (CFBundleURLSchemes), rebuild, " +
@@ -222,9 +254,10 @@ async function assertAppDeclaresScheme(
 /**
  * After the URL was opened: fail unless `bundleId` came to the front. A link
  * can open another app, or wait behind a prompt that names another app, while
- * `simctl openurl` reports success. With `routed`, the app may have been in
- * front before the link, so it must stay in front while the system could
- * still bring another app forward. When the accessibility service gives no
+ * `simctl openurl` reports success. When the system routed the URL to an app
+ * that may have been in front before it (`opened.ranBefore`), the app must
+ * stay in front, with no system alert over it, while the system could still
+ * bring another app forward. When the accessibility service gives no
  * answer (an Apple TV runs none, and a busy one can miss the wait), the app's
  * process decides: an app that does not run did not open the link.
  */
@@ -234,11 +267,12 @@ export async function assertIosUrlLaunchInFront(
   bundleId: string,
   url: string,
   signal?: AbortSignal,
-  routed?: IosRoutedUrl
+  opened?: IosUrlOpened
 ): Promise<void> {
-  const appsBefore = routed?.appsBefore;
-  const hold: IosFrontHold | undefined = routed && {
+  const appsBefore = opened?.ranBefore?.apps;
+  const hold: IosFrontHold | undefined = opened?.ranBefore && {
     ms: ROUTED_URL_HOLD_MS,
+    newAppMs: ROUTED_URL_NEW_APP_HOLD_MS,
     otherAppStarting: async () => {
       if (!appsBefore) return false;
       const apps = await localIosHost.listRunningBundleIds(device.id);
@@ -254,11 +288,14 @@ export async function assertIosUrlLaunchInFront(
     hold
   );
   if (verdict === "in-front" || signal?.aborted) return;
-  if (verdict !== "unknown") throw notInFront(bundleId, url, verdict.other);
-  if ((await iosAppRunning(device.id, bundleId)) !== false) return;
+  const byHelper = opened?.byHelper ?? false;
+  if (verdict !== "unknown") throw notInFront(bundleId, url, verdict.other, byHelper);
+  const pid = await runningAppPid(device.id, bundleId).catch(() => undefined);
+  if (pid !== null) return;
   throw new FailureError(
     `${bundleId} was not running after opening the URL, and Argent could not read which app ` +
-      `is in front. A system alert may be asking to open the URL. ${whyNotOpened(url)}`,
+      `is in front. ${byHelper ? "" : "A system alert may be asking to open the URL. "}` +
+      whyNotOpened(url, byHelper),
     {
       error_code: FAILURE_CODES.IOS_LAUNCH_URL_NOT_IN_FRONT,
       failure_stage: "ios_launch_url_not_running",
@@ -268,31 +305,28 @@ export async function assertIosUrlLaunchInFront(
   );
 }
 
-/** Whether the app has a running process; undefined when the simulator cannot say. */
-async function iosAppRunning(udid: string, bundleId: string): Promise<boolean | undefined> {
-  let list: string;
-  try {
-    list = await simctl(udid, ["spawn", udid, "launchctl", "list"]);
-  } catch {
-    return undefined;
-  }
-  // `<pid>\t<status>\tUIKitApplication:<bundle id>[<id>][...]`, with `-` for no process.
-  const label = `\tUIKitApplication:${bundleId}[`;
-  return list.split("\n").some((line) => line.includes(label) && /^\d+\t/.test(line));
-}
-
-function whyNotOpened(url: string): string {
+function whyNotOpened(url: string, byHelper: boolean): string {
+  if (byHelper)
+    return "Argent gave the URL to the app itself, so the app may have exited at start.";
   const scheme = urlScheme(url) ?? "";
   return isWebScheme(scheme)
     ? "An http(s) link opens the app only when the app is associated with the link's domain; otherwise the system opens it elsewhere."
     : `If another installed app declares the scheme '${scheme}', the system may have opened that one.`;
 }
 
-function notInFront(bundleId: string, url: string, front: AXForegroundAppResponse): FailureError {
-  const inFront = front.bundleId ? `${front.bundleId} is in front` : "no app is named in front";
-  const alert = front.alertVisible ? ", and a system alert is showing" : "";
+function notInFront(
+  bundleId: string,
+  url: string,
+  front: AXForegroundAppResponse,
+  byHelper: boolean
+): FailureError {
+  const inFront =
+    front.bundleId === bundleId
+      ? "a system alert is showing over it"
+      : `${front.bundleId ? `${front.bundleId} is in front` : "no app is named in front"}` +
+        (front.alertVisible ? ", and a system alert is showing" : "");
   return new FailureError(
-    `${bundleId} was not in front after opening the URL: ${inFront}${alert}. ${whyNotOpened(url)}`,
+    `${bundleId} was not in front after opening the URL: ${inFront}. ${whyNotOpened(url, byHelper)}`,
     {
       error_code: FAILURE_CODES.IOS_LAUNCH_URL_NOT_IN_FRONT,
       failure_stage: "ios_launch_url_not_in_front",

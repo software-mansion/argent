@@ -37,12 +37,13 @@ export type IosFrontVerdict = "in-front" | "unknown" | { other: AXForegroundAppR
 /**
  * For a link the system routes to an app that may already be in front: the app
  * named in front then proves nothing until the system had time to bring
- * another app forward. The app must stay named for `ms`, and past that while
- * `otherAppStarting` says another app started since the link, until that app
- * comes forward or the wait runs out.
+ * another app forward or show a prompt. The app must stay named, with no
+ * system alert, for `ms`, or for `newAppMs` when `otherAppStarting` says
+ * another app started since the link.
  */
 export interface IosFrontHold {
   ms: number;
+  newAppMs: number;
   otherAppStarting: () => Promise<boolean>;
 }
 
@@ -63,7 +64,7 @@ export interface IosFrontHold {
  * front, the service named another app (or none) in front until the wait ran
  * out, or no answer (an Apple TV, a service that could not answer in time, a
  * cancelled call). With `hold`, the app must also stay in front (see
- * {@link IosFrontHold}); another app named in front after it ends the wait.
+ * {@link IosFrontHold}); another app or a system alert after it ends the wait.
  */
 export async function awaitIosAppInFront(
   registry: Registry,
@@ -93,23 +94,25 @@ export async function awaitIosAppInFront(
   const readFront = async () => service.value.foregroundApp();
   let last: AXForegroundAppResponse | undefined;
   let inFrontSince: number | undefined;
-  let awaitingOther = false;
+  let holdMs = hold?.ms ?? 0;
   while (remaining() > 0) {
     const front = await settleWithin(readFront(), remaining(), signal);
     if (front.type === "error" || front.type === "aborted") return "unknown";
     if (front.type === "timeout") break;
-    if (front.value.bundleId === bundleId) {
+    if (front.value.bundleId === bundleId && !(hold && front.value.alertVisible)) {
       if (!hold) return "in-front";
       last = undefined;
       inFrontSince ??= Date.now();
-      if (!awaitingOther && Date.now() - inFrontSince >= hold.ms) {
+      if (Date.now() - inFrontSince >= holdMs) {
+        if (holdMs >= hold.newAppMs) return "in-front";
         const starting = await settleWithin(hold.otherAppStarting(), remaining(), signal);
         if (starting.type === "aborted") return "unknown";
         if (starting.type !== "value" || !starting.value) return "in-front";
-        awaitingOther = true;
+        holdMs = hold.newAppMs;
       }
     } else {
-      if (hold && inFrontSince !== undefined && front.value.bundleId) return { other: front.value };
+      const named = front.value.bundleId !== undefined || front.value.alertVisible;
+      if (hold && inFrontSince !== undefined && named) return { other: front.value };
       inFrontSince = undefined;
       last = front.value;
     }

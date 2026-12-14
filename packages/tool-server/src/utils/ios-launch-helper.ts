@@ -21,16 +21,17 @@ const EXIT_UNAVAILABLE = 6;
 const TRANSIENT_SPAWN_CODES = new Set<unknown>(["EAGAIN", "EMFILE", "ENFILE", "ENOMEM", "E2BIG"]);
 
 /**
- * Set once the helper could not start or reported it cannot work on this Mac.
- * Neither changes while the tool-server runs (a new Xcode needs a restart of
- * the simulator service too), so later launches skip a start that would only
- * fail. A launch that needs the helper, because the fallback cannot pass launch
- * arguments, still tries it, so a one-off failure never refuses calls for good.
+ * Set once the helper binary could not start, which does not change while the
+ * tool-server runs, so later launches skip a start that would only fail. The
+ * helper's own "unavailable" exit is not remembered: it can also come from a
+ * passing state, such as a simulator service that does not answer, and it
+ * costs well under a second. A launch that needs the helper, because the
+ * fallback cannot pass launch arguments, still tries it.
  */
-let helperUnavailable = false;
+let helperCannotStart = false;
 
 export function __resetLaunchHelperForTests(): void {
-  helperUnavailable = false;
+  helperCannotStart = false;
 }
 
 export interface LaunchHelperRequest {
@@ -53,7 +54,7 @@ export interface LaunchHelperRequest {
  * app, and a second launch could run it twice.
  */
 export async function launchWithHelper(request: LaunchHelperRequest): Promise<boolean> {
-  if (helperUnavailable && !request.launchArgs?.length) return false;
+  if (helperCannotStart && !request.launchArgs?.length) return false;
   let binary: string;
   try {
     binary = simLauncherBinaryPath();
@@ -78,12 +79,13 @@ export async function launchWithHelper(request: LaunchHelperRequest): Promise<bo
   ];
   try {
     await execFileAsync(binary, argv, { timeout: HELPER_KILL_AFTER_MS, killSignal: "SIGKILL" });
-    helperUnavailable = false;
+    helperCannotStart = false;
     return true;
   } catch (err) {
-    if (couldNotStart(err) || exitCode(err) === EXIT_UNAVAILABLE) {
-      // Nothing ran either way, but a lack of processes or files passes.
-      if (!TRANSIENT_SPAWN_CODES.has((err as { code?: unknown }).code)) helperUnavailable = true;
+    if (exitCode(err) === EXIT_UNAVAILABLE) return false;
+    if (couldNotStart(err)) {
+      // A lack of processes or files passes.
+      if (!TRANSIENT_SPAWN_CODES.has((err as { code?: unknown }).code)) helperCannotStart = true;
       return false;
     }
     throw helperFailure(err, request);

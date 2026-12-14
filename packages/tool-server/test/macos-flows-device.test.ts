@@ -406,6 +406,21 @@ describe("the launch step on a Mac app", () => {
     expect(calls.map((c) => c.tool)).toEqual(["restart-app"]);
   });
 
+  it("fails a native entry with a url before restart-app", async () => {
+    await writeFlow("link", {
+      executionPrerequisite: "",
+      steps: [{ kind: "launch", app: { native: { app: APP, url: "acme://home" } } }],
+    });
+    const { registry, calls } = makeRegistry();
+    const result = await run(registry, "link", { device: MAC_DEVICE });
+    expect(result.steps[0]).toMatchObject({ kind: "launch", status: "error" });
+    expect(result.steps[0]!.reason).toContain(
+      "launch with a url is not supported on a Mac app. It works on iOS and tvOS simulators, " +
+        "physical iPhones, and Android. Give `macos` its own launch entry without url"
+    );
+    expect(calls.map((c) => c.tool)).not.toContain("restart-app");
+  });
+
   it("passes the launch with restart-app's note as its warning", async () => {
     await writeLaunch();
     const note = `${APP} started, but no window appeared within 5 s.`;
