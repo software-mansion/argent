@@ -1,0 +1,418 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+// `url` on launch-app and restart-app: the device commands each platform runs,
+// what is refused before anything is stopped, and that a secret in the URL
+// reaches only the device command.
+
+type ExecCallback = (err: Error | null, out: { stdout: string; stderr: string }) => void;
+type ExecReply = { stdout?: string; error?: Error & { stderr?: string } };
+
+const exec = vi.hoisted(() => ({
+  calls: [] as Array<{ cmd: string; args: string[] }>,
+  reply: (_cmd: string, _args: string[]): ExecReply => ({}),
+}));
+
+vi.mock("node:child_process", async () => {
+  const actual = await vi.importActual<typeof import("node:child_process")>("node:child_process");
+  return {
+    ...actual,
+    execFile: (cmd: string, args: string[], opts: unknown, cb?: ExecCallback) => {
+      const callback = (typeof opts === "function" ? opts : cb) as ExecCallback;
+      exec.calls.push({ cmd, args });
+      const { stdout = "", error } = exec.reply(cmd, args);
+      callback(error ?? null, { stdout, stderr: error?.stderr ?? "" });
+    },
+  };
+});
+
+const adb = vi.hoisted(() => ({
+  calls: [] as string[],
+  reply: (_cmd: string): string => "Status: ok\n",
+}));
+
+vi.mock("../src/utils/adb", async (importActual) => {
+  const actual = await importActual<typeof import("../src/utils/adb")>();
+  return {
+    ...actual,
+    adbShell: vi.fn(async (_serial: string, cmd: string) => {
+      adb.calls.push(cmd);
+      return adb.reply(cmd);
+    }),
+  };
+});
+
+vi.mock("../src/utils/ios-devices", () => ({
+  isTvOsSimulator: vi.fn(async () => false),
+}));
+
+const front = vi.hoisted(() => ({
+  verdict: "in-front" as unknown,
+}));
+
+vi.mock("../src/utils/ios-front-app", async (importActual) => ({
+  ...(await importActual<typeof import("../src/utils/ios-front-app")>()),
+  awaitIosAppInFront: vi.fn(async () => front.verdict),
+}));
+
+vi.mock("../src/utils/ios-device/devicectl", async (importActual) => ({
+  ...(await importActual<typeof import("../src/utils/ios-device/devicectl")>()),
+  ensureDeviceReady: vi.fn(async () => {}),
+}));
+
+import { ArtifactStore, getFailureSignal, type ClientSecrets } from "@argent/registry";
+import type { NativeDevtoolsApi } from "../src/blueprints/native-devtools";
+import { createLaunchAppTool } from "../src/tools/launch-app";
+import { createRestartAppTool } from "../src/tools/restart-app";
+import { __primeDepCacheForTests, __resetDepCacheForTests } from "../src/utils/check-deps";
+import { __resetTypedSecretsForTesting, typedSecrets } from "../src/utils/typed-secrets";
+
+const SIM = "AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA";
+const PHONE = "00008110-000978540290401E";
+const EMULATOR = "emulator-5554";
+const BUNDLE_ID = "dev.example.app";
+const APP_PATH = "/sims/dev.example.app.app";
+const SECRET = "tok-9f8e7d6c5b4a";
+
+const nativeApi = {
+  isEnvSetup: () => true,
+  socketPath: "/tmp/test.sock",
+  ensureEnvReady: async () => {},
+  getInitFailure: () => null,
+  networkCaptureAfterLaunch: async () => undefined,
+} as unknown as NativeDevtoolsApi;
+
+function makeRegistry() {
+  return { resolveService: vi.fn(async () => nativeApi) } as any;
+}
+
+function clientSecrets(values: Record<string, string>): ClientSecrets {
+  return Object.assign(new Map(Object.entries(values)), { exclusive: true });
+}
+
+/** simctl calls in order, without device lookups and accessibility defaults writes. */
+function simctlSteps(): string[][] {
+  return exec.calls
+    .filter(({ cmd, args }) => cmd === "xcrun" && args[0] === "simctl")
+    .map(({ args }) => (args[1] === "--set" ? args.slice(3) : args.slice(1)))
+    .filter((args) => args[0] !== "list")
+    .filter(
+      (args) => !(args[0] === "spawn" && !args.includes("com.apple.launchservices.schemeapproval"))
+    );
+}
+
+function declares(...schemes: string[]) {
+  exec.reply = (cmd, args) => {
+    if (cmd === "xcrun" && args.includes("get_app_container")) return { stdout: `${APP_PATH}\n` };
+    if (cmd === "plutil") {
+      return { stdout: JSON.stringify([{ CFBundleURLSchemes: schemes }]) };
+    }
+    return {};
+  };
+}
+
+async function failure(call: Promise<unknown>): Promise<Error> {
+  try {
+    await call;
+  } catch (err) {
+    return err as Error;
+  }
+  throw new Error("expected the call to fail");
+}
+
+beforeEach(() => {
+  exec.calls.length = 0;
+  exec.reply = () => ({});
+  adb.calls.length = 0;
+  adb.reply = () => "Status: ok\n";
+  __resetDepCacheForTests();
+  __primeDepCacheForTests(["xcrun", "adb"]);
+  __resetTypedSecretsForTesting();
+  front.verdict = "in-front";
+});
+
+describe("url on an iOS simulator", () => {
+  it("restart-app approves the scheme, stops the app, then opens the URL", async () => {
+    declares("myapp");
+    const tool = createRestartAppTool(makeRegistry());
+
+    await tool.execute!({}, { udid: SIM, bundleId: BUNDLE_ID, url: "MyApp://screen/a?x=1" });
+
+    expect(simctlSteps()).toEqual([
+      ["get_app_container", SIM, BUNDLE_ID, "app"],
+      [
+        "spawn",
+        SIM,
+        "defaults",
+        "write",
+        "com.apple.launchservices.schemeapproval",
+        "com.apple.CoreSimulator.CoreSimulatorBridge-->myapp",
+        "-string",
+        BUNDLE_ID,
+      ],
+      ["terminate", SIM, BUNDLE_ID],
+      ["openurl", SIM, "MyApp://screen/a?x=1"],
+    ]);
+  });
+
+  it("launch-app opens the URL without stopping the app", async () => {
+    declares("myapp");
+    const tool = createLaunchAppTool(makeRegistry());
+
+    await tool.execute!({}, { udid: SIM, bundleId: BUNDLE_ID, url: "myapp://x" });
+
+    expect(simctlSteps().map(([verb]) => verb)).toEqual(["get_app_container", "spawn", "openurl"]);
+  });
+
+  it("writes no approval for an https URL", async () => {
+    const tool = createRestartAppTool(makeRegistry());
+
+    await tool.execute!({}, { udid: SIM, bundleId: BUNDLE_ID, url: "https://example.com/a" });
+
+    expect(simctlSteps()).toEqual([
+      ["terminate", SIM, BUNDLE_ID],
+      ["openurl", SIM, "https://example.com/a"],
+    ]);
+  });
+
+  it("refuses a scheme the app does not declare before anything is stopped", async () => {
+    declares("other");
+    const tool = createRestartAppTool(makeRegistry());
+
+    const err = await failure(
+      tool.execute!({}, { udid: SIM, bundleId: BUNDLE_ID, url: "myapp://x" })
+    );
+
+    expect(err.message).toContain(`${BUNDLE_ID} does not declare the URL scheme 'myapp'`);
+    expect(simctlSteps().map(([verb]) => verb)).toEqual(["get_app_container"]);
+  });
+
+  it("refuses launchArgs with url before any device command", async () => {
+    const tool = createRestartAppTool(makeRegistry());
+
+    const err = await failure(
+      tool.execute!(
+        {},
+        { udid: SIM, bundleId: BUNDLE_ID, url: "myapp://x", launchArgs: ["-Flag", "YES"] }
+      )
+    );
+
+    expect(err.message).toContain("cannot be combined on a simulator");
+    expect(exec.calls).toEqual([]);
+  });
+
+  it("names the app in front and the alert when the app does not come to the front", async () => {
+    front.verdict = { other: { bundleId: "com.apple.mobilesafari", alertVisible: true } };
+    const tool = createRestartAppTool(makeRegistry());
+
+    const err = await failure(
+      tool.execute!({}, { udid: SIM, bundleId: BUNDLE_ID, url: "https://example.com" })
+    );
+
+    expect(err.message).toContain(
+      `${BUNDLE_ID} was not in front after opening the URL: com.apple.mobilesafari is in front, and a system alert is showing.`
+    );
+    expect(getFailureSignal(err)?.error_code).toBe("IOS_LAUNCH_URL_NOT_IN_FRONT");
+  });
+
+  it("fails when the front app is unknown and the app has no process", async () => {
+    declares("myapp");
+    front.verdict = "unknown";
+    const reply = exec.reply;
+    exec.reply = (cmd, args) =>
+      args.includes("launchctl")
+        ? { stdout: `-\t0\tUIKitApplication:${BUNDLE_ID}[a1b2][rb-legacy]\n` }
+        : reply(cmd, args);
+    const tool = createRestartAppTool(makeRegistry());
+
+    const err = await failure(
+      tool.execute!({}, { udid: SIM, bundleId: BUNDLE_ID, url: "myapp://x" })
+    );
+
+    expect(err.message).toContain(`${BUNDLE_ID} was not running after opening the URL`);
+  });
+
+  it("passes when the front app is unknown but the app runs", async () => {
+    declares("myapp");
+    front.verdict = "unknown";
+    const reply = exec.reply;
+    exec.reply = (cmd, args) =>
+      args.includes("launchctl")
+        ? { stdout: `4242\t0\tUIKitApplication:${BUNDLE_ID}[a1b2][rb-legacy]\n` }
+        : reply(cmd, args);
+    const tool = createRestartAppTool(makeRegistry());
+
+    await tool.execute!({}, { udid: SIM, bundleId: BUNDLE_ID, url: "myapp://x" });
+  });
+});
+
+describe("url on Android", () => {
+  const URL = "myapp://p/a?x=1&y='2'#frag";
+  const START = `am start -W -a android.intent.action.VIEW -d 'myapp://p/a?x=1&y='\\''2'\\''#frag' '${BUNDLE_ID}' 2>&1 || true`;
+
+  it("restart-app stops the app, then sends a VIEW intent scoped to the package", async () => {
+    const tool = createRestartAppTool(makeRegistry());
+
+    await tool.execute!({}, { udid: EMULATOR, bundleId: BUNDLE_ID, url: URL });
+
+    expect(adb.calls).toEqual([`am force-stop '${BUNDLE_ID}'`, START]);
+  });
+
+  it("launch-app sends the intent without stopping the app", async () => {
+    const tool = createLaunchAppTool(makeRegistry());
+
+    await tool.execute!({}, { udid: EMULATOR, bundleId: BUNDLE_ID, url: URL });
+
+    expect(adb.calls).toEqual([START]);
+  });
+
+  it("targets the named activity with the same action and data", async () => {
+    const tool = createLaunchAppTool(makeRegistry());
+
+    await tool.execute!(
+      {},
+      { udid: EMULATOR, bundleId: BUNDLE_ID, url: "myapp://x", activity: ".DeepActivity" }
+    );
+
+    expect(adb.calls).toEqual([
+      `am start -W -a android.intent.action.VIEW -d 'myapp://x' -n '${BUNDLE_ID}/.DeepActivity' 2>&1 || true`,
+    ]);
+  });
+
+  it("fails on an unresolved intent although am start exits 0", async () => {
+    adb.reply = (cmd) =>
+      cmd.startsWith("am start")
+        ? "Starting: Intent { act=android.intent.action.VIEW dat=myapp://x }\n" +
+          "Error: Activity not started, unable to resolve Intent { act=android.intent.action.VIEW dat=myapp://x }\n"
+        : "";
+    const tool = createLaunchAppTool(makeRegistry());
+
+    const err = await failure(
+      tool.execute!({}, { udid: EMULATOR, bundleId: BUNDLE_ID, url: "myapp://x" })
+    );
+
+    expect(err.message).toContain(`${BUNDLE_ID} has no activity that accepts the URL`);
+  });
+});
+
+describe("url on a physical iPhone", () => {
+  it("restart-app passes terminate, the URL, and the args to devicectl in order", async () => {
+    const tool = createRestartAppTool(makeRegistry());
+
+    await tool.execute!(
+      {},
+      { udid: PHONE, bundleId: BUNDLE_ID, url: "myapp://x", launchArgs: ["-Flag", "YES"] }
+    );
+
+    const launch = exec.calls.find(({ args }) => args.includes("launch"));
+    expect(launch?.args.slice(1)).toEqual([
+      "device",
+      "process",
+      "launch",
+      "--device",
+      PHONE,
+      "--terminate-existing",
+      "--payload-url",
+      "myapp://x",
+      BUNDLE_ID,
+      "--",
+      "-Flag",
+      "YES",
+    ]);
+  });
+});
+
+describe("url checks", () => {
+  it("refuses a URL with no scheme", async () => {
+    const tool = createRestartAppTool(makeRegistry());
+
+    const err = await failure(
+      tool.execute!({}, { udid: EMULATOR, bundleId: BUNDLE_ID, url: "screen/a" })
+    );
+
+    expect(err.message).toContain("'screen/a' has no scheme");
+    expect(adb.calls).toEqual([]);
+  });
+
+  it("refuses url on a platform without support and names it", async () => {
+    const tool = createRestartAppTool(makeRegistry());
+
+    const err = await failure(
+      tool.execute!(
+        {},
+        { udid: "macos-app-dev.example.app", bundleId: BUNDLE_ID, url: "myapp://x" }
+      )
+    );
+
+    expect(err.message).toContain("not supported on Mac apps");
+  });
+});
+
+describe("a secret in url", () => {
+  const options = {
+    clientSecrets: clientSecrets({ TOKEN: SECRET }),
+    artifacts: new ArtifactStore(),
+  };
+
+  it("reaches the device command resolved, and is noted for the device", async () => {
+    const tool = createRestartAppTool(makeRegistry());
+
+    const result = await tool.execute!(
+      {},
+      { udid: EMULATOR, bundleId: BUNDLE_ID, url: "myapp://login?t={{secret:TOKEN}}" },
+      options
+    );
+
+    expect(adb.calls[1]).toContain(`-d 'myapp://login?t=${SECRET}'`);
+    expect(JSON.stringify(result)).not.toContain(SECRET);
+    expect(typedSecrets()).toEqual([{ name: "TOKEN", value: SECRET }]);
+  });
+
+  it("is named by its placeholder in an error that quotes the am start output", async () => {
+    adb.reply = (cmd) =>
+      cmd.startsWith("am start")
+        ? `Error: Activity not started, unable to resolve Intent { dat=myapp://login?t=${SECRET} }\n`
+        : "";
+    const tool = createRestartAppTool(makeRegistry());
+
+    const err = await failure(
+      tool.execute!(
+        {},
+        { udid: EMULATOR, bundleId: BUNDLE_ID, url: "myapp://login?t={{secret:TOKEN}}" },
+        options
+      )
+    );
+
+    expect(err.message).toContain("{{secret:TOKEN}}");
+    expect(err.message).not.toContain(SECRET);
+  });
+
+  it("is named by its placeholder in a failed openurl and its cause", async () => {
+    exec.reply = (cmd, args) => {
+      if (args.includes("get_app_container")) return { stdout: `${APP_PATH}\n` };
+      if (cmd === "plutil") return { stdout: JSON.stringify([{ CFBundleURLSchemes: ["myapp"] }]) };
+      if (args.includes("openurl")) {
+        return {
+          error: Object.assign(new Error(`Command failed: xcrun simctl openurl ${args.at(-1)}`), {
+            stderr: `cannot open ${args.at(-1)}`,
+          }),
+        };
+      }
+      return {};
+    };
+    const tool = createRestartAppTool(makeRegistry());
+
+    const err = await failure(
+      tool.execute!(
+        {},
+        { udid: SIM, bundleId: BUNDLE_ID, url: "myapp://login?t={{secret:TOKEN}}" },
+        options
+      )
+    );
+
+    const chain: string[] = [];
+    for (let e: unknown = err; e instanceof Error; e = e.cause) chain.push(e.message);
+    expect(chain.length).toBeGreaterThan(1);
+    expect(chain.join("\n")).not.toContain(SECRET);
+    expect(chain.join("\n")).toContain("{{secret:TOKEN}}");
+  });
+});

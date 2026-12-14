@@ -173,6 +173,45 @@ export function launcherStartArgs(category: string | null): string {
   return category ? ` -a android.intent.action.MAIN -c ${shellQuote(category)}` : "";
 }
 
+/**
+ * `am start -W` with a `VIEW` intent for `url`, scoped to the app's package as
+ * a link a user opens is: the app's intent filter must accept it. No
+ * `BROWSABLE` category, which a filter with only `VIEW` and `DEFAULT` would
+ * reject. An `activity` targets that component and skips the filter. A running
+ * activity that takes the intent receives it in `onNewIntent`. Returns the
+ * note of {@link assertAmStartOk}.
+ */
+export async function startAndroidAppWithUrl(
+  udid: string,
+  bundleId: string,
+  url: string,
+  activity?: string
+): Promise<string | undefined> {
+  const target = activity
+    ? `-n ${shellQuote(normalizeActivityComponent(bundleId, activity))}`
+    : shellQuote(bundleId);
+  // Older Android exits 0 on a failed start and newer exits non-zero, so the
+  // output alone decides, with stderr merged into it.
+  const out = await adbShell(
+    udid,
+    `am start -W -a android.intent.action.VIEW -d ${shellQuote(url)} ${target} 2>&1 || true`,
+    { timeoutMs: 30_000 }
+  );
+  if (/unable to resolve Intent|No Activity found/i.test(out)) {
+    throw new FailureError(
+      `${bundleId} has no activity that accepts the URL. Check the intent filter in its manifest ` +
+        `(action VIEW, category DEFAULT, and the URL's scheme and host): ${out.trim()}`,
+      {
+        error_code: FAILURE_CODES.ANDROID_LAUNCH_AM_START_FAILED,
+        failure_stage: "android_launch_url_unresolved",
+        failure_area: "tool_server",
+        error_kind: "subprocess",
+      }
+    );
+  }
+  return assertAmStartOk(out);
+}
+
 export const androidImpl: PlatformImpl<
   Record<string, unknown>,
   LaunchAppParams,
@@ -180,6 +219,16 @@ export const androidImpl: PlatformImpl<
 > = {
   requires: ["adb"],
   handler: async (_services, params) => {
+    if (params.url !== undefined) {
+      const note = await startAndroidAppWithUrl(
+        params.udid,
+        params.bundleId,
+        params.url,
+        params.activity
+      );
+      const capture = await followNativeNetworkCapture(params.udid, params.bundleId);
+      return { launched: true, bundleId: params.bundleId, ...(note && { note }), ...capture };
+    }
     // Resolve a concrete component on every path so the launch can use
     // `am start -W`, which blocks until the activity is drawn; otherwise
     // describe/tap can race a still-forking process.

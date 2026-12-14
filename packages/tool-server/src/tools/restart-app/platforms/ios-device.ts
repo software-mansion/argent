@@ -29,6 +29,7 @@ export const iosDeviceImpl: PlatformImpl<
     await ensureDeviceReady(params.udid);
     await launchApp(params.udid, params.bundleId, {
       terminateExisting: true,
+      payloadUrl: params.url,
       args: params.launchArgs,
     });
 

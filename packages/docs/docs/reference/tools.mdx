@@ -72,6 +72,32 @@ The SDK and `argent run` return the full JSON object.
 
 `launch-app` and `restart-app` accept `launchArgs`, a list of arguments that Argent passes to the app process at launch. For example, `["-FeatureFlag", "YES"]` overrides a UserDefaults value. `launchArgs` works on Apple simulators, physical iPhones, and Mac apps. Other targets ignore it. If the app already runs, `launch-app` terminates it first, so that the app gets the arguments. On a local iOS simulator, the tool fails if that termination does not finish within 15 seconds. On a remote simulator, `launch-app` and `restart-app` fail if the termination fails for a reason other than the app not running, and launch nothing. On a physical iPhone, the app sees `--` before the arguments. UserDefaults overrides still apply. On a Mac app, `launch-app` applies `launchArgs` only when it starts the app. See [Mac apps](#mac-apps).
 
+`launch-app` and `restart-app` accept `url`, a deep link for the app. The app receives the link as a link that a user opens:
+
+- `restart-app` stops the app, then starts it with the link. The app gets the link at launch (for example, from `Linking.getInitialURL()` in React Native).
+- `launch-app` does not stop the app. A stopped app gets the link at launch. A running app gets the link while it runs.
+
+`url` must have a scheme (for example, `myapp://screen` or `https://example.com`). `url` can contain `{{secret:NAME}}` placeholders. Argent puts the value into the device command only. The result does not contain the value, and an error shows the placeholder.
+
+| Target                  | How Argent opens the link                                                                                                  |
+| ----------------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| iOS and tvOS simulators | `simctl openurl`, after Argent approves the scheme for the app. The simulator then shows no “Open in” prompt.              |
+| Physical iPhone         | `devicectl device process launch --payload-url`                                                                            |
+| Android                 | `am start -W -a android.intent.action.VIEW -d <url> <package>`. With `activity`, Argent sends the intent to that activity. |
+| Other targets           | Not supported. The tool fails and names the platform.                                                                      |
+
+On iOS and tvOS simulators, these rules apply:
+
+- The app must declare a custom scheme in `CFBundleURLTypes` of its `Info.plist`. If it does not, the tool fails before it stops the app.
+- For `http` and `https` links, Argent writes no approval. The system opens the link in the app only if the app is associated with the domain.
+- The approval stays on the simulator. Later `simctl openurl` calls for that scheme also show no prompt.
+- `launchArgs` and `url` cannot be used together.
+- On iOS, the tool waits up to 15 seconds for the app in front. If another app is in front, the tool fails. The error names the app in front and says whether a system alert shows. This can occur when another app declares the same scheme.
+- If Argent cannot read which app is in front, as on tvOS, the tool fails only when the app does not run.
+- Argent Cloud simulators do not support `url`.
+
+On Android, the intent goes to the package and does not name an activity, so the intent filter of the app must accept the link. The tool fails when no activity of the app accepts the link. An `https` link reaches the app also when Android has not verified the domain of the app. Thus a test with an `https` link does not test App Links verification. On a physical iPhone, `launchArgs` and `url` can be used together.
+
 `reinstall-app` uninstalls the app first, so Argent checks the app at `appPath` before the uninstall. The tool fails and keeps the installed app when one of these checks fails:
 
 - `appPath` does not exist, or it is not a `.app` directory (iOS), an `.apk` file (Android), a `.vpkg` file (Vega), or a `.hap` file (HarmonyOS).

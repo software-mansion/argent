@@ -60,6 +60,11 @@ export const iosDeviceImpl: PlatformImpl<
         `${params.bundleId} is system UI: it is always running and cannot take launch arguments.`
       );
     }
+    if (systemUi && params.url !== undefined) {
+      throw new InvalidToolInputError(
+        `${params.bundleId} is system UI and cannot receive a URL. Pass the app that handles it.`
+      );
+    }
 
     await ensureDeviceReady(params.udid);
 
@@ -67,8 +72,12 @@ export const iosDeviceImpl: PlatformImpl<
     // A plain launch only foregrounds an app that is already running, so the
     // arguments would be dropped. Terminate first to apply them.
     if (!systemUi) {
-      await (launchArgs
-        ? launchApp(params.udid, params.bundleId, { terminateExisting: true, args: launchArgs })
+      await (launchArgs || params.url !== undefined
+        ? launchApp(params.udid, params.bundleId, {
+            terminateExisting: launchArgs !== undefined,
+            payloadUrl: params.url,
+            args: launchArgs,
+          })
         : launchApp(params.udid, params.bundleId));
     }
 
