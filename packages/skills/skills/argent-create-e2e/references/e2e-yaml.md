@@ -74,7 +74,7 @@ Send one entry as a YAML string in `e2e-add-step.step`. The leading dash is opti
 | `tap`                     | `tap: { on: { id: row }, times: 2 }`                                             | Double-tap or double-click. Use `on` with options.                                 |
 | `long-press`              | `long-press: { on: { id: note }, duration: 700 }`                                | Hold up to 10000 ms                                                                |
 | `swipe`                   | `swipe: { from: { id: note }, direction: left }`                                 | Finger travel. See [variants](#gesture-targets).                                   |
-| `type`                    | `type: { into: { id: query }, text: Notes, submit: false }`                      | Defaults to Enter. [`clear: true`](#replace-text-in-a-field) replaces its content. |
+| `type`                    | `type: { into: { id: query }, text: Notes, clear: true, submit: false }`         | Taps, types, presses Enter unless `submit: false`. `clear: true` replaces old text |
 | `scroll-to`               | `scroll-to: { target: { id: advanced }, within: { id: list }, direction: down }` | Reveal a target. Optional `from` sets the swipe start.                             |
 | `pinch`                   | `pinch: { on: { id: map }, scale: 1.5 }`                                         | Above 1 zooms in                                                                   |
 | `rotate`                  | `rotate: { on: { id: canvas }, by: 90 }`                                         | Two-finger gesture, positive degrees clockwise                                     |
@@ -104,7 +104,7 @@ Specify exactly one of `direction`, `by` (signed screen fractions), or `to`. `mo
 
 ### Replace text in a field
 
-`clear: true` empties the `into` field after focusing it, then types. It needs `version: 3`. The step fails without clearing if another field keeps focus (not checked on a physical iPhone).
+`clear: true` empties the `into` field after focusing it, then types. The step fails without clearing if another field keeps focus (not checked on a physical iPhone).
 
 ```yaml
 - type: { into: { id: search }, text: Notes, clear: true, submit: false }

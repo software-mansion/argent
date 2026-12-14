@@ -91,7 +91,7 @@ Argent reads a file without `version` as version 1. Set `version: 3` in a new fi
 
 ### Repair or update an existing test
 
-On every platform, selector state fields, `has` scopes, `text: { equals: … }`, `scroll-to.from`, and `type.clear` require `version: 3`.
+On every platform, selector state fields, `has` scopes, `text: { equals: … }`, and `scroll-to.from` require `version: 3`.
 
 On iOS simulators, Argent resolves the selectors of a version 1 or 2 e2e test against the app’s native view hierarchy. A selector from `e2e-tree` can miss in that hierarchy. The runner tree, keyboard, and scroll rules in this reference describe version 3.
 
@@ -540,7 +540,7 @@ The `type` step enters text at the cursor. To replace the entire value, add `cle
 - type: { into: { id: name }, text: Ada, clear: true, submit: false }
 ```
 
-`clear` requires `version: 3`. The step fails, without clearing, when another field keeps the focus after the tap on `into`. It reports an error when no field has the focus. HarmonyOS, TV targets, and Vega do not support `clear`. On a physical iPhone, the step cannot tell which field has the focus, and `clear` deletes up to 100 characters before the cursor without verification. Check the value of the field after the step.
+The step fails, without clearing, when another field keeps the focus after the tap on `into`. It reports an error when no field has the focus. HarmonyOS, TV targets, and Vega do not support `clear`. On a physical iPhone, the step cannot tell which field has the focus, and `clear` deletes up to 100 characters before the cursor without verification. Check the value of the field after the step.
 
 ### Typed secrets in a report
 

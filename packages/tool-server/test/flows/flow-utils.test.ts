@@ -628,29 +628,13 @@ describe("parseFlow", () => {
     ).toThrow(/type.clear must be a boolean/);
   });
 
-  it("refuses type.clear in a file older than version 3", async () => {
-    // An iOS simulator runs an older file on the runner from before `clear`,
-    // which would type beside the old text.
-    for (const steps of [
-      '  - type: { into: email, text: "x", clear: true }\n',
-      '  - when: { visible: Title }\n    steps:\n      - type: { into: email, text: "x", clear: true }\n',
-      '  - echo: hi\nshutdown:\n  - type: { into: email, text: "x", clear: true }\n',
-    ]) {
-      for (const header of ["", "version: 2\n"]) {
-        expect(() => parseFlow(`${header}steps:\n${steps}`)).toThrow(
-          "Invalid e2e test file: type.clear needs `version: 3` at the top of the file"
-        );
-      }
+  it("reads type.clear in a file of any version", async () => {
+    for (const header of ["", "version: 2\n"]) {
+      const flow = parseFlow(
+        `${header}steps:\n  - type: { into: email, text: "x", clear: true }\n`
+      );
+      expect(flow.steps[0]).toMatchObject({ kind: "type", clear: true });
     }
-    expect(() =>
-      parseFlow(
-        "steps:\n" +
-          "  - type: { into: email, text: x, clear: true }\n" +
-          "  - scroll-to: { target: Continue, from: { x: 0.08, y: 0.8 } }\n"
-      )
-    ).toThrow(
-      "Invalid e2e test file: scroll-to.from and type.clear need `version: 3` at the top of the file"
-    );
   });
 
   it("rejects a non-boolean type.submit", async () => {
