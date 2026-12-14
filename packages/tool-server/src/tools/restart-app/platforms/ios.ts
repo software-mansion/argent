@@ -90,6 +90,8 @@ export function makeIosImpl(
           url: params.url,
           stop: terminate,
           ready: accessibility,
+          launchArgs: params.launchArgs,
+          launchEnv: nativeDevtoolsLaunchEnv(nativeDevtools),
           errorCode: FAILURE_CODES.IOS_RESTART_LAUNCH_FAILED,
         });
       } else {

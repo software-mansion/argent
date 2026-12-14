@@ -16,6 +16,7 @@ import { XcodeFirstLaunchPendingError } from "./dependency-errors";
 import { simctlArgsForUdid } from "./ios-device-sets";
 import { SIMCTL_KILL_SIGNAL } from "./simctl-config";
 import { armSimulator } from "./simulator-watcher";
+import { appEnvFromSimctlEnv, launchWithHelper } from "./ios-launch-helper";
 import { declaredUrlSchemes, isWebScheme, urlScheme } from "./url-schemes";
 
 const execFileAsync = promisify(execFile);
@@ -36,6 +37,10 @@ export interface IosSimulatorUrlLaunch {
   stop?: () => Promise<void>;
   /** Settled before the URL is opened: work the launch needs done, run alongside the stop. */
   ready?: Promise<unknown>;
+  /** Only the launch helper passes them: a custom scheme only, and they reach an app it starts. */
+  launchArgs?: readonly string[];
+  /** The env a `simctl launch` of this app would get; the launch helper passes on its `SIMCTL_CHILD_` vars. */
+  launchEnv: NodeJS.ProcessEnv;
   /** The code a failed open reports under. */
   errorCode: FailureCode;
 }
@@ -54,13 +59,45 @@ export interface IosSimulatorUrlLaunch {
  * `openurl` cannot pass the environment `simctl launch` passes, so the app
  * reaches native-devtools through the simulator-wide endpoint that arming the
  * simulator sets.
+ *
+ * A custom scheme goes through the launch helper first: one call that stops the
+ * app, passes the arguments and the environment `simctl launch` would, and
+ * delivers the URL with no prompt and no approval. The `simctl` path is the
+ * fallback when the helper cannot run on this Mac, and it cannot pass
+ * arguments, so a call with them fails there instead of starting the app
+ * without them.
  */
 export async function launchIosSimulatorAppWithUrl(launch: IosSimulatorUrlLaunch): Promise<void> {
   const { udid, bundleId, url } = launch;
   const scheme = urlScheme(url);
   if (!scheme) throw new InvalidToolInputError("`url` has no scheme, such as myapp://.");
+  // `simctl launch` arms the simulator through the dispatch; here the app starts outside it.
+  const prepare = async () => {
+    await launch.ready;
+    await armSimulator(udid);
+  };
+  let prepared: Promise<void> | undefined;
   if (!isWebScheme(scheme)) {
     await assertAppDeclaresScheme(udid, bundleId, scheme);
+    await (prepared = prepare());
+    const launched = await launchWithHelper({
+      udid,
+      bundleId,
+      url,
+      terminate: launch.stop !== undefined,
+      launchArgs: launch.launchArgs,
+      appEnv: appEnvFromSimctlEnv(launch.launchEnv),
+      errorCode: launch.errorCode,
+    });
+    if (launched) return;
+    if (launch.launchArgs?.length) {
+      throw new InvalidToolInputError(
+        "`launchArgs` and `url` cannot be combined here: the launch helper is missing or cannot " +
+          "run with this Xcode or macOS, and the fallback passes no arguments. Nothing was " +
+          "stopped or launched. Pass one of them.",
+        { failure_stage: "ios_launch_url_fallback_with_args" }
+      );
+    }
     await simctl(udid, [
       "spawn",
       udid,
@@ -85,9 +122,7 @@ export async function launchIosSimulatorAppWithUrl(launch: IosSimulatorUrlLaunch
     });
   }
   await launch.stop?.();
-  await launch.ready;
-  // `simctl launch` arms the simulator through the dispatch; here the app starts outside it.
-  await armSimulator(udid);
+  await (prepared ?? prepare());
   try {
     await simctl(udid, ["openurl", udid, url], 30_000);
   } catch (err) {

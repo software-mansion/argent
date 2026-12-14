@@ -121,6 +121,9 @@ const TVOS_AX_BIN_SRC = path.resolve(BIN_SRC_ROOT, "darwin/tvos-ax-service");
 const TVOS_HID_BIN_SRC = path.resolve(BIN_SRC_ROOT, "darwin/tvos-hid-daemon");
 const TVOS_AX_BIN_DEST = path.resolve(BIN_DIR, "darwin/tvos-ax-service");
 const TVOS_HID_BIN_DEST = path.resolve(BIN_DIR, "darwin/tvos-hid-daemon");
+// Simulator launch helper, macOS-only. Optional: without it a launch with a URL uses simctl.
+const SIM_LAUNCHER_BIN_SRC = path.resolve(BIN_SRC_ROOT, "darwin/sim-launcher");
+const SIM_LAUNCHER_BIN_DEST = path.resolve(BIN_DIR, "darwin/sim-launcher");
 // Host platform keys (see hostPlatformKey() in @argent/native-devtools-ios):
 // darwin is a universal binary; Linux ships one single-arch ELF per key;
 // win32 ships a PE `.exe`.
@@ -278,6 +281,16 @@ const ASSETS = [
     required: false,
     copiedLabel: "tvos-hid-daemon binary",
     missLabel: "tvos-hid-daemon binary",
+  },
+  // Launch helper: starts an app on an iOS or tvOS simulator with a URL.
+  {
+    kind: "file",
+    src: SIM_LAUNCHER_BIN_SRC,
+    dest: SIM_LAUNCHER_BIN_DEST,
+    mode: 0o755,
+    required: false,
+    copiedLabel: "sim-launcher binary",
+    missLabel: "sim-launcher binary",
   },
   // argent-macos-helper, the host binary that starts a native Mac app. The two
   // macOS dylibs ship in dylibs/macos/ with the recursive dylibs/ copy.

@@ -54,6 +54,17 @@ vi.mock("../src/utils/ios-front-app", async (importActual) => ({
   awaitIosAppInFront: vi.fn(async () => front.verdict),
 }));
 
+// Missing by default, so the simctl path runs; the launch helper tests set a path.
+const helper = vi.hoisted(() => ({ path: undefined as string | undefined }));
+
+vi.mock("@argent/native-devtools-ios", async (importActual) => ({
+  ...(await importActual<typeof import("@argent/native-devtools-ios")>()),
+  simLauncherBinaryPath: () => {
+    if (!helper.path) throw new Error("sim-launcher binary not found");
+    return helper.path;
+  },
+}));
+
 vi.mock("../src/utils/ios-device/devicectl", async (importActual) => ({
   ...(await importActual<typeof import("../src/utils/ios-device/devicectl")>()),
   ensureDeviceReady: vi.fn(async () => {}),
@@ -64,6 +75,8 @@ import type { NativeDevtoolsApi } from "../src/blueprints/native-devtools";
 import { createLaunchAppTool } from "../src/tools/launch-app";
 import { createRestartAppTool } from "../src/tools/restart-app";
 import { __primeDepCacheForTests, __resetDepCacheForTests } from "../src/utils/check-deps";
+import { rememberDeviceSet } from "../src/utils/ios-device-sets";
+import { __resetLaunchHelperForTests } from "../src/utils/ios-launch-helper";
 import { __resetTypedSecretsForTesting, typedSecrets } from "../src/utils/typed-secrets";
 
 const SIM = "AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA";
@@ -72,6 +85,7 @@ const EMULATOR = "emulator-5554";
 const BUNDLE_ID = "dev.example.app";
 const APP_PATH = "/sims/dev.example.app.app";
 const SECRET = "tok-9f8e7d6c5b4a";
+const HELPER = "/fake/sim-launcher";
 
 const nativeApi = {
   isEnvSetup: () => true,
@@ -98,6 +112,22 @@ function simctlSteps(): string[][] {
     .filter(
       (args) => !(args[0] === "spawn" && !args.includes("com.apple.launchservices.schemeapproval"))
     );
+}
+
+function helperCalls(): string[][] {
+  return exec.calls.filter(({ cmd }) => cmd === HELPER).map(({ args }) => args);
+}
+
+/** A helper run that ends with `exit`, printing `stdout`, as execFile reports it. */
+function helperExit(exit: number | null, stdout = "", extra: Record<string, unknown> = {}) {
+  return {
+    error: Object.assign(new Error(`Command failed: ${HELPER} --url ...`), {
+      code: exit,
+      stdout,
+      stderr: "",
+      ...extra,
+    }),
+  };
 }
 
 function declares(...schemes: string[]) {
@@ -128,6 +158,8 @@ beforeEach(() => {
   __primeDepCacheForTests(["xcrun", "adb"]);
   __resetTypedSecretsForTesting();
   front.verdict = "in-front";
+  helper.path = undefined;
+  __resetLaunchHelperForTests();
 });
 
 describe("url on an iOS simulator", () => {
@@ -163,7 +195,8 @@ describe("url on an iOS simulator", () => {
     expect(simctlSteps().map(([verb]) => verb)).toEqual(["get_app_container", "spawn", "openurl"]);
   });
 
-  it("writes no approval for an https URL", async () => {
+  it("opens an https URL through simctl with no approval, also when the launch helper exists", async () => {
+    helper.path = HELPER;
     const tool = createRestartAppTool(makeRegistry());
 
     await tool.execute!({}, { udid: SIM, bundleId: BUNDLE_ID, url: "https://example.com/a" });
@@ -172,6 +205,7 @@ describe("url on an iOS simulator", () => {
       ["terminate", SIM, BUNDLE_ID],
       ["openurl", SIM, "https://example.com/a"],
     ]);
+    expect(helperCalls()).toEqual([]);
   });
 
   it("refuses a scheme the app does not declare before anything is stopped", async () => {
@@ -186,17 +220,18 @@ describe("url on an iOS simulator", () => {
     expect(simctlSteps().map(([verb]) => verb)).toEqual(["get_app_container"]);
   });
 
-  it("refuses launchArgs with url before any device command", async () => {
+  it("refuses launchArgs with an https url before any device command", async () => {
+    helper.path = HELPER;
     const tool = createRestartAppTool(makeRegistry());
 
     const err = await failure(
       tool.execute!(
         {},
-        { udid: SIM, bundleId: BUNDLE_ID, url: "myapp://x", launchArgs: ["-Flag", "YES"] }
+        { udid: SIM, bundleId: BUNDLE_ID, url: "https://example.com", launchArgs: ["-Flag"] }
       )
     );
 
-    expect(err.message).toContain("cannot be combined on a simulator");
+    expect(err.message).toContain("`launchArgs` cannot be combined with an http(s) `url`");
     expect(exec.calls).toEqual([]);
   });
 
@@ -242,6 +277,230 @@ describe("url on an iOS simulator", () => {
     const tool = createRestartAppTool(makeRegistry());
 
     await tool.execute!({}, { udid: SIM, bundleId: BUNDLE_ID, url: "myapp://x" });
+  });
+});
+
+describe("url on an iOS simulator with the launch helper", () => {
+  const URL = "myapp://screen/a?x=1";
+  const ARGS = ["--udid", SIM, "--bundle-id", BUNDLE_ID];
+  const ENV = ["--env", "NATIVE_DEVTOOLS_IOS_CDP_SOCKET=/tmp/test.sock"];
+
+  /** The app declares myapp; the launch helper answers with `reply`. */
+  function withHelper(reply: () => ExecReply = () => ({ stdout: '{"ok":true,"pid":42}\n' })) {
+    helper.path = HELPER;
+    declares("myapp");
+    const base = exec.reply;
+    exec.reply = (cmd, args) => (cmd === HELPER ? reply() : base(cmd, args));
+  }
+
+  it("restart-app launches through the helper with terminate and the app's env, and writes no approval", async () => {
+    withHelper();
+    vi.stubEnv("SIMCTL_CHILD_EXTRA", "a=b");
+    const tool = createRestartAppTool(makeRegistry());
+
+    try {
+      await tool.execute!({}, { udid: SIM, bundleId: BUNDLE_ID, url: URL });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+
+    expect(helperCalls()).toEqual([
+      [...ARGS, "--url", URL, "--terminate", "--env", "EXTRA=a=b", ...ENV, "--timeout", "30"],
+    ]);
+    expect(simctlSteps()).toEqual([["get_app_container", SIM, BUNDLE_ID, "app"]]);
+  });
+
+  it("passes the device set and the launch arguments", async () => {
+    withHelper();
+    rememberDeviceSet(SIM, "/sets/private");
+    const tool = createRestartAppTool(makeRegistry());
+
+    try {
+      await tool.execute!(
+        {},
+        { udid: SIM, bundleId: BUNDLE_ID, url: URL, launchArgs: ["-Flag", "YES"] }
+      );
+    } finally {
+      rememberDeviceSet(SIM, null);
+    }
+
+    expect(helperCalls()).toEqual([
+      [
+        ...ARGS,
+        "--device-set",
+        "/sets/private",
+        "--url",
+        URL,
+        "--terminate",
+        ...ENV,
+        "--timeout",
+        "30",
+        "--",
+        "-Flag",
+        "YES",
+      ],
+    ]);
+  });
+
+  it("launch-app delivers to the running app, and terminates only to apply launch arguments", async () => {
+    withHelper();
+    const tool = createLaunchAppTool(makeRegistry());
+
+    await tool.execute!({}, { udid: SIM, bundleId: BUNDLE_ID, url: URL });
+    await tool.execute!({}, { udid: SIM, bundleId: BUNDLE_ID, url: URL, launchArgs: ["-Flag"] });
+
+    const [running, restarted] = helperCalls();
+    expect(running).not.toContain("--terminate");
+    expect(restarted).toContain("--terminate");
+    expect(restarted?.slice(-2)).toEqual(["--", "-Flag"]);
+    expect(simctlSteps().map(([verb]) => verb)).toEqual(["get_app_container", "get_app_container"]);
+  });
+
+  it.each([
+    ["the binary is missing", undefined],
+    [
+      "the binary cannot start",
+      () => ({
+        error: Object.assign(new Error(`spawn ${HELPER} EACCES`), {
+          code: "EACCES",
+          syscall: `spawn ${HELPER}`,
+        }),
+      }),
+    ],
+    [
+      "the loader refuses the binary",
+      () =>
+        helperExit(null, "", {
+          signal: "SIGABRT",
+          stderr: "dyld[123]: Symbol not found: _OBJC_CLASS_$_Foo\n",
+        }),
+    ],
+    [
+      "the helper reports it cannot work here (exit 6)",
+      () => helperExit(6, '{"code":"core_simulator_unavailable","message":"no","ok":false}\n'),
+    ],
+  ])("falls back to the simctl path when %s", async (_case, reply) => {
+    withHelper(reply);
+    if (!reply) helper.path = undefined;
+    const tool = createRestartAppTool(makeRegistry());
+
+    await tool.execute!({}, { udid: SIM, bundleId: BUNDLE_ID, url: URL });
+
+    expect(simctlSteps().map(([verb]) => verb)).toEqual([
+      "get_app_container",
+      "spawn",
+      "terminate",
+      "openurl",
+    ]);
+  });
+
+  it("refuses launch arguments on the fallback path, with nothing stopped or opened", async () => {
+    withHelper(() => helperExit(6));
+    const tool = createRestartAppTool(makeRegistry());
+
+    const err = await failure(
+      tool.execute!({}, { udid: SIM, bundleId: BUNDLE_ID, url: URL, launchArgs: ["-Flag"] })
+    );
+
+    expect(err.message).toContain("`launchArgs` and `url` cannot be combined here");
+    expect(simctlSteps().map(([verb]) => verb)).toEqual(["get_app_container"]);
+  });
+
+  it("skips the helper once it reported it cannot work here, unless the call has launch arguments", async () => {
+    withHelper(() => helperExit(6));
+    const tool = createRestartAppTool(makeRegistry());
+
+    await tool.execute!({}, { udid: SIM, bundleId: BUNDLE_ID, url: URL });
+    await tool.execute!({}, { udid: SIM, bundleId: BUNDLE_ID, url: URL });
+    await failure(
+      tool.execute!({}, { udid: SIM, bundleId: BUNDLE_ID, url: URL, launchArgs: ["-Flag"] })
+    );
+
+    expect(helperCalls()).toHaveLength(2);
+  });
+
+  it("does not remember a spawn failure from a lack of processes", async () => {
+    let busy = true;
+    withHelper(() =>
+      busy
+        ? {
+            error: Object.assign(new Error(`spawn ${HELPER} EAGAIN`), {
+              code: "EAGAIN",
+              syscall: `spawn ${HELPER}`,
+            }),
+          }
+        : { stdout: '{"ok":true,"pid":42}\n' }
+    );
+    const tool = createRestartAppTool(makeRegistry());
+
+    await tool.execute!({}, { udid: SIM, bundleId: BUNDLE_ID, url: URL });
+    busy = false;
+    await tool.execute!({}, { udid: SIM, bundleId: BUNDLE_ID, url: URL });
+
+    expect(helperCalls()).toHaveLength(2);
+    expect(simctlSteps().filter(([verb]) => verb === "openurl")).toHaveLength(1);
+  });
+
+  it.each([
+    [
+      "launch_failed (exit 1)",
+      () =>
+        helperExit(
+          1,
+          `{"code":"launch_failed","message":"FBSOpenApplicationErrorDomain 4 for ${URL}","ok":false}\n`
+        ),
+      `Failed to launch ${BUNDLE_ID} on ${SIM} with the URL. The launch helper said: FBSOpenApplicationErrorDomain 4 for <url>`,
+    ],
+    [
+      "timed_out (exit 8)",
+      () => helperExit(8, "not json"),
+      "did not finish within 30s. The app may still start.",
+    ],
+    [
+      "a run killed at the deadline",
+      () => helperExit(null, "", { killed: true, signal: "SIGKILL" }),
+      "did not finish within 30s",
+    ],
+    ["device_not_booted (exit 4)", () => helperExit(4), `Simulator ${SIM} is not booted`],
+    [
+      "a crash with no output",
+      () => helperExit(null, "", { signal: "SIGSEGV" }),
+      "Failed to launch",
+    ],
+  ])("fails with no second launch on %s", async (_case, reply, message) => {
+    withHelper(reply);
+    const tool = createRestartAppTool(makeRegistry());
+
+    const err = await failure(tool.execute!({}, { udid: SIM, bundleId: BUNDLE_ID, url: URL }));
+
+    expect(err.message).toContain(message);
+    expect(err.message).not.toContain(URL);
+    expect(helperCalls()).toHaveLength(1);
+    expect(simctlSteps().map(([verb]) => verb)).toEqual(["get_app_container"]);
+  });
+
+  it("names a secret by its placeholder and quotes no URL in a helper failure", async () => {
+    const secretUrl = `myapp://login?t=${SECRET}`;
+    withHelper(() =>
+      helperExit(1, JSON.stringify({ code: "launch_failed", message: `bad ${secretUrl}` }), {
+        stderr: secretUrl,
+      })
+    );
+    const tool = createRestartAppTool(makeRegistry());
+
+    const err = await failure(
+      tool.execute!(
+        {},
+        { udid: SIM, bundleId: BUNDLE_ID, url: "myapp://login?t={{secret:TOKEN}}" },
+        { clientSecrets: clientSecrets({ TOKEN: SECRET }), artifacts: new ArtifactStore() }
+      )
+    );
+
+    expect(helperCalls()[0]).toContain(secretUrl);
+    expect(err.cause).toBeUndefined();
+    expect(JSON.stringify({ message: err.message, signal: getFailureSignal(err) })).not.toContain(
+      SECRET
+    );
   });
 });
 
