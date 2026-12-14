@@ -484,6 +484,14 @@ export const FAILURE_CODES = {
   BOOT_HARMONY_START_FAILED: "BOOT_HARMONY_START_FAILED",
 
   /**
+   * apksim, an Android device without an emulator image
+   * @see [apksim.ts](../../tool-server/src/utils/apksim.ts)
+   */
+  APKSIM_NO_APP_RUNNING: "APKSIM_NO_APP_RUNNING",
+  APKSIM_CONTROL_FAILED: "APKSIM_CONTROL_FAILED",
+  APKSIM_UNSUPPORTED_INPUT: "APKSIM_UNSUPPORTED_INPUT",
+
+  /**
    * Argent Cloud Android emulators
    * @see [leases.ts](../../tool-server/src/utils/cloud-android/leases.ts)
    */

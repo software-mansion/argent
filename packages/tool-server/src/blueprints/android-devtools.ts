@@ -16,6 +16,7 @@ import { helperManifest } from "@argent/native-devtools-android";
 import { adbForward, runAdb } from "../utils/adb";
 import { resolveAndroidBinary } from "../utils/android-binary";
 import { ensureAndroidDevtoolsInstalled } from "../utils/android-helper-install";
+import { apksimDevtoolsInstance, isApksim } from "../utils/apksim";
 import {
   connectAndroidDevtoolsClient,
   type AndroidDevtoolsClient,
@@ -449,6 +450,7 @@ export const androidDevtoolsBlueprint: ServiceBlueprint<AndroidDevtoolsApi, Devi
     }
 
     const serial = device.id;
+    if (await isApksim(serial)) return apksimDevtoolsInstance(serial);
     const events = new TypedEventEmitter<ServiceEvents>();
 
     const spawned = await spawnHelperWithRepair(serial);

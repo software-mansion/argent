@@ -1074,6 +1074,8 @@ async function sendViaTransport(
   try {
     await sent;
   } catch (cause) {
+    // A transport that already classified its failure (apksim) knows the remedy.
+    if (cause instanceof FailureError) throw cause;
     throw remoteTransportError(cmdName, cause);
   }
 }

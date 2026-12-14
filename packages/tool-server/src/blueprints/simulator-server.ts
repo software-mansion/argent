@@ -36,6 +36,7 @@ import { simctlPbcopy } from "../utils/sim-remote";
 import { registerCaptureOnDemandSender } from "../utils/profiling-devices";
 import { armSimulator } from "../utils/simulator-watcher";
 import { discardHeldTouch } from "../utils/held-touch";
+import { apksimSimulatorServerInstance, isApksim } from "../utils/apksim";
 import {
   detectAgentSocket,
   listAgentReverseSockets,
@@ -736,6 +737,9 @@ export const simulatorServerBlueprint: ServiceBlueprint<SimulatorServerApi, Devi
       // Both the emulator and the physical-device controller talk to the target
       // through adb (gRPC bridge / screen-sharing agent respectively).
       await ensureDep("adb");
+      if (await isApksim(device.id)) {
+        return withHeldTouchTeardown(device.id, apksimSimulatorServerInstance(device));
+      }
     } else {
       // The simulator-server binary only knows iOS and Android; other platforms
       // have their own blueprints (e.g. chromium-cdp), so reaching this factory

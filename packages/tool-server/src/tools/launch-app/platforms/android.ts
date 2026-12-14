@@ -1,6 +1,7 @@
 import { FAILURE_CODES, FailureError } from "@argent/registry";
 import type { PlatformImpl } from "../../../utils/cross-platform-tool";
 import { adbShell, shellQuote, isAndroidTv } from "../../../utils/adb";
+import { apksimLauncherActivity, isApksim } from "../../../utils/apksim";
 import { attachAndroidNetworkInspectorToLaunch } from "../../../blueprints/android-network-inspector";
 import type { LaunchAppParams, LaunchAppResult } from "../types";
 import { similarPackages } from "./similar-packages";
@@ -95,6 +96,10 @@ export async function resolveLauncherActivity(
   }
   const launcher = await resolveFor();
   if (launcher) return { component: launcher, category: LAUNCHER };
+  if (await isApksim(udid)) {
+    const activity = await apksimLauncherActivity(udid, bundleId);
+    return { component: normalizeActivityComponent(bundleId, activity), category: LAUNCHER };
+  }
 
   const pmPath = await adbShell(udid, `pm path ${shellQuote(bundleId)}; true`);
   throw new FailureError(
