@@ -607,6 +607,36 @@ describe("parseFlow", () => {
     expect(parseFlow(serializeFlow(flow)).steps).toEqual(flow.steps);
   });
 
+  it("parses and round-trips type.clear, keeping only the opt-in", async () => {
+    const flow = parseFlow(
+      'version: 3\nsteps:\n  - type: { into: email, text: "a@b.com", clear: true }\n'
+    );
+    expect(flow.steps).toEqual([
+      { kind: "type", into: { text: "email", loose: true }, text: "a@b.com", clear: true },
+    ]);
+    expect(serializeFlow(flow)).toContain("clear: true");
+    expect(parseFlow(serializeFlow(flow)).steps).toEqual(flow.steps);
+    const off = parseFlow(
+      'version: 3\nsteps:\n  - type: { into: email, text: "x", clear: false }\n'
+    );
+    expect(off.steps[0]).not.toHaveProperty("clear");
+  });
+
+  it("rejects a non-boolean type.clear", async () => {
+    expect(() =>
+      parseFlow('version: 3\nsteps:\n  - type: { into: email, text: "x", clear: "yes" }\n')
+    ).toThrow(/type.clear must be a boolean/);
+  });
+
+  it("reads type.clear in a file of any version", async () => {
+    for (const header of ["", "version: 2\n"]) {
+      const flow = parseFlow(
+        `${header}steps:\n  - type: { into: email, text: "x", clear: true }\n`
+      );
+      expect(flow.steps[0]).toMatchObject({ kind: "type", clear: true });
+    }
+  });
+
   it("rejects a non-boolean type.submit", async () => {
     expect(() => parseFlow('steps:\n  - type: { into: email, text: "x", submit: 3 }\n')).toThrow();
   });
