@@ -80,7 +80,8 @@ async function pngDimensions(file: string): Promise<{ w: number; h: number }> {
  * only by a scope select different elements and key apart; a relation-free
  * selector keeps the flat five-field tuple, so baselines committed for
  * unscoped crops keep their filenames. `has` joins the key only when present,
- * so the names of scoped baselines from before it stay as they were.
+ * so the names of scoped baselines from before it stay as they were, and so
+ * does `index`.
  */
 function cropIdentityParts(s: FlowSelector): unknown[] {
   const own: unknown[] = [
@@ -99,6 +100,8 @@ function cropIdentityParts(s: FlowSelector): unknown[] {
   if (states.length > 0) own.push(states);
   // So does an exact text, which came after them.
   if (s.textEquals !== undefined) own.push(["equals", s.textEquals]);
+  // And an index, which came after that.
+  if (s.index !== undefined) own.push(["index", s.index]);
   const scopes = SELECTOR_RELATIONS.filter((relation) => relation !== "has").map((relation) => {
     const nested = s[relation];
     return nested === undefined ? null : cropIdentityParts(nested);

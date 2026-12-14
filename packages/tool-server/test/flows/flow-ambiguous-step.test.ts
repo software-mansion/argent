@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import type { Registry } from "@argent/registry";
+import type { DeviceInfo, Registry } from "@argent/registry";
 import type { DescribeNode, DescribeTreeData } from "../../src/tools/describe/contract";
 import { countedMatches, selectorToNode, type Selector } from "../../src/utils/ui-tree-match";
 
@@ -22,7 +22,13 @@ vi.mock("../../src/tools/flows/flow-tree", async (importOriginal) => ({
 import { createFlowAddStepTool } from "../../src/tools/flows/flow-add-step";
 import { flowStartRecordingTool } from "../../src/tools/flows/flow-start-recording";
 import { createRunFlowTool } from "../../src/tools/flows/flow-run";
-import { __resetRecordingsForTesting } from "../../src/tools/flows/flow-utils";
+import {
+  __resetRecordingsForTesting,
+  describeSelector,
+  parseFlow,
+  serializeFlow,
+} from "../../src/tools/flows/flow-utils";
+import { waitForFrame } from "../../src/tools/flows/flow-actions";
 import { useAutoAdvancingClock } from "../helpers/auto-clock";
 
 useAutoAdvancingClock();
@@ -80,10 +86,16 @@ function filePath(name: string): string {
   return path.join(tmpDir, ".argent", "e2e", `${name}.yaml`);
 }
 
-async function record(step: string, name = "board") {
+async function record(step: string, name = "board", vars?: Record<string, string>) {
   await flowStartRecordingTool.execute(
     {},
-    { udid: DEVICE, name, project_root: tmpDir, executionPrerequisite: "on the board" }
+    {
+      udid: DEVICE,
+      name,
+      project_root: tmpDir,
+      executionPrerequisite: "on the board",
+      ...(vars ? { vars } : {}),
+    }
   );
   const before = await fs.readFile(filePath(name), "utf8");
   const result = await createFlowAddStepTool(registry()).execute(
@@ -130,14 +142,15 @@ describe("a recorded action whose selector names several elements", () => {
       Array.from(
         { length: 10 },
         (_, i) =>
-          `${String(i + 1).padStart(2)}. Button "Delete" id=row-delete  ` +
+          `${String(i).padStart(2)}. Button "Delete" id=row-delete  ` +
           `(0.89,${+(0.1 + i * 0.06).toFixed(3)},0.064,0.04)`
       )
     );
     expect(lines.slice(11)).toEqual([
       "and 3 more.",
       "Send the step again with a selector that matches only the one you mean: " +
-        "add within, next, has, or a role. The e2e test file did not change.",
+        "add within, next, has, or a role. If none tells them apart, add index with the " +
+        "number of the one you mean. The e2e test file did not change.",
     ]);
     expect(taps).toEqual([]);
     expect(changed).toBe(false);
@@ -236,6 +249,8 @@ describe("a recorded action whose selector names several elements", () => {
     const { message, changed } = await record("tap: Delete");
 
     expect(message).toMatch(/^Not recorded: text="Delete" matches 2 elements, so no tap was sent/);
+    // `{ text: Delete, index }` counts only the text match, and `{ id: Delete, index }` only the id one.
+    expect(message).not.toContain("index");
     expect(taps).toEqual([]);
     expect(changed).toBe(false);
   });
@@ -550,5 +565,314 @@ describe("countedMatches", () => {
     const items = [0.15, 0.3, 0.45].map((y) => n({ label: `Item ${y}`, frame: at(y) }));
 
     expect(count([list, ...items], { within: { identifier: "list" } })).toEqual(items);
+  });
+});
+
+// Three rows that show the same station, as a timetable lists them.
+const STATION = "Berlin Hauptbahnhof";
+const ROW_Y = [0.2, 0.4, 0.6];
+function stations(patch: (i: number) => Partial<DescribeNode> = () => ({})): DescribeNode[] {
+  return ROW_Y.map((y, i) =>
+    n({
+      role: "TextView",
+      label: STATION,
+      frame: { x: 0.1, y, width: 0.4, height: 0.05 },
+      ...patch(i),
+    })
+  );
+}
+// The center of each row, where a tap goes.
+const rowTap = (i: number) => ({
+  x: expect.closeTo(0.3, 9),
+  y: expect.closeTo(ROW_Y[i]! + 0.025, 9),
+});
+
+function v3(steps: string): string {
+  return `version: 3\nsteps:\n${steps}`;
+}
+
+describe("a selector's index", () => {
+  it("is offered after a more specific selector, with the list numbered from 0", async () => {
+    serve(stations());
+
+    const { message } = await record(`tap: { text: ${STATION} }`);
+
+    expect(message.split("\n")).toEqual([
+      `Not recorded: text="${STATION}" matches 3 elements, so no tap was sent. The matches:`,
+      ` 0. TextView "${STATION}"  (0.1,0.2,0.4,0.05)`,
+      ` 1. TextView "${STATION}"  (0.1,0.4,0.4,0.05)`,
+      ` 2. TextView "${STATION}"  (0.1,0.6,0.4,0.05)`,
+      "Send the step again with a selector that matches only the one you mean: add within, " +
+        "next, has, or a role. If none tells them apart, add index with the number of the one " +
+        "you mean. The e2e test file did not change.",
+    ]);
+  });
+
+  it("is offered in map form to a bare string whose matches come from one lookup", async () => {
+    serve(stations());
+
+    const { message } = await record(`tap: ${STATION}`);
+
+    expect(message).toContain(
+      `If none tells them apart, send { text: "${STATION}", index: <number> } with the number of the one you mean.`
+    );
+  });
+
+  it("records a tap on the match at that position, and a replay taps it again", async () => {
+    serve(stations());
+
+    const { message, changed } = await record(`tap: { text: ${STATION}, index: 1 }`);
+    const saved = await fs.readFile(filePath("board"), "utf8");
+    // The recording's prerequisite would hold the replay for an acknowledgment.
+    const replayed = await replay(saved.replace(/^executionPrerequisite:.*\n/m, ""));
+
+    expect(message).toBe("Recorded step 1.");
+    expect(changed).toBe(true);
+    expect(parseFlow(saved).steps[0]).toEqual({
+      kind: "tap",
+      selector: { text: STATION, index: 1 },
+    });
+    expect(replayed.ok).toBe(true);
+    expect(taps).toEqual([rowTap(1), rowTap(1)]);
+  });
+
+  it("counts in reading order, not tree order", async () => {
+    serve(stations().reverse());
+
+    await replay(v3(`  - tap: { text: ${STATION}, index: 0 }\n`));
+
+    expect(taps).toEqual([rowTap(0)]);
+  });
+
+  it("past the end of the list waits, then fails with the count and sends no tap", async () => {
+    serve(stations());
+
+    const recorded = await record(`tap: { text: ${STATION}, index: 5 }`);
+    const replayed = await replay(v3(`  - tap: { text: ${STATION}, index: 5 }\n`));
+
+    expect(recorded.message).toBe(
+      `Not recorded: text="${STATION}" matches 3 elements, so index 5 names none. ` +
+        "The e2e test file did not change."
+    );
+    expect(replayed.steps[0]).toMatchObject({
+      status: "fail",
+      reason: `text="${STATION}" matches 3 elements, so index 5 names none`,
+    });
+    expect(taps).toEqual([]);
+  });
+
+  it("fails as covered when its match is covered, and taps no other match", async () => {
+    serve(stations((i) => (i === 1 ? { coveredBy: 'Toast "Saved"' } : {})));
+
+    const recorded = await record(`tap: { text: ${STATION}, index: 1 }`);
+    const replayed = await replay(v3(`  - tap: { text: ${STATION}, index: 1 }\n`));
+
+    for (const reason of [recorded.message, replayed.steps[0]!.reason]) {
+      expect(reason).toContain(
+        `text="${STATION}" index=1 is covered by Toast "Saved", so no tap was sent.`
+      );
+    }
+    expect(taps).toEqual([]);
+  });
+
+  it("names the first in reading order with 0, where a replay without it takes a free match", async () => {
+    serve(stations((i) => (i === 0 ? { coveredBy: 'Toast "Saved"' } : {})));
+
+    const plain = await replay(v3(`  - tap: { text: ${STATION} }\n`));
+    const first = await replay(v3(`  - tap: { text: ${STATION}, index: 0 }\n`));
+
+    expect(plain.ok).toBe(true);
+    expect(first.steps[0]).toMatchObject({ status: "fail" });
+    expect(taps).toEqual([rowTap(1)]);
+  });
+
+  it("judges each check on the element at that position", async () => {
+    serve(
+      stations((i) => ({
+        label: ["Paris Nord", "Berlin Hbf", "Wien Hbf"][i],
+        ...(i === 2 ? { coveredBy: 'Toast "Saved"' } : {}),
+      }))
+    );
+    const row = (index: number) => `{ role: TextView, index: ${index} }`;
+
+    const result = await replay(
+      v3(
+        [
+          `  - assert: { visible: ${row(1)} }`,
+          `  - assert: { hidden: ${row(2)} }`,
+          `  - assert: { hidden: ${row(3)} }`,
+          `  - assert: { exists: ${row(2)} }`,
+          `  - assert: { text: { in: ${row(1)}, equals: Berlin Hbf } }`,
+          `  - await: { visible: ${row(0)} }`,
+          `  - when: { visible: ${row(1)} }`,
+          `    steps:`,
+          `      - assert: { text: { in: ${row(0)}, equals: Paris Nord } }`,
+          `  - assert: { visible: ${row(2)} }`,
+          "",
+        ].join("\n")
+      )
+    );
+    const exists = await replay(v3(`  - assert: { exists: ${row(3)} }\n`));
+
+    expect(result.steps.map((step) => step.status)).toEqual([
+      ...Array(6).fill("pass"),
+      "pass",
+      "pass",
+      "fail",
+    ]);
+    expect(result.steps.at(-1)!.reason).toContain("covered by");
+    expect(exists.steps[0]).toMatchObject({
+      status: "fail",
+      reason: 'role="TextView" matches 3 elements, so index 3 names none',
+    });
+  });
+
+  it("is not needed on an action whose selector matches one element: the step is saved without it", async () => {
+    serve([
+      n({ role: "Button", label: "Save", frame: { x: 0.1, y: 0.8, width: 0.3, height: 0.05 } }),
+    ]);
+
+    const { message, warning } = await record("tap: { text: Save, index: 2 }");
+    const saved = await fs.readFile(filePath("board"), "utf8");
+
+    expect(message).toBe("Recorded step 1.");
+    expect(warning).toBe(
+      'text="Save" matches one element, so index was not needed. The step was saved without it.'
+    );
+    expect(parseFlow(saved).steps[0]).toEqual({ kind: "tap", selector: { text: "Save" } });
+    expect(taps).toEqual([{ x: expect.closeTo(0.25, 9), y: expect.closeTo(0.825, 9) }]);
+  });
+
+  it("is saved away also from a selector that takes a var", async () => {
+    serve([
+      n({ role: "Button", label: "Save", frame: { x: 0.1, y: 0.8, width: 0.3, height: 0.05 } }),
+    ]);
+
+    const { message } = await record('tap: { text: "{{var:LABEL}}", index: 1 }', "board", {
+      LABEL: "Save",
+    });
+
+    expect(message).toBe("Recorded step 1.");
+    expect(parseFlow(await fs.readFile(filePath("board"), "utf8")).steps[0]).toEqual({
+      kind: "tap",
+      selector: { text: "{{var:LABEL}}" },
+    });
+  });
+
+  it("stays on a check whose selector matches one element, and fails a replay past the end", async () => {
+    serve([
+      n({ role: "Button", label: "Save", frame: { x: 0.1, y: 0.8, width: 0.3, height: 0.05 } }),
+    ]);
+
+    const check = await record("assert: { exists: { text: Save, index: 0 } }");
+    const replayed = await replay(v3("  - tap: { text: Save, index: 2 }\n"));
+
+    expect(check.warning).toBeUndefined();
+    expect(parseFlow(await fs.readFile(filePath("board"), "utf8")).steps[0]).toMatchObject({
+      selector: { text: "Save", index: 0 },
+    });
+    expect(replayed.steps[0]).toMatchObject({
+      status: "fail",
+      reason: 'text="Save" matches one element, so index 2 names none',
+    });
+    expect(taps).toEqual([]);
+  });
+
+  it("takes one of several scroll containers without a refusal", async () => {
+    const list = (y: number, label: string) =>
+      n({
+        role: "ScrollView",
+        scrollable: true,
+        frame: { x: 0, y, width: 1, height: 0.3 },
+        children: [n({ role: "TextView", label, frame: { x: 0, y, width: 1, height: 0.05 } })],
+      });
+    serve([list(0.1, "A"), list(0.5, "B")]);
+
+    const { message } = await record(
+      "scroll-to: { target: { text: B }, direction: down, within: { role: ScrollView, index: 1 } }"
+    );
+
+    expect(message).toBe("Recorded step 1.");
+  });
+
+  it("resolves the frame a snapshot crops to", async () => {
+    serve(stations());
+    const env = {
+      registry: registry(),
+      device: { id: DEVICE, platform: "android" } as DeviceInfo,
+    };
+
+    const resolved = await waitForFrame(env, { text: STATION, index: 2 });
+
+    expect(resolved).toEqual({ frame: { x: 0.1, y: 0.6, width: 0.4, height: 0.05 } });
+  });
+});
+
+describe("a selector's index in the file", () => {
+  const parse = (step: string, version = 3) =>
+    parseFlow(`version: ${version}\nsteps:\n  - ${step}\n`);
+
+  it.each([
+    ["a string", 'tap: { text: Save, index: "1" }', /`index` takes a whole number from 0/],
+    ["below 0", "tap: { text: Save, index: -1 }", /`index` takes a whole number from 0/],
+    ["a fraction", "tap: { text: Save, index: 1.5 }", /`index` takes a whole number from 0/],
+    [
+      "in a scope",
+      "tap: { text: Save, within: { id: card, index: 1 } }",
+      /tap.within: `index` cannot go inside a scope .*Put it on the outer selector/,
+    ],
+    [
+      "on a scroll-to target",
+      "scroll-to: { target: { text: Save, index: 1 } }",
+      /scroll-to.target takes no `index`: scrolling changes which match each number names. Scroll with a `swipe` or a `scroll-to` to a unique element, then use `index` in the next step/,
+    ],
+  ])("is refused as %s", (_what, step, refusal) => {
+    expect(() => parse(step)).toThrow(refusal);
+  });
+
+  it("is kept on a scroll-to's within and from", () => {
+    expect(
+      parse(
+        "scroll-to: { target: Zed, within: { role: list, index: 1 }, from: { id: handle, index: 0 } }"
+      ).steps[0]
+    ).toMatchObject({
+      within: { role: "list", index: 1 },
+      from: { selector: { identifier: "handle", index: 0 } },
+    });
+  });
+
+  it("needs version 3, so the runner of older files never meets it", () => {
+    expect(() => parse("tap: { text: Save, index: 1 }", 2)).toThrow(
+      /a selector's `index` needs `version: 3`/
+    );
+  });
+
+  it.each(["nth", "first", "last", "position"])("points %s to index", (key) => {
+    expect(() => parse(`tap: { text: Save, ${key}: 1 }`)).toThrow(
+      /To take one of several matches, add `index`/
+    );
+  });
+
+  it("writes and reads back unchanged, and prints in reasons", () => {
+    const flow = parse("tap: { text: Save, checked: true, index: 2, within: { id: card } }");
+
+    const written = serializeFlow(flow);
+
+    expect(written).toContain("index: 2");
+    expect(parseFlow(written)).toEqual(flow);
+    expect(describeSelector({ text: "Save", index: 2, within: { identifier: "card" } })).toBe(
+      'text="Save" index=2 within (id="card")'
+    );
+  });
+
+  it("is refused in a scope and on a bare string when written", () => {
+    for (const selector of [
+      { text: "Save", within: { identifier: "card", index: 1 } },
+      { text: "Save", loose: true, index: 1 },
+    ]) {
+      expect(() =>
+        serializeFlow({ executionPrerequisite: "", steps: [{ kind: "tap", selector }] })
+      ).toThrow(/index/);
+    }
   });
 });

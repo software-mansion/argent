@@ -80,6 +80,7 @@ import {
 import {
   describeSelector,
   describeTextExpectation,
+  escapeInline,
   IDLE_DEFAULT_STABLE_FOR_MS,
   IDLE_DEFAULT_TIMEOUT_MS,
   IDLE_MIN_STILL_INTERVALS,
@@ -196,6 +197,12 @@ export interface SelectorResolution {
    * it, and no match it judged holds that text whole (see {@link partTextOf}).
    */
   partText?: string;
+  /**
+   * While recording an action: the selector has an `index` and matched one
+   * element, which the action took whatever the number. The step is saved
+   * without the index.
+   */
+  indexNotNeeded?: true;
 }
 
 /** Outcome of a selector directive: ok, or a machine-readable reason it failed. */
@@ -461,10 +468,11 @@ export function probeWhenCondition(
  * a depth bound alone would admit 4^depth loose leaves.)
  *
  * `any` is dropped here: a field-less selector is already what the match engine
- * reads as "every element".
+ * reads as "every element". So is `index`, which picks among the matches
+ * afterwards (see {@link flowSelectorPick}).
  */
 function selectorAlternatives(sel: FlowSelector): Selector[] {
-  const { loose, any: _any, has, within, after, next, ...own } = sel;
+  const { loose, any: _any, index: _index, has, within, after, next, ...own } = sel;
   const scopes = { has, within, after, next };
   let alts: Selector[] =
     loose && own.text !== undefined ? [{ identifier: own.text }, { text: own.text }] : [own];
@@ -517,6 +525,11 @@ function flowFindAll(
   matchFieldValues = false
 ): DescribeNode[] {
   const app = withoutKeyboard(tree);
+  // An index names one element: the condition judges that one alone.
+  if (sel.index !== undefined) {
+    const node = flowSelectorPick(app, sel, matchFieldValues)?.node;
+    return node ? [node] : [];
+  }
   let hidden: DescribeNode[] | undefined;
   let fallback: DescribeNode[] = [];
   for (const s of selectorAlternatives(sel)) {
@@ -546,16 +559,55 @@ function flowFindAll(
 function flowSelectorToNode(
   tree: DescribeNode,
   sel: FlowSelector,
-  matchFieldValues = false
+  matchFieldValues = false,
+  soleMatch = false
 ): DescribeNode | undefined {
-  return flowSelectorPick(tree, sel, matchFieldValues)?.node;
+  return flowSelectorPick(tree, sel, matchFieldValues, soleMatch)?.node;
 }
 
-/** {@link flowSelectorToNode}'s pick, with the strict selector alternative that gave it. */
+/**
+ * {@link flowSelectorToNode}'s pick, with the strict selector alternative that
+ * gave it. With `index`, the element at that position in the matches the pick
+ * ties ({@link countedMatches}), and none past their end. `soleMatch`: while
+ * recording an action, a selector with `index` that matches one element takes
+ * it, whatever the number (the step is saved without the index).
+ */
 function flowSelectorPick(
   tree: DescribeNode,
   sel: FlowSelector,
-  matchFieldValues = false
+  matchFieldValues = false,
+  soleMatch = false
+): SelectorPick | undefined {
+  const pick = lookupPick(tree, sel, matchFieldValues);
+  if (pick === undefined || sel.index === undefined) return pick;
+  const counted = countedMatches(tree, pick.alt, pick.node, matchFieldValues, pick.passed);
+  if (soleMatch && counted.length === 1) return { ...pick, node: counted[0]!, sole: true };
+  const node = counted[sel.index];
+  return node && { ...pick, node };
+}
+
+/**
+ * How many matches a selector's `index` counts among ({@link flowSelectorPick}),
+ * 0 when nothing matches.
+ */
+function indexedCount(tree: DescribeNode, sel: FlowSelector, matchFieldValues = false): number {
+  const pick = lookupPick(tree, sel, matchFieldValues);
+  if (pick === undefined) return 0;
+  return countedMatches(tree, pick.alt, pick.node, matchFieldValues, pick.passed).length;
+}
+
+/** Why a selector's `index` names no element: the list it counts is shorter. */
+function indexMissReason(sel: FlowSelector, count: number): string {
+  const { index, ...rest } = sel;
+  const matches = count === 1 ? "one element" : `${count} elements`;
+  return `${describeSelector(rest)} matches ${matches}, so index ${index} names none`;
+}
+
+/** The pick of {@link flowSelectorPick} before an `index` applies. */
+function lookupPick(
+  tree: DescribeNode,
+  sel: FlowSelector,
+  matchFieldValues: boolean
 ): SelectorPick | undefined {
   let key: SelectorPick | undefined;
   let banner: SelectorPick | undefined;
@@ -599,6 +651,8 @@ interface SelectorPick {
    * for this one. Once its cover goes, such a pick takes the action instead.
    */
   passed: { node: DescribeNode; selector: Selector }[];
+  /** The selector has an `index` and matched one element, which `soleMatch` took. */
+  sole?: true;
 }
 
 /**
@@ -1063,11 +1117,16 @@ async function waitForFrames(
   let blocked: FramesMiss["blocked"];
   let truncated: boolean | undefined;
   let noLibrary: HitCheckMissing | undefined;
+  // How many matches the index of the unresolved selector counts among, when it names none.
+  let indexCount: number | undefined;
+  // While recording, the element a selector with `index` presses is the one it
+  // matches when it matches one.
+  const soleMatch = (i: number): boolean => env.recording === true && touched[i] !== undefined;
   // Where the step presses on a read, with the element it means to press.
   const presses = (data: DescribeTreeData): Press[] => [
     ...pending.flatMap(({ i, selector }) => {
       if (touched[i] === undefined) return [];
-      const node = flowSelectorPick(data.tree, selector, matchFieldValues)?.node;
+      const node = flowSelectorPick(data.tree, selector, matchFieldValues, soleMatch(i))?.node;
       if (!node?.frame) return [];
       return [
         {
@@ -1086,12 +1145,17 @@ async function waitForFrames(
       const tree = settled.tree;
       truncated = settled.truncated === true;
       noLibrary = settled.hitCheckMissing;
-      const picks = selectors.map((s) =>
-        s ? flowSelectorPick(tree, s, matchFieldValues) : undefined
+      const picks = selectors.map((s, i) =>
+        s ? flowSelectorPick(tree, s, matchFieldValues, soleMatch(i)) : undefined
       );
       const nodes = picks.map((pick) => pick?.node);
       for (const { i, selector } of pending) {
-        env.onResolve?.({ selector, data: settled, node: nodes[i] });
+        env.onResolve?.({
+          selector,
+          data: settled,
+          node: nodes[i],
+          ...(picks[i]?.sole ? { indexNotNeeded: true } : {}),
+        });
       }
       const blockOf = (i: number): TouchBlock | undefined => {
         const node = nodes[i];
@@ -1106,6 +1170,8 @@ async function waitForFrames(
         for (const { i, selector } of pending) {
           const pick = picks[i];
           if (!env.recording || touched[i] === undefined || pick === undefined) continue;
+          // An index names one of the matches.
+          if (selector.index !== undefined) continue;
           const matches = countedMatches(
             pick.tree,
             pick.alt,
@@ -1116,7 +1182,7 @@ async function waitForFrames(
           if (matches.length > 1) {
             return {
               unresolved: selector,
-              ambiguous: { gesture: touched[i]!, data: settled, matches },
+              ambiguous: { gesture: touched[i]!, data: settled, matches, pick },
             };
           }
         }
@@ -1126,12 +1192,18 @@ async function waitForFrames(
         return { frames: nodes.map((node) => node?.frame), ...warnedBy(...new Set(parts)) };
       }
       unresolved = missing.selector;
+      indexCount =
+        unresolved.index !== undefined && nodes[missing.i] === undefined
+          ? indexedCount(tree, unresolved, matchFieldValues) || undefined
+          : undefined;
       const block = blockOf(missing.i);
       blocked = block && { gesture: touched[missing.i]!, block };
       if (block?.kind === "no-library") {
         // No wait updates a library. A service can still start: a fresh
         // tool-server answers before its simulator watcher creates one.
-        if (block.missing.cause === "too-old") return { unresolved, blocked, truncated, noLibrary };
+        if (block.missing.cause === "too-old") {
+          return { unresolved, blocked, truncated, noLibrary, indexCount };
+        }
         waitUntil = started + NATIVE_DEVTOOLS_CONNECT_BUDGET_MS;
       } else {
         waitUntil = deadline;
@@ -1147,7 +1219,7 @@ async function waitForFrames(
         if (m === "connected") continue;
         blocked = { ...blocked, block: { kind: "no-library", ...m } };
       }
-      return { unresolved, blocked, truncated, noLibrary };
+      return { unresolved, blocked, truncated, noLibrary, indexCount };
     }
     const sleepMs = Math.min(POLL_INTERVAL_MS, Math.max(0, waitUntil - Date.now()));
     if (!(await sleepOrAbort(sleepMs, env.signal))) return "aborted";
@@ -1185,7 +1257,14 @@ interface FramesMiss {
   /** The last tree the miss was judged on was read without the app's library. */
   noLibrary?: HitCheckMissing;
   /** While recording: the selector named several elements on `data` (see {@link countedMatches}). */
-  ambiguous?: { gesture: TouchGesture; data: DescribeTreeData; matches: DescribeNode[] };
+  ambiguous?: {
+    gesture: TouchGesture;
+    data: DescribeTreeData;
+    matches: DescribeNode[];
+    pick: SelectorPick;
+  };
+  /** The selector's `index` names none of this many matches. */
+  indexCount?: number;
 }
 
 /**
@@ -1367,7 +1446,8 @@ async function waitForFocus(
     try {
       const { tree, source } = await readFlowTree(env);
       if (!FOCUS_REPORTING_SOURCES.has(source)) return;
-      const target = flowSelectorToNode(tree, into, true)?.frame ?? tappedFrame;
+      const target =
+        flowSelectorToNode(tree, into, true, env.recording === true)?.frame ?? tappedFrame;
       if (collectFocused(tree, []).some((n) => framesOverlap(n.frame, target))) return;
     } catch {
       // transient describe failure — retry until the deadline
@@ -1842,13 +1922,25 @@ async function scrollToVisible(
     // container still cuts is scrolled as an uncut one: the window leaves out boxes
     // inside its scroller that clip without scrolling natively (one moved by its own
     // wheel listener), and a wheel at the anchor carries such a box along.
-    const containerPick = within ? flowSelectorPick(tree, within) : undefined;
+    // While recording, a container with `index` that matches one element takes it.
+    const containerPick = within
+      ? flowSelectorPick(tree, within, false, env.recording === true)
+      : undefined;
     const container = containerPick?.node;
-    if (within) env.onResolve?.({ selector: within, data: settled, node: container });
+    if (within) {
+      env.onResolve?.({
+        selector: within,
+        data: settled,
+        node: container,
+        ...(containerPick?.sole ? { indexNotNeeded: true } : {}),
+      });
+    }
     if (within && !container) {
       const missedWithin = `scroll container ${describeSelector(within)} is not visible`;
       // An earlier round may have scrolled a container this read no longer shows.
       const warned = warnedBy(warning, withinWarning);
+      const count = within.index === undefined ? 0 : indexedCount(tree, within);
+      if (count > 0) return { reason: indexMissReason(within, count), ...warned };
       // On a cut tree, a cover the read found still explains the miss.
       if (!cutRead) return { reason: missedWithin, ...warned };
       const cover = coverReason(env, within, missedWithin, {});
@@ -1864,14 +1956,20 @@ async function scrollToVisible(
         [fromSelector, fromSelector && flowSelectorPick(tree, fromSelector)],
       ];
       for (const [selector, pick] of scopes) {
-        if (!selector || !pick) continue;
+        // An index names one of the matches.
+        if (!selector || !pick || selector.index !== undefined) continue;
         const matches = countedMatches(tree, pick.alt, pick.node, false, pick.passed);
         if (matches.length > 1) {
           if (selector === fromSelector) {
             env.onResolve?.({ selector, data: settled, node: pick.node });
           }
           return {
-            reason: ambiguousReason(env, selector, { gesture: "swipe", data: settled, matches }),
+            reason: ambiguousReason(env, selector, {
+              gesture: "swipe",
+              data: settled,
+              matches,
+              pick,
+            }),
             ...warnedBy(warning, withinWarning),
           };
         }
@@ -2586,6 +2684,9 @@ function noLibraryControls(missing: HitCheckMissing): string {
 async function targetMissReason(env: ActionEnv, miss: FramesMiss): Promise<DirectiveOutcome> {
   if (miss.ambiguous)
     return { ok: false, reason: ambiguousReason(env, miss.unresolved, miss.ambiguous) };
+  if (miss.indexCount !== undefined) {
+    return { ok: false, reason: indexMissReason(miss.unresolved, miss.indexCount) };
+  }
   if (!miss.blocked) {
     return await selectorMissReason(env, miss.unresolved, miss.truncated, miss.noLibrary);
   }
@@ -2628,7 +2729,7 @@ const AMBIGUOUS_LISTED = 10;
 function ambiguousReason(
   env: ActionEnv,
   selector: FlowSelector,
-  { gesture, data, matches }: NonNullable<FramesMiss["ambiguous"]>
+  { gesture, data, matches, pick }: NonNullable<FramesMiss["ambiguous"]>
 ): string {
   const listed = matches.slice(0, AMBIGUOUS_LISTED);
   const more = matches.length - listed.length;
@@ -2636,15 +2737,31 @@ function ambiguousReason(
   return [
     `${describeSelector(selector)} matches ${matches.length} elements, so no ${gesture} was sent. The matches:`,
     ...listed.map(
-      (node, k) => `${String(k + 1).padStart(2)}. ${elementLine(data, env.device.id, node, quote)}`
+      (node, k) => `${String(k).padStart(2)}. ${elementLine(data, env.device.id, node, quote)}`
     ),
     ...(more > 0 ? [`and ${more} more.`] : []),
     ...(data.truncated ? [`${TREE_CUT}, so more elements past the cut can match.`] : []),
     `Send the step again with a selector that matches only the one you mean: ` +
       (selector.any
         ? `use a scope that leaves one element, such as next.`
-        : `add within, next, has, or a role.`),
+        : `add within, next, has, or a role.`) +
+      indexSentence(selector, pick),
   ].join("\n");
+}
+
+/**
+ * The refusal's last resort: `index` with a number from its list. Only when a
+ * map selector with `index` counts the same list: a bare string's id and text
+ * lookups both count in it when one passed over the other (`passed`), and a map
+ * takes one lookup.
+ */
+function indexSentence(selector: FlowSelector, pick: SelectorPick): string {
+  const lead = " If none tells them apart, ";
+  if (!selector.loose) return `${lead}add index with the number of the one you mean.`;
+  if (pick.passed.length > 0) return "";
+  const key = pick.alt.identifier !== undefined ? "id" : "text";
+  const value = escapeInline(JSON.stringify(selector.text));
+  return `${lead}send { ${key}: ${value}, index: <number> } with the number of the one you mean.`;
 }
 
 /** What a step that met `cover` over its target can do before it. */
@@ -3863,6 +3980,14 @@ async function waitForCondition(
     !lastReadTrusted && fetchError
       ? ` (the final poll could not read the UI tree: ${fetchError})`
       : "";
+  // The index named none of the matches: say how many there are.
+  if (lastMatches.length === 0 && step.condition !== "hidden" && lastData !== undefined) {
+    const count =
+      step.selector.index === undefined
+        ? 0
+        : indexedCount(withoutKeyboard(lastData.tree), step.selector);
+    if (count > 0) return { ok: false, reason: indexMissReason(step.selector, count) + blipNote };
+  }
   // Nothing matched: say so when the selector looks stale.
   if (explainMiss && lastMatches.length === 0 && step.condition !== "hidden") {
     const stale = await staleSelectorReason(env, step.selector, undefined, {

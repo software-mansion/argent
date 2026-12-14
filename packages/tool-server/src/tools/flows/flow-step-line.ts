@@ -20,6 +20,7 @@ import {
   appendStepToFlow,
   authoringPlatform,
   describeSelector,
+  referenceSource,
   escapeInline,
   isLinkedRecorderCall,
   isBeforeVersion3,
@@ -405,6 +406,11 @@ export async function addStepLine(
       const deferred = result.deferredShutdown;
       const queued = client ? undefined : deferred;
       if (queued) (session.deferredShutdown ??= []).push(queued);
+      // An action's selector with `index` that matched one element is saved
+      // without the index (see `indexNotNeeded`).
+      for (const r of resolutions.values()) {
+        if (r.indexNotNeeded) delete referenceSource(r.selector).index;
+      }
       try {
         saved = await appendStepToFlow(session, withPanelKinds(step, result.reports), block, plan);
       } catch (err) {
@@ -454,7 +460,9 @@ export async function addStepLine(
         ? await treeAfterStep(registry, ctx, run, result.typedSecret)
         : {};
     // A guard and its step with the same text give the same note once.
-    const partNotes = saved ? [...resolutions.values()].map(partTextNote) : [];
+    const partNotes = saved
+      ? [...resolutions.values()].flatMap((r) => [partTextNote(r), indexNote(r)])
+      : [];
     const warning = [
       ...new Set(
         [...result.reports.map((r) => r.warning), ...partNotes].filter(
@@ -759,6 +767,16 @@ function partTextNote(r: SelectorResolution): string | undefined {
   return (
     `text ${text} matched only a part of "${escapeInline(r.partText)}"; to match the whole ` +
     `text, use text: { equals: ${written} }.`
+  );
+}
+
+/** A saved action whose selector's `index` was not needed: one element matched. */
+function indexNote(r: SelectorResolution): string | undefined {
+  if (!r.indexNotNeeded) return undefined;
+  const { index: _index, ...rest } = r.selector;
+  return (
+    `${describeSelector(rest)} matches one element, so index was not needed. ` +
+    "The step was saved without it."
   );
 }
 

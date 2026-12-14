@@ -163,6 +163,15 @@ const CASES = {
       target: 'role=Switch checked=false next ("Wi-Fi")',
     },
     {
+      // An index prints after the states and before the scopes.
+      step: {
+        kind: "tap",
+        selector: { text: "Row", index: 1, within: { identifier: "list" } },
+      },
+      summary: '1. tap: {"index":1,"text":"Row","within":{"id":"list"}}',
+      target: '"Row" index=1 within (id=list)',
+    },
+    {
       step: { kind: "tap", x: 0.5, y: 0.25 },
       summary: "1. tap: (0.5, 0.25)",
       target: "(0.5, 0.25)",

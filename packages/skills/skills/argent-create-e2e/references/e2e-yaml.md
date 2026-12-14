@@ -45,13 +45,14 @@ Prefer explicit maps. All fields must match. A bare string (`tap: Save`) tries I
 - tap: { role: Switch, next: { text: Wi-Fi }, checked: false }
 - assert: { visible: { id: home-tab, selected: true } }
 - assert: { exists: { any: true, next: { id: heading } } }
+- tap: { text: Berlin Hauptbahnhof, index: 1 }
 ```
 
 `equals` matches the whole label or value, ignores case, and accepts vars. `Follow` excludes `Following`. A `matches` regex preserves case and whitespace and rejects vars.
 
 `within` finds a control inside a frame. `has` finds a frame containing a match. `after` matches followers in reading order. `next` picks the nearest matching follower, possibly in a later row. Use `within` to require the same row. Nest up to six scope keys per selector. Pair `any: true` with `within`, `after`, or `next`. Put `checked`, `selected`, or `disabled` inside the selector with a target. `checked: false` requires an explicitly unchecked control.
 
-Narrow ambiguous actions when recording. Replay ranks matches and can choose a different control. `visible` and `exists` accept any qualifying match. `hidden` requires no visible match. A `text` check reads the first visible match in reading order.
+Narrow ambiguous actions when recording. Replay ranks matches and can choose a different control. A refused action lists its matches from 0. If no ID, text, or scope tells them apart, add `index: <number>` to the map selector. `index` counts on-screen matches in reading order, so it shifts after a scroll or a data change. It can't go in a scope or a `scroll-to` target. On an action that matches one element, the recorder drops it with a warning. `visible` and `exists` accept any qualifying match. `hidden` requires no visible match. A `text` check reads the first visible match in reading order.
 
 The runner tree can include controls missing from `describe`. A covered control can satisfy `exists` and `hidden` together. On a cut tree, prove navigation with a visible destination control. Reduce what's on screen and repeat absence checks on a complete tree. Prefer IDs or full labels for targets and scopes.
 

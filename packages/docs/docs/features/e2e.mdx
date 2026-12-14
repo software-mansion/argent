@@ -45,7 +45,7 @@ Argent saves each step in the file when the step passes. But a replay of the e2e
 
 `argent link` and the `ARGENT_TOOLS_URL` variable send the tool calls of the agent to a tool-server. Both are a link. Over a link, Argent writes the e2e test file into the project on the computer of the agent. This is also true when the tool-server runs on the same computer, or when its computer has a directory at the same path.
 
-The agent uses a stable text or identifier from the runner tree. Argent finds the element again during replay. If an action matches more than one target during recording, Argent lists the matches so the agent can narrow the selector.
+The agent uses a stable text or identifier from the runner tree. Argent finds the element again during replay. If an action matches more than one target during recording, Argent lists the matches so the agent can narrow the selector. When nothing on the screen tells the matches apart, the agent picks one by its position in that list.
 
 The agent uses coordinates when the control has no usable selector or the action requires a specific point, such as a slider position. See [Runner tree and discovery tree](/docs/reference/e2e-yaml#runner-tree-and-discovery-tree).
 

@@ -119,6 +119,7 @@ function selectorLabel(sel: FlowSelector): string {
   for (const state of SELECTOR_STATES) {
     if (sel[state] !== undefined) parts.push(`${state}=${sel[state]}`);
   }
+  if (sel.index !== undefined) parts.push(`index=${sel.index}`);
   // Each relational scope renders after the fields, parenthesized and
   // recursive, so two steps that differ only by scope don't collapse to the
   // same target label in the report — the scope shape `describeSelector` gives
