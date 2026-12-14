@@ -6,9 +6,15 @@ import { FAILURE_CODES, Registry, getFailureSignal, type DeviceInfo } from "@arg
 import { ANDROID_DEVTOOLS_NAMESPACE } from "../src/blueprints/android-devtools";
 import { describeAndroid } from "../src/tools/describe/platforms/android";
 import { apksimDevtoolsInstance, apksimSimulatorServerInstance } from "../src/utils/apksim";
+import { captureScreenshotUpright } from "../src/utils/rotation-aware-capture";
 import { sendCommand } from "../src/utils/simulator-client";
 
 const adbShell = vi.hoisted(() => vi.fn(async (_serial: string, _command: string) => ""));
+const readAndroidSurfaceRotation = vi.hoisted(() => vi.fn(async () => null));
+vi.mock("../src/utils/device-orientation", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../src/utils/device-orientation")>()),
+  readAndroidSurfaceRotation,
+}));
 const adbExecOutBinary = vi.hoisted(() => vi.fn(async () => Buffer.alloc(0)));
 vi.mock("../src/utils/adb", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../src/utils/adb")>()),
@@ -83,5 +89,15 @@ describe("on apksim", () => {
 
     expect(getFailureSignal(failure)?.error_code).toBe(FAILURE_CODES.APKSIM_CONTROL_FAILED);
     expect(adbExecOutBinary).not.toHaveBeenCalled();
+  });
+
+  it("takes screenshots without the Android rotation probes, which apksim rejects", async () => {
+    const { api } = apksimSimulatorServerInstance(device);
+    const capture = vi.fn(async () => ({ url: "file:///shot.png", path: "/shot.png" }));
+
+    await captureScreenshotUpright(api, device, undefined, undefined, undefined, capture);
+
+    expect(capture).toHaveBeenCalledOnce();
+    expect(readAndroidSurfaceRotation).not.toHaveBeenCalled();
   });
 });

@@ -56,6 +56,17 @@ const composeScreen: ViewDump = {
                 bounds: [63, 2000, 1017, 2100],
               },
               {
+                class: "android.widget.ScrollView",
+                bounds: [0, 2100, 1080, 2400],
+                children: [
+                  {
+                    class: "android.widget.TextView",
+                    text: "Scrolled row",
+                    bounds: [63, 2150, 1017, 2250],
+                  },
+                ],
+              },
+              {
                 class: "android.widget.TextView",
                 resourceId: "#0x1f",
                 text: "Generated id",
@@ -86,6 +97,9 @@ describe("apksim view dump", () => {
     expect(nodes.find((n) => n.label === "Dark mode")).toMatchObject({ checked: true });
     expect(nodes.find((n) => n.label === "Generated id")?.identifier).toBeFalsy();
     expect(nodes.some((n) => /DecorView|ComposeView/.test(n.role))).toBe(false);
+    expect(nodes.find((n) => n.children.some((c) => c.label === "Scrolled row"))?.role).toBe(
+      "ScrollView"
+    );
   });
 });
 

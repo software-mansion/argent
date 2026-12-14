@@ -19,13 +19,14 @@ import { adbShell, shellQuote } from "./adb";
 import { parseManifestLauncherActivity, readZipEntry } from "./apk-package";
 import { getAndroidScreenSize } from "./android-screen";
 import { isAndroidEmulatorSerial } from "./device-info";
+import { isUiAutomatorScrollable } from "../tools/describe/platforms/android/uiautomator-parser";
 import { scaleDecodedPng } from "./png-scale";
 import type { SimulatorServerTransport } from "./simulator-client";
 
 /**
  * apksim runs each Android app as a host process. Its adbd registers with adb
- * as an emulator serial, runs one command per `adb shell` call and has no
- * uiautomator, screencap or working `input`, so Argent reads the screen and
+ * as an emulator serial, rejects shell operators such as `;` and `|`, and has
+ * no uiautomator, screencap or working `input`, so Argent reads the screen and
  * sends touches over the control socket of the app's process instead.
  */
 export async function isApksim(serial: string): Promise<boolean> {
@@ -292,6 +293,7 @@ function isPlainView(node: ViewNode): boolean {
     !node.text &&
     !node.desc &&
     !node.clickable &&
+    !isUiAutomatorScrollable({ class: node.class ?? "" }) &&
     (!id || id.startsWith("android:"))
   );
 }
