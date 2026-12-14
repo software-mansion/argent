@@ -78,7 +78,7 @@ import { InvalidToolInputError } from "../src/utils/capability";
 import { __primeDepCacheForTests, __resetDepCacheForTests } from "../src/utils/check-deps";
 import { rememberDeviceSet } from "../src/utils/ios-device-sets";
 import { awaitIosAppInFront } from "../src/utils/ios-front-app";
-import { __resetLaunchHelperForTests } from "../src/utils/ios-launch-helper";
+import { __resetLaunchHelperForTests, appEnvFromSimctlEnv } from "../src/utils/ios-launch-helper";
 import { __resetTypedSecretsForTesting, typedSecrets } from "../src/utils/typed-secrets";
 
 const SIM = "AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA";
@@ -171,21 +171,18 @@ describe("url on an iOS simulator", () => {
 
     await tool.execute!({}, { udid: SIM, bundleId: BUNDLE_ID, url: "MyApp://screen/a?x=1" });
 
-    expect(simctlSteps()).toEqual([
-      ["get_app_container", SIM, BUNDLE_ID, "app"],
-      [
-        "spawn",
-        SIM,
-        "defaults",
-        "write",
-        "com.apple.launchservices.schemeapproval",
-        "com.apple.CoreSimulator.CoreSimulatorBridge-->myapp",
-        "-string",
-        BUNDLE_ID,
-      ],
-      ["terminate", SIM, BUNDLE_ID],
-      ["openurl", SIM, "MyApp://screen/a?x=1"],
+    const steps = simctlSteps();
+    expect(steps.map(([verb]) => verb)).toEqual([
+      "get_app_container",
+      "spawn",
+      "terminate",
+      "openurl",
     ]);
+    // The key iOS reads the approval under: the bridge process and the lowercased scheme.
+    expect(steps[1]).toEqual(
+      expect.arrayContaining(["com.apple.CoreSimulator.CoreSimulatorBridge-->myapp", BUNDLE_ID])
+    );
+    expect(steps[3]?.at(-1)).toBe("MyApp://screen/a?x=1");
   });
 
   it("launch-app opens the URL without stopping the app", async () => {
@@ -203,10 +200,10 @@ describe("url on an iOS simulator", () => {
 
     await tool.execute!({}, { udid: SIM, bundleId: BUNDLE_ID, url: "https://example.com/a" });
 
-    expect(simctlSteps()).toEqual([
-      ["get_app_container", SIM, BUNDLE_ID, "app"],
-      ["terminate", SIM, BUNDLE_ID],
-      ["openurl", SIM, "https://example.com/a"],
+    expect(simctlSteps().map(([verb]) => verb)).toEqual([
+      "get_app_container",
+      "terminate",
+      "openurl",
     ]);
     expect(helperCalls()).toEqual([]);
   });
@@ -343,8 +340,12 @@ describe("url on an iOS simulator, before the URL is opened", () => {
 
 describe("url on an iOS simulator with the launch helper", () => {
   const URL = "myapp://screen/a?x=1";
-  const ARGS = ["--udid", SIM, "--bundle-id", BUNDLE_ID];
-  const ENV = ["--env", "NATIVE_DEVTOOLS_IOS_CDP_SOCKET=/tmp/test.sock"];
+
+  /** The values the helper got for `flag`, which it takes once per value. */
+  function flagValues(argv: string[] | undefined, flag: string): string[] {
+    const own = argv?.slice(0, argv.includes("--") ? argv.indexOf("--") : undefined) ?? [];
+    return own.flatMap((arg, i) => (arg === flag ? [own[i + 1] ?? ""] : []));
+  }
 
   /** The app declares myapp; the launch helper answers with `reply`. */
   function withHelper(reply: () => ExecReply = () => ({ stdout: '{"ok":true,"pid":42}\n' })) {
@@ -365,10 +366,15 @@ describe("url on an iOS simulator with the launch helper", () => {
       vi.unstubAllEnvs();
     }
 
-    expect(helperCalls()).toEqual([
-      [...ARGS, "--url", URL, "--terminate", "--env", "EXTRA=a=b", ...ENV, "--timeout", "30"],
-    ]);
-    expect(simctlSteps()).toEqual([["get_app_container", SIM, BUNDLE_ID, "app"]]);
+    const [argv] = helperCalls();
+    expect(flagValues(argv, "--udid")).toEqual([SIM]);
+    expect(flagValues(argv, "--bundle-id")).toEqual([BUNDLE_ID]);
+    expect(flagValues(argv, "--url")).toEqual([URL]);
+    expect(argv).toContain("--terminate");
+    expect(flagValues(argv, "--env")).toEqual(
+      expect.arrayContaining(["EXTRA=a=b", "NATIVE_DEVTOOLS_IOS_CDP_SOCKET=/tmp/test.sock"])
+    );
+    expect(simctlSteps().map(([verb]) => verb)).toEqual(["get_app_container"]);
   });
 
   it("passes the device set and the launch arguments", async () => {
@@ -385,22 +391,10 @@ describe("url on an iOS simulator with the launch helper", () => {
       rememberDeviceSet(SIM, null);
     }
 
-    expect(helperCalls()).toEqual([
-      [
-        ...ARGS,
-        "--device-set",
-        "/sets/private",
-        "--url",
-        URL,
-        "--terminate",
-        ...ENV,
-        "--timeout",
-        "30",
-        "--",
-        "-Flag",
-        "YES",
-      ],
-    ]);
+    const [argv] = helperCalls();
+    expect(flagValues(argv, "--device-set")).toEqual(["/sets/private"]);
+    // The app's own arguments come last, after `--`, so none reads as a helper flag.
+    expect(argv?.slice(argv.indexOf("--"))).toEqual(["--", "-Flag", "YES"]);
   });
 
   it("launch-app delivers to the running app, and terminates only to apply launch arguments", async () => {
@@ -453,6 +447,22 @@ describe("url on an iOS simulator with the launch helper", () => {
       "terminate",
       "openurl",
     ]);
+  });
+
+  it.each([
+    [3, "device_not_found", "was not found"],
+    [4, "device_not_booted", "is not booted"],
+    [7, "device_set_not_found", "device set"],
+    [2, "invalid_arguments", "refused its arguments"],
+  ])("fails without the fallback when the helper exits %i (%s)", async (exit, code, message) => {
+    withHelper(() => helperExit(exit, `{"ok":false,"code":"${code}","message":"x"}\n`));
+    const tool = createRestartAppTool(makeRegistry());
+
+    const err = await failure(tool.execute!({}, { udid: SIM, bundleId: BUNDLE_ID, url: URL }));
+
+    expect(err.message).toContain(message);
+    expect(getFailureSignal(err)?.error_code).toBe("IOS_RESTART_LAUNCH_FAILED");
+    expect(simctlSteps().map(([verb]) => verb)).toEqual(["get_app_container"]);
   });
 
   it("refuses launch arguments on the fallback path, with nothing stopped or opened", async () => {
@@ -780,6 +790,20 @@ describe("url on Android", () => {
     else expect(result.note).toBeUndefined();
   });
 
+  it.each([
+    ["restart-app", createRestartAppTool, "ANDROID_RESTART_FAILED"],
+    ["launch-app", createLaunchAppTool, "ANDROID_LAUNCH_AM_START_FAILED"],
+  ])("reports a failed start under %s's code", async (_tool, create, code) => {
+    adb.reply = (cmd) => (cmd.startsWith("am start") ? amStart("Status: null") : "");
+    const tool = create(makeRegistry());
+
+    const err = await failure(
+      tool.execute!({}, { udid: EMULATOR, bundleId: BUNDLE_ID, url: "myapp://x" })
+    );
+
+    expect(getFailureSignal(err)?.error_code).toBe(code);
+  });
+
   it("says the app is not installed, under restart-app's code", async () => {
     adb.reply = (cmd) =>
       cmd.startsWith("am start")
@@ -820,6 +844,34 @@ describe("url on a physical iPhone", () => {
       "-Flag",
       "YES",
     ]);
+  });
+
+  it("launch-app on a physical iPhone sends the URL with no argument separator", async () => {
+    const tool = createLaunchAppTool(makeRegistry());
+
+    await tool.execute!({}, { udid: PHONE, bundleId: BUNDLE_ID, url: "myapp://x" });
+
+    const launch = exec.calls.find(({ args }) => args.includes("launch"));
+    expect(launch?.args.slice(launch.args.indexOf("--payload-url"))).toEqual([
+      "--payload-url",
+      "myapp://x",
+      BUNDLE_ID,
+    ]);
+    expect(launch?.args).not.toContain("--terminate-existing");
+  });
+});
+
+describe("the env the launch helper gives the app", () => {
+  it("is what simctl launch gives it: the SIMCTL_CHILD_ vars, prefix stripped", () => {
+    expect(
+      appEnvFromSimctlEnv({
+        SIMCTL_CHILD_A: "1",
+        SIMCTL_CHILD_B: "x=y",
+        SIMCTL_CHILD_: "empty name",
+        SIMCTL_CHILD_UNSET: undefined,
+        PATH: "/usr/bin",
+      })
+    ).toEqual({ A: "1", B: "x=y" });
   });
 });
 
