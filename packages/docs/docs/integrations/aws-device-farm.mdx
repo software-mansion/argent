@@ -9,67 +9,43 @@ sidebar_custom_props:
 
 # AWS Device Farm
 
-Argent drives the real Android phones and iPhones of [AWS Device Farm](https://aws.amazon.com/device-farm/). For each device, Argent starts a remote access session in your Device Farm project. Argent then sends the actions of the agent to the Appium endpoint of that session.
+Argent drives the real Android phones and iPhones of [AWS Device Farm](https://aws.amazon.com/device-farm/) in your Device Farm project.
 
 ## Prerequisites
 
-- An AWS account with a Device Farm project. Device Farm is in the `us-west-2` Region.
-- AWS access keys for an identity that can call these Device Farm actions: `ListDevices`, `CreateUpload`, `GetUpload`, `CreateRemoteAccessSession`, `GetRemoteAccessSession`, and `StopRemoteAccessSession`.
+- An AWS account with a Device Farm project in the `us-west-2` Region.
+- AWS access keys that can call `ListDevices`, `CreateUpload`, `GetUpload`, `CreateRemoteAccessSession`, `GetRemoteAccessSession`, and `StopRemoteAccessSession` of Device Farm.
 
 ## Connect Argent to Device Farm
 
-Give Argent the ARN of your Device Farm project:
+Give Argent the ARN of your project:
 
 ```bash
 argent config set awsDeviceFarm.projectArn arn:aws:devicefarm:us-west-2:111122223333:project:EXAMPLE
 ```
 
-Give the tool-server your AWS access keys in one of these ways:
-
-- Set `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, and `AWS_SESSION_TOKEN` for temporary keys, in the environment of the tool-server.
-- Put the keys in `~/.aws/credentials` or `~/.aws/config`. Argent reads the `default` profile, or the profile that `AWS_PROFILE` names.
-
-Argent reads access keys only. When your profile signs in with IAM Identity Center or assumes a role, put its temporary keys in the environment variables.
-
-Set the capabilities that every session gets with `awsDeviceFarm.capabilities`:
-
-```bash
-argent config set awsDeviceFarm.capabilities '{"platformName":"Android","appium:automationName":"UiAutomator2"}'
-```
-
-See [Configuration keys](/docs/reference/configuration#available-keys).
+Set `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` (and `AWS_SESSION_TOKEN` for temporary keys) in the environment of the tool-server. Keys in `~/.aws/credentials` for the `AWS_PROFILE` profile also work. See [Configuration](/docs/reference/configuration#available-keys).
 
 ## Open a device
 
-When `awsDeviceFarm.projectArn` is set, `list-devices` shows Device Farm as an entry with kind `hub` and `udid` `webdriver:devicefarm`. Ask the agent to open a device on Device Farm. The agent calls `boot-device` with this `udid`.
+Ask the agent to open a device on AWS Device Farm, for example with these capabilities:
 
-These capabilities select the device:
+```json
+{
+  "platformName": "Android",
+  "appium:automationName": "UiAutomator2",
+  "appium:deviceName": "Google Pixel 8"
+}
+```
 
-| Capability               | Description                                                                                                      |
-| ------------------------ | ---------------------------------------------------------------------------------------------------------------- |
-| `platformName`           | `Android` or `iOS`. Required                                                                                     |
-| `appium:deviceName`      | The name of the device as Device Farm shows it, for example `Google Pixel 8`, or the ARN of the device. Optional |
-| `appium:platformVersion` | The operating system version, for example `15` or `17.4`. Optional                                               |
-| `appium:automationName`  | `UiAutomator2` for Android or `XCUITest` for iOS                                                                 |
+`appium:deviceName` is the device name that Device Farm shows. For an iPhone, use `"platformName": "iOS"` and `"appium:automationName": "XCUITest"`. Device Farm can take several minutes to prepare the device.
 
-Argent selects an available device that matches and starts a remote access session on it. Device Farm prepares the device before the session starts. This can take several minutes, and more when all the sessions that your account can run at the same time are in use. Argent waits up to 15 minutes.
+## Use your app
 
-When no device matches, `boot-device` gives the names of the Device Farm devices for the platform.
+Set `appium:app` to the path of an `.apk` file or a signed `.ipa` file on your computer. Argent uploads it to your project, and Device Farm installs it on the device.
 
-`boot-device` returns the id of the device, for example `webdriver-devicefarm-3fbe75`. It also returns `links.dashboard`, a page where you can see the device in your browser while the agent works.
-
-To install your app at the start of the session, set `appium:app` to the path of an `.apk` file or a signed `.ipa` file on your computer. Argent uploads the file to your Device Farm project, and Device Farm installs it on the device. Device Farm keeps uploaded apps for 30 days.
-
-## What the agent can do
+## Limits
 
 The agent uses the same tools as on an [Appium server](/docs/integrations/appium#what-the-agent-can-do), with the same limits.
 
-## Session life
-
-Device Farm ends a remote access session after 5 minutes without activity, and after 150 minutes in total. Argent keeps the session active while the agent works. After 30 minutes without a tool call on the device, Argent stops keeping it active.
-
-When Device Farm ends the session, Argent starts a new remote access session at the next tool call. The device id does not change. The new session can be on a different device that matches the capabilities, and it starts the app again as the capabilities specify.
-
-`release-device` stops the remote access session. Device Farm counts device minutes until the session stops. Argent also stops all its sessions when the tool-server stops.
-
-See the [tools reference](/docs/reference/tools#devices-and-apps) for the parameters of each tool.
+Ask the agent to release the device, or stop the tool-server. Device Farm counts device minutes until then.
