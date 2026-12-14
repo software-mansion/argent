@@ -373,14 +373,15 @@ describe("paste tool", () => {
       expect(vi.mocked(injectAndroidKeycode)).not.toHaveBeenCalled();
     });
 
-    it("leaves apksim's paste to its transport, which refuses it, instead of a silent adb key", async () => {
-      const refused = new Error("Argent does not support paste on apksim.");
-      const api = { transport: { paste: vi.fn(async () => Promise.reject(refused)) } };
+    it("pastes on apksim through its transport instead of a silent adb key", async () => {
+      const api = { transport: { paste: vi.fn(async () => {}) } };
 
-      await expect(toolFor(api).execute({}, { udid: ANDROID_SERIAL, text: "x" })).rejects.toThrow(
-        refused.message
-      );
+      await expect(toolFor(api).execute({}, { udid: ANDROID_SERIAL, text: "x" })).resolves.toEqual({
+        pasted: true,
+      });
+      expect(api.transport.paste).toHaveBeenCalledWith("x");
       expect(vi.mocked(injectAndroidKeycode)).not.toHaveBeenCalled();
+      expect(fetchMock).not.toHaveBeenCalled();
     });
 
     it("rejects an Android TV emulator", async () => {

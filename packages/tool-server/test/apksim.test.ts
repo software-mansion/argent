@@ -4,9 +4,13 @@ import { createServer, type Server } from "node:net";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
+  apksimDevtoolsInstance,
+  apksimSimulatorServerInstance,
   parseControlReply,
   pressApksimButton,
+  pressKeyOnApksim,
   rememberLaunchedApp,
+  typeOnApksim,
   viewDumpToUiautomatorXml,
   type ViewDump,
 } from "../src/utils/apksim";
@@ -14,6 +18,7 @@ import { parseManifestLauncherActivity } from "../src/utils/apk-package";
 import { parseUiAutomatorDump } from "../src/tools/describe/platforms/android/uiautomator-parser";
 import { adaptFullAndroidHierarchyToDescribeResult } from "../src/tools/flows/flow-android-tree";
 import type { DescribeNode } from "../src/tools/describe/contract";
+import type { DeviceInfo } from "@argent/registry";
 
 function flatten(node: DescribeNode): DescribeNode[] {
   return [node, ...node.children.flatMap(flatten)];
@@ -132,41 +137,56 @@ describe("apksim dialog window", () => {
   });
 });
 
-describe("apksim with two apps running", () => {
+/** Apps under a scratch DROIDSIM_ROOT, each answering its control socket with `answer`. */
+function useFakeApksim() {
   const droidsimRoot = process.env.DROIDSIM_ROOT;
   const servers: Server[] = [];
-  let root: string;
+  const fake = { root: "" };
 
   beforeEach(() => {
-    root = mkdtempSync("/tmp/apksim-");
-    process.env.DROIDSIM_ROOT = root;
+    fake.root = mkdtempSync("/tmp/apksim-");
+    process.env.DROIDSIM_ROOT = fake.root;
   });
 
   afterEach(async () => {
     await Promise.all(servers.map((server) => new Promise((resolve) => server.close(resolve))));
     servers.length = 0;
-    rmSync(root, { recursive: true, force: true });
+    rmSync(fake.root, { recursive: true, force: true });
     if (droidsimRoot === undefined) delete process.env.DROIDSIM_ROOT;
     else process.env.DROIDSIM_ROOT = droidsimRoot;
   });
 
-  async function runApp(bundleId: string, received: string[]): Promise<void> {
-    mkdirSync(join(root, "run", bundleId), { recursive: true });
+  async function runApp(bundleId: string, answer: (command: string) => string): Promise<void> {
+    mkdirSync(join(fake.root, "run", bundleId), { recursive: true });
     const server = createServer((socket) =>
-      socket.on("data", (data) => {
-        received.push(`${bundleId} ${data.toString().trim()}`);
-        socket.end("OK 0\n");
-      })
+      socket.on("data", (data) => socket.end(answer(data.toString().trim())))
     );
     servers.push(server);
-    const path = join(root, "run", bundleId, "control.sock");
+    const path = join(fake.root, "run", bundleId, "control.sock");
     await new Promise<void>((resolve) => server.listen(path, resolve));
+  }
+
+  return { fake, runApp };
+}
+
+function ok(body = ""): string {
+  return `OK ${Buffer.byteLength(body)}\n${body}`;
+}
+
+describe("apksim with two apps running", () => {
+  const { fake, runApp } = useFakeApksim();
+
+  async function recordApp(bundleId: string, received: string[]): Promise<void> {
+    await runApp(bundleId, (command) => {
+      received.push(`${bundleId} ${command}`);
+      return ok();
+    });
   }
 
   /** A process that exits without closing its server leaves the socket file behind. */
   function leaveStaleSocket(bundleId: string): void {
-    mkdirSync(join(root, "run", bundleId), { recursive: true });
-    const path = JSON.stringify(join(root, "run", bundleId, "control.sock"));
+    mkdirSync(join(fake.root, "run", bundleId), { recursive: true });
+    const path = JSON.stringify(join(fake.root, "run", bundleId, "control.sock"));
     execFileSync(process.execPath, [
       "-e",
       `require("node:net").createServer().listen(${path}, () => process.exit(0))`,
@@ -175,10 +195,10 @@ describe("apksim with two apps running", () => {
 
   it("drives the app launched last, even when another app started after it", async () => {
     const received: string[] = [];
-    await runApp("dev.example.first", received);
-    await runApp("dev.example.second", received);
+    await recordApp("dev.example.first", received);
+    await recordApp("dev.example.second", received);
     const past = new Date(Date.now() - 60_000);
-    utimesSync(join(root, "run", "dev.example.first", "control.sock"), past, past);
+    utimesSync(join(fake.root, "run", "dev.example.first", "control.sock"), past, past);
 
     rememberLaunchedApp("emulator-5570", "dev.example.first");
     await pressApksimButton("emulator-5570", "back");
@@ -188,13 +208,113 @@ describe("apksim with two apps running", () => {
 
   it("drives another running app once the app launched last has stopped", async () => {
     const received: string[] = [];
-    await runApp("dev.example.first", received);
+    await recordApp("dev.example.first", received);
     leaveStaleSocket("dev.example.stopped");
 
     rememberLaunchedApp("emulator-5571", "dev.example.stopped");
     await pressApksimButton("emulator-5571", "back");
 
     expect(received).toEqual(["dev.example.first back"]);
+  });
+});
+
+describe("apksim text input", () => {
+  const { runApp } = useFakeApksim();
+
+  /**
+   * One focused field, unless `focused` is false, with `selected` characters at
+   * its end selected. Text and compositions replace the selection or the last
+   * composition. Like a Compose field, it shows an edit in the view tree one
+   * read late; with `masked`, as bullets.
+   */
+  async function runFieldApp(opts: {
+    text: string;
+    selected?: number;
+    focused?: boolean;
+    masked?: boolean;
+  }) {
+    const field = { text: opts.text, shown: opts.text, commands: [] as string[] };
+    let replaceable = opts.selected ?? 0;
+    const replaceTail = (text: string, composing: boolean) => {
+      field.text = field.text.slice(0, field.text.length - replaceable) + text;
+      replaceable = composing ? text.length : 0;
+    };
+    const argument = (command: string) =>
+      JSON.parse(command.split(" ").slice(2).join(" ")) as string;
+    await runApp("dev.example.form", (command) => {
+      field.commands.push(command);
+      if (command.startsWith("input delete ")) {
+        field.text = replaceable ? field.text.slice(-replaceable) : "";
+      }
+      if (command === 'input text ""') return "ERR input text: empty text\n";
+      if (command.startsWith("input text ")) replaceTail(argument(command), false);
+      if (command.startsWith("input compose ")) replaceTail(argument(command), true);
+      for (const key of command.startsWith("input key ") ? command.split(" ").slice(2) : []) {
+        if (key === "67") field.text = field.text.slice(0, -1);
+      }
+      if (command !== "dump-views") return ok();
+      const text = opts.masked ? "\u2022".repeat(field.shown.length) : field.shown;
+      field.shown = field.text;
+      const root = { class: "android.widget.EditText", focused: opts.focused ?? true, text };
+      return ok(
+        JSON.stringify({ display: { width: 1080, height: 2400, rotation: 0 }, windows: [{ root }] })
+      );
+    });
+    return field;
+  }
+
+  it("types the text exactly, with its spaces, quotes and backslashes", async () => {
+    const field = await runFieldApp({ text: "" });
+    const text = '  say "hi" \\ 100%s  ';
+    await typeOnApksim("emulator-5580", text);
+    expect(field.text).toBe(text);
+  });
+
+  it("leaves the text out of the error when apksim refuses it, since it can be a secret", async () => {
+    await runApp("dev.example.form", () => "ERR no window\n");
+    const err = await typeOnApksim("emulator-5581", "hunter2").catch((e: Error) => e);
+    expect(String(err)).toContain("input text");
+    expect(String(err)).not.toContain("hunter2");
+  });
+
+  it("replaces the focused field's text and verifies it once the field shows the edit", async () => {
+    const field = await runFieldApp({ text: "old" });
+    const result = await apksimDevtoolsInstance("emulator-5582").api.setText("new");
+    expect(result).toEqual({ focused: true, verified: true });
+    expect(field.text).toBe("new");
+  });
+
+  it("presses a key as many times as asked", async () => {
+    const field = await runFieldApp({ text: "abcd" });
+    await pressKeyOnApksim("emulator-5585", 67, 3);
+    expect(field.text).toBe("a");
+  });
+
+  it("pastes by entering the text, since apksim has no clipboard to fill", async () => {
+    const field = await runFieldApp({ text: "code: " });
+    const device = { id: "emulator-5586", platform: "android" } as DeviceInfo;
+    await apksimSimulatorServerInstance(device).api.transport!.paste("1234");
+    expect(field.text).toBe("code: 1234");
+  });
+
+  it("clears a field whose text is selected", async () => {
+    const field = await runFieldApp({ text: "hello world", selected: 5 });
+    const result = await apksimDevtoolsInstance("emulator-5587").api.setText("");
+    expect(result).toEqual({ focused: true, verified: true });
+    expect(field.text).toBe("");
+  });
+
+  it("verifies a password field that reads back as bullets", async () => {
+    await runFieldApp({ text: "", masked: true });
+    const result = await apksimDevtoolsInstance("emulator-5583").api.setText("hunter2");
+    expect(result.verified).toBe(true);
+  });
+
+  it("types nothing when no field has focus", async () => {
+    const field = await runFieldApp({ text: "old", focused: false });
+    const result = await apksimDevtoolsInstance("emulator-5584").api.setText("new");
+    expect(result).toEqual({ focused: false, verified: false });
+    expect(field.commands.filter((command) => command.startsWith("input"))).toEqual([]);
   });
 });
 

@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
-import { FAILURE_CODES, Registry, getFailureSignal, type DeviceInfo } from "@argent/registry";
+import { Registry, type DeviceInfo } from "@argent/registry";
 
 // Capture the adb command strings instead of shelling out to a real device.
 // Keep `shellQuote` real (android-input relies on it) — only stub the transport
@@ -25,12 +25,16 @@ const { typeTv } = vi.hoisted(() => ({
 }));
 vi.mock("../src/tools/keyboard/platforms/tv", () => ({ typeTv }));
 
-const { isApksim } = vi.hoisted(() => ({
+const { isApksim, typeOnApksim, pressKeyOnApksim } = vi.hoisted(() => ({
   isApksim: vi.fn(async (_serial: string): Promise<boolean> => false),
+  typeOnApksim: vi.fn(async (_serial: string, _text: string) => {}),
+  pressKeyOnApksim: vi.fn(async (_serial: string, _keycode: number, _repeat?: number) => {}),
 }));
 vi.mock("../src/utils/apksim", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../src/utils/apksim")>()),
   isApksim,
+  typeOnApksim,
+  pressKeyOnApksim,
 }));
 
 // `dispatchByPlatform` preflights the android branch's declared `requires`
@@ -365,12 +369,12 @@ describe("android keyboard impl — routing, keys count, result shape", () => {
     isApksim.mockResolvedValue(false);
   });
 
-  it("refuses to type on apksim, where adb input does nothing", async () => {
+  it("types and presses keys on apksim over its control socket, where adb input does nothing", async () => {
     isApksim.mockResolvedValue(true);
-    const err = await impl
-      .handler({}, { udid: SERIAL, text: "hi" } as KeyboardParams, phone)
-      .catch((e: unknown) => e);
-    expect(getFailureSignal(err)?.error_code).toBe(FAILURE_CODES.APKSIM_TOOL_UNSUPPORTED);
+    await impl.handler({}, { udid: SERIAL, text: "hi" } as KeyboardParams, phone);
+    await impl.handler({}, { udid: SERIAL, key: "backspace", repeat: 3 } as KeyboardParams, phone);
+    expect(typeOnApksim).toHaveBeenCalledWith(SERIAL, "hi");
+    expect(pressKeyOnApksim).toHaveBeenCalledWith(SERIAL, 67, 3);
     expect(adbShell).not.toHaveBeenCalled();
   });
 

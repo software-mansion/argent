@@ -21,13 +21,14 @@ import { getAndroidScreenSize } from "./android-screen";
 import { isAndroidEmulatorSerial } from "./device-info";
 import { isUiAutomatorScrollable } from "../tools/describe/platforms/android/uiautomator-parser";
 import { scaleDecodedPng } from "./png-scale";
+import { sleep } from "./timing";
 import type { SimulatorServerTransport } from "./simulator-client";
 
 /**
  * apksim runs each Android app as a host process. Its adbd registers with adb
  * as an emulator serial, rejects shell operators such as `;` and `|`, and has
  * no uiautomator, screencap or working `input`, so Argent reads the screen and
- * sends touches over the control socket of the app's process instead.
+ * sends touches, keys and text over the control socket of the app's process instead.
  */
 export async function isApksim(serial: string): Promise<boolean> {
   if (!isAndroidEmulatorSerial(serial)) return false;
@@ -90,14 +91,20 @@ export function parseControlReply(data: Buffer): ControlReply | null {
   return data.length < end ? null : { ok: true, body: data.subarray(newline + 1, end) };
 }
 
+/** Typed text can hold a secret, so errors name the command without it. */
+function commandLabel(command: string): string {
+  return command.startsWith("input text ") ? "input text" : command;
+}
+
 function sendControl(socketPath: string, command: string): Promise<Buffer> {
+  const label = commandLabel(command);
   return new Promise((resolve, reject) => {
     const socket = createConnection(socketPath);
     let received = Buffer.alloc(0);
     socket.setTimeout(CONTROL_TIMEOUT_MS, () =>
       socket.destroy(
         controlError(
-          `apksim did not answer '${command}' within ${CONTROL_TIMEOUT_MS} ms. ${RESTART_APP}`,
+          `apksim did not answer '${label}' within ${CONTROL_TIMEOUT_MS} ms. ${RESTART_APP}`,
           "timeout"
         )
       )
@@ -109,7 +116,7 @@ function sendControl(socketPath: string, command: string): Promise<Buffer> {
       if (!reply) return;
       socket.destroy();
       if (reply.ok) resolve(reply.body);
-      else reject(controlError(`apksim refused '${command}': ${reply.error}`, "unknown"));
+      else reject(controlError(`apksim refused '${label}': ${reply.error}`, "unknown"));
     });
     socket.on("error", (err: NodeJS.ErrnoException) =>
       reject(
@@ -121,7 +128,7 @@ function sendControl(socketPath: string, command: string): Promise<Buffer> {
     socket.on("close", () =>
       reject(
         controlError(
-          `apksim closed the connection before answering '${command}'. ${RESTART_APP}`,
+          `apksim closed the connection before answering '${label}'. ${RESTART_APP}`,
           "network"
         )
       )
@@ -440,6 +447,60 @@ export async function pressApksimButton(serial: string, button: string): Promise
   await controlCommand(serial)("back");
 }
 
+/** apksim's IME commits the text into the focused field, as a keyboard would. */
+function textCommand(text: string): string {
+  return `input text ${JSON.stringify(text)}`;
+}
+
+export async function typeOnApksim(serial: string, text: string): Promise<void> {
+  await controlCommand(serial)(textCommand(text));
+}
+
+export async function pressKeyOnApksim(serial: string, keycode: number, repeat = 1): Promise<void> {
+  await controlCommand(serial)(`input key ${Array(repeat).fill(keycode).join(" ")}`);
+}
+
+/** apksim reports the focused field of each window, Compose fields included, as an EditText. */
+function focusedField(node: ViewNode | undefined): ViewNode | undefined {
+  if (!node || node.shown === false) return undefined;
+  for (const child of node.children ?? []) {
+    const field = focusedField(child);
+    if (field) return field;
+  }
+  return node.focused && node.class?.endsWith("EditText") ? node : undefined;
+}
+
+function focusedFieldIn(dump: ViewDump): ViewNode | undefined {
+  for (const window of dump.windows) {
+    const field = focusedField(window.root);
+    if (field) return field;
+  }
+  return undefined;
+}
+
+/** A Compose password field reads back as one bullet per character. */
+function holdsText(field: ViewNode, text: string): boolean {
+  const read = field.text ?? "";
+  return read === text || (read.length === text.length && /^\u2022+$/.test(read));
+}
+
+/** More characters than any field holds: deleting this many around the cursor empties it. */
+const WHOLE_FIELD = 1_000_000;
+
+/**
+ * Deleting around the cursor keeps selected text. Committed text replaces it;
+ * apksim rejects an empty commit, so a composition that is then cancelled does.
+ */
+function replaceFieldCommands(text: string): string[] {
+  const deleteAround = `input delete ${WHOLE_FIELD} ${WHOLE_FIELD}`;
+  if (text) return [deleteAround, textCommand(text)];
+  return [deleteAround, 'input compose " "', 'input compose ""'];
+}
+
+/** A Compose field shows its new text in the view tree a frame after the edit. */
+const READBACK_TIMEOUT_MS = 1_000;
+const READBACK_POLL_MS = 50;
+
 type EndOnDeviceChange = <A extends unknown[], R>(
   call: (...args: A) => Promise<R>
 ) => (...args: A) => Promise<R>;
@@ -477,6 +538,16 @@ export function apksimDevtoolsInstance(serial: string): ServiceInstance<AndroidD
     }
   };
 
+  const focusedFieldHolds = async (text: string): Promise<boolean> => {
+    const deadline = Date.now() + READBACK_TIMEOUT_MS;
+    let field = focusedFieldIn(await readDump());
+    while (!(field && holdsText(field, text)) && Date.now() < deadline) {
+      await sleep(READBACK_POLL_MS);
+      field = focusedFieldIn(await readDump());
+    }
+    return field !== undefined && holdsText(field, text);
+  };
+
   const api: AndroidDevtoolsApi = {
     isReady: () => true,
     getHierarchy: ended(async () => {
@@ -497,7 +568,13 @@ export function apksimDevtoolsInstance(serial: string): ServiceInstance<AndroidD
       await command("ping");
       return { ok: true, idleMs: 0, protocol: "apksim" };
     }),
-    setText: ended(() => refuseOnApksim(serial, "setting text in a field")),
+    setText: ended(async (text, options) => {
+      if (!focusedFieldIn(await readDump())) return { focused: false, verified: false };
+      if (!options?.check) {
+        for (const edit of replaceFieldCommands(text)) await command(edit);
+      }
+      return { focused: true, verified: await focusedFieldHolds(text) };
+    }),
   };
   return { api, dispose: async () => {}, events };
 }
@@ -531,7 +608,9 @@ function apksimTransport(serial: string, ended: EndOnDeviceChange): SimulatorSer
       if (direction === "Down") await command("back");
     }),
     rotate: ended(() => refuseOnApksim(serial, "rotation")),
-    paste: ended(() => refuseOnApksim(serial, "paste")),
+    paste: ended(async (text) => {
+      await command(textCommand(text));
+    }),
     pressKey: ended(() => refuseOnApksim(serial, "key presses")),
     screenshot: ended(async (opts) => writeScreenshot(await command("screenshot"), opts?.scale)),
   };
