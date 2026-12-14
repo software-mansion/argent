@@ -100,7 +100,7 @@ On iOS and tvOS simulators, these rules apply:
 - If Argent cannot read which app is in front, as on tvOS, the tool fails only when the app does not run.
 - Argent Cloud simulators do not support `url`.
 
-On Android, the intent goes to the package, or to `activity` when it is given. Without `activity`, an intent filter of the app must accept the link. The tool fails when no activity of the app accepts the link, or when more than one does and Android shows a chooser. Then pass `activity`. If the same link started the task of the app, Android brings the app to the front without the link, and the tool returns a `note`. An `https` link reaches the app also when Android has not verified the domain of the app. Thus a test with an `https` link does not test App Links verification.
+On Android, the intent goes to the package, or to `activity` when it is given. Without `activity`, an intent filter of the app must accept the link. The tool fails when no activity of the app accepts the link, or when more than one does and Android shows a chooser. Then pass `activity`. If the same link started the task of a standard-mode activity, sending it again may only bring the app forward. An `https` link reaches the app also when Android has not verified the domain of the app. Thus a test with an `https` link does not test App Links verification.
 
 On a physical iPhone, `launchArgs` and `url` can be used together.
 

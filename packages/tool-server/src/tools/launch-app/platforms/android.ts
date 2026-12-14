@@ -28,7 +28,8 @@ export function assertAmStartOk(out: string): string | undefined {
     });
   }
   // "Warning: Activity not started, its current task has been brought to the
-  // front" also comes with Status: ok, and foregrounding is what callers want.
+  // front" also comes with Status: ok. A singleTask or singleTop activity then
+  // still gets the intent in onNewIntent; a standard one does not.
   return undefined;
 }
 
@@ -179,8 +180,8 @@ export function launcherStartArgs(category: string | null): string {
  * a link a user opens is: the app's intent filter must accept it. No
  * `BROWSABLE` category, which a filter with only `VIEW` and `DEFAULT` would
  * reject. An `activity` targets that component and skips the filter. A running
- * activity that takes the intent receives it in `onNewIntent`. Returns a note
- * when the start did not deliver the URL, or the note of {@link assertAmStartOk}.
+ * activity that takes the intent receives it in `onNewIntent`. Returns the note
+ * of {@link assertAmStartOk}.
  * A failed start reports `errorCode`.
  */
 export async function startAndroidAppWithUrl(
@@ -229,7 +230,8 @@ export async function startAndroidAppWithUrl(
   if (/^Activity:\s*android\/\S*(Resolver|Chooser)Activity\s*$/m.test(out)) {
     throw new FailureError(
       `Android shows a chooser, because more than one activity of ${bundleId} accepts the URL, ` +
-        "so the link did not reach the app. Close it with the back button, then pass `activity` to pick one.",
+        "so the link did not reach the app. Close it with the back button. To give the link to one " +
+        "of them, call launch-app or restart-app with `activity`.",
       {
         error_code: errorCode,
         failure_stage: "android_launch_url_chooser",
@@ -238,9 +240,8 @@ export async function startAndroidAppWithUrl(
       }
     );
   }
-  let note: string | undefined;
   try {
-    note = assertAmStartOk(out);
+    return assertAmStartOk(out);
   } catch (err) {
     if (errorCode === FAILURE_CODES.ANDROID_LAUNCH_AM_START_FAILED) throw err;
     throw new FailureError((err as Error).message, {
@@ -250,14 +251,6 @@ export async function startAndroidAppWithUrl(
       error_kind: "subprocess",
     });
   }
-  // Android prints this when the same intent started the task: nothing reaches the app.
-  if (/its current task has been brought to the front/i.test(out)) {
-    return (
-      "Android brought the app to the front without giving it the URL, as the same link " +
-      "started its task. Use restart-app to give the app the link again."
-    );
-  }
-  return note;
 }
 
 export const androidImpl: PlatformImpl<
