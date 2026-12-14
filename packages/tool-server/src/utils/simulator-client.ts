@@ -58,6 +58,8 @@ const FIRST_FRAME_POLL_MS = 250;
  * that cannot from having to be async.
  */
 export interface SimulatorServerTransport {
+  /** Set for a device on this machine: its failures already name their remedy. */
+  local?: boolean;
   touch(opts: {
     type: TouchActionName;
     x: number;
@@ -1074,8 +1076,7 @@ async function sendViaTransport(
   try {
     await sent;
   } catch (cause) {
-    // A transport that already classified its failure (apksim) knows the remedy.
-    if (cause instanceof FailureError) throw cause;
+    if (transport.local) throw cause;
     throw remoteTransportError(cmdName, cause);
   }
 }

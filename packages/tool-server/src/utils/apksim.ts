@@ -389,6 +389,7 @@ function apksimTransport(
   command: (text: string) => Promise<Buffer>
 ): SimulatorServerTransport {
   return {
+    local: true,
     async touch({ type, x, y, secondX }) {
       if (secondX !== undefined) throw unsupportedInput("multi-touch gestures");
       const { width, height } = await readDisplay(serial);
