@@ -160,7 +160,7 @@ import {
   parseChromiumCdpPort,
   resolveDevice,
 } from "../../utils/device-info";
-import { assertSupported, MACOS_APPS_FLAG } from "../../utils/capability";
+import { assertSupported, InvalidToolInputError, MACOS_APPS_FLAG } from "../../utils/capability";
 import { FLAG_ENUM_META_KEY } from "../../utils/flag-gated-text";
 import { getTrackedMacosApp, otherWorktreeOfBuild } from "../../utils/macos-apps";
 import { createRunFlowTool as createVersion2RunFlowTool } from "./version-2/flow-run";
@@ -647,6 +647,16 @@ const URL_LAUNCH_UNSUPPORTED: Partial<Record<string, { name: string; fix: string
   },
 };
 
+/** A sub-tool refused its arguments: `InvalidToolInputError` anywhere in the cause chain. */
+function refusedInput(err: unknown): boolean {
+  let e: unknown = err;
+  // Bounded against a cyclic chain.
+  for (let depth = 0; depth < 8 && e instanceof Error; depth++, e = e.cause) {
+    if (e instanceof InvalidToolInputError) return true;
+  }
+  return false;
+}
+
 /**
  * Execute a `launch` step: start the app from a clean state — terminate and
  * relaunch via `restart-app`, so a copy left running by a prior run can't leak
@@ -717,6 +727,13 @@ async function runLaunch(state: ExecState, app: Launch): Promise<DirectiveOutcom
     // A cancellation makes the sub-tool reject; that rejection is the abort,
     // not an app failure, so it must not be attributed to restart-app.
     if (signal?.aborted) return ABORTED_OUTCOME;
+    // restart-app refuses its input before it stops anything, so the app in
+    // front is the one before.
+    if (refusedInput(err)) {
+      state.treeTarget = before.treeTarget;
+      state.appStarted = before.appStarted;
+      return { ok: false, reason: `restart-app failed: ${errMsg(err)}` };
+    }
     // It may have stopped the app before it failed.
     return {
       ok: false,
