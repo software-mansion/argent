@@ -13,6 +13,7 @@
 | Pinch / rotate gesture      | `gesture-pinch` / `gesture-rotate`       | Two-finger gestures                                                     |
 | Hardware key / rotate       | `button` / `rotate`                      | Home, back, power, volume, appSwitch, actionButton; orientation changes |
 | Shake device                | `shake`                                  | Shake handlers (sim/emu only), Undo-typing prompt, RN dev menu          |
+| GPS location                | `set-location`                           | sim/emu; app needs location permission                                  |
 | Fold device                 | `fold`                                   | Foldables only (`references/foldables.md`)                              |
 | Type text / press named key | `keyboard`                               | Every platform; text or one key per call                                |
 | Paste text                  | `paste`                                  | Only where a user would paste; sim/emu, Mac app                         |
