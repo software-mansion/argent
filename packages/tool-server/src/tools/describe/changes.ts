@@ -12,6 +12,7 @@ import { labelIsText } from "../../utils/element-refs";
  */
 interface ElementState {
   key: string;
+  ref?: string;
   frame: DescribeFrame;
   name: string;
   label?: string;
@@ -49,6 +50,7 @@ function elementState(
   const labelInKey = !uniqueId && !labelIsText(n, source);
   return {
     key: `${n.role}${labelInKey ? label : ""}${id}`,
+    ref,
     frame: n.frame,
     name: `${ref ? `[${ref}] ` : ""}${n.role}${label}${id}`,
     ...(labelInKey ? {} : { label: n.label ?? "" }),
@@ -100,8 +102,8 @@ interface ChangeLines {
   removed: string[];
 }
 
-// Elements a key leaves the label out of pair by label, else only in the same
-// place, so a scrolled form pairs each field with itself.
+// Elements of one key pair by ref, then unchanged, then by label, and else
+// only in the same place, so a scrolled form pairs each field with itself.
 function samePlace(a: DescribeFrame, b: DescribeFrame): boolean {
   return Math.abs(a.x - b.x) <= SAME_PLACE && Math.abs(a.y - b.y) <= SAME_PLACE;
 }
@@ -117,8 +119,15 @@ function pairUp(
     const i = group.findIndex(matches);
     if (i >= 0) previous.set(e, group.splice(i, 1)[0]!);
   };
-  for (const e of after) take(e, (p) => p.label === e.label);
-  for (const e of after) if (!previous.has(e)) take(e, (p) => samePlace(p.frame, e.frame));
+  const rules: ((p: ElementState, e: ElementState) => boolean)[] = [
+    (p, e) => e.ref !== undefined && p.ref === e.ref,
+    (p, e) => p.label === e.label && p.state === e.state,
+    (p, e) => p.label === e.label,
+    (p, e) => samePlace(p.frame, e.frame),
+  ];
+  for (const rule of rules) {
+    for (const e of after) if (!previous.has(e)) take(e, (p) => rule(p, e));
+  }
   return { previous, unpaired };
 }
 

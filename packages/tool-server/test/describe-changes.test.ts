@@ -102,6 +102,31 @@ describe("describe changes", () => {
     expect(lines).toEqual(['+ TextField "Phone"', '- TextField "First"']);
   });
 
+  it("names the row a Mac app lost, whose texts are values and whose buttons look alike", () => {
+    const row = (name: string, y: number, ref: string) => {
+      const button = el("AXButton", "Delete", y);
+      return {
+        nodes: [el("AXStaticText", "", y, { value: name }), button],
+        ref: [button, ref] as const,
+      };
+    };
+    const before = [row("Milk", 0.1, "e1"), row("Eggs", 0.2, "e2"), row("Bread", 0.3, "e3")];
+    recordScreenChanges(
+      "d",
+      before.flatMap((r) => r.nodes),
+      new Map(before.map((r) => r.ref)),
+      "macos-fallback"
+    );
+    const after = [row("Milk", 0.1, "e1"), row("Bread", 0.2, "e3")];
+    const lines = recordScreenChanges(
+      "d",
+      after.flatMap((r) => r.nodes),
+      new Map(after.map((r) => r.ref)),
+      "macos-fallback"
+    );
+    expect(lines).toEqual(['- AXStaticText value="Eggs"', '- [e2] AXButton "Delete"']);
+  });
+
   it("keeps removals in view when it caps a large change", () => {
     recordScreenChanges(
       "d",
