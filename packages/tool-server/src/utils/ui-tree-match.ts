@@ -1419,7 +1419,9 @@ function matchPlaces(
   for (const n of rest) {
     const o = owner(n);
     const own = places.find((p) => p.at === o);
-    const held = own ? [own] : places.filter((p) => p.members.some((m) => holdsMatch(o, m)));
+    const held = own
+      ? [own]
+      : places.filter((p) => holdsMatch(o, p.at) || p.members.some((m) => holdsMatch(o, m)));
     if (held.length === 0) places.push({ at: o, members: [n] });
     else if (held.length === 1) held[0]!.members.push(n);
   }
@@ -1475,20 +1477,19 @@ function holdsMatch(outer: DescribeNode, inner: DescribeNode): boolean {
   );
 }
 
-// The largest match of `tied` with the id of `n` that holds it.
+// The largest match of `tied` with the id of `n` that holds it, directly or
+// through other matches with that id: `holdsMatch` allows a slack, so a row
+// can hold a cell that holds a button without holding the button.
 function sameIdOwner(tied: Iterable<DescribeNode>, n: DescribeNode): DescribeNode {
-  let o = n;
-  for (const c of tied) {
-    if (
-      n.identifier &&
-      c.identifier === n.identifier &&
-      holdsMatch(c, n) &&
-      frameArea(c.frame) > frameArea(o.frame)
-    ) {
-      o = c;
+  if (!n.identifier) return n;
+  const sameId = [...tied].filter((c) => c.identifier === n.identifier);
+  const chain = [n];
+  for (const held of chain) {
+    for (const c of sameId) {
+      if (!chain.includes(c) && holdsMatch(c, held)) chain.push(c);
     }
   }
-  return o;
+  return chain.reduce((o, c) => (frameArea(c.frame) > frameArea(o.frame) ? c : o));
 }
 
 /** The frame of {@link selectorToNode}'s match. `matchFieldValues` is as in {@link findAll}. */

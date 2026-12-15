@@ -707,6 +707,70 @@ describe("indexPlaces", () => {
     expect(places.map((p) => p.at)).toEqual([button]);
   });
 
+  it("counts a row once when each view with its id reaches a little past the one around it", () => {
+    // The cell reaches 0.004 past the row and the button 0.004 past the cell,
+    // so the row holds the cell and the cell the button, but not the row the button.
+    const chain = (y: number) => [
+      n({
+        role: "Cell",
+        label: "Buy",
+        identifier: "item",
+        frame: { x: 0, y, width: 0.5, height: 0.1 },
+      }),
+      n({
+        role: "Group",
+        label: "Buy",
+        identifier: "item",
+        frame: { x: 0, y: y + 0.01, width: 0.504, height: 0.08 },
+      }),
+      n({
+        role: "Button",
+        label: "Buy",
+        identifier: "item",
+        frame: { x: 0.3, y: y + 0.02, width: 0.208, height: 0.05 },
+      }),
+    ];
+    const rows = [chain(0.1), chain(0.4)];
+    const one = placesOf(rows[0]!, { text: "Buy" });
+    const two = placesOf(rows.flat(), { text: "Buy" });
+
+    expect(one.places.map((p) => p.node)).toEqual([rows[0]![2]]);
+    expect(countedMatches(one.tree, { text: "Buy" }, one.pick)).toHaveLength(1);
+    expect(two.places.map((p) => p.node)).toEqual([rows[0]![2], rows[1]![2]]);
+    expect(countedMatches(two.tree, { text: "Buy" }, two.pick)).toHaveLength(2);
+  });
+
+  it("counts a row once when a view in it reaches a little past it and so has the larger frame", () => {
+    // The row holds the group, whose frame is larger, but not the views in the
+    // group, which reach 0.008 past the row.
+    const views = [
+      n({ role: "Cell", label: "Buy", frame: { x: 0, y: 0.1, width: 1, height: 0.1 } }),
+      n({
+        role: "Group",
+        label: "Buy",
+        identifier: "item",
+        frame: { x: 0, y: 0.101, width: 1.004, height: 0.1 },
+      }),
+      n({
+        role: "Button",
+        label: "Buy",
+        identifier: "item",
+        coveredBy: "Toast",
+        frame: { x: 0.05, y: 0.101, width: 0.958, height: 0.1 },
+      }),
+      n({
+        role: "Text",
+        label: "Buy",
+        identifier: "item",
+        frame: { x: 0.35, y: 0.122, width: 0.658, height: 0.06 },
+      }),
+    ];
+    const { tree, pick, places } = placesOf(views, { text: "Buy" });
+
+    expect(places).toHaveLength(1);
+    expect(countedMatches(tree, { text: "Buy" }, pick)).toHaveLength(1);
+  });
+
   it.each([
     ["before", true],
     ["after", false],
@@ -1077,6 +1141,37 @@ describe("a selector's index on a place of several matches", () => {
     expect(warning).toMatch(/index was not needed/);
     const button = { x: expect.closeTo(0.86, 9), y: expect.closeTo(0.245, 9) };
     expect(taps).toEqual([button, button, button]);
+  });
+
+  it("records a tap on a row whose same-id views each reach a little past the one around them", async () => {
+    serve([
+      n({
+        role: "Cell",
+        label: "Buy",
+        identifier: "item",
+        frame: { x: 0, y: 0.1, width: 0.5, height: 0.1 },
+      }),
+      n({
+        role: "Group",
+        label: "Buy",
+        identifier: "item",
+        frame: { x: 0, y: 0.11, width: 0.504, height: 0.08 },
+      }),
+      n({
+        role: "Button",
+        label: "Buy",
+        identifier: "item",
+        frame: { x: 0.3, y: 0.12, width: 0.208, height: 0.05 },
+      }),
+    ]);
+
+    const plain = await record("tap: { text: Buy }");
+    const indexed = await record("tap: { text: Buy, index: 1 }");
+
+    expect(plain.message).toBe("Recorded step 1.");
+    expect(indexed.warning).toMatch(/index was not needed/);
+    const button = { x: expect.closeTo(0.404, 9), y: expect.closeTo(0.145, 9) };
+    expect(taps).toEqual([button, button]);
   });
 
   it("presses in a SwiftUI row what the selector presses when only that row shows", async () => {
