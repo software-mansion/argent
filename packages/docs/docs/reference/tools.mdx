@@ -25,6 +25,7 @@ Run `argent tools` to list them from the terminal, `argent tools describe <name>
 | `list-apps`                  | List the apps installed on an iOS simulator or an Android device                                                                                                                                                                        |
 | `restart-app`                | Terminate then relaunch an app                                                                                                                                                                                                          |
 | `reinstall-app`              | Install or reinstall an app, clearing app data and runtime permissions                                                                                                                                                                  |
+| `clear-app-data`             | Delete the data of an installed app without a reinstall, and optionally reset the iOS simulator keychain                                                                                                                                |
 | `uninstall-app`              | Uninstall an app and its data from an iOS simulator, iPhone, or Android device. On iOS, its keychain items stay                                                                                                                         |
 | `open-url`                   | Open a URL or URL scheme on the device                                                                                                                                                                                                  |
 | `settings-permissions`       | Grant, deny, or reset a runtime permission without navigating the Settings UI                                                                                                                                                           |
@@ -407,6 +408,19 @@ On Android, the result gives `fingerId`. To enroll a fingerprint on the emulator
 4. Call `biometrics` with `match` each time the setup asks for a touch. The setup enrolls finger 1.
 
 `fail` touches finger 2, which is not enrolled. If you enroll more fingers, pass a `fingerId` that is not enrolled. To remove the fingerprints, clear the screen lock with `adb shell locksettings clear --old 1111`, or remove them in Settings.
+
+### Clear app data
+
+`clear-app-data` stops an app and deletes its data. The app stays installed. Pass the `udid` and the `bundleId` (the package name on Android). Launch the app again with `launch-app`.
+
+| Target                     | What Argent deletes                                                            |
+| -------------------------- | ------------------------------------------------------------------------------ |
+| iOS simulator              | The data container of the app: documents, preferences, caches, and other files |
+| Android emulator or device | All data of the app (`pm clear`). The app also loses its runtime permissions   |
+
+On an iOS simulator, `resetKeychain: true` also resets the simulator keychain. The keychain holds the items of all apps on the simulator and keeps them after an uninstall. Use it when the app keeps a sign-in token in the keychain. Android does not accept `resetKeychain`.
+
+The result gives `bundleId`, `cleared`, and `keychainReset` when the keychain was reset. The tool fails when the app is not installed.
 
 ### Device claims
 
