@@ -452,6 +452,16 @@ function wiresOf(args: unknown): Partial<FileInputWire>[] {
  * True when a prepared argument carries `members`, an empty list included
  * (see file-inputs.ts `collect`): the call runs a flow over a link.
  */
+/** boot-device on a WebDriver hub waits while the hub queues the session, which can pass 300 s. */
+function opensWebDriverSession(toolId: string, args: unknown): boolean {
+  return (
+    toolId === "boot-device" &&
+    isRecord(args) &&
+    typeof args.udid === "string" &&
+    args.udid.startsWith("webdriver:")
+  );
+}
+
 function carriesMembers(args: unknown): boolean {
   return wiresOf(args).some((wire) => Array.isArray(wire.members));
 }
@@ -902,12 +912,15 @@ export function createToolsClient(options: CreateToolsClientOptions = {}): Tools
 
     // A call that sends a flow's closure runs that flow over a link, and its
     // progress lines keep the connection busy through a proxy's idle timeout.
-    // Every e2e run streams too: a buffered reply sends nothing until the test
-    // ends, and fetch gives up on a reply that sends nothing for 300 s.
+    // Every e2e run and WebDriver session start streams too: a buffered reply
+    // sends nothing until the tool ends, and fetch gives up on a reply that
+    // sends nothing for 300 s.
+    const toolId = canonicalToolId(meta?.name ?? name);
     const stream =
       opts?.onProgress !== undefined ||
       carriesMembers(finalArgs) ||
-      canonicalToolId(meta?.name ?? name) === "e2e-execute";
+      toolId === "e2e-execute" ||
+      opensWebDriverSession(toolId, finalArgs);
     const sentOnce = carriesUpload(finalArgs);
     const sent = await callerSecrets(remote ? finalArgs : scanned, remote, options.secretsFile);
     // Sent even when empty: an unknown-secret error can then say the client

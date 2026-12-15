@@ -2948,7 +2948,7 @@ const zodSchema = z.object({
     .record(z.string(), z.unknown())
     .optional()
     .describe(
-      'WebDriver (`webdriver:<hub>`): Appium capabilities for the session, over the configured ones (e.g. `{ "platformName": "Android", "appium:udid": "emulator-5554" }`).'
+      'WebDriver (`webdriver:<hub>`): Appium capabilities for the session, over the configured ones key by key, also inside `<vendor>:options` (e.g. `{ "platformName": "Android", "appium:udid": "emulator-5554" }`). `appium:app` takes an absolute path.'
     ),
   avdName: z
     .string()
@@ -3127,7 +3127,7 @@ Returns a platform-tagged payload with the target id (\`udid\` / \`serial\` / \`
       if (webDriverProvider) {
         return claimBooted(
           ctx?.session,
-          await bootWebDriver(webDriverProvider, params.capabilities, ctx?.signal)
+          await bootWebDriver(webDriverProvider, params.capabilities, ctx)
         );
       }
       if (params.capabilities) {
