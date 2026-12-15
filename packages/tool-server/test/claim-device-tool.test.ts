@@ -12,7 +12,7 @@ function tool(listed: Array<{ udid?: string; serial?: string; id?: string }>) {
 
 function call(params: Record<string, unknown>, session = "ci") {
   const t = tool([{ udid: SIM }]);
-  const parsed = t.zodSchema.parse(params);
+  const parsed = t.zodSchema!.parse(params) as Parameters<typeof t.execute>[1];
   return t.execute({}, parsed, { session } as never);
 }
 
