@@ -105,7 +105,7 @@ async function closedAfterPress(
   }
 }
 
-async function handleAlert(
+export async function handleAlert(
   registry: Registry,
   params: Params,
   read: () => Promise<FoundAlert | undefined>

@@ -151,7 +151,6 @@ function spans(frame: DescribeFrame, y: number): boolean {
   return y >= frame.y && y <= frame.y + frame.height;
 }
 
-/** UIKit opens a popover toward the larger gap, so its source sits on the other side. */
 function outsideTap(root: UiTreeNode, popover: UiTreeNode): AlertButton | undefined {
   const frame = popover.frame;
   if (!frame || !findNode([root], (node) => node.identifier === DISMISS_REGION_ID)) {
