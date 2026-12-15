@@ -300,6 +300,49 @@ describe("fill: iOS simulator", () => {
   });
 });
 
+describe("fill: ref or selector", () => {
+  function targetRegistry(services: Services) {
+    const registry = registryWith(services);
+    registry.invokeTool = vi.fn(async () => ({ tapped: true }));
+    return registry;
+  }
+
+  it("taps the field first, then fills once focus lands", async () => {
+    const helper = helperAnswers(
+      { focused: false, verified: false },
+      { focused: true, performed: true, verified: true }
+    );
+    const registry = targetRegistry({ helper });
+    const result = await createFillTool(registry).execute(
+      {},
+      { udid: ANDROID, text: "hello", ref: "e4" }
+    );
+    expect(result).toEqual({ verified: true });
+    expect(registry.invokeTool).toHaveBeenCalledWith(
+      "gesture-tap",
+      { udid: ANDROID, ref: "e4" },
+      undefined
+    );
+    expect(helper.setText).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not retry a fill without a target", async () => {
+    const helper = helperAnswers({ focused: false, verified: false });
+    const err = await failure({ helper }, ANDROID, "x");
+    expect(getFailureSignal(err)?.error_code).toBe("FILL_NO_FOCUSED_FIELD");
+    expect(helper.setText).toHaveBeenCalledTimes(1);
+  });
+
+  it("refuses a ref and a selector together, before any tap", async () => {
+    const registry = targetRegistry({});
+    const err = await createFillTool(registry)
+      .execute({}, { udid: ANDROID, text: "x", ref: "e4", selector: { text: "Search" } })
+      .catch((e: unknown) => e);
+    expect(getFailureSignal(err)?.error_code).toBe(FAILURE_CODES.TOOL_INPUT_INVALID);
+    expect(registry.invokeTool).not.toHaveBeenCalled();
+  });
+});
+
 describe("fill: Android", () => {
   it("answers verified when ACTION_SET_TEXT reads back", async () => {
     const helper = helperAnswers({ focused: true, performed: true, verified: true });

@@ -1507,6 +1507,8 @@ Some agent tools do not always give the same result as the hidden tool:
 - `react-profiler-renders` reads only the top 30 levels of the React fiber tree and counts the mounted components, not the re-renders. For render counts, use `profiler-commit-query` with `mode: "render_counts"` after a profiling session.
 - `e2e-execute` without `prerequisiteAcknowledged` returns the execution prerequisite and runs no step only when the e2e test has a prerequisite. When the e2e test has no prerequisite, `e2e-execute` runs the e2e test.
 
+`fill` also takes `ref` or `selector`, as `gesture-tap` does. `fill` then taps the field and waits up to 2 seconds for the field to get focus before it sets the text.
+
 On Chromium, `fill` fails with `FILL_UNSUPPORTED_FIELD` and changes nothing for:
 
 - text longer than the `maxlength` of the field

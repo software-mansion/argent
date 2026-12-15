@@ -1,5 +1,6 @@
 import { z } from "zod";
-import type { Registry, ToolCapability, ToolDefinition } from "@argent/registry";
+import { FAILURE_CODES, getFailureSignal } from "@argent/registry";
+import type { Registry, ToolCapability, ToolContext, ToolDefinition } from "@argent/registry";
 import { dispatchByPlatform } from "../../utils/cross-platform-tool";
 import { UnsupportedOperationError } from "../../utils/capability";
 import { isAndroidTv } from "../../utils/adb";
@@ -14,6 +15,13 @@ import { fillAndroid } from "./android";
 import { fillChromium } from "./chromium";
 import { fillByDeviceKeys } from "./keys";
 import type { FillParams, FillResult } from "./types";
+import {
+  elementTargetFields,
+  hasElementTarget,
+  type ElementTarget,
+} from "../../utils/element-target";
+import { InvalidToolInputError } from "../../utils/capability";
+import { sleep } from "../../utils/timing";
 
 export type { FillResult } from "./types";
 
@@ -34,9 +42,57 @@ const zodSchema = z.object({
     .describe(
       'The text the focused field must hold afterwards; "" clears it. Supports `{{secret:<NAME>}}` placeholders like `keyboard`.'
     ),
+  ...elementTargetFields,
 });
 
 type Params = z.infer<typeof zodSchema>;
+
+// The app moves focus to a tapped field after the tap (an RN TextInput takes a
+// JS round trip), so a fill right after it can find no focused field yet.
+const FOCUS_WAIT_MS = 2_000;
+const FOCUS_POLL_MS = 250;
+
+function isNoFocusedField(err: unknown): boolean {
+  return getFailureSignal(err)?.error_code === FAILURE_CODES.FILL_NO_FOCUSED_FIELD;
+}
+
+async function tapField(
+  registry: Registry,
+  udid: string,
+  target: ElementTarget,
+  options?: ToolContext
+): Promise<void> {
+  if (target.ref !== undefined && target.selector !== undefined) {
+    throw new InvalidToolInputError("fill takes ref or selector, not both.");
+  }
+  await registry.invokeTool(
+    "gesture-tap",
+    { udid, ...(target.ref ? { ref: target.ref } : { selector: target.selector }) },
+    options
+  );
+}
+
+type FillAttempt = { result: FillResult } | { noFocus: unknown };
+
+async function attemptFill(fill: () => Promise<FillResult>): Promise<FillAttempt> {
+  try {
+    return { result: await fill() };
+  } catch (err) {
+    if (isNoFocusedField(err)) return { noFocus: err };
+    throw err;
+  }
+}
+
+async function fillOnceFocused(fill: () => Promise<FillResult>): Promise<FillResult> {
+  const deadline = Date.now() + FOCUS_WAIT_MS;
+  let attempt = await attemptFill(fill);
+  while ("noFocus" in attempt && Date.now() < deadline) {
+    await sleep(FOCUS_POLL_MS);
+    attempt = await attemptFill(fill);
+  }
+  if ("noFocus" in attempt) throw attempt.noFocus;
+  return attempt.result;
+}
 
 export function createFillTool(registry: Registry): ToolDefinition<Params, FillResult> {
   const dispatch = dispatchByPlatform<
@@ -89,7 +145,7 @@ export function createFillTool(registry: Registry): ToolDefinition<Params, FillR
 
   return {
     id: "fill",
-    description: `Set the text of the focused text field to exactly \`text\`, replacing what it holds; "" clears it. Tap the field first.
+    description: `Set the text of the focused text field to exactly \`text\`, replacing what it holds; "" clears it. Tap the field first, or pass its \`ref\` or \`selector\` to tap it here.
 Returns { verified }, never the text: true when the field was read back holding the text, false on a physical iPhone, where nothing can read it back.
 Fails with FILL_NO_FOCUSED_FIELD when nothing editable has focus, FILL_NOT_VERIFIED when the field does not read back the text or the device does not answer in time, FILL_UNSUPPORTED_FIELD for a field that cannot take the text (a date or time input, a newline in a single-line field; on Chromium also text over the field's maxlength, text a number input does not hold as a number, whitespace around an email address, or focus in a cross-origin frame, a closed shadow root or an <embed>; nothing is changed). Fails if the device's ax-service or devtools helper predates fill; update argent. Not supported on TV targets or Vega.`,
     zodSchema,
@@ -110,7 +166,10 @@ Fails with FILL_NO_FOCUSED_FIELD when nothing editable has focus, FILL_NOT_VERIF
       });
       noteTypedSecrets(params.udid, secrets);
       try {
-        return await dispatch(services, { udid: params.udid, text }, options);
+        const fill = () => dispatch(services, { udid: params.udid, text }, options);
+        if (!hasElementTarget(params)) return await fill();
+        await tapField(registry, params.udid, params, options);
+        return await fillOnceFocused(fill);
       } catch (err) {
         throw redactSecretsFromError(err, secrets);
       }
