@@ -7,12 +7,12 @@ import { androidImpl } from "./platforms/android";
 
 const capability: ToolCapability = {
   apple: { simulator: true },
-  android: { emulator: true },
+  android: { emulator: true, device: true, unknown: true },
 };
 
 export const uninstallAppTool: ToolDefinition<UninstallAppParams, UninstallAppResult> = {
   id: "uninstall-app",
-  description: `Uninstall an app with its data from an iOS simulator or Android emulator.
+  description: `Uninstall an app and its data from an iOS simulator or Android device. On iOS, its keychain items stay.
 Use when a test needs the app absent (first-install flows, deep links with no app installed) or to clean up. To install a build, use \`reinstall-app\`.
 Returns \`{ uninstalled }\`, \`false\` when the app was not installed. Fails if the app stays installed (Android system apps).`,
   zodSchema: uninstallAppZodSchema,

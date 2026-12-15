@@ -15,10 +15,30 @@ async function simctl(udid: string, args: string[]): Promise<void> {
   });
 }
 
+const SIMCTL_APP_NOT_FOUND_EXIT_CODE = 2;
+
 async function isInstalled(udid: string, bundleId: string): Promise<boolean> {
-  return simctl(udid, ["get_app_container", udid, bundleId]).then(
-    () => true,
-    () => false
+  try {
+    await simctl(udid, ["get_app_container", udid, bundleId]);
+    return true;
+  } catch (err) {
+    if ((err as { code?: unknown }).code === SIMCTL_APP_NOT_FOUND_EXIT_CODE) return false;
+    throw uninstallFailure(bundleId, udid, err, "ios_uninstall_app_lookup");
+  }
+}
+
+function uninstallFailure(bundleId: string, udid: string, err: unknown, stage: string) {
+  const stderr = (err as { stderr?: string }).stderr?.trim();
+  return new FailureError(
+    `Failed to uninstall ${bundleId} from ${udid}: ${stderr || (err as Error).message}`,
+    {
+      error_code: FAILURE_CODES.IOS_UNINSTALL_APP_FAILED,
+      failure_stage: stage,
+      failure_area: "tool_server",
+      error_kind: (err as { killed?: boolean }).killed ? "timeout" : "subprocess",
+      ...subprocessFailureMetadata(err, "xcrun_simctl"),
+    },
+    { cause: err as Error }
   );
 }
 
@@ -33,18 +53,7 @@ export const iosImpl: PlatformImpl<
     try {
       await simctl(udid, ["uninstall", udid, bundleId]);
     } catch (err) {
-      const stderr = (err as { stderr?: string }).stderr?.trim();
-      throw new FailureError(
-        `Failed to uninstall ${bundleId} from ${udid}: ${stderr || (err as Error).message}`,
-        {
-          error_code: FAILURE_CODES.IOS_UNINSTALL_APP_FAILED,
-          failure_stage: "ios_uninstall_app_simctl",
-          failure_area: "tool_server",
-          error_kind: (err as { killed?: boolean }).killed ? "timeout" : "subprocess",
-          ...subprocessFailureMetadata(err, "xcrun_simctl"),
-        },
-        { cause: err as Error }
-      );
+      throw uninstallFailure(bundleId, udid, err, "ios_uninstall_app_simctl");
     }
     return { uninstalled: true };
   },
