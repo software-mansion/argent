@@ -14,7 +14,7 @@ export const DEVICE_LOG_CAPTURE_NAMESPACE = "DeviceLogCapture";
 
 const MAX_BUFFERED_LINES = 20_000;
 
-const START_TIMEOUT_MS = 10_000;
+const START_TIMEOUT_MS = 30_000;
 
 /** How long logcat must keep running before its start counts, as it prints nothing on a quiet device. */
 const LOGCAT_SETTLE_MS = 500;

@@ -44,6 +44,7 @@ Use when debugging native crashes, app or OS log output, or anything outside the
 Returns \`{ cursor }\`: pass it as \`since\` to \`device-logs\` to read only lines logged after this point. A capture already running with the same \`grep\` keeps its lines; another \`grep\` restarts it. Stop with \`device-logs-stop\`.`,
     zodSchema,
     searchHint: "device native system log logcat os_log log stream console crash",
+    longRunning: true,
     interaction: {
       startedMsg: () => "Starting the device log capture",
       completedMsg: () => "Started the device log capture",
