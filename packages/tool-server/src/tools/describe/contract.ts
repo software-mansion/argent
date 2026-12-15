@@ -318,6 +318,7 @@ export function asUiOrientation(v: unknown): UiOrientation | undefined {
 
 export interface DescribeResult {
   description: string;
+  changes?: string[];
   source: DescribeSource;
   bundleId?: string;
   should_restart?: boolean;

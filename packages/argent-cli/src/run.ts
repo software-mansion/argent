@@ -43,6 +43,7 @@ export interface RunCommandOptions {
 interface RunOptions {
   json: boolean;
   capture: boolean;
+  diff: boolean;
   outPath: string | null;
   argvForFlags: string[];
 }
@@ -58,6 +59,7 @@ function splitOptions(argv: string[]): RunOptions {
   // own "json" or "out" property can't capture them.
   let json = false;
   let capture = false;
+  let diff = false;
   let outPath: string | null = null;
   const rest: string[] = [];
 
@@ -69,6 +71,10 @@ function splitOptions(argv: string[]): RunOptions {
     }
     if (tok === "--capture") {
       capture = true;
+      continue;
+    }
+    if (tok === "--diff") {
+      diff = true;
       continue;
     }
     if (tok === "--out") {
@@ -83,7 +89,7 @@ function splitOptions(argv: string[]): RunOptions {
     rest.push(tok);
   }
 
-  return { json, capture, outPath, argvForFlags: rest };
+  return { json, capture, diff, outPath, argvForFlags: rest };
 }
 
 async function readStdin(): Promise<string> {
@@ -123,6 +129,11 @@ function printToolHelp(meta: ToolMeta): void {
       ? "Print the settled screenshot path and element tree on stderr"
       : "Print the settled screenshot path on stderr";
     console.log(`  --capture              ${captureHelp}`);
+  }
+  if (shouldAutoDescribe(meta.name)) {
+    console.log(
+      "  --diff                 Print on stderr what changed in the element tree since the last describe"
+    );
   }
   console.log("  --json                 Print only the raw JSON result");
   if (isImageTool) {
@@ -264,8 +275,9 @@ Examples:
   argent run gesture-tap --args '{"udid":"<UDID>","x":0.5,"y":0.5}'
 
 Interaction tools return the result without waiting for the screen to settle.
-Pass --capture for a settled screenshot path and element tree on stderr, or
---out <path> to save the screenshot. Both options work with --json.
+Pass --capture for a settled screenshot path and element tree on stderr,
+--diff for what changed in the element tree since the last describe of the
+device, or --out <path> to save the screenshot. These options work with --json.
 
 Set ARGENT_UDID to use that device when a tool needs --udid or --device_id
 and the call does not pass one.
@@ -303,7 +315,7 @@ settled=false or debugger-status's not_connected.
     }
     throw err;
   }
-  const { json, capture, outPath, argvForFlags } = cliOptions;
+  const { json, capture, diff, outPath, argvForFlags } = cliOptions;
 
   const meta = await fetchTool(toolName);
   if (!meta) {
@@ -603,7 +615,9 @@ settled=false or debugger-status's not_connected.
   const canCaptureAfterAction =
     shouldAutoScreenshot(toolName, payload) || shouldAutoDescribe(toolName, payload);
 
-  if ((capture && canCaptureAfterAction) || wantsScreenOut) {
+  const wantsChanges = diff && shouldAutoDescribe(toolName, payload);
+
+  if ((capture && canCaptureAfterAction) || wantsScreenOut || wantsChanges) {
     // `--out` alone saves only the screenshot; reading the tree would spend the capture budget.
     const observation = await captureAfterAction({
       client,
@@ -611,6 +625,8 @@ settled=false or debugger-status's not_connected.
       payload,
       profiling,
       includeTree: capture,
+      includeChanges: wantsChanges,
+      includeScreenshot: capture || wantsScreenOut,
     });
     if (readerClosed) return;
     const { screenshot } = observation;
@@ -635,7 +651,7 @@ settled=false or debugger-status's not_connected.
         "Note: no screen was captured after the action because the capture failed or timed out."
       );
     }
-  } else if (capture) {
+  } else if (capture || diff) {
     await drainStdout();
     if (readerClosed) return;
     const captureNote =

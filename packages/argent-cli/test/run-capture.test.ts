@@ -32,6 +32,7 @@ interface FakeServer {
   describeFails?: boolean;
   noIdleTool?: boolean;
   screenshot?: unknown;
+  changes?: string[];
 }
 
 function fakeClient(server: FakeServer) {
@@ -47,7 +48,13 @@ function fakeClient(server: FakeServer) {
     if (name === "screenshot") return { data: server.screenshot ?? "shot-handle" };
     if (name === "describe") {
       if (server.describeFails) throw new Error("describe failed");
-      return { data: { description: "button Done (0.1,0.2,0.3,0.1)", hint: "1 omitted." } };
+      return {
+        data: {
+          description: "button Done (0.1,0.2,0.3,0.1)",
+          hint: "1 omitted.",
+          ...(server.changes ? { changes: server.changes } : {}),
+        },
+      };
     }
     throw new Error(`unexpected tool ${name}`);
   });
@@ -97,6 +104,50 @@ describe("captureAfterAction", () => {
     ]);
     expect(capture.screenshot).toBe(SHOT);
     expect(capture.note).toBeUndefined();
+  });
+
+  it("prints only the changes since the last describe, without a screenshot", async () => {
+    const { client, callTool } = fakeClient({
+      idle: { settled: true },
+      changes: ['+ [e4] button "Done"'],
+    });
+
+    const capture = await captureAfterAction({
+      client,
+      toolName: "gesture-tap",
+      payload: tap,
+      profiling: false,
+      includeTree: false,
+      includeChanges: true,
+      includeScreenshot: false,
+    });
+
+    expect(toolNames(callTool)).toEqual(["await-screen-idle", "describe"]);
+    expect(callTool.mock.calls[1]![1]).toEqual({ udid: "SIM-1", changes: true });
+    expect(capture.lines).toEqual([
+      "--- Changes since the last describe ---",
+      '+ [e4] button "Done"',
+    ]);
+  });
+
+  it("prints the whole tree when the device has no earlier describe to compare with", async () => {
+    const { client } = fakeClient({ idle: { settled: true } });
+
+    const capture = await captureAfterAction({
+      client,
+      toolName: "gesture-tap",
+      payload: tap,
+      profiling: false,
+      includeTree: false,
+      includeChanges: true,
+      includeScreenshot: false,
+    });
+
+    expect(capture.lines).toEqual([
+      "Note: no earlier describe of this device to compare with, so the whole tree follows.",
+      AUTO_DESCRIBE_HEADER,
+      "Hint: 1 omitted.\nbutton Done (0.1,0.2,0.3,0.1)",
+    ]);
   });
 
   it.each([false, true])(

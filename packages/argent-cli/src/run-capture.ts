@@ -31,8 +31,12 @@ interface AfterActionCaptureOptions {
   toolName: string;
   payload: Record<string, unknown>;
   profiling: boolean;
-  /** Also read the element tree where the tool gets one; the screenshot is always taken. */
+  /** Also read the element tree where the tool gets one. */
   includeTree: boolean;
+  /** Read what changed in the element tree since the device's last describe. */
+  includeChanges?: boolean;
+  /** Take the screenshot; default true. */
+  includeScreenshot?: boolean;
 }
 
 interface CapturedPart {
@@ -41,6 +45,14 @@ interface CapturedPart {
 }
 
 const NO_CAPTURE: AfterActionCapture = { lines: [] };
+const CHANGES_HEADER = "--- Changes since the last describe ---";
+const NO_EARLIER_DESCRIBE_NOTE =
+  "Note: no earlier describe of this device to compare with, so the whole tree follows.";
+
+function changeParts(changes: string[]): CapturedPart[] {
+  const lines = changes.length > 0 ? changes : ["(no element appeared, went, or changed)"];
+  return [{ text: CHANGES_HEADER }, ...lines.map((text) => ({ text }))];
+}
 const NEVER_ABORTED = new AbortController().signal;
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
@@ -48,9 +60,11 @@ export async function captureAfterAction(
   options: AfterActionCaptureOptions
 ): Promise<AfterActionCapture> {
   const { client, toolName, payload, profiling, includeTree } = options;
+  const includeChanges = options.includeChanges === true;
   const udid = getUdidFromArgs(payload);
-  const wantScreenshot = shouldAutoScreenshot(toolName, payload);
-  const wantTree = includeTree && shouldAutoDescribe(toolName, payload);
+  const wantScreenshot =
+    options.includeScreenshot !== false && shouldAutoScreenshot(toolName, payload);
+  const wantTree = (includeTree || includeChanges) && shouldAutoDescribe(toolName, payload);
   if (!udid || !(wantScreenshot || wantTree)) return NO_CAPTURE;
   if (containsSecretPlaceholder(payload)) return { lines: [], note: SECRET_CAPTURE_SKIPPED_NOTE };
 
@@ -67,8 +81,15 @@ export async function captureAfterAction(
     return image ? [{ text: `Screen after action: ${image.localPath}`, image }] : [];
   };
   const captureTree = async (s: AbortSignal): Promise<CapturedPart[]> => {
-    const tree = await readTree(client, udid, s);
-    return tree === undefined ? [] : [{ text: AUTO_DESCRIBE_HEADER }, { text: tree }];
+    const read = await readTree(client, udid, includeChanges, s);
+    if (read === undefined) return [];
+    const fullTree = [{ text: AUTO_DESCRIBE_HEADER }, { text: read.tree }];
+    if (!includeChanges) return fullTree;
+    if (read.changes === undefined) {
+      return [{ text: NO_EARLIER_DESCRIBE_NOTE }, ...fullTree];
+    }
+    const changes = changeParts(read.changes);
+    return includeTree ? [...changes, ...fullTree] : changes;
   };
 
   const parts = await captureSettledScreen({
@@ -126,18 +147,30 @@ async function fetchLegacyScreenshot(
   return { localPath, data: png, mimeType: "image/png" };
 }
 
+interface TreeRead {
+  tree: string;
+  changes?: string[];
+}
+
+function changesOf(data: unknown): string[] | undefined {
+  const changes = (data as { changes?: unknown } | null)?.changes;
+  return Array.isArray(changes) ? changes.map(String) : undefined;
+}
+
 async function readTree(
   client: Pick<ToolsClient, "callTool">,
   udid: string,
+  withChanges: boolean,
   signal: AbortSignal
-): Promise<string | undefined> {
+): Promise<TreeRead | undefined> {
   try {
     const { data } = await client.callTool(
       "describe",
-      { udid },
+      { udid, ...(withChanges ? { changes: true } : {}) },
       { signal, headers: { [REUSE_SETTLED_TREE_HEADER]: "1" } }
     );
-    return describedTree(data);
+    const tree = describedTree(data);
+    return tree === undefined ? undefined : { tree, changes: changesOf(data) };
   } catch {
     return undefined;
   }
