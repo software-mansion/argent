@@ -410,17 +410,21 @@ export function redactSecretsFromError(
   err: unknown,
   secrets: ReadonlyArray<{ name: string; value: string }>
 ): unknown {
-  const forms = secrets.flatMap((secret) => {
-    // A shell-quoted command line carries each `'` of a value as `'\''`.
-    const values = new Set([secret.value, secret.value.replaceAll("'", "'\\''")]);
-    try {
-      // A device can print a URL that holds the value with only its spaces and
-      // non-ASCII text escaped.
-      values.add(encodeURI(secret.value));
-    } catch {
-      // A lone surrogate has no URL encoding, so nothing can print one.
+  // Each value is looked for as written and lowercased, since a URL's scheme
+  // and host are case-insensitive and come back lowercased; each of those with
+  // only its spaces and non-ASCII text escaped, as a device prints a URL; and
+  // every one of these shell-quoted, as a command line carries each `'` as `'\''`.
+  const forms = secrets.flatMap(({ name, value }) => {
+    const values = new Set([value, value.toLowerCase()]);
+    for (const v of [...values]) {
+      try {
+        values.add(encodeURI(v));
+      } catch {
+        // A lone surrogate has no URL encoding, so nothing can print one.
+      }
     }
-    return [...values].map((value) => ({ name: secret.name, value }));
+    for (const v of [...values]) values.add(v.replaceAll("'", "'\\''"));
+    return [...values].map((v) => ({ name, value: v }));
   });
   const scrub = (s: string) => redactSecrets(s, forms);
   if (err instanceof Error) {

@@ -130,7 +130,8 @@ fi
 
 # The launch helper starts a simulator app with a URL. Optional at run time: a
 # launch with a URL falls back to simctl without it, so a tag from before the
-# helper is skipped; any other gh failure stops the script.
+# helper is skipped, and a helper from an earlier download is removed so the
+# bundle does not ship it with this tag; any other gh failure stops the script.
 echo "  Downloading sim-launcher..."
 if SIM_LAUNCHER_GH_ERR="$(gh release download "${TAG}" \
   --repo "${REPO}" \
@@ -139,6 +140,7 @@ if SIM_LAUNCHER_GH_ERR="$(gh release download "${TAG}" \
   --clobber 2>&1)"; then
   chmod +x "${IOS_BIN_DIR}/sim-launcher"
 elif [[ "${SIM_LAUNCHER_GH_ERR}" == *"no assets match"* ]]; then
+  rm -f "${IOS_BIN_DIR}/sim-launcher"
   echo "  Skipping sim-launcher: not present on '${TAG}' (pre-launch-helper release)." >&2
 else
   echo "Error: could not download sim-launcher from '${TAG}': ${SIM_LAUNCHER_GH_ERR}" >&2
