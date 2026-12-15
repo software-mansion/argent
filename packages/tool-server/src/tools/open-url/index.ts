@@ -49,7 +49,7 @@ const zodSchema = z.object({
     .regex(BUNDLE_ID_PATTERN, BUNDLE_ID_MESSAGE)
     .optional()
     .describe(
-      "Receiving app. iOS/tvOS simulator and Android: a custom-scheme URL goes straight to it, with no prompt and no restart; an http/https URL goes through system routing and must leave the app in front; fails if the app does not accept the URL. Physical iOS: required except for http/https (default Safari). Not on Argent Cloud simulators."
+      "Receiving app. iOS/tvOS simulator and Android: a custom-scheme URL goes straight to it, with no prompt and no restart; fails if the app does not accept the URL. http/https: on a simulator, system routing picks the app, which must end up in front; on Android, the URL goes straight to the app with no App Links check, so omit bundleId to test which app Android picks. Physical iOS: required except for http/https (default Safari). Not on Argent Cloud simulators."
     ),
 });
 

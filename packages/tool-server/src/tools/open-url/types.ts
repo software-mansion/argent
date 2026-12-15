@@ -11,8 +11,9 @@ export interface OpenUrlResult {
   opened: boolean;
   url: string;
   /**
-   * Caveat: set for http(s) URLs on iOS/Android and for every URL on HarmonyOS;
-   * never on Chromium.
+   * Without `bundleId`: a caveat for http(s) URLs on iOS/Android and for every
+   * URL on HarmonyOS; never on Chromium. With `bundleId` on a simulator or
+   * Android: launch-app's note on how the start went.
    */
   note?: string;
   /** iOS/tvOS simulator with `bundleId`, as launch-app's `networkCapture`. */
