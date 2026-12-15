@@ -52,6 +52,7 @@ import { settingsSchema } from "../system-settings/schema";
 // match engine defines it.
 export { SELECTOR_RELATIONS };
 import { SECRET_PLACEHOLDER_MARKER } from "../../utils/secrets";
+import { writtenUrlScheme } from "../../utils/url-schemes";
 import { MACOS_APPS_FLAG, isFlagOffered, isToolExposed } from "../../utils/capability";
 import { MACOS_MODIFIERS, type MacosModifier } from "../../utils/macos-modifiers";
 import { withKeyedLock } from "../../utils/keyed-lock";
@@ -3003,7 +3004,7 @@ type AppLaunchKey = keyof typeof APP_LAUNCH_FIELDS;
 function launchUrlProblem(where: string, url: string): string | undefined {
   const known = url.split(SECRET_PLACEHOLDER_MARKER)[0]!;
   if (known.length < url.length && !known.includes(":")) return undefined;
-  if (/^[A-Za-z][A-Za-z0-9+.-]*:/.test(url)) return undefined;
+  if (writtenUrlScheme(url) !== undefined) return undefined;
   return `\`${where}\` is ${JSON.stringify(url)}, which has no scheme: a URL needs one, such as myapp://path`;
 }
 

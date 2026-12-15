@@ -23,7 +23,6 @@ import { settleWithin } from "../../../utils/timing";
 import {
   assertIosUrlLaunchInFront,
   launchIosSimulatorAppWithUrl,
-  type IosUrlOpened,
 } from "../../../utils/ios-url-launch";
 import type { LaunchAppParams, LaunchAppResult } from "../types";
 
@@ -87,11 +86,11 @@ export function makeIosImpl(
         }
       };
       const withArgs = Boolean(params.launchArgs?.length);
-      let opened: IosUrlOpened | undefined;
+      let note: string | undefined;
       if (params.url !== undefined) {
         // The URL launch stops the app itself, after its checks pass. With launch
         // arguments only the launch helper runs, and `stop` makes it stop the app.
-        opened = await launchIosSimulatorAppWithUrl({
+        const opened = await launchIosSimulatorAppWithUrl({
           udid: params.udid,
           bundleId: params.bundleId,
           url: params.url,
@@ -101,6 +100,14 @@ export function makeIosImpl(
           launchEnv: nativeDevtoolsLaunchEnv(nativeDevtools),
           errorCode: FAILURE_CODES.IOS_LAUNCH_SIMCTL_FAILED,
         });
+        note = await assertIosUrlLaunchInFront(
+          registry,
+          device,
+          params.bundleId,
+          params.url,
+          options?.signal,
+          opened
+        );
       } else {
         if (withArgs) await terminate();
         await accessibility;
@@ -137,18 +144,6 @@ export function makeIosImpl(
             { cause: err instanceof Error ? err : new Error(String(err)) }
           );
         }
-      }
-      let note: string | undefined;
-      if (params.url !== undefined) {
-        note = await assertIosUrlLaunchInFront(
-          registry,
-          device,
-          params.bundleId,
-          params.url,
-          options?.signal,
-          opened
-        );
-      } else {
         await awaitIosAppInFront(registry, device, params.bundleId, options?.signal);
       }
       // A cancelled call stops waiting for the new process to be armed.

@@ -223,6 +223,25 @@ describe("url on an iOS simulator", () => {
     expect(simctlSteps().map(([verb]) => verb)).toEqual(["get_app_container"]);
   });
 
+  it("reports a failed scheme read under restart-app's own code", async () => {
+    exec.reply = (cmd, args) =>
+      args.includes("get_app_container")
+        ? {
+            error: new Error(
+              "Command failed: xcrun simctl get_app_container: CoreSimulator timed out"
+            ),
+          }
+        : {};
+    const tool = createRestartAppTool(makeRegistry());
+
+    const err = await failure(
+      tool.execute!({}, { udid: SIM, bundleId: BUNDLE_ID, url: "myapp://x" })
+    );
+
+    expect(err.message).toContain("so the URL was not opened");
+    expect(getFailureSignal(err)?.error_code).toBe("IOS_RESTART_LAUNCH_FAILED");
+  });
+
   it("refuses launchArgs with an https url before any device command", async () => {
     helper.path = HELPER;
     const tool = createRestartAppTool(makeRegistry());
