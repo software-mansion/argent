@@ -46,13 +46,30 @@ function centerInside(inner: DescribeNode, outer: DescribeNode): boolean {
   return cx >= f.x && cx <= f.x + f.width && cy >= f.y && cy <= f.y + f.height;
 }
 
-// The keyboard can scroll the field away from where it was tapped, and an app
-// can replace a tapped placeholder with a new field of its own.
-function isTargetField(focused: DescribeNode, node: DescribeNode, data: DescribeTreeData): boolean {
+function lookAlikesOf(n: DescribeNode, data: DescribeTreeData): DescribeNode[] {
+  const identity = ownIdentity(n, data.source);
+  return nodes(data.tree).filter((o) => ownIdentity(o, data.source) === identity);
+}
+
+// The keyboard can scroll the field away from where it was tapped, so a field
+// like the target counts when it holds the target's place among its
+// look-alikes. An app can also replace a tapped placeholder with a new field,
+// and a web editor takes focus on the element around the tapped paragraph.
+function isTargetField(
+  focused: DescribeNode,
+  after: DescribeTreeData,
+  node: DescribeNode,
+  data: DescribeTreeData
+): boolean {
+  if (centerInside(focused, node)) return true;
+  if (isWebTree(data) && centerInside(node, focused)) return true;
   const identity = ownIdentity(focused, data.source);
   const isNew = !nodes(data.tree).some((n) => ownIdentity(n, data.source) === identity);
-  const sameIdentity = identity === ownIdentity(node, data.source);
-  return isNew || sameIdentity || centerInside(focused, node);
+  if (isNew) return true;
+  if (identity !== ownIdentity(node, data.source)) return false;
+  const before = lookAlikesOf(node, data);
+  const now = lookAlikesOf(focused, after);
+  return before.length === now.length && before.indexOf(node) === now.indexOf(focused);
 }
 
 function fillTargetError(
@@ -70,15 +87,18 @@ async function awaitFocusMoved(
   device: DeviceInfo,
   services: Record<string, unknown>,
   stillOnBefore: (focused: DescribeNode) => boolean
-): Promise<DescribeNode | undefined> {
+): Promise<{ focused?: DescribeNode; after: DescribeTreeData }> {
   const deadline = Date.now() + FOCUS_WAIT_MS;
-  const readFocused = async () => focusedField(await readDescribeTree(registry, device, services));
-  let focused = await readFocused();
-  while ((!focused || stillOnBefore(focused)) && Date.now() < deadline) {
+  let after = await readDescribeTree(registry, device, services);
+  const settled = () => {
+    const focused = focusedField(after);
+    return focused !== undefined && !stillOnBefore(focused);
+  };
+  while (!settled() && Date.now() < deadline) {
     await sleep(FOCUS_POLL_MS);
-    focused = await readFocused();
+    after = await readDescribeTree(registry, device, services);
   }
-  return focused;
+  return { focused: focusedField(after), after };
 }
 
 /**
@@ -108,8 +128,8 @@ export async function focusTarget(
     !targetHadFocus &&
     ownIdentity(focused, data.source) === ownIdentity(before, data.source) &&
     centerInside(focused, before);
-  const focused = await awaitFocusMoved(registry, device, services, stillOnBefore);
-  if (focused && (stillOnBefore(focused) || !isTargetField(focused, node, data))) {
+  const { focused, after } = await awaitFocusMoved(registry, device, services, stillOnBefore);
+  if (focused && (stillOnBefore(focused) || !isTargetField(focused, after, node, data))) {
     throw fillTargetError(
       "FILL_TARGET_NOT_FOCUSED",
       `The tap on ${targetLabel(target)} left focus in another field. Nothing was typed.`

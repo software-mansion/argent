@@ -452,6 +452,69 @@ describe("fill: ref or selector", () => {
     ).resolves.toEqual({ verified: true });
   });
 
+  it("types nothing when focus jumps to another field without an id", async () => {
+    assignElementRefs(
+      ANDROID,
+      show(field("Name", 0.1), field("Company", 0.3), field("Notes", 0.5)),
+      "uiautomator"
+    );
+    const helper = helperAnswers({ focused: true, performed: true, verified: true });
+    const registry = targetRegistry({ helper }, () =>
+      show(field("Name", 0.1), field("Company", 0.3), field("Notes", 0.5, true))
+    );
+    const err = await createFillTool(registry)
+      .execute({}, { udid: ANDROID, text: "Acme", ref: "e2" })
+      .catch((e: unknown) => e);
+    expect(getFailureSignal(err)?.error_code).toBe(FAILURE_CODES.FILL_TARGET_NOT_FOCUSED);
+    expect(helper.setText).not.toHaveBeenCalled();
+  });
+
+  it("fills a new field without an id that an app puts in place of the placeholder", async () => {
+    assignElementRefs(ANDROID, show(field("Name", 0.1, true), field("", 0.4)), "uiautomator");
+    const helper = helperAnswers({ focused: true, performed: true, verified: true });
+    const registry = targetRegistry({ helper }, () =>
+      show(field("Name", 0.1), field("Phone", 0.47, true))
+    );
+    await expect(
+      createFillTool(registry).execute({}, { udid: ANDROID, text: "555", ref: "e2" })
+    ).resolves.toEqual({ verified: true });
+  });
+
+  it("fills a web editor that takes focus around the tapped paragraph", async () => {
+    const editor = (focused: boolean): DescribeNode => ({
+      role: "div",
+      ...(focused ? { focused: true } : {}),
+      frame: { x: 0.1, y: 0.2, width: 0.8, height: 0.5 },
+      children: [
+        {
+          role: "p",
+          label: "Hello",
+          frame: { x: 0.1, y: 0.2, width: 0.8, height: 0.05 },
+          children: [],
+        },
+      ],
+    });
+    const page = (focused: boolean) => {
+      screen = {
+        source: "android-devtools+cdp",
+        tree: {
+          role: "html",
+          frame: { x: 0, y: 0, width: 1, height: 1 },
+          children: [editor(focused)],
+        },
+      };
+    };
+    page(false);
+    const helper = helperAnswers({ focused: true, performed: true, verified: true });
+    const registry = targetRegistry({ helper }, () => page(true));
+    await expect(
+      createFillTool(registry).execute(
+        {},
+        { udid: ANDROID, text: "Hi", selector: { text: "Hello" } }
+      )
+    ).resolves.toEqual({ verified: true });
+  });
+
   it("refuses a tvOS simulator before any tap", async () => {
     vi.mocked(isTvOsSimulator).mockResolvedValueOnce(true);
     const registry = targetRegistry({});
