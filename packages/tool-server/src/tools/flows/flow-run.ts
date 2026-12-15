@@ -172,6 +172,7 @@ import {
 } from "./flow-visual";
 import type { ArtifactHandle } from "../../artifacts";
 import { SECRET_PLACEHOLDER_MARKER } from "../../utils/secrets";
+import { URL_LAUNCH_SUPPORTED, urlLaunchUnsupported } from "../../utils/launch-url";
 import { describeVega } from "../describe/platforms/vega";
 import { holdStatusBar, reassertStatusBar } from "../../utils/status-bar-pins";
 import { claimKey, claimPickedDevice, deviceClaims } from "../../utils/device-claims";
@@ -632,10 +633,11 @@ function refreshMacosDeviceKind(state: ExecState): void {
 }
 
 /**
- * The platforms whose devices cannot start an app with a launch `url`: the name
- * an error gives each, and the edit of the launch map that runs the test there.
+ * How a launch step names a platform that refuses a `url` (see
+ * urlLaunchUnsupported), and the edit of the launch map that runs the test
+ * there. A refused platform with no entry is left to restart-app's refusal.
  */
-const URL_LAUNCH_UNSUPPORTED: Partial<Record<string, { name: string; fix: string }>> = {
+const URL_LAUNCH_REFUSAL: Partial<Record<string, { name: string; fix: string }>> = {
   "macos": { name: "a Mac app", fix: "Give `macos` its own launch entry without url" },
   "vega": { name: "Vega", fix: "Give `vega` its own launch entry without url" },
   // The launch map has no `harmony` key: a HarmonyOS run reads `native`.
@@ -694,13 +696,16 @@ async function runLaunch(state: ExecState, app: Launch): Promise<DirectiveOutcom
   // refuses these too; this names the launch entry to change instead of the
   // tool's parameter. Nothing is stopped yet.
   const url = appLaunchUrl(app, device.platform);
-  const noUrlOn = URL_LAUNCH_UNSUPPORTED[device.platform];
-  if (url !== undefined && noUrlOn !== undefined) {
+  const noUrlOn =
+    url !== undefined && urlLaunchUnsupported(device.platform)
+      ? URL_LAUNCH_REFUSAL[device.platform]
+      : undefined;
+  if (noUrlOn !== undefined) {
     return {
       ok: false,
       reason:
-        `launch with a url is not supported on ${noUrlOn.name}. It works on iOS and tvOS ` +
-        `simulators, physical iPhones, and Android. ${noUrlOn.fix}`,
+        `launch with a url is not supported on ${noUrlOn.name}. ${URL_LAUNCH_SUPPORTED} ` +
+        noUrlOn.fix,
     };
   }
   // The previous app is terminating and the new one has not started, so a
