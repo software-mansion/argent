@@ -25,6 +25,7 @@ Run `argent tools` to list them from the terminal, `argent tools describe <name>
 | `reinstall-app`              | Install or reinstall an app, clearing app data and runtime permissions                                                                                                                                             |
 | `open-url`                   | Open a URL or URL scheme on the device                                                                                                                                                                             |
 | `settings-permissions`       | Grant, deny, or reset a runtime permission without navigating the Settings UI                                                                                                                                      |
+| `send-push-notification`     | Send a push notification to an app on an iOS simulator, or show a notification on an Android emulator. See [Push notifications](#push-notifications)                                                               |
 | `system-settings`            | Read or change [device-wide settings](#system-settings)                                                                                                                                                            |
 | `rotate`                     | Set the device orientation: portrait, either landscape, or upside down                                                                                                                                             |
 | `fold`                       | Fold or unfold a foldable iOS simulator or Android emulator to a posture or a hinge angle                                                                                                                          |
@@ -239,6 +240,13 @@ The command requires the `Shutdown` state. It enables these Boolean settings in 
 - `ApplicationAccessibilityEnabled`
 
 The simulator reads these settings at startup. For a [provider device](/docs/reference/device-providers), use the provider to apply the settings and restart the simulator.
+
+### Push notifications
+
+`send-push-notification` takes the `bundleId` of the app and an APNs `payload` with an `aps` object, for example `{"aps": {"alert": {"title": "Order shipped", "body": "Your order is on the way"}, "badge": 1}}`. The tool works on iOS simulators and Android emulators.
+
+- On an iOS simulator, the app gets the payload as a remote notification, and the result has `deliveredToApp: true`. To show a banner, the app must have the notification permission.
+- On an Android emulator, the system shell shows `aps.alert` as a notification, and the result has `deliveredToApp: false`. The app does not get the payload, and a tap on the notification does not open the app.
 
 ### Network conditions
 

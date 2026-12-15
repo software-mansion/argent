@@ -7,6 +7,7 @@
 | Several known steps         | `run-sequence`                           | One call, one screenshot at the end                                     |
 | Open / restart app          | `launch-app` / `restart-app`             | Never tap home-screen icons; `restart-app` clears in-memory state       |
 | Open URL / deep link        | `open-url`                               | Web pages, deep links, URL schemes                                      |
+| Push notification           | `send-push-notification`                 | APNs payload; iOS sim delivers to app; Android emu shows alert only     |
 | Tap / swipe                 | `gesture-tap` / `gesture-swipe`          | Touch targets; not Chromium for swipe                                   |
 | Scroll / drag (Chromium)    | `gesture-scroll` / `gesture-drag`        | Mouse wheel; sliders, drag-and-drop, text selection                     |
 | Long press, drag & drop     | `gesture-custom`                         | Also any non-linear touch sequence                                      |

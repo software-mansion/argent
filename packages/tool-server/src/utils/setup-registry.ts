@@ -33,6 +33,7 @@ import { reinstallAppTool } from "../tools/reinstall-app";
 import { settingsPermissionsTool } from "../tools/settings-permissions";
 import { systemSettingsTool } from "../tools/system-settings";
 import { openUrlTool } from "../tools/open-url";
+import { sendPushNotificationTool } from "../tools/send-push-notification";
 import { createScreenshotTool } from "../tools/screenshot";
 import { gestureTapTool } from "../tools/gesture-tap";
 import { gestureSwipeTool } from "../tools/gesture-swipe";
@@ -173,6 +174,7 @@ export function createRegistry(): Registry {
   registry.registerTool(settingsPermissionsTool);
   registry.registerTool(systemSettingsTool);
   registry.registerTool(openUrlTool);
+  registry.registerTool(sendPushNotificationTool);
   registry.registerTool(createScreenshotTool(registry));
   registry.registerTool(createScreenshotDiffTool(registry));
   registry.registerTool(createScreenRecordingStartTool(registry));
