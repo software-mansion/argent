@@ -457,6 +457,10 @@ export const FAILURE_CODES = {
   FILL_NO_FOCUSED_FIELD: "FILL_NO_FOCUSED_FIELD",
   FILL_NOT_VERIFIED: "FILL_NOT_VERIFIED",
   FILL_UNSUPPORTED_FIELD: "FILL_UNSUPPORTED_FIELD",
+  /** The ref or selector of a fill names an element that takes no text. */
+  FILL_TARGET_NOT_TEXT_FIELD: "FILL_TARGET_NOT_TEXT_FIELD",
+  /** The tap on a fill's target left focus in another field. */
+  FILL_TARGET_NOT_FOCUSED: "FILL_TARGET_NOT_FOCUSED",
   /** An element ref that the device's last `describe` did not give, or whose element is gone. */
   ELEMENT_REF_STALE: "ELEMENT_REF_STALE",
   /** An element ref whose element the screen now shows more than once. */

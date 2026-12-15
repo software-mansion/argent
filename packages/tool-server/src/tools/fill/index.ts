@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { FAILURE_CODES, getFailureSignal } from "@argent/registry";
-import type { Registry, ToolCapability, ToolContext, ToolDefinition } from "@argent/registry";
+import type { Registry, ServiceRef, ToolCapability, ToolDefinition } from "@argent/registry";
 import { dispatchByPlatform } from "../../utils/cross-platform-tool";
 import { UnsupportedOperationError } from "../../utils/capability";
 import { isAndroidTv } from "../../utils/adb";
@@ -15,13 +15,11 @@ import { fillAndroid } from "./android";
 import { fillChromium } from "./chromium";
 import { fillByDeviceKeys } from "./keys";
 import type { FillParams, FillResult } from "./types";
-import {
-  elementTargetFields,
-  hasElementTarget,
-  type ElementTarget,
-} from "../../utils/element-target";
-import { InvalidToolInputError } from "../../utils/capability";
+import { assertOneTarget, elementTargetFields, hasElementTarget } from "../../utils/element-target";
 import { sleep } from "../../utils/timing";
+import { resolveDevice } from "../../utils/device-info";
+import { chromiumCdpRef } from "../../blueprints/chromium-cdp";
+import { FOCUS_POLL_MS, FOCUS_WAIT_MS, focusTarget } from "./target";
 
 export type { FillResult } from "./types";
 
@@ -47,29 +45,8 @@ const zodSchema = z.object({
 
 type Params = z.infer<typeof zodSchema>;
 
-// The app moves focus to a tapped field after the tap (an RN TextInput takes a
-// JS round trip), so a fill right after it can find no focused field yet.
-const FOCUS_WAIT_MS = 2_000;
-const FOCUS_POLL_MS = 250;
-
 function isNoFocusedField(err: unknown): boolean {
   return getFailureSignal(err)?.error_code === FAILURE_CODES.FILL_NO_FOCUSED_FIELD;
-}
-
-async function tapField(
-  registry: Registry,
-  udid: string,
-  target: ElementTarget,
-  options?: ToolContext
-): Promise<void> {
-  if (target.ref !== undefined && target.selector !== undefined) {
-    throw new InvalidToolInputError("fill takes ref or selector, not both.");
-  }
-  await registry.invokeTool(
-    "gesture-tap",
-    { udid, ...(target.ref ? { ref: target.ref } : { selector: target.selector }) },
-    options
-  );
 }
 
 type FillAttempt = { result: FillResult } | { noFocus: unknown };
@@ -147,7 +124,7 @@ export function createFillTool(registry: Registry): ToolDefinition<Params, FillR
     id: "fill",
     description: `Set the text of the focused text field to exactly \`text\`, replacing what it holds; "" clears it. Tap the field first, or pass its \`ref\` or \`selector\` to tap it here.
 Returns { verified }, never the text: true when the field was read back holding the text, false on a physical iPhone, where nothing can read it back.
-Fails with FILL_NO_FOCUSED_FIELD when nothing editable has focus, FILL_NOT_VERIFIED when the field does not read back the text or the device does not answer in time, FILL_UNSUPPORTED_FIELD for a field that cannot take the text (a date or time input, a newline in a single-line field; on Chromium also text over the field's maxlength, text a number input does not hold as a number, whitespace around an email address, or focus in a cross-origin frame, a closed shadow root or an <embed>; nothing is changed). Fails if the device's ax-service or devtools helper predates fill; update argent. Not supported on TV targets or Vega.`,
+Fails with FILL_TARGET_NOT_TEXT_FIELD when \`ref\` or \`selector\` names no text field, FILL_TARGET_NOT_FOCUSED when the field that had focus keeps it after the tap, the ELEMENT_* codes of \`gesture-tap\` for \`ref\` or \`selector\`, FILL_NO_FOCUSED_FIELD when nothing editable has focus, FILL_NOT_VERIFIED when the field does not read back the text or the device does not answer in time, FILL_UNSUPPORTED_FIELD for a field that cannot take the text (a date or time input, a newline in a single-line field; on Chromium also text over the field's maxlength, text a number input does not hold as a number, whitespace around an email address, or focus in a cross-origin frame, a closed shadow root or an <embed>; nothing is changed). Fails if the device's ax-service or devtools helper predates fill; update argent. Not supported on TV targets or Vega.`,
     zodSchema,
     hideFromMcp: true,
     interaction: {
@@ -158,7 +135,12 @@ Fails with FILL_NO_FOCUSED_FIELD when nothing editable has focus, FILL_NOT_VERIF
       failedMsg: ({ failureSignal }) => `Failed to fill the field: ${failureSignal.error_code}`,
     },
     capability,
-    services: () => ({}),
+    services: (params): Record<string, ServiceRef> => {
+      const device = resolveDevice(params.udid);
+      return device.platform === "chromium" && hasElementTarget(params)
+        ? { chromium: chromiumCdpRef(device) }
+        : {};
+    },
     execute: async (services, params, options) => {
       // Resolved here, after every logging boundary, as `keyboard` does.
       const { text, secrets } = resolveSecretPlaceholders(params.text, {
@@ -168,7 +150,8 @@ Fails with FILL_NO_FOCUSED_FIELD when nothing editable has focus, FILL_NOT_VERIF
       try {
         const fill = () => dispatch(services, { udid: params.udid, text }, options);
         if (!hasElementTarget(params)) return await fill();
-        await tapField(registry, params.udid, params, options);
+        assertOneTarget("fill", params);
+        await focusTarget(registry, resolveDevice(params.udid), services, params, options);
         return await fillOnceFocused(fill);
       } catch (err) {
         throw redactSecretsFromError(err, secrets);

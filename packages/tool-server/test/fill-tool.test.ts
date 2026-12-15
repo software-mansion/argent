@@ -8,7 +8,13 @@ import {
 } from "@argent/registry";
 import type { AXFillResponse } from "../src/blueprints/ax-service";
 import type { SetTextResult } from "../src/blueprints/android-devtools";
+import type { DescribeNode, DescribeTreeData } from "../src/tools/describe/contract";
 
+let screen: DescribeTreeData;
+vi.mock("../src/tools/describe/platforms/android", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  describeAndroid: async () => screen,
+}));
 vi.mock("../src/utils/check-deps", () => ({ ensureDeps: vi.fn(async () => {}) }));
 vi.mock("../src/utils/ios-devices", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../src/utils/ios-devices")>();
@@ -38,6 +44,7 @@ import { isRemoteTvOsSimulator } from "../src/utils/sim-remote";
 import { isAndroidTv } from "../src/utils/adb";
 import { typeText } from "../src/utils/ios-device/runner-commands";
 import { RunnerCommandError } from "../src/utils/ios-device/runner-client";
+import { assignElementRefs, resetElementRefs } from "../src/utils/element-refs";
 
 const IOS = "AAAAAAAA-BBBB-CCCC-DDDD-EEEEFFFF0000";
 const REMOTE = "remote:AAAAAAAA-BBBB-CCCC-DDDD-EEEEFFFF0000";
@@ -301,13 +308,38 @@ describe("fill: iOS simulator", () => {
 });
 
 describe("fill: ref or selector", () => {
-  function targetRegistry(services: Services) {
+  function field(label: string, y: number, focused = false): DescribeNode {
+    return {
+      role: "TextField",
+      label,
+      clickable: true,
+      ...(focused ? { focused: true } : {}),
+      frame: { x: 0.1, y, width: 0.8, height: 0.06 },
+      children: [],
+    };
+  }
+
+  function show(...children: DescribeNode[]): DescribeNode[] {
+    screen = {
+      source: "uiautomator",
+      tree: { role: "Screen", frame: { x: 0, y: 0, width: 1, height: 1 }, children },
+    };
+    return children;
+  }
+
+  function targetRegistry(services: Services, afterTap?: () => void) {
     const registry = registryWith(services);
-    registry.invokeTool = vi.fn(async () => ({ tapped: true }));
+    registry.invokeTool = vi.fn(async () => {
+      afterTap?.();
+      return { tapped: true };
+    });
     return registry;
   }
 
+  beforeEach(() => resetElementRefs());
+
   it("taps the field first, then fills once focus lands", async () => {
+    assignElementRefs(ANDROID, show(field("Name", 0.1), field("Company", 0.3)), "uiautomator");
     const helper = helperAnswers(
       { focused: false, verified: false },
       { focused: true, performed: true, verified: true }
@@ -315,15 +347,77 @@ describe("fill: ref or selector", () => {
     const registry = targetRegistry({ helper });
     const result = await createFillTool(registry).execute(
       {},
-      { udid: ANDROID, text: "hello", ref: "e4" }
+      { udid: ANDROID, text: "hello", ref: "e2" }
     );
     expect(result).toEqual({ verified: true });
     expect(registry.invokeTool).toHaveBeenCalledWith(
       "gesture-tap",
-      { udid: ANDROID, ref: "e4" },
+      { udid: ANDROID, x: 0.5, y: expect.closeTo(0.33) },
       undefined
     );
     expect(helper.setText).toHaveBeenCalledTimes(2);
+  });
+
+  it("refuses a target that takes no text, before any tap", async () => {
+    show(field("Company", 0.3), {
+      role: "TextView",
+      label: "Create contact",
+      frame: { x: 0.1, y: 0.02, width: 0.5, height: 0.05 },
+      children: [],
+    });
+    const helper = helperAnswers();
+    const registry = targetRegistry({ helper });
+    const err = await createFillTool(registry)
+      .execute({}, { udid: ANDROID, text: "Hooli", selector: { text: "Create contact" } })
+      .catch((e: unknown) => e);
+    expect(getFailureSignal(err)?.error_code).toBe(FAILURE_CODES.FILL_TARGET_NOT_TEXT_FIELD);
+    expect(registry.invokeTool).not.toHaveBeenCalled();
+    expect(helper.setText).not.toHaveBeenCalled();
+  });
+
+  it("fills once focus moves from another field to the target", async () => {
+    assignElementRefs(
+      ANDROID,
+      show(field("Name", 0.1, true), field("Company", 0.3)),
+      "uiautomator"
+    );
+    const helper = helperAnswers({ focused: true, performed: true, verified: true });
+    const registry = targetRegistry({ helper }, () =>
+      show(field("Name", 0.1), field("Company", 0.3, true))
+    );
+    await expect(
+      createFillTool(registry).execute({}, { udid: ANDROID, text: "Acme", ref: "e2" })
+    ).resolves.toEqual({ verified: true });
+  });
+
+  it("fills when focus moved to the target and the form scrolled", async () => {
+    assignElementRefs(
+      ANDROID,
+      show(field("Name", 0.1, true), field("Company", 0.6)),
+      "uiautomator"
+    );
+    const helper = helperAnswers({ focused: true, performed: true, verified: true });
+    const registry = targetRegistry({ helper }, () =>
+      show(field("Name", -0.2), field("Company", 0.3, true))
+    );
+    await expect(
+      createFillTool(registry).execute({}, { udid: ANDROID, text: "Acme", ref: "e2" })
+    ).resolves.toEqual({ verified: true });
+  });
+
+  it("types nothing when the tap leaves another field focused", async () => {
+    assignElementRefs(
+      ANDROID,
+      show(field("Name", 0.1, true), field("Company", 0.3)),
+      "uiautomator"
+    );
+    const helper = helperAnswers({ focused: true, performed: true, verified: true });
+    const registry = targetRegistry({ helper });
+    const err = await createFillTool(registry)
+      .execute({}, { udid: ANDROID, text: "Acme", ref: "e2" })
+      .catch((e: unknown) => e);
+    expect(getFailureSignal(err)?.error_code).toBe(FAILURE_CODES.FILL_TARGET_NOT_FOCUSED);
+    expect(helper.setText).not.toHaveBeenCalled();
   });
 
   it("does not retry a fill without a target", async () => {

@@ -58,7 +58,7 @@ export function isActionable(n: DescribeNode): boolean {
   );
 }
 
-function isTextInput(n: Pick<DescribeNode, "role" | "password">): boolean {
+export function isTextInput(n: Pick<DescribeNode, "role" | "password">): boolean {
   return Boolean(n.password) || TEXT_INPUT_ROLE.test(n.role);
 }
 
@@ -77,7 +77,7 @@ function labelIsText(n: DescribeNode, source: DescribeSource): boolean {
   return isTextInput(n) && TEXT_LABEL_SOURCES.has(source);
 }
 
-function ownIdentity(n: DescribeNode, source: DescribeSource): string {
+export function ownIdentity(n: DescribeNode, source: DescribeSource): string {
   const label = labelIsText(n, source) ? (n.hint ?? "") : (n.label ?? "");
   return JSON.stringify([n.role, n.identifier ?? "", label]);
 }

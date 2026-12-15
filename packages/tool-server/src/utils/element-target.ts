@@ -79,7 +79,7 @@ export function assertOneTarget(toolId: string, target: ElementTarget): void {
   }
 }
 
-function readDescribeTree(
+export function readDescribeTree(
   registry: Registry,
   device: DeviceInfo,
   services: Record<string, unknown>
@@ -220,6 +220,16 @@ function assertTapPointToggles(node: DescribeNode, target: ElementTarget): void 
   );
 }
 
+export async function readTarget(
+  registry: Registry,
+  device: DeviceInfo,
+  services: Record<string, unknown>,
+  target: ElementTarget
+): Promise<{ node: DescribeNode; point: TapPoint; data: DescribeTreeData }> {
+  const data = await readDescribeTree(registry, device, services);
+  return { ...findTarget(device.id, data, target), data };
+}
+
 /**
  * The normalized point to act on: x and y as given, or where a fresh read
  * shows the element of `ref` or `selector`: its tap point, else a point of it
@@ -232,8 +242,7 @@ export async function resolveTargetPoint(
   target: ElementTarget
 ): Promise<TapPoint> {
   if (!hasElementTarget(target)) return { x: target.x!, y: target.y! };
-  const data = await readDescribeTree(registry, device, services);
-  const { node, point } = findTarget(device.id, data, target);
+  const { node, point } = await readTarget(registry, device, services, target);
   assertTapPointToggles(node, target);
   return point;
 }
