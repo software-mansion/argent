@@ -77,6 +77,8 @@ let blocked: unknown;
 let appNote: string | undefined;
 /** The note open-url returns when a call names no app: advice on web links. */
 let webNote: string | undefined;
+/** What open-url throws when a call names no app. */
+let writtenRefusal: Error | undefined;
 /** The note launch-app and restart-app return. */
 let launchNote: string | undefined;
 /** A tool that aborts the run during its call, then resolves, as a check cut short does. */
@@ -96,6 +98,7 @@ function registry(): Registry {
           if (abortOnRefusal) controller.abort();
           throw refusal;
         }
+        if (args.bundleId === undefined && writtenRefusal) throw writtenRefusal;
         if (args.bundleId !== undefined && blocked) return blocked;
         if (args.bundleId !== undefined && appNote)
           return { opened: true, url: args.url, note: appNote };
@@ -143,6 +146,7 @@ beforeEach(async () => {
   blocked = undefined;
   appNote = undefined;
   webNote = undefined;
+  writtenRefusal = undefined;
   launchNote = undefined;
   abortDuring = undefined;
   tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "flow-open-url-pin-"));
@@ -240,6 +244,37 @@ describe("tool: open-url after a launch", () => {
       expect.not.objectContaining({ bundleId: expect.anything() }),
     ]);
     expect(r.steps[1]!.args).not.toHaveProperty("bundleId");
+  });
+
+  it("reports the step as written, with no warning, when it ran as written", async () => {
+    refusal = new InvalidToolInputError("com.acme.app does not declare the URL scheme 'other'.", {
+      failure_stage: URL_NOT_ACCEPTED_STAGE.iosSchemeUndeclared,
+    });
+    webNote = "Opening the link through the system can show a browser.";
+
+    const r = await run(openStep("other://x"));
+
+    expect(statuses(r)).toEqual(["launch:pass", "tool:pass", "assert:pass"]);
+    expect(r.steps[1]!.result).toMatchObject({ note: webNote });
+    expect(r.steps[1]!.warning).toBeUndefined();
+  });
+
+  it("fails the step with the error of the open as written", async () => {
+    refusal = new InvalidToolInputError("com.acme.app does not declare the URL scheme 'other'.", {
+      failure_stage: URL_NOT_ACCEPTED_STAGE.iosSchemeUndeclared,
+    });
+    writtenRefusal = new FailureError("Failed to open URL on iOS simulator X.", {
+      error_code: FAILURE_CODES.IOS_OPEN_URL_FAILED,
+      failure_stage: "ios_open_url_simctl_openurl",
+      failure_area: "tool_server",
+      error_kind: "subprocess",
+    });
+
+    const r = await run(openStep("other://x"));
+
+    expect(statuses(r)).toEqual(["launch:pass", "tool:error", "assert:skip"]);
+    expect(r.steps[1]!.reason).toContain("Failed to open URL on iOS simulator X.");
+    expect(opens).toHaveLength(2);
   });
 
   it.each([
