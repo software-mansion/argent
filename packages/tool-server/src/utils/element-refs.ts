@@ -76,8 +76,7 @@ function ownIdentity(n: DescribeNode, source: DescribeSource): string {
 function rowText(
   n: DescribeNode,
   nodes: readonly DescribeNode[],
-  own: string,
-  source: DescribeSource
+  ownOf: ReadonlyMap<DescribeNode, string>
 ): string[] {
   const top = n.frame.y;
   const bottom = n.frame.y + n.frame.height;
@@ -87,8 +86,8 @@ function rowText(
     return middle >= top && middle <= bottom && rowSized;
   };
   return nodes
-    .filter((o) => ownIdentity(o, source) !== own)
     .filter(onRow)
+    .filter((o) => ownOf.get(o) !== ownOf.get(n))
     .map(shownText)
     .filter((text): text is string => Boolean(text));
 }
@@ -107,6 +106,11 @@ function sameFrame(a: DescribeFrame, b: DescribeFrame): boolean {
   return a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height;
 }
 
+// A web page gives an element outside the window a frame of no area.
+function hasArea(frame: DescribeFrame): boolean {
+  return frame.width > 0 && frame.height > 0;
+}
+
 interface Identity {
   identity: string;
   row: string;
@@ -119,11 +123,12 @@ function identities(
   nodes: readonly DescribeNode[],
   source: DescribeSource
 ): Map<DescribeNode, Identity> {
-  const actionable = nodes.filter(isActionable);
-  const ownCounts = countBy(actionable, (n) => ownIdentity(n, source));
+  const ownOf = new Map(nodes.map((n) => [n, ownIdentity(n, source)]));
+  const actionable = nodes.filter((n) => isActionable(n) && hasArea(n.frame));
+  const ownCounts = countBy(actionable, (n) => ownOf.get(n)!);
   const withRows = actionable.map((n) => {
-    const own = ownIdentity(n, source);
-    const row = JSON.stringify([own, rowText(n, nodes, own, source)]);
+    const own = ownOf.get(n)!;
+    const row = JSON.stringify([own, rowText(n, nodes, ownOf)]);
     return { n, row, identity: ownCounts.get(own)! > 1 ? row : own };
   });
   const counts = countBy(withRows, ({ identity }) => identity);

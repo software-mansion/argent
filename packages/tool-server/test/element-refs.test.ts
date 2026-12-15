@@ -54,6 +54,16 @@ describe("element refs", () => {
     expect(text).toMatch(/^ {2}AXStaticText "Title"/m);
   });
 
+  it("gives no ref to an element outside a web page's window", () => {
+    const below = {
+      ...node("button", "Submit", frame(1)),
+      frame: { x: 0.1, y: 1, width: 0.3, height: 0 },
+    };
+    const text = describeText(screen(node("button", "Search", frame(0.1)), below), "cdp-dom");
+    expect(text).toContain('[e1] button "Search"');
+    expect(text).not.toContain("[e2]");
+  });
+
   it("keeps the ref of an element a new describe finds again and never reuses a ref", () => {
     describeText(screen(node("AXButton", "A", frame(0.1)), node("AXButton", "B", frame(0.2))));
     const text = describeText(
