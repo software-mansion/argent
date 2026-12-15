@@ -6,6 +6,7 @@
 | --------------------------- | ---------------------------------------- | ----------------------------------------------------------------------- |
 | Several known steps         | `run-sequence`                           | One call, one screenshot at the end                                     |
 | Open / restart app          | `launch-app` / `restart-app`             | Never tap home-screen icons; `restart-app` clears in-memory state       |
+| Uninstall app               | `uninstall-app`                          | sim/emu; install a build with `reinstall-app`                           |
 | Open URL / deep link        | `open-url`                               | Web pages, deep links, URL schemes                                      |
 | Tap / swipe                 | `gesture-tap` / `gesture-swipe`          | Touch targets; not Chromium for swipe                                   |
 | Scroll / drag (Chromium)    | `gesture-scroll` / `gesture-drag`        | Mouse wheel; sliders, drag-and-drop, text selection                     |
