@@ -51,10 +51,15 @@ function lookAlikesOf(n: DescribeNode, data: DescribeTreeData): DescribeNode[] {
   return nodes(data.tree).filter((o) => ownIdentity(o, data.source) === identity);
 }
 
-// The keyboard can scroll the field away from where it was tapped, so a field
-// like the target counts when it holds the target's place among its
-// look-alikes. An app can also replace a tapped placeholder with a new field,
-// and a web editor takes focus on the element around the tapped paragraph.
+function hasOnlyLabel(n: DescribeNode, lookAlikes: readonly DescribeNode[]): boolean {
+  return lookAlikes.filter((o) => o.label === n.label).length === 1;
+}
+
+// The keyboard can scroll the tapped field and move other fields on or off
+// the screen. A field like the target counts when it alone of its look-alikes
+// has the target's label, or holds the target's place among them. An app can
+// also replace a tapped placeholder with a new field, and a web editor takes
+// focus on the element around the tapped paragraph.
 function isTargetField(
   focused: DescribeNode,
   after: DescribeTreeData,
@@ -69,6 +74,9 @@ function isTargetField(
   if (identity !== ownIdentity(node, data.source)) return false;
   const before = lookAlikesOf(node, data);
   const now = lookAlikesOf(focused, after);
+  if (focused.label === node.label && hasOnlyLabel(node, before) && hasOnlyLabel(focused, now)) {
+    return true;
+  }
   return before.length === now.length && before.indexOf(node) === now.indexOf(focused);
 }
 

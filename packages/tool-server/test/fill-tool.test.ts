@@ -405,6 +405,26 @@ describe("fill: ref or selector", () => {
     ).resolves.toEqual({ verified: true });
   });
 
+  it("fills when the keyboard scrolls the target up and a field out of view", async () => {
+    assignElementRefs(
+      ANDROID,
+      show(
+        field("Name", 0.4, true),
+        field("Company", 0.55),
+        field("+1", 0.685),
+        field("Notes", 0.9)
+      ),
+      "uiautomator"
+    );
+    const helper = helperAnswers({ focused: true, performed: true, verified: true });
+    const registry = targetRegistry({ helper }, () =>
+      show(field("Name", 0.3), field("Company", 0.45), field("+1", 0.597, true))
+    );
+    await expect(
+      createFillTool(registry).execute({}, { udid: ANDROID, text: "555", ref: "e3" })
+    ).resolves.toEqual({ verified: true });
+  });
+
   it("types nothing when the tap leaves another field focused", async () => {
     assignElementRefs(
       ANDROID,
