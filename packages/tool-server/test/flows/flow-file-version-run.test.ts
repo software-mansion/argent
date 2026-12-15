@@ -144,7 +144,7 @@ function axTree(foregroundApp: string): AXTreeResponse {
 }
 
 /** What `getFullHierarchy` returns: the ready row, an empty field and a VH-only view. */
-function viewHierarchy() {
+function viewHierarchy(emailFocused = false) {
   const at = (r: typeof ROW) => ({
     x: r.x * 400,
     y: r.y * 800,
@@ -160,7 +160,12 @@ function viewHierarchy() {
         windowFrame: full,
         children: [
           { className: "RCTView", identifier: "ready", label: "Ready", windowFrame: at(ROW) },
-          { className: "UITextField", identifier: "email", windowFrame: at(FIELD) },
+          {
+            className: "UITextField",
+            identifier: "email",
+            windowFrame: at(FIELD),
+            ...(emailFocused ? { firstResponder: true } : {}),
+          },
           { className: "RCTView", identifier: "vh-only", windowFrame: at(AX_ROW) },
         ],
       },
@@ -176,6 +181,8 @@ interface Device {
   native: string[];
   /** The arguments of each `restart-app` call. */
   restarts: Record<string, unknown>[];
+  /** The args of each `keyboard` call. */
+  keyboard: Record<string, unknown>[];
 }
 
 function device(
@@ -183,14 +190,18 @@ function device(
     nativeDevtoolsDown?: boolean;
     /** Native devtools connects this long after each launch. */
     connectAfterMs?: number;
+    /** When the email field holds focus: from the start, or once a tap lands. */
+    emailFocus?: "always" | "after-tap";
   } = {}
 ): Device {
   const d: Device = {
     services: [],
     native: [],
     restarts: [],
+    keyboard: [],
     registry: undefined as unknown as Registry,
   };
+  let tapped = false;
   let foreground = APP;
   let launchedAt = Date.now();
   const since = (ms = 0) => Date.now() - launchedAt >= ms;
@@ -217,7 +228,9 @@ function device(
       if (method === "ViewHierarchy.hitTestPoints") {
         return { results: (params?.points ?? []).map(() => ({ self: true })), controls: [] };
       }
-      return viewHierarchy();
+      return viewHierarchy(
+        opts.emailFocus === "always" || (opts.emailFocus === "after-tap" && tapped)
+      );
     },
   };
   d.registry = {
@@ -245,6 +258,8 @@ function device(
         return createRunFlowTool(d.registry).execute({}, args as never, options as never);
       }
       if (id === "restart-app") d.restarts.push(args);
+      if (id === "gesture-tap") tapped = true;
+      if (id === "keyboard") d.keyboard.push(args);
       if ((id === "restart-app" || id === "launch-app") && typeof args.bundleId === "string") {
         foreground = args.bundleId;
         launchedAt = Date.now();
@@ -439,6 +454,34 @@ describe("the launch gate", () => {
     expect(statuses(result)).toEqual(["launch:pass", "assert:pass"]);
     expect(axGateReads).toBeGreaterThan(0);
     expect(d.native).not.toContain(`ViewHierarchy.getFullHierarchy:${APP}`);
+  });
+});
+
+describe("`type` with `clear` on the runner from before version 3", () => {
+  it("clears the field the tap focused", async () => {
+    await writeFlow("flow", 2, [
+      { kind: "type", into: { identifier: "email" }, text: "Ada", clear: true, submit: false },
+    ]);
+    const d = device({ emailFocus: "after-tap" });
+
+    const result = await run(d, LOCAL);
+
+    expect(statuses(result)).toEqual(["type:pass"]);
+    expect(runners[0]).toBe("version-2");
+    expect(d.keyboard).toEqual([{ text: "Ada", clear: true, udid: LOCAL }]);
+  });
+
+  it("fails without clearing when another field keeps focus", async () => {
+    await writeFlow("flow", 2, [
+      { kind: "type", into: { identifier: "ready" }, text: "Ada", clear: true },
+    ]);
+    const d = device({ emailFocus: "always" });
+
+    const result = await run(d, LOCAL);
+
+    expect(statuses(result)).toEqual(["type:fail"]);
+    expect(result.steps[0]!.reason).toMatch(/^the tap on id="ready" left focus on .*id=email/);
+    expect(d.keyboard).toEqual([]);
   });
 });
 
