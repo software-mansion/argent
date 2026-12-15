@@ -64,7 +64,7 @@ const TEXT_LABEL_SOURCES: ReadonlySet<DescribeSource> = new Set([
   "harmony-uitest",
 ]);
 
-export function labelIsText(n: DescribeNode, source: DescribeSource): boolean {
+function labelIsText(n: DescribeNode, source: DescribeSource): boolean {
   return isTextInput(n) && TEXT_LABEL_SOURCES.has(source);
 }
 
