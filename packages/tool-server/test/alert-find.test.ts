@@ -1,0 +1,260 @@
+import { describe, it, expect } from "vitest";
+import { adaptAndroidTree } from "../src/tools/ui-tree/android";
+import type { UiTree, UiTreeNode } from "../src/tools/ui-tree/index";
+import {
+  findAndroidAlert,
+  findIosAlert,
+  findButtonByLabel,
+  pickButton,
+  type FoundAlert,
+} from "../src/tools/alert/find-alert";
+
+const SCREEN = { width: 1080, height: 2400 };
+const V2 = { treeVersion: 2, sdkInt: 36, captureMode: "interactive-windows" };
+
+function node(attrs: Record<string, string>, children = ""): string {
+  const raw = Object.entries(attrs)
+    .map(([k, v]) => `${k}="${v}"`)
+    .join(" ");
+  return children ? `<node ${raw}>${children}</node>` : `<node ${raw} />`;
+}
+
+function android(...windows: string[]) {
+  const xml = `<?xml version="1.0" encoding="UTF-8"?><hierarchy rotation="0">${windows.join("")}</hierarchy>`;
+  return adaptAndroidTree({ xml, truncated: false, ...V2 }, SCREEN);
+}
+
+const button = (id: string, text: string, bounds: string) =>
+  node({ "class": "android.widget.Button", "resource-id": id, text, bounds, "clickable": "true" });
+
+const text = (id: string, value: string, bounds: string) =>
+  node({ "class": "android.widget.TextView", "resource-id": id, "text": value, bounds });
+
+const appWindow = node(
+  {
+    "class": "android.widget.FrameLayout",
+    "window-type": "1",
+    "package": "com.example",
+    "bounds": "[0,0][1080,2400]",
+  },
+  button("com.example:id/go", "Go", "[100,300][980,420]")
+);
+
+const PC = "com.android.permissioncontroller:id/";
+
+const locationPrompt = node(
+  {
+    "class": "android.widget.FrameLayout",
+    "window-type": "1",
+    "package": "com.google.android.permissioncontroller",
+    "bounds": "[44,815][1036,1866]",
+  },
+  text(
+    PC + "permission_message",
+    "Allow Maps to access this device’s location?",
+    "[110,900][970,1050]"
+  ) +
+    text(PC + "permission_location_accuracy_radio_fine", "Precise", "[150,1100][500,1350]") +
+    text(PC + "permission_location_accuracy_radio_coarse", "Approximate", "[580,1100][930,1350]") +
+    button(
+      PC + "permission_allow_foreground_only_button",
+      "While using the app",
+      "[110,1400][970,1520]"
+    ) +
+    button(PC + "permission_allow_one_time_button", "Only this time", "[110,1540][970,1660]") +
+    button(PC + "permission_deny_button", "Don’t allow", "[110,1680][970,1800]")
+);
+
+const appDialog = node(
+  {
+    "class": "android.widget.FrameLayout",
+    "window-type": "1",
+    "package": "com.example",
+    "bounds": "[72,900][1008,1500]",
+  },
+  text("android:id/alertTitle", "Delete note?", "[130,950][950,1020]") +
+    text("android:id/message", "This cannot be undone.", "[130,1040][950,1100]") +
+    button("android:id/button2", "KEEP", "[560,1380][760,1480]") +
+    button("android:id/button1", "DELETE", "[780,1380][980,1480]")
+);
+
+function found(labels: string[]): FoundAlert {
+  return {
+    buttons: labels.map((label, i) => ({
+      label,
+      frame: { x: 0.1, y: i / 10, width: 0.8, height: 0.05 },
+    })),
+    source: "system",
+  };
+}
+
+describe("findAndroidAlert", () => {
+  it("reads a runtime permission prompt over the app", () => {
+    const alert = findAndroidAlert(android(locationPrompt, appWindow))!;
+    expect(alert.message).toBeUndefined();
+    expect(alert).toMatchObject({
+      title: "Allow Maps to access this device’s location?",
+      buttons: [
+        { label: "While using the app" },
+        { label: "Only this time" },
+        { label: "Don’t allow" },
+      ],
+      source: "system",
+    });
+    expect(pickButton(alert, "accept").label).toBe("While using the app");
+    expect(pickButton(alert, "dismiss").label).toBe("Don’t allow");
+  });
+
+  it("reads an app AlertDialog by its ids and maps button1 and button2", () => {
+    const alert = findAndroidAlert(android(appDialog, appWindow))!;
+    expect(alert).toMatchObject({
+      title: "Delete note?",
+      message: "This cannot be undone.",
+      buttons: [{ label: "KEEP" }, { label: "DELETE" }],
+      source: "app",
+    });
+    expect(pickButton(alert, "accept").label).toBe("DELETE");
+    expect(pickButton(alert, "dismiss").label).toBe("KEEP");
+  });
+
+  it("finds nothing on a plain app screen", () => {
+    expect(findAndroidAlert(android(appWindow))).toBeUndefined();
+  });
+});
+
+function ax(
+  type: string,
+  props: Partial<UiTreeNode> = {},
+  children: UiTreeNode[] = []
+): UiTreeNode {
+  const role = type === "Button" ? "AXButton" : type === "StaticText" ? "AXStaticText" : "AXGroup";
+  return { type, role, frame: { x: 0.1, y: 0.4, width: 0.8, height: 0.05 }, ...props, children };
+}
+
+function iosTree(roots: UiTreeNode[], alertVisible = false): UiTree {
+  return {
+    schemaVersion: 1,
+    source: "ax-service",
+    roots,
+    truncated: false,
+    alertVisible,
+    unsupportedFields: [],
+  };
+}
+
+const scrollBar = ax("Other", {
+  role: "AXAdjustable",
+  label: "Vertical scroll bar, 2 pages",
+  value: "0%",
+});
+
+describe("findIosAlert", () => {
+  it("reads a system permission alert from the system app over the covered app", () => {
+    const title = "Allow “Maps” to use your location?";
+    const tree = iosTree(
+      [
+        ax("Other", { label: " ", bundleId: "com.apple.springboard" }, [
+          ax("Application", { covered: true }, [ax("Button", { label: "Search", covered: true })]),
+          ax("Application", {}, [
+            ax("Group", { label: title }, [
+              ax("StaticText", { label: title }),
+              ax("StaticText", {
+                label: "Your location is used to show your position on the map.",
+              }),
+              scrollBar,
+              ax("Button", { label: "Allow Once" }),
+              ax("Button", { label: "Allow While Using App" }),
+              ax("Button", { label: "Don’t Allow" }),
+            ]),
+          ]),
+        ]),
+        ax("Other", { label: "Maps", bundleId: "com.apple.Maps", covered: true }),
+      ],
+      true
+    );
+    const alert = findIosAlert(tree)!;
+    expect(alert).toMatchObject({
+      title,
+      message: "Your location is used to show your position on the map.",
+      buttons: [
+        { label: "Allow Once" },
+        { label: "Allow While Using App" },
+        { label: "Don’t Allow" },
+      ],
+      source: "system",
+    });
+    expect(pickButton(alert, "accept").label).toBe("Allow While Using App");
+  });
+
+  it("reads a web page confirm() in Safari, whose text is a value", () => {
+    const tree = iosTree([
+      ax("Other", { label: "Safari", bundleId: "com.apple.mobilesafari" }, [
+        ax("WebView", { identifier: "WebView" }, [
+          ax("Other", { identifier: "SFDialogView" }, [
+            ax("StaticText", { identifier: "SFDialogViewMessageText" }, [
+              ax("StaticText", { value: "Delete this note?" }),
+              scrollBar,
+            ]),
+            ax("Button", { label: "Cancel" }, [ax("StaticText", { label: "Cancel" })]),
+            ax("Button", { label: "OK" }, [ax("StaticText", { label: "OK" })]),
+          ]),
+        ]),
+        ax("Button", { label: "Back", identifier: "BackButton" }),
+      ]),
+    ]);
+    expect(findIosAlert(tree)).toMatchObject({
+      title: "Delete this note?",
+      buttons: [{ label: "Cancel" }, { label: "OK" }],
+      source: "app",
+    });
+  });
+
+  it("reads a popover over the app without its dismiss region, and nothing on a plain screen", () => {
+    const back = ax("Button", { label: "Back" });
+    const popover = ax("Other", {}, [
+      ax("Other", { label: "dismiss popup", identifier: "PopoverDismissRegion" }),
+      ax("Popover", {}, [
+        ax("StaticText", { role: "AXHeading", label: "View Bookmarks" }),
+        ax("Button", { label: "Close", identifier: "xmark.circle.fill" }),
+      ]),
+    ]);
+    const covered = iosTree([ax("Application", {}, [{ ...back, covered: true }, popover])]);
+    expect(findIosAlert(covered)).toMatchObject({
+      title: "View Bookmarks",
+      buttons: [{ label: "Close" }],
+    });
+    expect(findIosAlert(iosTree([ax("Application", {}, [back])]))).toBeUndefined();
+  });
+});
+
+describe("pickButton", () => {
+  it("prefers the persistent grant of an iOS location prompt", () => {
+    const alert = found(["Allow Once", "Allow While Using App", "Don’t Allow"]);
+    expect(pickButton(alert, "accept").label).toBe("Allow While Using App");
+    expect(pickButton(alert, "dismiss").label).toBe("Don’t Allow");
+  });
+
+  it("presses the only button of a one-button alert for either action", () => {
+    expect(pickButton(found(["Close"]), "accept").label).toBe("Close");
+    expect(pickButton(found(["Close"]), "dismiss").label).toBe("Close");
+  });
+
+  it("lists the buttons when none reads as the action", () => {
+    expect(() => pickButton(found(["Red", "Blue"]), "accept")).toThrow(
+      'No button of the alert reads as "accept". Buttons: "Red", "Blue".'
+    );
+  });
+});
+
+describe("findButtonByLabel", () => {
+  it("matches case and apostrophe style loosely", () => {
+    const alert = found(["Allow", "Don’t Allow"]);
+    expect(findButtonByLabel(alert, "don't allow").label).toBe("Don’t Allow");
+  });
+
+  it("names the buttons when the label is missing", () => {
+    expect(() => findButtonByLabel(found(["Allow"]), "Later")).toThrow(
+      'The alert has no button "Later". Buttons: "Allow".'
+    );
+  });
+});
