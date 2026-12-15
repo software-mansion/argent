@@ -515,6 +515,39 @@ describe("fill: ref or selector", () => {
     ).resolves.toEqual({ verified: true });
   });
 
+  it("fills a web editor that already has focus around the tapped paragraph", async () => {
+    screen = {
+      source: "android-devtools+cdp",
+      tree: {
+        role: "html",
+        frame: { x: 0, y: 0, width: 1, height: 1 },
+        children: [
+          {
+            role: "div",
+            focused: true,
+            frame: { x: 0.1, y: 0.2, width: 0.8, height: 0.5 },
+            children: [
+              {
+                role: "p",
+                label: "Hello",
+                frame: { x: 0.1, y: 0.2, width: 0.8, height: 0.05 },
+                children: [],
+              },
+            ],
+          },
+        ],
+      },
+    };
+    const helper = helperAnswers({ focused: true, performed: true, verified: true });
+    const registry = targetRegistry({ helper });
+    await expect(
+      createFillTool(registry).execute(
+        {},
+        { udid: ANDROID, text: "Hi", selector: { text: "Hello" } }
+      )
+    ).resolves.toEqual({ verified: true });
+  });
+
   it("refuses a tvOS simulator before any tap", async () => {
     vi.mocked(isTvOsSimulator).mockResolvedValueOnce(true);
     const registry = targetRegistry({});

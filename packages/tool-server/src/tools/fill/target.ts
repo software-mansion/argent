@@ -121,7 +121,9 @@ export async function focusTarget(
   }
   const before = focusedField(data);
   await registry.invokeTool("gesture-tap", { udid: device.id, ...point }, options);
-  const targetHadFocus = before !== undefined && centerInside(before, node);
+  const targetHadFocus =
+    before !== undefined &&
+    (centerInside(before, node) || (isWebTree(data) && centerInside(node, before)));
   // The keyboard is already up while a field has focus, so that field stays in place.
   const stillOnBefore = (focused: DescribeNode) =>
     before !== undefined &&
