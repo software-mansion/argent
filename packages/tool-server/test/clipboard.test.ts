@@ -3,6 +3,21 @@ import { FAILURE_CODES, getFailureSignal } from "@argent/registry";
 import { createClipboardTool } from "../src/tools/clipboard";
 
 vi.mock("../src/utils/check-deps", () => ({ ensureDeps: vi.fn(async () => {}) }));
+vi.mock("../src/utils/ios-devices", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../src/utils/ios-devices")>()),
+  isTvOsSimulator: vi.fn(async () => false),
+}));
+vi.mock("../src/utils/ios-device-sets", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../src/utils/ios-device-sets")>()),
+  simctlArgsForUdid: vi.fn(async (_udid: string, args: string[]) => ["simctl", ...args]),
+}));
+vi.mock("node:child_process", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("node:child_process")>()),
+  execFile: vi.fn(),
+}));
+
+import { execFile } from "node:child_process";
+import { isTvOsSimulator } from "../src/utils/ios-devices";
 
 const IOS_UDID = "AAAAAAAA-BBBB-CCCC-DDDD-EEEEFFFF0000";
 const ANDROID_SERIAL = "emulator-5554";
@@ -76,6 +91,55 @@ describe("clipboard tool", () => {
       .catch((e: unknown) => e);
 
     expect((err as Error).message).toContain("apksim has no device clipboard");
+    expect(getFailureSignal(err)?.error_code).toBe(
+      FAILURE_CODES.TOOL_CAPABILITY_UNSUPPORTED_OPERATION
+    );
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("reads the iOS simulator clipboard with pbpaste", async () => {
+    vi.mocked(execFile).mockImplementationOnce(((
+      _cmd: string,
+      _args: string[],
+      _opts: unknown,
+      cb: (err: unknown, out?: unknown) => void
+    ) => cb(null, { stdout: "copied\n", stderr: "" })) as never);
+
+    await expect(toolFor({}).execute({}, { udid: IOS_UDID })).resolves.toEqual({
+      text: "copied\n",
+    });
+    expect(vi.mocked(execFile).mock.calls[0]![1]).toEqual(["simctl", "pbpaste", IOS_UDID]);
+  });
+
+  it("reports a failed read with simctl's error", async () => {
+    vi.mocked(execFile).mockImplementationOnce(((
+      _cmd: string,
+      _args: string[],
+      _opts: unknown,
+      cb: (err: unknown, out?: unknown) => void
+    ) =>
+      cb(
+        Object.assign(new Error("Command failed"), {
+          code: 1,
+          stderr: "Unable to connect to device pasteboard.\n",
+        })
+      )) as never);
+
+    const err = await toolFor({})
+      .execute({}, { udid: IOS_UDID })
+      .catch((e: unknown) => e);
+
+    expect((err as Error).message).toContain("Unable to connect to device pasteboard.");
+    expect(getFailureSignal(err)?.error_code).toBe(FAILURE_CODES.CLIPBOARD_READ_FAILED);
+  });
+
+  it("refuses an Apple TV simulator, which has no pasteboard", async () => {
+    vi.mocked(isTvOsSimulator).mockResolvedValueOnce(true);
+
+    const err = await toolFor({ apiUrl: API_URL })
+      .execute({}, { udid: IOS_UDID, text: "x" })
+      .catch((e: unknown) => e);
+
     expect(getFailureSignal(err)?.error_code).toBe(
       FAILURE_CODES.TOOL_CAPABILITY_UNSUPPORTED_OPERATION
     );

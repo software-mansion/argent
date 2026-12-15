@@ -55,7 +55,7 @@ The agent opens your app by its bundle ID or package name. Thus each run starts 
 
 The agent taps a text field first and then types into it. The agent can also press keys such as enter or escape. On iOS simulators, Android emulators, and Mac apps, the agent can paste text in one step.
 
-The agent can read the clipboard of an iOS simulator, to check what a copy button copied. On iOS simulators and Android emulators, the agent can also put text on the clipboard before your app reads it. Argent puts that text on the clipboard as written and does not fill in secret placeholders there.
+The agent can read the clipboard of an iOS simulator to check what a copy button copied. On iOS simulators and Android emulators, the agent can also put text on the clipboard before your app reads it. Argent puts that text on the clipboard as written and does not fill in secret placeholders there.
 
 To sign in, give the agent a placeholder for the password (for example, `{{secret:APP_PASSWORD}}`). Argent fills in the value from your environment. The password does not go into the agent conversation. See [Secrets](/docs/reference/configuration#secrets) for where to store the value.
 

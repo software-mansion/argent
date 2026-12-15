@@ -17,7 +17,7 @@ export function createClipboardTool(
     description: `Read or set the device clipboard without pasting.
 Use to check what the app copied (copy buttons, share links, OTP copy), or to fill the clipboard before the app reads it. To paste into a field, use \`paste\`.
 With \`text\`, sets the clipboard (iOS simulator, Android emulator). Without \`text\`, reads it (iOS simulator only).
-Returns \`{ text }\`, the clipboard content. Fails on physical devices and when reading on Android.`,
+Returns \`{ text }\`, the clipboard content. Fails on physical devices, Apple TV, and when reading on Android.`,
     zodSchema: clipboardZodSchema,
     searchHint: "clipboard pasteboard copy read get set text",
     interaction: {
