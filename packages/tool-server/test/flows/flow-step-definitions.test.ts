@@ -277,6 +277,13 @@ const CASES = {
       summary: '1. type: {"id":"email"} ← "other@b.c"',
       target: 'into id=email ← "other@b.c"',
     },
+    {
+      // `clear` changes what the field holds after replay, so the summary
+      // spells it; the target names the field and text alone.
+      step: { kind: "type", into: { identifier: "email" }, text: "a@b.c", clear: true },
+      summary: '1. type: {"id":"email"} ← "a@b.c" (clear first)',
+      target: 'into id=email ← "a@b.c"',
+    },
   ],
   "await": [
     {
