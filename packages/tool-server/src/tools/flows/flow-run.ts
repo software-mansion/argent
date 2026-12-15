@@ -3369,6 +3369,37 @@ async function runScriptStep(
   };
 }
 
+/**
+ * Runs a `tool:` step's tool. With a `receiver` (see {@link pinnedUrlReceiver})
+ * the call goes to that app first; when the app does not take the link as
+ * written, the step runs again as the file wrote it, unless the run was
+ * cancelled. `routedTo` names the app only when the routed call returned.
+ */
+async function invokeToolStep(
+  state: ExecState,
+  toolName: string,
+  args: Record<string, unknown>,
+  extra: Parameters<typeof invokeSubTool>[4],
+  receiver: string | undefined
+): Promise<{ result: unknown; routedTo?: string }> {
+  const { registry, ctx, signal } = state;
+  if (!receiver) return { result: await invokeSubTool(registry, ctx, toolName, args, extra) };
+  try {
+    const result = await invokeSubTool(
+      registry,
+      ctx,
+      toolName,
+      { ...args, bundleId: receiver },
+      extra
+    );
+    return { result, routedTo: receiver };
+  } catch (err) {
+    const stage = getFailureSignal(err)?.failure_stage;
+    if (signal?.aborted || !stage || !URL_NOT_ACCEPTED_STAGES.has(stage)) throw err;
+    return { result: await invokeSubTool(registry, ctx, toolName, args, extra) };
+  }
+}
+
 type LeafStep = Exclude<FlowStep, BlockStep | { kind: "run" }>;
 
 /**
@@ -3491,7 +3522,7 @@ async function execLeafStep(
     target: stepTarget(step),
     ...depthOf(scope),
   } as const;
-  const { registry, ctx, device, signal } = state;
+  const { registry, device, signal } = state;
 
   switch (step.kind) {
     case "echo":
@@ -3720,31 +3751,14 @@ async function execLeafStep(
             ? { flowStack: scope.runStack, flowSecret: state.secret }
             : {}),
         };
-        const receiver = pinnedUrlReceiver(
+        const { result, routedTo } = await invokeToolStep(
+          state,
           step.name,
           prepared.args,
-          device,
-          state.treeTarget?.bundleId
+          invokeExtra,
+          pinnedUrlReceiver(step.name, prepared.args, device, state.treeTarget?.bundleId)
         );
-        let result: unknown;
-        if (receiver) {
-          try {
-            result = await invokeSubTool(
-              registry,
-              ctx,
-              step.name,
-              { ...prepared.args, bundleId: receiver },
-              invokeExtra
-            );
-            args = { ...args, bundleId: receiver };
-          } catch (err) {
-            const stage = getFailureSignal(err)?.failure_stage;
-            if (signal?.aborted || !stage || !URL_NOT_ACCEPTED_STAGES.has(stage)) throw err;
-            result = await invokeSubTool(registry, ctx, step.name, prepared.args, invokeExtra);
-          }
-        } else {
-          result = await invokeSubTool(registry, ctx, step.name, prepared.args, invokeExtra);
-        }
+        if (routedTo) args = { ...args, bundleId: routedTo };
         // A tool may resolve once the run is cancelled, with its check cut
         // short: the in-front wait of a link returns without a verdict. That
         // is the abort, as the catch below reports it, not a pass.
