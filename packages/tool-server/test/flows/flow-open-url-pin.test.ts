@@ -166,6 +166,14 @@ describe("tool: open-url after a launch", () => {
     expect(r.steps[1]!.args).toMatchObject({ bundleId: APP });
   });
 
+  it("routes a mixed-case scheme and sends the URL as the file writes it", async () => {
+    // A simulator looks up the scheme approval by the scheme's own casing.
+    const r = await run(openStep("AcMe://Orders/7"));
+
+    expect(statuses(r)).toEqual(["launch:pass", "tool:pass", "assert:pass"]);
+    expect(opens).toEqual([expect.objectContaining({ url: "AcMe://Orders/7", bundleId: APP })]);
+  });
+
   it("keeps the pin for the reads after it", async () => {
     await run(openStep("acme://home"));
 
