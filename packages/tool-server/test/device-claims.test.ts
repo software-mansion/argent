@@ -430,14 +430,16 @@ describe("DeviceClaims wait", () => {
     claims.holdUntilRelease("a", SIM);
 
     const first = claims.claimWithin("w1", [SIM], 10_000);
-    await vi.advanceTimersByTimeAsync(100);
+    await vi.advanceTimersByTimeAsync(300);
     const second = claims.claimWithin("w2", [SIM], 10_000);
-    await vi.advanceTimersByTimeAsync(100);
+    await vi.advanceTimersByTimeAsync(350);
     claims.release("a");
 
     expect(await claims.claim("intruder", [SIM])).toEqual({ ok: false, device: SIM });
     expect(claims.refusal(SIM)).toBe("waited-for");
-    await vi.advanceTimersByTimeAsync(600);
+    await vi.advanceTimersByTimeAsync(200);
+    expect(await claims.ownerOf(SIM, "w2")).toBe("another session");
+    await vi.advanceTimersByTimeAsync(200);
     const firstClaim = await first;
     expect(firstClaim.ok).toBe(true);
     expect(await claims.ownerOf(SIM, "w1")).toBe("this session");
