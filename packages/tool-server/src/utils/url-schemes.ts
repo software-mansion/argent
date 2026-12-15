@@ -3,9 +3,14 @@ import { promisify } from "node:util";
 
 const execFileAsync = promisify(execFile);
 
-/** The URL's scheme, lowercased, or undefined when it has none. */
+/** The URL's scheme as the URL spells it, or undefined when it has none. */
+export function writtenUrlScheme(url: string): string | undefined {
+  return /^([A-Za-z][A-Za-z0-9+.-]*):/.exec(url)?.[1];
+}
+
+/** The URL's scheme, lowercased for comparison, or undefined when it has none. */
 export function urlScheme(url: string): string | undefined {
-  return /^([A-Za-z][A-Za-z0-9+.-]*):/.exec(url)?.[1]?.toLowerCase();
+  return writtenUrlScheme(url)?.toLowerCase();
 }
 
 /** `http` and `https`: links the system routes to a browser or an associated app. */

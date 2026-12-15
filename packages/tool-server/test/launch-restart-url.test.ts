@@ -131,7 +131,7 @@ beforeEach(() => {
 });
 
 describe("url on an iOS simulator", () => {
-  it("restart-app approves the scheme, stops the app, then opens the URL", async () => {
+  it("restart-app approves the scheme as the URL spells it, stops the app, then opens the URL", async () => {
     declares("myapp");
     const tool = createRestartAppTool(makeRegistry());
 
@@ -145,7 +145,7 @@ describe("url on an iOS simulator", () => {
         "defaults",
         "write",
         "com.apple.launchservices.schemeapproval",
-        "com.apple.CoreSimulator.CoreSimulatorBridge-->myapp",
+        "com.apple.CoreSimulator.CoreSimulatorBridge-->MyApp",
         "-string",
         BUNDLE_ID,
       ],

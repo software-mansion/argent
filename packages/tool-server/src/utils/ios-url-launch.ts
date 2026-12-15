@@ -16,7 +16,7 @@ import { XcodeFirstLaunchPendingError } from "./dependency-errors";
 import { simctlArgsForUdid } from "./ios-device-sets";
 import { SIMCTL_KILL_SIGNAL } from "./simctl-config";
 import { armSimulator } from "./simulator-watcher";
-import { declaredUrlSchemes, isWebScheme, urlScheme } from "./url-schemes";
+import { declaredUrlSchemes, isWebScheme, urlScheme, writtenUrlScheme } from "./url-schemes";
 
 const execFileAsync = promisify(execFile);
 
@@ -67,7 +67,8 @@ export async function launchIosSimulatorAppWithUrl(launch: IosSimulatorUrlLaunch
       "defaults",
       "write",
       "com.apple.launchservices.schemeapproval",
-      `com.apple.CoreSimulator.CoreSimulatorBridge-->${scheme}`,
+      // Looked up by the scheme as the URL spells it: an approval under another casing still prompts.
+      `com.apple.CoreSimulator.CoreSimulatorBridge-->${writtenUrlScheme(url)}`,
       "-string",
       bundleId,
     ]).catch((err: unknown) => {
