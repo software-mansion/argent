@@ -77,6 +77,17 @@ describe("describe changes", () => {
     ]);
   });
 
+  it("reports a new label of an element with its own id that also moved as a change", () => {
+    const log = (label: string, x: number) =>
+      el("AXStaticText", label, 0.1, {
+        identifier: "log",
+        frame: { x, y: 0.1, width: 0.2, height: 0.03 },
+      });
+    recordScreenChanges("d", [log("deleted=", 0.423)], undefined, "ax-service");
+    const lines = recordScreenChanges("d", [log("deleted=Item 2", 0.36)], undefined, "ax-service");
+    expect(lines).toEqual(['~ AXStaticText "deleted=Item 2" id="log" (was "deleted=")']);
+  });
+
   it("keeps an iOS text field's label, which is not its text, in its key", () => {
     const field = (label: string, y: number) => el("AXTextField", label, y);
     recordScreenChanges("d", [field("Name", 0.1), field("Email", 0.2)], undefined, "ax-service");

@@ -16,6 +16,8 @@ interface ElementState {
   frame: DescribeFrame;
   name: string;
   label?: string;
+  /** No other element of the describe has its role and identifier. */
+  uniqueId: boolean;
   state: string;
 }
 
@@ -54,6 +56,7 @@ function elementState(
     frame: n.frame,
     name: `${ref ? `[${ref}] ` : ""}${n.role}${label}${id}`,
     ...(labelInKey ? {} : { label: n.label ?? "" }),
+    uniqueId,
     state: stateOf(n),
   };
 }
@@ -108,8 +111,8 @@ function samePlace(a: DescribeFrame, b: DescribeFrame): boolean {
 
 // Elements of one key pair by ref, then unchanged, then by a label the key
 // leaves out, then in the same place, so a scrolled form pairs each field with
-// itself. An element whose key holds its label pairs last as the only one of
-// the key left on both sides.
+// itself. An element whose key holds its label or a unique identifier pairs
+// last as the only one of the key left on both sides.
 function pairUp(
   before: readonly ElementState[],
   after: readonly ElementState[]
@@ -132,7 +135,8 @@ function pairUp(
   }
   for (const [key, left] of byKey(after.filter((e) => !previous.has(e)))) {
     const onlyOneEachSide = left.length === 1 && unpaired.get(key)?.length === 1;
-    if (onlyOneEachSide && left[0]!.label === undefined) take(left[0]!, () => true);
+    const sameElement = left[0]!.label === undefined || left[0]!.uniqueId;
+    if (onlyOneEachSide && sameElement) take(left[0]!, () => true);
   }
   return { previous, unpaired };
 }
