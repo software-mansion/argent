@@ -219,7 +219,10 @@ function parseStepValue(value: unknown, what: string): FlowStep {
       /^Invalid e2e test file: /,
       ""
     );
-    throw invalidStep(`Nothing ran: ${what} is not valid: ${message}`);
+    throw invalidStep(
+      `Nothing ran: ${what} is not valid: ${message}\n` +
+        'For examples, call `get-skill` with `{"name":"argent-create-e2e","reference":"references/e2e-yaml.md"}`.'
+    );
   }
   return flow.steps[0]!;
 }
@@ -976,12 +979,10 @@ export const whenTagSchema = z
   .union([z.string(), z.array(z.string()).min(1)])
   .optional()
   .describe(
-    "Guard of the `when:` block this step belongs to, as under `when:` in a file, e.g. " +
-      "`visible: { text: Got it }`; a list of guards, outermost first, for nested blocks. Send " +
-      "every step of a block with the same tag. Guards that match the last entry and its last " +
-      "blocks are joined, unchecked; each other guard opens a new block, saved only if it holds " +
-      "now. A shorter tag leaves the inner blocks. A platform guard for another platform saves " +
-      "the step without running it. Omit to save after the last entry."
+    "YAML guard such as `visible: { text: Got it }`, or nested guards outermost first, e.g. " +
+      '`["platform: ios", "visible: { text: Allow }"]`. Repeat on consecutive steps to join the same block ' +
+      "without rechecking. New guards must hold now. A guard for another platform saves the step without running it. " +
+      "Shorten the list to exit inner blocks or omit to exit all."
   );
 
 /**

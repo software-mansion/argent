@@ -6,6 +6,7 @@ import E2EPlayground from "@site/src/components/E2EPlayground";
 import ElementTreeExplorer from "@site/src/components/ElementTreeExplorer";
 import InstallBuilder from "@site/src/components/InstallBuilder";
 import InstallCommand from "@site/src/components/InstallCommand";
+import IntegrationVote from "@site/src/components/IntegrationVote";
 import Prompt from "@site/src/components/Prompt";
 import PromptList from "@site/src/components/PromptList";
 import Video from "@site/src/components/Video";
@@ -20,6 +21,7 @@ export default {
   ElementTreeExplorer,
   InstallBuilder,
   InstallCommand,
+  IntegrationVote,
   Prompt,
   PromptList,
   Video,

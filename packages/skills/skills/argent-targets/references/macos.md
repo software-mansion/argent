@@ -48,7 +48,7 @@ Use `argent-profiler` (`references/native-profiler.md`) for native profiling or 
 
 ## E2E tests
 
-Read `macos-e2e.md` before recording or writing a test for a Mac app.
+Before recording a Mac app, read [Mac e2e](../../argent-create-e2e/references/macos-e2e.md).
 
 ## React Native
 

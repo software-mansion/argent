@@ -51,8 +51,9 @@ const zodSchema = z.object({
   step: z
     .string()
     .describe(
-      "One YAML entry from a test's steps list, such as `tap: { id: save-button }`. " +
-        "A `when:` entry includes its child `steps:` in the same string. To guard a step, use `when` instead."
+      "One YAML entry, e.g. `tap: { id: save }`, `await: { visible: { id: saved } }`, or " +
+        "`{ tool: keyboard, args: { key: enter } }`. Omit the device in `args`. " +
+        "Use `when` to guard one step. A full `when:` entry needs sibling `steps:`."
     ),
   when: whenTagSchema,
   udid: z.string().min(1).describe("The device from `e2e-start-recording`."),
@@ -60,7 +61,7 @@ const zodSchema = z.object({
     .boolean()
     .optional()
     .describe(
-      "Return the runner tree after the step. By default, return it after a recorded step or a failure that changed the screen. Set false to skip the read or true to request it after any failure. A non-script step containing a secret placeholder suppresses the tree, including placeholders supplied through vars."
+      "Return the runner tree after saved steps and failures that may have changed the screen (default). Use false to skip or true to include other failures. Non-script steps with secret placeholders, including via vars, suppress the tree."
     ),
   shutdown: z
     .boolean()
@@ -97,9 +98,9 @@ export function createFlowAddStepTool(registry: Registry): ToolDefinition<Params
   const tool = deferredShutdownFirst<Params, AddStepResult>(
     {
       id: "e2e-add-step",
-      description: `Run one YAML step on the recording's device. Use when adding a live action or check to an open recording. Use \`e2e-tree\` or the previous step's runner tree for selectors. Call recording tools such as \`e2e-add-script\` directly.
-Returns \`message\`, selector matches in \`resolved\`, and, when available, \`warning\` (for example a cut tree), \`tree\`, and \`toolResult\`. No \`recorded\` means the step was not saved. Check \`savedTo\` for the file write and \`baselines\` or \`message\` for snapshot writes.
-When an action needs one match and finds several, \`message\` lists the matches. A step that was not saved can still change the device. The call fails if there is no open recording for the name and project.`,
+      description: `Run one YAML step. Use when adding a live action or check to an open recording. Choose selectors from \`e2e-tree\` or the last step's tree. Call recorder tools such as \`e2e-add-script\` directly.<flag:macos-apps> Record Mac Open and Save dialogs with \`tool: file-panel\`.</flag:macos-apps>
+Returns selector matches in \`resolved\`, ambiguity details in \`message\`, and any \`warning\`, \`tree\`, or \`toolResult\`. Check \`savedTo\` for the file write and \`baselines\` or \`message\` for snapshot writes.
+Fails if no recording is open for this name and project. Without \`recorded\`, nothing was saved even if the device changed.`,
       zodSchema,
       aliases: ["flow-add-step"],
       destructive: true,
