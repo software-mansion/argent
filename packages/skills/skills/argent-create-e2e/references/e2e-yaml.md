@@ -74,7 +74,7 @@ Send one entry as a YAML string in `e2e-add-step.step`. The leading dash is opti
 | `tap`                     | `tap: { on: { id: row }, times: 2 }`                                             | Double-tap or double-click. Use `on` with options.                                 |
 | `long-press`              | `long-press: { on: { id: note }, duration: 700 }`                                | Hold up to 10000 ms                                                                |
 | `swipe`                   | `swipe: { from: { id: note }, direction: left }`                                 | Finger travel. See [variants](#gesture-targets).                                   |
-| `type`                    | `type: { into: { id: query }, text: Notes, submit: false }`                      | Type at the caret. Defaults to Enter. See [replacement](#replace-text-in-a-field). |
+| `type`                    | `type: { into: { id: query }, text: Notes, clear: true, submit: false }`         | Taps, types, presses Enter unless `submit: false`. `clear: true` replaces old text |
 | `scroll-to`               | `scroll-to: { target: { id: advanced }, within: { id: list }, direction: down }` | Reveal a target. Optional `from` sets the swipe start.                             |
 | `pinch`                   | `pinch: { on: { id: map }, scale: 1.5 }`                                         | Above 1 zooms in                                                                   |
 | `rotate`                  | `rotate: { on: { id: canvas }, by: 90 }`                                         | Two-finger gesture, positive degrees clockwise                                     |
@@ -104,17 +104,14 @@ Specify exactly one of `direction`, `by` (signed screen fractions), or `to`. `mo
 
 ### Replace text in a field
 
-`keyboard` clears whichever editable field has focus. After the tap, wait for a cue unique to that field gaining focus. If there's no cue, replace the first `await:` with a short delay such as `wait: 500`. Check the live tree for `focused` where available. Selectors reject that flag, and a delay alone can't guarantee focus.
+`clear: true` empties the `into` field after focusing it, then types. The step fails without clearing if another field keeps focus (not checked on a physical iPhone).
 
 ```yaml
-- tap: { id: search }
-- await: { visible: { id: search-cancel } }
-- { tool: keyboard, args: { clear: true } }
-- type: { into: { id: search }, text: Notes, submit: false }
+- type: { into: { id: search }, text: Notes, clear: true, submit: false }
 - await: { text: { in: { id: search }, equals: Notes } }
 ```
 
-Avoid fixed backspace counts. If `clear` fails, recheck which field has focus. On a physical iPhone, `clear` deletes at most 100 characters before the caret without verification. Verify emptiness before typing. Check the displayed text including any label, or use app validation for secure fields.
+Avoid fixed backspace counts. If `clear` fails, check that `into` names the editable field itself. On a physical iPhone, `clear` deletes at most 100 characters before the caret without verification. Verify the value after typing. Check the displayed text including any label, or use app validation for secure fields.
 
 ## Checks and waits
 

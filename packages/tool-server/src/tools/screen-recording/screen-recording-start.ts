@@ -6,6 +6,7 @@ import {
 } from "../../blueprints/screen-recording-session";
 import { simulatorServerRef, type SimulatorServerApi } from "../../blueprints/simulator-server";
 import { resolveDevice } from "../../utils/device-info";
+import { refuseOnApksim } from "../../utils/apksim";
 import { assertSupported } from "../../utils/capability";
 import { isTvOsSimulator } from "../../utils/ios-devices";
 import { isRemoteTvOsSimulator } from "../../utils/sim-remote";
@@ -156,6 +157,9 @@ Returns \`{ outputFile }\` on the tool-server host. Fails if target is unavailab
       const simulator = (await registry.resolveService(ref.urn, ref.options)) as SimulatorServerApi;
       let streamUrl = simulator.streamUrl;
       if (!streamUrl || !/^https?:\/\//.test(streamUrl)) {
+        if (simulator.transport && device.platform === "android") {
+          await refuseOnApksim(device.id, "screen recording");
+        }
         throw new FailureError(
           `simulator-server is not exposing a frame stream for device ${device.id}, so there is ` +
             `nothing to record: the bundled simulator-server build predates streaming support.`,

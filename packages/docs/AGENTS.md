@@ -31,7 +31,10 @@ Argent Cloud uses `fundamentals/`, `guides/`, `integrations/`, and `reference/`:
 - `guides/` holds one page per user task on a hosted simulator, with the commands to run.
   No exhaustive option tables; those stay in `reference/`.
 - `integrations/` holds one page per external tool (Argent, Maestro, Appium, GitHub
-  Actions) that mixes the concept with the exact options of that tool.
+  Actions) that mixes the concept with the exact options of that tool. After them come the
+  planned integrations, test frameworks first and CI second: one short page each with
+  `badge: Soon` in `sidebar_custom_props` and an `<IntegrationVote>` link to its GitHub issue
+  with the `cloud-integration-vote` label.
 
 Argent Cloud pages use the terms in `docs/cloud/reference/glossary.mdx`. When a change adds
 a term or changes its meaning, update the glossary in the same pull request. Do not use these

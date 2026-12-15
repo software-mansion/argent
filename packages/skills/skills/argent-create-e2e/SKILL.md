@@ -61,7 +61,7 @@ shutdown:
 - `scroll-to: { target: { id: notifications } }` reveals a control. Use `swipe:` to test the gesture itself.
 - `tap: { on: { id: row }, times: 2 }` double-taps or double-clicks. Wrap the target in `on` with `times`, `button`, or `modifiers`.
 - `type: { into: { id: search }, text: Notes, submit: false }` types at the caret. Omit `submit: false` to press Enter. Use `{{secret:NAME}}` for credentials.
-- To [replace text](references/e2e-yaml.md#replace-text-in-a-field), tap, wait for focus, clear, type, and verify. Use `{ tool: keyboard, args: { clear: true } }` on iOS, Android mobile, Chromium, and Mac apps. HarmonyOS, TV, and Vega lack `clear`.
+- To [replace text](references/e2e-yaml.md#replace-text-in-a-field), add `clear: true` to `type:`, then verify the value.
 - `await:` polls for a change. `assert: { visible: { id: star, checked: false } }` checks current state with a short grace period. Use `await: { idle: true }` for stillness before an action or snapshot, `wait:` for elapsed time.
 - For actions without a directive, put `tool` and `args` side by side in `e2e-add-step.step`, e.g. `{ tool: keyboard, args: { key: enter } }`. Omit the device ID from `args`. Scope `stop-all-simulator-servers` with `args.devices`. Call recording, discovery, and debugger tools directly.
 
