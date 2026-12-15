@@ -30,6 +30,11 @@ vi.mock("../src/utils/adb", async (importOriginal) => ({
   isAndroidTv,
 }));
 
+vi.mock("../src/utils/apksim", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../src/utils/apksim")>()),
+  isApksim: async () => false,
+}));
+
 vi.mock("../src/utils/check-deps", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../src/utils/check-deps")>()),
   ensureDeps: vi.fn(async () => {}),
