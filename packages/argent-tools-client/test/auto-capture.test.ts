@@ -788,6 +788,25 @@ describe("evaluateAdaptiveScreenshot", () => {
     expect(isEffectivelyUnchangedTree(t1, tSwitchToggle)).toBe(false);
   });
 
+  it("reads a line after its element ref prefix", () => {
+    const labeledButtons = [
+      "Source: ax-service | Mode: flat | Coords: @(x,y) tap, (x,y,w,h) bounds [0,1]",
+      '  AXHeading "Settings" @(0.5,0.08)',
+      '  [e1] AXButton "General" @(0.5,0.3)',
+      '  [e2] AXButton "Privacy" @(0.5,0.4)',
+      '  [e3] AXButton "Display" @(0.5,0.5)',
+    ].join("\n");
+    expect(
+      evaluateAdaptiveScreenshot({
+        toolName: "launch-app",
+        settled: true,
+        treeEnabled: true,
+        describeResult: { source: "ax-service" },
+        treeText: labeledButtons,
+      })
+    ).toEqual({ capture: false, reason: "rich-tree" });
+  });
+
   it("ignores a leading Hint line that comes or goes between otherwise identical trees", () => {
     const tree = [
       "Source: ax-service | Mode: flat | Coords: @(x,y) tap, (x,y,w,h) bounds [0,1]",

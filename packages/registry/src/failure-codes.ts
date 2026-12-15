@@ -456,6 +456,10 @@ export const FAILURE_CODES = {
   FILL_NO_FOCUSED_FIELD: "FILL_NO_FOCUSED_FIELD",
   FILL_NOT_VERIFIED: "FILL_NOT_VERIFIED",
   FILL_UNSUPPORTED_FIELD: "FILL_UNSUPPORTED_FIELD",
+  /** An element ref that the device's last `describe` did not give, or whose element is gone. */
+  ELEMENT_REF_STALE: "ELEMENT_REF_STALE",
+  /** An element ref whose element the screen now shows more than once. */
+  ELEMENT_REF_AMBIGUOUS: "ELEMENT_REF_AMBIGUOUS",
   SECRET_PLACEHOLDER_UNKNOWN: "SECRET_PLACEHOLDER_UNKNOWN",
 
   SCREENSHOT_DIFF_INPUT_INVALID: "SCREENSHOT_DIFF_INPUT_INVALID",

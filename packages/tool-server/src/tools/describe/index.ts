@@ -20,14 +20,22 @@ import { chromiumCdpRef, type ChromiumCdpApi } from "../../blueprints/chromium-c
 import { resolveDevice, harmonyConnectKey } from "../../utils/device-info";
 import { isTvOsSimulator } from "../../utils/ios-devices";
 import { isAndroidTv } from "../../utils/adb";
-import { formatDescribeTree } from "./format-tree";
+import { formatDescribeTree, layoutDescribeTree, layoutNodes } from "./format-tree";
+import { assignElementRefs } from "../../utils/element-refs";
 import { consumeSettledTree } from "../../utils/settled-tree-cache";
 
 // Renders the adapter-internal `tree` to text and drops it, so the caller (LLM)
 // never pays for the JSON tree. Most pruning stays in the per-platform adapters.
-function withDescription(data: DescribeTreeData, raw?: boolean): DescribeResult {
+// Vega is remote-driven, so nothing there takes a ref.
+function withDescription(deviceId: string, data: DescribeTreeData, raw?: boolean): DescribeResult {
+  const opts = { source: data.source, raw };
+  const items = layoutDescribeTree(data.tree, opts);
+  const refs =
+    raw || data.source === "vega-automation"
+      ? undefined
+      : assignElementRefs(deviceId, layoutNodes(items));
   const out: DescribeResult = {
-    description: formatDescribeTree(data.tree, { source: data.source, raw }),
+    description: formatDescribeTree(data.tree, { ...opts, refs }, items),
     source: data.source,
   };
   if (data.bundleId) out.bundleId = data.bundleId;
@@ -95,6 +103,7 @@ function makeDescribeExecute(
         (await isTvOsSimulator(device.id))
           ? describeTv(registry, device, params.raw)
           : withDescription(
+              device.id,
               withBootCaveatOncePerDevice(
                 device.id,
                 tryCached(device.id, params, options) ??
@@ -107,6 +116,7 @@ function makeDescribeExecute(
       requires: iosRequires,
       handler: async (_services, params, device, options) =>
         withDescription(
+          device.id,
           tryCached(device.id, params, options) ?? (await describeIosDevice(registry, device)),
           params.raw
         ),
@@ -118,6 +128,7 @@ function makeDescribeExecute(
       requires: ["sim-remote"],
       handler: async (_services, params, device, options) =>
         withDescription(
+          device.id,
           withBootCaveatOncePerDevice(
             device.id,
             tryCached(device.id, params, options) ??
@@ -134,6 +145,7 @@ function makeDescribeExecute(
         (await isAndroidTv(device.id))
           ? describeTv(registry, device, params.raw)
           : withDescription(
+              device.id,
               tryCached(device.id, params, options) ??
                 (await describeAndroid(registry, params.udid, params.bundleId, false)),
               params.raw
@@ -142,6 +154,7 @@ function makeDescribeExecute(
     chromium: {
       handler: async (services, params, device, options) =>
         withDescription(
+          device.id,
           tryCached(device.id, params, options) ?? (await describeChromium(services.chromium)),
           params.raw
         ),
@@ -150,6 +163,7 @@ function makeDescribeExecute(
       requires: vegaRequires,
       handler: async (_services, params, device, options) =>
         withDescription(
+          device.id,
           tryCached(device.id, params, options) ?? (await describeVega(params.udid)),
           params.raw
         ),
@@ -158,6 +172,7 @@ function makeDescribeExecute(
       requires: harmonyRequires,
       handler: async (_services, params, device, options) =>
         withDescription(
+          device.id,
           tryCached(device.id, params, options) ??
             (await describeHarmony(harmonyConnectKey(device.id))),
           params.raw
@@ -167,7 +182,7 @@ function makeDescribeExecute(
     // registry, after the macos-apps flag check, as the iOS services do.
     macos: {
       handler: async (_services, params, device) =>
-        withDescription(await describeMacos(registry, device), params.raw),
+        withDescription(device.id, await describeMacos(registry, device), params.raw),
     },
   });
 }
@@ -197,7 +212,7 @@ export function createDescribeTool(registry: Registry): ToolDefinition<Params, D
     longRunning: true,
     description: `Read the accessibility / DOM element tree (or focused/focusable elements on TV; no screenshot—call \`screenshot\` for pixels). Physical iPhone: covers only the \`launch-app\` target (launch \`com.apple.springboard\` for system dialogs). Android: system UI shows only when the user opened it (notification shade, quick settings, lock screen).<flag:harmonyos> HarmonyOS (\`source: "harmony-uitest"\`): top-level children are windows keyed by bundle id; suspended display dumps last frame with \`hint\`.</flag:harmonyos><flag:macos-apps> Mac app: frames are fractions of the app window (expanded for sheets/menus).</flag:macos-apps>
 Use when no fresh tree covers the screen (interaction tools attach one after each action).
-Returns \`{ description, source, hint? }\`: normalized \`[0,1]\` tap points \`@(x,y)\` for routine controls and full \`(x,y,w,h)\` bounds for scrollables, sliders, dialogs, opaque surfaces, large images, wide switches without a resolved tap point, and clipped or off-viewport/zero-area nodes (use \`raw: true\` for all frames). Tap \`@(x,y)\` directly, or \`tap=(x,y)\` when shown, else frame center (for off-viewport or zero-area bounds, scroll into view if scrollable and re-check bounds before tapping). No occlusion info; call \`screenshot\` if a tap hits an overlay or a field shows its placeholder as value. Fails if the tree backend is unreachable. For UIKit views use \`native-find-views\`; for React Native components use \`debugger-component-tree\`.`,
+Returns \`{ description, source, hint? }\`: normalized \`[0,1]\` tap points \`@(x,y)\` for routine controls and full \`(x,y,w,h)\` bounds for scrollables, sliders, dialogs, opaque surfaces, large images, wide switches without a resolved tap point, and clipped or off-viewport/zero-area nodes (use \`raw: true\` for all frames). A line starting \`[eN]\` is an element that takes an action, and \`eN\` its ref, which stays the same while the element stays on screen (not with \`raw\`). Tap \`@(x,y)\` directly, or \`tap=(x,y)\` when shown, else frame center (for off-viewport or zero-area bounds, scroll into view if scrollable and re-check bounds before tapping). No occlusion info; call \`screenshot\` if a tap hits an overlay or a field shows its placeholder as value. Fails if the tree backend is unreachable. For UIKit views use \`native-find-views\`; for React Native components use \`debugger-component-tree\`.`,
     zodSchema,
     alwaysLoad: true,
     searchHint:

@@ -236,6 +236,13 @@ function isHeaderOrSummaryLine(trimmed: string): boolean {
   );
 }
 
+// The `[eN]` element ref that `describe` puts before an actionable element's role.
+const ELEMENT_REF_PREFIX_RE = /^\[e\d+\] /;
+
+function elementText(line: string): string {
+  return line.trimStart().replace(ELEMENT_REF_PREFIX_RE, "");
+}
+
 function stripFocusedFlag(line: string): string {
   return line.replace(/ \[([^\]]+)\]/g, (_full, inner: string) => {
     const rest = inner
@@ -320,8 +327,8 @@ export function isEffectivelyUnchangedTree(
     diffCount++;
     if (diffCount > 2) return false;
 
-    const ta = la.trimStart();
-    const tb = lb.trimStart();
+    const ta = elementText(la);
+    const tb = elementText(lb);
     if (isHeaderOrSummaryLine(ta) || isHeaderOrSummaryLine(tb)) return false;
     // On Chromium, tapping a button that only changes visual styling/canvas
     // still adds `[focused]` to that button; treat lone focus flips as unchanged
@@ -370,7 +377,7 @@ function inspectTreeForVisualNeed(
   let isFlat = false;
   let keyboardMinY: number | undefined;
   for (const line of rawLines) {
-    const trimmed = line.trimStart();
+    const trimmed = elementText(line);
     if (trimmed.startsWith("Source: ") && trimmed.includes("Mode: flat")) {
       isFlat = true;
     }
@@ -379,7 +386,7 @@ function inspectTreeForVisualNeed(
       keyboardMinY = Number(kb[1]);
     }
     if (isHeaderOrSummaryLine(trimmed)) continue;
-    const indent = line.length - trimmed.length;
+    const indent = line.length - line.trimStart().length;
     const spaceIdx = trimmed.indexOf(" ");
     const role = spaceIdx === -1 ? trimmed : trimmed.slice(0, spaceIdx);
     elements.push({ indent, trimmed, role });

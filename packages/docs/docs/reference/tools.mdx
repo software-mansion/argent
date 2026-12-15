@@ -359,6 +359,8 @@ On Android, `await-screen-idle` does not settle while an app's splash screen is 
 
 By default, `screenshot` captures an Apple TV simulator frame as JPEG and resizes it to PNG. Set `scale` explicitly to avoid JPEG compression. Use `scale: 1` for full-resolution comparisons.
 
+`describe` gives a ref such as `[e3]` to each element that takes an action: a button, a link, a switch, a text field, a slider, or a clickable element. The refs follow the reading order of the tree. A new `describe` of the device keeps the ref of each element that is still on the screen with the same role, label, and identifier. A new element gets a new ref. Argent never gives a ref to a different element. `describe` shows no refs with `raw: true` and on Vega. The tool-server keeps the refs in memory, so a restart of the tool-server removes them.
+
 On Chromium, `describe` reads up to 5000 visible elements. It takes every element in the window first, then the elements nearest to the window. When the page has more, a hint tells which part is absent.
 
 `out` of `screenshot` is an absolute path. The MCP server and `argent run` save the PNG at that path on the computer that runs them. They create the missing directories and replace an existing regular file. They do not write to a directory, a device, or a pipe. If they cannot save the file, the MCP result says `Could not save to <path>` and `argent run` exits with an error. An e2e test step and the Node client write nothing. A path in `--out` of `argent run` outranks `out`.

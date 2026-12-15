@@ -26,7 +26,7 @@ const mockIsTvOsSimulator = vi.mocked(isTvOsSimulator);
 // is what the old `tree.children.length` was effectively measuring once you
 // ignore the root AXGroup wrapper.
 function elementLineCount(description: string): number {
-  return description.split("\n").filter((l) => /^ {2}AX/.test(l)).length;
+  return description.split("\n").filter((l) => /^ {2}(\[e\d+\] )?AX/.test(l)).length;
 }
 
 function makeAXServiceApi(
@@ -184,7 +184,8 @@ describe("describe tool", () => {
       const tool = createDescribeTool(makeMockRegistry({ axService: axApi }));
 
       const result = await tool.execute({}, { udid: "AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA" });
-      expect(result.description.split("\n")).toContain(
+      const lines = result.description.split("\n");
+      expect(lines.map((l) => l.replace(/^ {2}\[e\d+\] /, "  "))).toContain(
         `  AXSwitch "Small check row" value="0" ${expectedCoords}`
       );
       expect(axApi.tree).not.toHaveBeenCalled();
