@@ -420,6 +420,20 @@ describe("fill: ref or selector", () => {
     expect(helper.setText).not.toHaveBeenCalled();
   });
 
+  it("types nothing when the tap puts focus in a field over the target", async () => {
+    const search = { ...field("Search", 0.29, true), identifier: "search" };
+    assignElementRefs(ANDROID, show(field("Name", 0.1), field("Company", 0.6)), "uiautomator");
+    const helper = helperAnswers({ focused: true, performed: true, verified: true });
+    const registry = targetRegistry({ helper }, () =>
+      show(field("Name", 0.1), field("Company", 0.6), search)
+    );
+    const err = await createFillTool(registry)
+      .execute({}, { udid: ANDROID, text: "Acme", ref: "e2" })
+      .catch((e: unknown) => e);
+    expect(getFailureSignal(err)?.error_code).toBe(FAILURE_CODES.FILL_TARGET_NOT_FOCUSED);
+    expect(helper.setText).not.toHaveBeenCalled();
+  });
+
   it("does not retry a fill without a target", async () => {
     const helper = helperAnswers({ focused: false, verified: false });
     const err = await failure({ helper }, ANDROID, "x");

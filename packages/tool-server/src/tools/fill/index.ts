@@ -2,7 +2,11 @@ import { z } from "zod";
 import { FAILURE_CODES, getFailureSignal } from "@argent/registry";
 import type { Registry, ServiceRef, ToolCapability, ToolDefinition } from "@argent/registry";
 import { dispatchByPlatform } from "../../utils/cross-platform-tool";
-import { UnsupportedOperationError } from "../../utils/capability";
+import {
+  assertSupported,
+  InvalidToolInputError,
+  UnsupportedOperationError,
+} from "../../utils/capability";
 import { isAndroidTv } from "../../utils/adb";
 import { isTvOsSimulator } from "../../utils/ios-devices";
 import { isRemoteTvOsSimulator } from "../../utils/sim-remote";
@@ -15,7 +19,7 @@ import { fillAndroid } from "./android";
 import { fillChromium } from "./chromium";
 import { fillByDeviceKeys } from "./keys";
 import type { FillParams, FillResult } from "./types";
-import { assertOneTarget, elementTargetFields, hasElementTarget } from "../../utils/element-target";
+import { elementTargetFields, hasElementTarget } from "../../utils/element-target";
 import { sleep } from "../../utils/timing";
 import { resolveDevice } from "../../utils/device-info";
 import { chromiumCdpRef } from "../../blueprints/chromium-cdp";
@@ -150,8 +154,12 @@ Fails with FILL_TARGET_NOT_TEXT_FIELD when \`ref\` or \`selector\` names no text
       try {
         const fill = () => dispatch(services, { udid: params.udid, text }, options);
         if (!hasElementTarget(params)) return await fill();
-        assertOneTarget("fill", params);
-        await focusTarget(registry, resolveDevice(params.udid), services, params, options);
+        if (params.ref !== undefined && params.selector !== undefined) {
+          throw new InvalidToolInputError("fill takes ref or selector, not both.");
+        }
+        const device = resolveDevice(params.udid);
+        assertSupported("fill", capability, device);
+        await focusTarget(registry, device, services, params, options);
         return await fillOnceFocused(fill);
       } catch (err) {
         throw redactSecretsFromError(err, secrets);

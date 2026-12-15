@@ -46,6 +46,13 @@ function centerInside(inner: DescribeNode, outer: DescribeNode): boolean {
   return cx >= f.x && cx <= f.x + f.width && cy >= f.y && cy <= f.y + f.height;
 }
 
+// The keyboard can scroll the field away from where it was tapped, and an app
+// can swap in a new field where it was.
+function isSameField(focused: DescribeNode, node: DescribeNode, data: DescribeTreeData): boolean {
+  const sameIdentity = ownIdentity(focused, data.source) === ownIdentity(node, data.source);
+  return sameIdentity || centerInside(focused, node) || centerInside(node, focused);
+}
+
 function fillTargetError(
   code: "FILL_TARGET_NOT_TEXT_FIELD" | "FILL_TARGET_NOT_FOCUSED",
   message: string
@@ -87,7 +94,7 @@ export async function focusTarget(
   if (!takesText(node, data)) {
     throw fillTargetError(
       "FILL_TARGET_NOT_TEXT_FIELD",
-      `${targetLabel(target)} is a ${node.role}, not a text field. Nothing was tapped or typed.`
+      `${targetLabel(target)} (${node.role}) is not a text field. Nothing was tapped or typed.`
     );
   }
   const before = focusedField(data);
@@ -100,7 +107,7 @@ export async function focusTarget(
     ownIdentity(focused, data.source) === ownIdentity(before, data.source) &&
     centerInside(focused, before);
   const focused = await awaitFocusMoved(registry, device, services, stillOnBefore);
-  if (focused && stillOnBefore(focused)) {
+  if (focused && (stillOnBefore(focused) || !isSameField(focused, node, data))) {
     throw fillTargetError(
       "FILL_TARGET_NOT_FOCUSED",
       `The tap on ${targetLabel(target)} left focus in another field. Nothing was typed.`
