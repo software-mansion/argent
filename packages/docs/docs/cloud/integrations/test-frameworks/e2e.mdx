@@ -2,14 +2,14 @@
 sidebar_position: 3
 sidebar_label: e2e
 title: Run e2e tests on Argent Cloud iOS simulators
-description: The e2e testing framework runs its mobile tests on hosted iOS simulators with the @e2e-dev/argent package. Each worker reserves a session, installs your app, and releases the session after the run.
+description: The e2e testing framework runs its mobile tests on hosted iOS simulators with the @e2e-dev/argent-cloud package. Each worker reserves a session, installs your app, and releases the session after the run.
 sidebar_custom_props:
   icon: brand-e2e
 ---
 
 # e2e
 
-[e2e](https://e2e.com) runs its mobile tests on hosted iOS simulators with the `@e2e-dev/argent` package. Each e2e worker reserves its own session, installs your app on a simulator, and releases the session when the run ends.
+[e2e](https://e2e.com) runs its mobile tests on hosted iOS simulators with the `@e2e-dev/argent-cloud` package. Each e2e worker reserves its own session, installs your app on a simulator, and releases the session when the run ends.
 
 ## Prerequisites
 
@@ -18,14 +18,14 @@ sidebar_custom_props:
 - Node.js 22.22.3 or later, or 24.8.0 or later.
 - Your app, built for the iOS simulator.
 
-`@e2e-dev/argent` installs the Argent Cloud CLI as a dependency. You do not need to install Argent or the CLI.
+`@e2e-dev/argent-cloud` installs the Argent Cloud CLI as a dependency. You do not need to install Argent or the CLI.
 
 ## Set up
 
 1. Install e2e, its mobile engine, and the Argent Cloud package:
 
    ```bash
-   npm install --save-dev e2e @e2e-dev/mobile @e2e-dev/argent
+   npm install --save-dev e2e @e2e-dev/mobile @e2e-dev/argent-cloud
    ```
 
 2. Set your API key in the environment that runs e2e:
@@ -51,7 +51,7 @@ sidebar_custom_props:
    ```ts title="e2e.config.ts"
    import type { E2EConfig } from "e2e";
    import { mobile } from "@e2e-dev/mobile";
-   import { argent } from "@e2e-dev/argent";
+   import { argent } from "@e2e-dev/argent-cloud";
 
    export default {
      targets: [
@@ -102,6 +102,6 @@ When an assertion fails, e2e prints the locator, the expected text, and the text
 
 ## Limits
 
-- `@e2e-dev/argent` runs iOS targets only. An Android target stops before it reserves a session. To test on a hosted Android emulator, use [Argent](/docs/cloud/integrations/argent#android-emulators).
+- `@e2e-dev/argent-cloud` runs iOS targets only. An Android target stops before it reserves a session. To test on a hosted Android emulator, use [Argent](/docs/cloud/integrations/argent#android-emulators).
 
 The [e2e Argent Cloud page](https://e2e.com/docs/integrations/argent) lists the provider options and the CI setup.
