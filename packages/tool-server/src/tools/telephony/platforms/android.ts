@@ -27,14 +27,15 @@ function consoleSmsText(message: string): string {
   return text;
 }
 
+function escapeControlCharacter(char: string): string {
+  const code = char.charCodeAt(0);
+  if (code >= 0x20 && code !== 0x7f) return char;
+  return `\\x${code.toString(16).padStart(2, "0")}`;
+}
+
 function escapeForConsole(message: string): string {
-  return message
-    .replace(/\\/g, "\\\\")
-    .replace(/\r\n|\r|\n/g, "\\n")
-    .replace(
-      /[\x00-\x1f\x7f]/g,
-      (char) => `\\x${char.charCodeAt(0).toString(16).padStart(2, "0")}`
-    );
+  const text = message.replace(/\\/g, "\\\\").replace(/\r\n|\r|\n/g, "\\n");
+  return Array.from(text, escapeControlCharacter).join("");
 }
 
 function consoleArgs(params: TelephonyParams): string[] {
