@@ -83,7 +83,7 @@ function rowText(
   const onRow = (o: DescribeNode) => {
     const middle = o.frame.y + o.frame.height / 2;
     const rowSized = o.frame.height <= 3 * n.frame.height;
-    return middle >= top && middle <= bottom && rowSized;
+    return middle >= top && middle <= bottom && rowSized && hasArea(o.frame);
   };
   return nodes
     .filter(onRow)

@@ -64,6 +64,18 @@ describe("element refs", () => {
     expect(text).not.toContain("[e2]");
   });
 
+  it("leaves text outside a web page's window out of the bottom row's text", () => {
+    const row = (name: string, y: number) => [
+      node("span", name, { x: 0.05, y, width: 0.3, height: 0.05 }),
+      node("button", "Delete", { x: 0.6, y, width: 0.2, height: 0.05 }),
+    ];
+    const outside = (label: string) =>
+      node("span", label, { x: 0.05, y: 1, width: 0.3, height: 0 });
+    const rows = [...row("Item 1", 0.9), ...row("Item 2", 0.95)];
+    describeText(screen(...rows, outside("Item 3")), "cdp-dom");
+    expect(locateElementRef(DEVICE, "e2", [...rows, outside("Item 4")], "cdp-dom")).toBe(rows[3]);
+  });
+
   it("keeps the ref of an element a new describe finds again and never reuses a ref", () => {
     describeText(screen(node("AXButton", "A", frame(0.1)), node("AXButton", "B", frame(0.2))));
     const text = describeText(
