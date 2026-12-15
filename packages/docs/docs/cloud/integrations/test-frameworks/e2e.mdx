@@ -98,6 +98,13 @@ npx e2e run
 
 e2e reserves a session, installs the app on an iPhone simulator, and runs the tests. The output names the session and the simulator. At the end of the run, e2e releases the session, also when a test fails.
 
+<Video
+  src="/video/e2e-argent-cloud.mp4"
+  width={1600}
+  height={900}
+  caption="npx e2e run leases a hosted iPhone simulator, runs the greeting test, and releases the session"
+/>
+
 When an assertion fails, e2e prints the locator, the expected text, and the text on the screen. It also writes a trace for each failed test to `.e2e/results/`.
 
 ## Limits
