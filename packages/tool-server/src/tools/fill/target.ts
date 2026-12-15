@@ -47,10 +47,12 @@ function centerInside(inner: DescribeNode, outer: DescribeNode): boolean {
 }
 
 // The keyboard can scroll the field away from where it was tapped, and an app
-// can swap in a new field where it was.
-function isSameField(focused: DescribeNode, node: DescribeNode, data: DescribeTreeData): boolean {
-  const sameIdentity = ownIdentity(focused, data.source) === ownIdentity(node, data.source);
-  return sameIdentity || centerInside(focused, node) || centerInside(node, focused);
+// can replace a tapped placeholder with a new field of its own.
+function isTargetField(focused: DescribeNode, node: DescribeNode, data: DescribeTreeData): boolean {
+  const identity = ownIdentity(focused, data.source);
+  const isNew = !nodes(data.tree).some((n) => ownIdentity(n, data.source) === identity);
+  const sameIdentity = identity === ownIdentity(node, data.source);
+  return isNew || sameIdentity || centerInside(focused, node);
 }
 
 function fillTargetError(
@@ -107,7 +109,7 @@ export async function focusTarget(
     ownIdentity(focused, data.source) === ownIdentity(before, data.source) &&
     centerInside(focused, before);
   const focused = await awaitFocusMoved(registry, device, services, stillOnBefore);
-  if (focused && (stillOnBefore(focused) || !isSameField(focused, node, data))) {
+  if (focused && (stillOnBefore(focused) || !isTargetField(focused, node, data))) {
     throw fillTargetError(
       "FILL_TARGET_NOT_FOCUSED",
       `The tap on ${targetLabel(target)} left focus in another field. Nothing was typed.`

@@ -421,17 +421,35 @@ describe("fill: ref or selector", () => {
   });
 
   it("types nothing when the tap puts focus in a field over the target", async () => {
-    const search = { ...field("Search", 0.29, true), identifier: "search" };
-    assignElementRefs(ANDROID, show(field("Name", 0.1), field("Company", 0.6)), "uiautomator");
+    const search = (focused: boolean) => ({
+      ...field("Search", 0.56, focused),
+      identifier: "search",
+    });
+    assignElementRefs(
+      ANDROID,
+      show(field("Name", 0.1), field("Company", 0.6), search(false)),
+      "uiautomator"
+    );
     const helper = helperAnswers({ focused: true, performed: true, verified: true });
     const registry = targetRegistry({ helper }, () =>
-      show(field("Name", 0.1), field("Company", 0.6), search)
+      show(field("Name", 0.1), field("Company", 0.6), search(true))
     );
     const err = await createFillTool(registry)
       .execute({}, { udid: ANDROID, text: "Acme", ref: "e2" })
       .catch((e: unknown) => e);
     expect(getFailureSignal(err)?.error_code).toBe(FAILURE_CODES.FILL_TARGET_NOT_FOCUSED);
     expect(helper.setText).not.toHaveBeenCalled();
+  });
+
+  it("fills the new field an app puts in place of a tapped placeholder", async () => {
+    const placeholder = { ...field("", 0.4), identifier: "forCursorEdit" };
+    const phone = { ...field("Phone", 0.45, true), identifier: "phone" };
+    assignElementRefs(ANDROID, show(field("Name", 0.1, true), placeholder), "uiautomator");
+    const helper = helperAnswers({ focused: true, performed: true, verified: true });
+    const registry = targetRegistry({ helper }, () => show(field("Name", 0.1), phone));
+    await expect(
+      createFillTool(registry).execute({}, { udid: ANDROID, text: "555", ref: "e2" })
+    ).resolves.toEqual({ verified: true });
   });
 
   it("refuses a tvOS simulator before any tap", async () => {
