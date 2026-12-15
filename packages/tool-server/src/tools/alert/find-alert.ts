@@ -116,14 +116,18 @@ interface Dialog {
   popover?: UiTreeNode;
 }
 
+function isButtonGroup(node: UiTreeNode): boolean {
+  return node.type === "Group" && !!findNode([node], isButton);
+}
+
 function isAlertGroup(node: UiTreeNode): boolean {
-  return node.type === "Group" && dialogShaped(node.frame) && !!findNode([node], isButton);
+  return isButtonGroup(node) && dialogShaped(node.frame);
 }
 
 function findShallow(node: UiTreeNode, depth: number): Dialog | undefined {
   if (node.covered || depth > DIALOG_MAX_DEPTH) return undefined;
   if (node.type === "Popover") {
-    const alert = findNode([node], isAlertGroup);
+    const alert = findNode([node], isButtonGroup);
     return alert && { node: alert, popover: node };
   }
   if (isAlertGroup(node)) return { node };

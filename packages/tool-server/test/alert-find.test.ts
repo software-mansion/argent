@@ -348,6 +348,27 @@ describe("findIosAlert", () => {
     expect(findIosAlert(app(tip))).toBeUndefined();
   });
 
+  it("finds an action sheet in a popover that reaches the screen edge", () => {
+    const frame = { x: 0.378, y: 0.07, width: 0.597, height: 0.21 };
+    const popover = ax("Popover", { frame }, [
+      ax("Group", { label: "Share to", frame }, [
+        ax("StaticText", { label: "Share to" }),
+        ax("Button", { label: "Copy link" }),
+        ax("Button", { label: "Save" }),
+      ]),
+    ]);
+    const tree = iosTree([
+      ax("Other", { bundleId: "com.example" }, [
+        ax("Application", {}, [
+          ax("Other", {}, [ax("Other", { identifier: "PopoverDismissRegion" }), popover]),
+        ]),
+      ]),
+    ]);
+    const alert = findIosAlert(tree)!;
+    expect(alert.buttons.map((b) => b.label)).toEqual(["Copy link", "Save"]);
+    expect(pickButton(alert, "dismiss").label).toBe("outside the popover");
+  });
+
   it("does not tap outside for an alert that is not in the popover", () => {
     const region = ax("Other", { label: "dismiss popup", identifier: "PopoverDismissRegion" });
     const tip = ax("Popover", {}, [ax("Button", { label: "Close" })]);
