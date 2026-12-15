@@ -98,7 +98,13 @@ const NOT_LOGGED_IN = /^(not logged in|your session is no longer valid)\b/;
 async function run(
   config: CloudAndroidConfig,
   args: string[],
-  options: { timeoutMs?: number; signal?: AbortSignal; withCredential?: boolean } = {}
+  options: {
+    timeoutMs?: number;
+    signal?: AbortSignal;
+    withCredential?: boolean;
+    /** Receives what a command that exited with 0 printed on stderr. */
+    onStderr?: (stderr: string) => void;
+  } = {}
 ): Promise<string> {
   let bin: string;
   try {
@@ -167,6 +173,7 @@ async function run(
         return;
       }
       if (code === 0) {
+        options.onStderr?.(stderr);
         resolve(stdout);
         return;
       }
@@ -210,7 +217,7 @@ function parse<T>(stdout: string, what: string): T {
 async function runLoggedIn(
   config: CloudAndroidConfig,
   args: string[],
-  options: { timeoutMs?: number; signal?: AbortSignal } = {}
+  options: { timeoutMs?: number; signal?: AbortSignal; onStderr?: (stderr: string) => void } = {}
 ): Promise<string> {
   try {
     return await run(config, args, options);
@@ -328,7 +335,7 @@ export async function fold(
 
 /** What `install <lease> <https URL>` ended with. */
 export type UrlInstall =
-  | { installed: true; output: string }
+  | { installed: true; output: string; /** The client's `warning:` lines. */ warnings: string[] }
   | { installed: false; output: string; message: string; hint?: string };
 
 /**
@@ -362,12 +369,19 @@ export async function installUrl(
 ): Promise<UrlInstall> {
   const args = ["install", leaseId, url, "--allow-downgrade", "--grant-permissions"];
   if (options.sha256) args.push("--sha256", options.sha256);
+  let stderr = "";
   try {
     const output = await runLoggedIn(config, args, {
       timeoutMs: options.timeoutMs ?? INSTALL_URL_TIMEOUT_MS,
       signal: options.signal,
+      onStderr: (text) => (stderr = text),
     });
-    return { installed: true, output: output.trim() };
+    // An install with a warning is still an install: the app runs through
+    // translation, for example.
+    const warnings = [...stderr.matchAll(/^warning:\s*(.+)$/gm)].map((m) =>
+      asArgentCloudCommand(m[1]!.trim())
+    );
+    return { installed: true, output: output.trim(), warnings };
   } catch (err) {
     if (!(err instanceof ArgentCloudCliError) || err.kind !== "failed") throw err;
     return {

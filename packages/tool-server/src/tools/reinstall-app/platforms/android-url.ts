@@ -202,5 +202,9 @@ export async function reinstallFromUrl(
         `It is on the device under its own package name. Pass that name as bundleId.`
     );
   }
-  return { reinstalled: true, bundleId };
+  return {
+    reinstalled: true,
+    bundleId,
+    ...(result.warnings.length > 0 ? { warning: result.warnings.join(" ") } : {}),
+  };
 }

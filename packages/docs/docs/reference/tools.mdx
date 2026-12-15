@@ -106,6 +106,8 @@ The tool also fails, and uninstalls nothing, in these cases. Download the `.apk`
 
 If the install after the uninstall fails (for example, the connection drops), the app is no longer on the emulator. The error says so.
 
+When the emulator installs the `.apk` with a warning, the result contains `warning`. An example is an `.apk` with only `arm64-v8a` native code on an `x86_64` emulator: the emulator runs that code through translation, and the app is slower.
+
 On a local iOS simulator, `boot-device`, `launch-app`, `restart-app`, `reinstall-app`, and `open-url` give `error_kind: "timeout"` when a `simctl` step does not finish within its time limit. The message names the step and the limit. On a remote simulator, `launch-app` and `restart-app` do the same for an Argent Cloud client step that does not finish within 30 seconds.
 
 On Android, `launch-app` and `restart-app` start the app with `am start -W`. Android waits until the app draws its first screen. On most devices, Android stops waiting after 10 seconds. A slow cold start can take longer. Then Android prints `Status: timeout`. Android started the app, but the app can still show a blank or splash screen. In this case, the tool succeeds and returns a `note`. Wait for the screen of the app before the next action. The tool fails when Android does not start the app (for example, when the activity does not exist).

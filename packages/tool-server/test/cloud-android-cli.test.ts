@@ -75,6 +75,7 @@ if (args[0] === "install" && args[1] === "--help") {
 if (args[0] === "install") {
   if (env.FAKE_INSTALL_STDOUT) process.stdout.write(env.FAKE_INSTALL_STDOUT + "\\n");
   if (env.FAKE_INSTALL_ERROR) fail(1, "error: " + env.FAKE_INSTALL_ERROR);
+  if (env.FAKE_INSTALL_WARNING) process.stderr.write("warning: " + env.FAKE_INSTALL_WARNING + "\\n");
   console.log("Success");
   process.exit(0);
 }
@@ -128,6 +129,7 @@ afterEach(() => {
   delete process.env.FAKE_INSTALL_NO_URL;
   delete process.env.FAKE_INSTALL_STDOUT;
   delete process.env.FAKE_INSTALL_ERROR;
+  delete process.env.FAKE_INSTALL_WARNING;
   process.env.PATH = process.env.PATH!.split(path.delimiter).slice(1).join(path.delimiter);
   fs.rmSync(dir, { recursive: true, force: true });
 });
@@ -461,7 +463,15 @@ describe("the Argent Cloud client's lease verbs", () => {
     expect(await installUrl(CONFIG, "l1", url, { sha256: "ab".repeat(32) })).toEqual({
       installed: true,
       output: "Success",
+      warnings: [],
     });
+    process.env.FAKE_INSTALL_WARNING = "the app runs through translation";
+    expect(await installUrl(CONFIG, "l1", url)).toEqual({
+      installed: true,
+      output: "Success",
+      warnings: ["the app runs through translation"],
+    });
+    delete process.env.FAKE_INSTALL_WARNING;
     expect(calls()[0]!.args).toEqual([
       "install",
       "l1",

@@ -154,7 +154,7 @@ beforeEach(async () => {
   apkPackage = PKG;
   client.installUrlHandler = () => {
     installOnDevice(apkPackage);
-    return { installed: true, output: "Success" };
+    return { installed: true, output: "Success", warnings: [] };
   };
   device.installed.clear();
   device.installs = 0;
@@ -185,13 +185,27 @@ describe("reinstall-app from a URL on an Argent Cloud Android instance", () => {
     expect(device.installed.has(PKG)).toBe(true);
   });
 
+  it("returns the client's warning of the install that stays", async () => {
+    installOnDevice(PKG);
+    const warning = "the app has no x86_64 native code; it runs through translation";
+    client.installUrlHandler = () => {
+      installOnDevice(PKG);
+      return { installed: true, output: "Success", warnings: [warning] };
+    };
+    await expect(reinstall({ appUrl: URL_OK })).resolves.toEqual({
+      reinstalled: true,
+      bundleId: PKG,
+      warning,
+    });
+  });
+
   it("installs over the installed app first, and uninstalls only after that worked", async () => {
     installOnDevice(PKG);
     const order: string[] = [];
     client.installUrlHandler = () => {
       order.push("install");
       installOnDevice(PKG);
-      return { installed: true, output: "Success" };
+      return { installed: true, output: "Success", warnings: [] };
     };
     await reinstall({ appUrl: URL_OK });
     const firstUninstall = device.calls.findIndex((call) => call.startsWith("uninstall"));
@@ -278,7 +292,7 @@ describe("reinstall-app from a URL on an Argent Cloud Android instance", () => {
     client.installUrlHandler = () => {
       if (++attempts === 2) throw timeout;
       installOnDevice(PKG);
-      return { installed: true, output: "Success" };
+      return { installed: true, output: "Success", warnings: [] };
     };
     const err = await reinstall({ appUrl: URL_OK }).catch((e: unknown) => e);
     expect(getFailureSignal(err)?.error_code).toBe(FAILURE_CODES.ANDROID_REINSTALL_INSTALL_FAILED);
@@ -298,7 +312,7 @@ describe("reinstall-app from a URL on an Argent Cloud Android instance", () => {
         );
       }
       installOnDevice(PKG);
-      return { installed: true, output: "Success" };
+      return { installed: true, output: "Success", warnings: [] };
     };
     await expect(reinstall({ appUrl: URL_OK })).resolves.toEqual({
       reinstalled: true,
@@ -313,7 +327,7 @@ describe("reinstall-app from a URL on an Argent Cloud Android instance", () => {
     client.installUrlHandler = () => {
       if (++attempts === 2) return refused("", "the connection to the install service was lost");
       installOnDevice(PKG);
-      return { installed: true, output: "Success" };
+      return { installed: true, output: "Success", warnings: [] };
     };
     const err = await reinstall({ appUrl: URL_OK }).catch((e: unknown) => e);
     expect(String(err)).toContain("the connection to the install service was lost");

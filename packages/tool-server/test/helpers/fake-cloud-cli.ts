@@ -139,7 +139,7 @@ export function fakeCloudCli(): FakeCloudCli {
           `install ${leaseId} ${url}${options?.sha256 ? ` --sha256 ${options.sha256}` : ""}`
         );
         if (fake.installUrlHandler) return fake.installUrlHandler(leaseId, url, options);
-        return { installed: true, output: "Success" };
+        return { installed: true, output: "Success", warnings: [] };
       },
       fold: async (_config, leaseId, target, options) => {
         fake.calls.push(`fold ${leaseId} ${target}`);
