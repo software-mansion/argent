@@ -1,11 +1,10 @@
 import type { DescribeFrame, DescribeNode, DescribeSource } from "../tools/describe/contract";
-
-type Point = { x: number; y: number };
 import { frameContains } from "./ui-tree-match";
 
-// Within one Android window, a view later in the tree draws over the earlier
-// ones. Across windows the order says nothing, so only touch-taking views
-// after the target's subtree count as covers.
+type Point = { x: number; y: number };
+
+// On Android a view later in the tree draws over the earlier ones, so only
+// touch-taking views after the target's subtree count as covers.
 const DRAW_ORDER_SOURCES: ReadonlySet<DescribeSource> = new Set([
   "uiautomator",
   "android-devtools",
