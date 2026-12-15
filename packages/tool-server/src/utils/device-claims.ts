@@ -186,7 +186,7 @@ export class DeviceClaims {
   ): Promise<ClaimResult> {
     const deadline = this.now() + waitMs;
     let result = await this.claim(session, devices);
-    if (result.ok || waitMs <= 0) return result;
+    if (result.ok || waitMs <= 0) return this.unlessAborted(result, session, devices, signal);
     const waiter: Waiter = { session };
     this.enqueue(waiter, devices);
     try {
@@ -198,15 +198,23 @@ export class DeviceClaims {
         checkedAt = this.now();
         result = await this.claim(session, devices);
       }
-      if (result.ok && signal?.aborted) {
-        result.done(false);
-        for (const device of devices) this.release(session, device);
-        signal.throwIfAborted();
-      }
-      return result;
+      return this.unlessAborted(result, session, devices, signal);
     } finally {
       this.dequeue(waiter, devices);
     }
+  }
+
+  private unlessAborted(
+    result: ClaimResult,
+    session: string,
+    devices: readonly string[],
+    signal?: AbortSignal
+  ): ClaimResult {
+    if (!result.ok || !signal?.aborted) return result;
+    result.done(false);
+    for (const device of devices) this.release(session, device);
+    signal.throwIfAborted();
+    return result;
   }
 
   /** Keeps `session`'s claim on `device` past the idle window, until a release. */
@@ -219,15 +227,15 @@ export class DeviceClaims {
     return this.liveClaim(device)?.untilRelease === true;
   }
 
-  /** Whether any claim is held until release. */
   hasHeld(): boolean {
     return [...this.claims.keys()].some((key) => this.isHeldUntilRelease(key));
   }
 
-  /** Why a call from another session to `device` is refused. */
-  refusal(device: string): Refusal {
+  /** Why a call from `session` to `device` is refused. */
+  refusal(device: string, session?: string): Refusal {
     if (this.isHeldUntilRelease(device)) return "held";
-    return this.waiters.has(foldCase(device)) ? "waited-for" : "busy";
+    const waiters = this.waiters.get(foldCase(device)) ?? [];
+    return waiters.some((waiter) => waiter.session !== session) ? "waited-for" : "busy";
   }
 
   /**
@@ -416,8 +424,8 @@ function captureHoldMs(result: unknown): number | undefined {
 
 /** Refuses a call with `DEVICE_IN_USE`; the HTTP layer answers it with 409. */
 export class DeviceInUseError extends Error {
-  constructor(device: string) {
-    super(deviceInUseMessage(device));
+  constructor(device: string, session?: string) {
+    super(deviceInUseMessage(device, session));
     this.name = "DeviceInUseError";
     withFailureSignal(this, {
       error_code: FAILURE_CODES.DEVICE_IN_USE,
@@ -458,8 +466,8 @@ export function parseSession(header: string | undefined): string | null | undefi
   return isValidSession(session) ? session : null;
 }
 
-export function deviceInUseMessage(device: string): string {
-  const refusal = deviceClaims.refusal(device);
+export function deviceInUseMessage(device: string, session?: string): string {
+  const refusal = deviceClaims.refusal(device, session);
   if (refusal === "held") {
     return (
       `Device ${device} is held by another Argent session until that session calls release-device. ` +
@@ -494,7 +502,7 @@ export async function claimPickedDevice(
   if (!session) return () => {};
   const claim = await deviceClaims.claim(session, [claimKey(deviceId)]);
   if (!claim.ok) {
-    throw new DeviceInUseError(claim.device);
+    throw new DeviceInUseError(claim.device, session);
   }
   return claim.done;
 }

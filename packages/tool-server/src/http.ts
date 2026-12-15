@@ -1295,7 +1295,7 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
             parsedData
           );
           res.status(409).json({
-            error: deviceInUseMessage(claim.device),
+            error: deviceInUseMessage(claim.device, session),
             error_code: FAILURE_CODES.DEVICE_IN_USE,
             error_kind: "validation",
           });

@@ -483,6 +483,7 @@ describe("DeviceClaims wait", () => {
     const waiting = claims.claimWithin("w1", [SIM], 10_000);
     await vi.advanceTimersByTimeAsync(100);
     expect(claims.refusal(SIM)).toBe("waited-for");
+    expect(claims.refusal(SIM, "w1")).toBe("busy");
     claims.release("a");
     expect(await claims.ownerOf(SIM, "c")).toBe("another session");
 
@@ -512,6 +513,29 @@ describe("DeviceClaims wait", () => {
     answer("boot-2");
     await outcome;
     expect((await claims.claim("c", [EMU])).ok).toBe(true);
+  });
+
+  it("does not keep a device for a caller that aborted during its first claim", async () => {
+    let answer: (boot: string) => void = () => {};
+    const identify = vi.fn(async () => "boot-1");
+    const claims = new DeviceClaims(1_000, Date.now, identify);
+    const held = await claims.claim("a", [EMU]);
+    if (held.ok) held.done(true);
+
+    identify.mockImplementation(
+      () =>
+        new Promise<string>((resolve) => {
+          answer = resolve;
+        })
+    );
+    const controller = new AbortController();
+    const waiting = claims.claimWithin("b", [EMU], 10_000, controller.signal);
+    const outcome = expect(waiting).rejects.toThrow(/abort/i);
+    await Promise.resolve();
+    controller.abort();
+    answer("boot-2");
+    await outcome;
+    expect(await claims.ownerOf(EMU, "c")).toBeUndefined();
   });
 
   it("stops waiting when the caller aborts", async () => {
