@@ -60,7 +60,7 @@ export async function launchIosSimulatorAppWithUrl(launch: IosSimulatorUrlLaunch
   const scheme = urlScheme(url);
   if (!scheme) throw new InvalidToolInputError("`url` has no scheme, such as myapp://.");
   if (!isWebScheme(scheme)) {
-    await assertAppDeclaresScheme(udid, bundleId, scheme);
+    await assertAppDeclaresScheme(udid, bundleId, scheme, launch.errorCode);
     await simctl(udid, [
       "spawn",
       udid,
@@ -121,7 +121,8 @@ async function simctl(udid: string, args: string[], timeout = 15_000): Promise<s
 async function assertAppDeclaresScheme(
   udid: string,
   bundleId: string,
-  scheme: string
+  scheme: string,
+  errorCode: FailureCode
 ): Promise<void> {
   let appPath: string;
   try {
@@ -138,7 +139,7 @@ async function assertAppDeclaresScheme(
     throw new FailureError(
       `Could not read the URL schemes of ${bundleId} on ${udid}, so the URL was not opened.`,
       {
-        error_code: FAILURE_CODES.IOS_LAUNCH_SIMCTL_FAILED,
+        error_code: errorCode,
         failure_stage: "ios_launch_url_app_container",
         failure_area: "tool_server",
         error_kind: "subprocess",

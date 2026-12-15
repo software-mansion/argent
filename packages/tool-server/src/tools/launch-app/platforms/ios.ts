@@ -93,6 +93,13 @@ export function makeIosImpl(
           url: params.url,
           errorCode: FAILURE_CODES.IOS_LAUNCH_SIMCTL_FAILED,
         });
+        await assertIosUrlLaunchInFront(
+          registry,
+          device,
+          params.bundleId,
+          params.url,
+          options?.signal
+        );
       } else {
         try {
           await execFileAsync(
@@ -127,16 +134,6 @@ export function makeIosImpl(
             { cause: err instanceof Error ? err : new Error(String(err)) }
           );
         }
-      }
-      if (params.url !== undefined) {
-        await assertIosUrlLaunchInFront(
-          registry,
-          device,
-          params.bundleId,
-          params.url,
-          options?.signal
-        );
-      } else {
         await awaitIosAppInFront(registry, device, params.bundleId, options?.signal);
       }
       // A cancelled call stops waiting for the new process to be armed.
