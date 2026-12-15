@@ -165,24 +165,27 @@ beforeEach(() => {
 });
 
 describe("url on an iOS simulator", () => {
-  it("restart-app approves the scheme, stops the app, then opens the URL", async () => {
+  it("restart-app approves the scheme as the URL spells it, stops the app, then opens the URL", async () => {
     declares("myapp");
     const tool = createRestartAppTool(makeRegistry());
 
     await tool.execute!({}, { udid: SIM, bundleId: BUNDLE_ID, url: "MyApp://screen/a?x=1" });
 
-    const steps = simctlSteps();
-    expect(steps.map(([verb]) => verb)).toEqual([
-      "get_app_container",
-      "spawn",
-      "terminate",
-      "openurl",
+    expect(simctlSteps()).toEqual([
+      ["get_app_container", SIM, BUNDLE_ID, "app"],
+      [
+        "spawn",
+        SIM,
+        "defaults",
+        "write",
+        "com.apple.launchservices.schemeapproval",
+        "com.apple.CoreSimulator.CoreSimulatorBridge-->MyApp",
+        "-string",
+        BUNDLE_ID,
+      ],
+      ["terminate", SIM, BUNDLE_ID],
+      ["openurl", SIM, "MyApp://screen/a?x=1"],
     ]);
-    // The key iOS reads the approval under: the bridge process and the lowercased scheme.
-    expect(steps[1]).toEqual(
-      expect.arrayContaining(["com.apple.CoreSimulator.CoreSimulatorBridge-->myapp", BUNDLE_ID])
-    );
-    expect(steps[3]?.at(-1)).toBe("MyApp://screen/a?x=1");
   });
 
   it("launch-app opens the URL without stopping the app", async () => {
