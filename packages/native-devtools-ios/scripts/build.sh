@@ -373,7 +373,8 @@ fi
 
 # The launch helper runs on the macOS host and starts an iOS or tvOS simulator
 # app with a URL. Optional: without it a launch with a URL uses simctl, so a
-# submodule from before the helper is skipped.
+# submodule from before the helper is skipped, and a helper from an earlier
+# build or download is removed so the bundle does not ship it with this build.
 SIM_LAUNCHER_SRC="${SUBMODULE_DIR}/Sources/SimLauncher/sim_launcher.m"
 SIM_LAUNCHER_DEST="${BIN_DIR}/sim-launcher"
 if [[ "$TRANSPORT" == "unix" ]]; then
@@ -390,6 +391,7 @@ if [[ "$TRANSPORT" == "unix" ]]; then
       -framework Foundation -framework AppKit \
       -o "${SIM_LAUNCHER_DEST}" "${SIM_LAUNCHER_SRC}"
   else
+    rm -f "${SIM_LAUNCHER_DEST}"
     echo "Skipping sim-launcher: no ${SIM_LAUNCHER_SRC}" >&2
   fi
 fi
