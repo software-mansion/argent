@@ -179,6 +179,7 @@ export const FAILURE_CODES = {
   PASTE_CLIPBOARD_SET_FAILED: "PASTE_CLIPBOARD_SET_FAILED",
   PASTE_CLIPBOARD_UNSUPPORTED: "PASTE_CLIPBOARD_UNSUPPORTED",
   SETTINGS_PERMISSION_UNSUPPORTED: "SETTINGS_PERMISSION_UNSUPPORTED",
+  SHUTDOWN_DEVICE_FAILED: "SHUTDOWN_DEVICE_FAILED",
   // system-settings: a requested setting cannot be changed on this device (no
   // backend on the platform, API level too low, a TV, a wireless adb link the
   // change would cut), raised before any write vs. a write that reported
@@ -482,6 +483,15 @@ export const FAILURE_CODES = {
   BOOT_HARMONY_STOP_TIMEOUT: "BOOT_HARMONY_STOP_TIMEOUT",
   BOOT_HARMONY_MANAGER_EXITED: "BOOT_HARMONY_MANAGER_EXITED",
   BOOT_HARMONY_START_FAILED: "BOOT_HARMONY_START_FAILED",
+
+  /**
+   * apksim, an Android device without an emulator image
+   * @see [apksim.ts](../../tool-server/src/utils/apksim.ts)
+   */
+  APKSIM_NO_APP_RUNNING: "APKSIM_NO_APP_RUNNING",
+  APKSIM_CONTROL_FAILED: "APKSIM_CONTROL_FAILED",
+  APKSIM_TOOL_UNSUPPORTED: "APKSIM_TOOL_UNSUPPORTED",
+  APKSIM_DEVICE_CHANGED: "APKSIM_DEVICE_CHANGED",
 
   /**
    * Argent Cloud Android emulators

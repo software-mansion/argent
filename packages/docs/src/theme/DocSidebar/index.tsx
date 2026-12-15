@@ -31,7 +31,11 @@ function decoratedLabel(label: string, icon: unknown, badge: unknown): React.Rea
 function withDecorations(items: readonly PropSidebarItem[]): PropSidebarItem[] {
   return items.map((item) => {
     if (item.type === "category") {
-      return { ...item, items: withDecorations(item.items) };
+      const icon = item.customProps?.icon;
+      const label = icon
+        ? (decoratedLabel(item.label, icon, undefined) as unknown as string)
+        : item.label;
+      return { ...item, label, items: withDecorations(item.items) };
     }
     if (item.type !== "link" || !item.customProps) {
       return item;

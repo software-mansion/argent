@@ -1,4 +1,7 @@
-import { beforeEach, describe, it, expect, vi } from "vitest";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { createServer, type Server } from "node:net";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, it, expect, vi } from "vitest";
 
 // HarmonyOS is behind the `harmonyos` flag; these cases drive it with the flag on.
 vi.mock("../src/utils/harmony-flag", async (importOriginal) => ({
@@ -18,6 +21,11 @@ vi.mock("../src/utils/simulator-client", async (importOriginal) => ({
 vi.mock("../src/utils/android-input", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../src/utils/android-input")>()),
   injectAndroidKeycode: vi.fn(),
+}));
+
+vi.mock("../src/utils/adb", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../src/utils/adb")>()),
+  adbShell: vi.fn(async () => ""),
 }));
 
 // Only the hdc transport is faked; `harmonyDisplay` parses the served dump for real.
@@ -44,6 +52,7 @@ import { DependencyMissingError, ensureDep } from "../src/utils/check-deps";
 import { runHdcShell as realRunHdcShell } from "../src/utils/harmony-hdc";
 import { HARMONY_INTERACTION_TIMEOUT_MS } from "../src/utils/harmony-uitest";
 import { sendCommand } from "../src/utils/simulator-client";
+import { adbShell } from "../src/utils/adb";
 
 const runHdcShell = vi.mocked(realRunHdcShell);
 
@@ -420,5 +429,48 @@ describe("button tool — service declaration", () => {
     expect(buttonTool.services({ udid: iosUdid, button: "home" })).toHaveProperty(
       "simulatorServer"
     );
+  });
+});
+
+describe("button tool: apksim", () => {
+  const droidsimRoot = process.env.DROIDSIM_ROOT;
+  const received: string[] = [];
+  let server: Server;
+  let root: string;
+
+  beforeEach(async () => {
+    root = mkdtempSync("/tmp/apksim-");
+    mkdirSync(join(root, "run", "1"), { recursive: true });
+    process.env.DROIDSIM_ROOT = root;
+    received.length = 0;
+    server = createServer((socket) =>
+      socket.on("data", (data) => {
+        received.push(data.toString().trim());
+        socket.end("OK 0\n");
+      })
+    );
+    await new Promise<void>((resolve) =>
+      server.listen(join(root, "run", "1", "control.sock"), resolve)
+    );
+    vi.mocked(adbShell).mockImplementation(async (_serial, command) =>
+      command === "getprop ro.droidsim" ? "1\n" : ""
+    );
+    vi.mocked(injectAndroidKeycode).mockClear();
+  });
+
+  afterEach(async () => {
+    vi.mocked(adbShell).mockImplementation(async () => "");
+    await new Promise((resolve) => server.close(resolve));
+    rmSync(root, { recursive: true, force: true });
+    if (droidsimRoot === undefined) delete process.env.DROIDSIM_ROOT;
+    else process.env.DROIDSIM_ROOT = droidsimRoot;
+  });
+
+  it("presses back over the control socket, not adb input", async () => {
+    await expect(
+      buttonTool.execute(services, { udid: androidUdid, button: "back" })
+    ).resolves.toEqual({ pressed: "back" });
+    expect(received).toEqual(["back"]);
+    expect(injectAndroidKeycode).not.toHaveBeenCalled();
   });
 });

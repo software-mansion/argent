@@ -99,7 +99,7 @@ Put e2e tests that depend on each other in a suite (for example, one test adds a
 - During a recording, no other agent can use the device, and the status bar of an iOS simulator or Android device shows fixed values.
 - An e2e test does not reset the data of the app. A step that adds an item adds another item on each replay. Start the test with a launch of the app or with a step that restores a known state.
 - The agent records a launch step for iOS, Android, Vega, Chromium, Electron, and [Mac](/docs/features/mac-apps) apps. For Chromium and Electron, the path and the arguments of the launch step must match how the app started during the recording.
-- On an iOS simulator, a replay needs the app installed and a simulator that Argent booted. On Android, Argent installs its helper app on the device to find elements.
+- On an iOS simulator, a replay needs the app installed and a simulator that Argent booted. On Android, except on [apksim](/docs/fundamentals/supported-platforms#apksim), Argent installs its helper app on the device to find elements.
 - Argent saves an optional step (for example, a tip that shows only on the first launch) only when it ran during the recording.
 - Over [`argent link`](/docs/reference/cli#argent-link), the agent cannot record or replay a local script. Keep the `argent` client and the tool-server at the same version. See [E2E tests over a link](/docs/reference/e2e-yaml#e2e-tests-over-a-link).
 

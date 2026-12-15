@@ -18,6 +18,7 @@
 | Paste text                  | `paste`                                  | Only where a user would paste; sim/emu, Mac app                         |
 | Slow or offline network     | `network-conditions`                     | iOS sim app, Android emu, or Chromium tab                               |
 | Dark mode or text size      | `system-settings`                        | Device-wide settings on local iOS simulators and Android, excluding TVs |
+| Shut down device            | `shutdown-device`                        | sim/emu; only devices you booted                                        |
 | Wait for UI / idle          | `await-ui-element` / `await-screen-idle` | Server-side waits                                                       |
 
 ## Network Conditions Recovery
