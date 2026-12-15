@@ -3,10 +3,11 @@
 `e2e-execute` sends an e2e test file older than `version: 3` to this runner when the run's
 device is an iOS simulator (see the check in `../flow-run.ts`). The files here are main's
 files at `b426ddc35`, unchanged except for import paths, the refusal of a fragment that
-needs version 3, and the `url` of a `launch` step, which `runLaunch` passes to `restart-app`
-and which resolves only in the entry the device reads. A `launch` URL works in every file
-version, so without it an old e2e test would start its app with no link. Files without a `url` run as main's runner at that commit ran them. That
-runner already reads both version 1 and version 2:
+needs version 3, `type: { clear: true }`, which no older file could hold, and the `url` of a
+`launch` step, which `runLaunch` passes to `restart-app` and which resolves only in the entry
+the device reads. A `launch` URL works in every file version, so without it an old e2e test
+would start its app with no link. Other old e2e tests run as main's runner at that commit
+ran them. That runner already reads both version 1 and version 2:
 
 ```sh
 git show b426ddc35:packages/tool-server/src/tools/flows/flow-run.ts |

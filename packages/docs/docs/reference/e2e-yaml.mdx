@@ -446,7 +446,7 @@ Each step contains one directive. See [Shutdown](#shutdown) for cleanup after a 
 | `tap`             | `<selector>`, `{ x, y }`, or `{ on, times, button, modifiers }`    | Tap an element or a point at normalized coordinates. `times: 2` double-taps (double-clicks on Chromium and Mac apps)                 |
 | `long-press`      | `<selector>`, `{ x, y }`, or `{ on, duration }`                    | Press and hold. `duration` in milliseconds, at most 10000                                                                            |
 | `swipe`           | `<direction>` or `{ from, direction, to, by, momentum, duration }` | Move one finger across the screen. `direction` is the travel of the finger. See [Swipe](#swipe)                                      |
-| `type`            | `{ into: <selector>, text, submit }`                               | Focus a field and type. Use `submit: false` to skip Enter. See [Replace text in a field](#replace-text-in-a-field)                   |
+| `type`            | `{ into: <selector>, text, clear, submit }`                        | Focus a field and type. Use `clear: true` to [replace its text](#replace-text-in-a-field). Use `submit: false` to skip Enter         |
 | `scroll-to`       | `{ target: <selector>, direction, within, from }`                  | Scroll until the target is visible and no other element covers its center. `direction` is `down` (default), `up`, `left`, or `right` |
 | `pinch`           | `{ on: <selector>, scale }`                                        | Pinch around the element, or the screen center when `on` is absent. `scale` > 1 zooms in                                             |
 | `rotate`          | `{ on: <selector>, by }`                                           | Two-finger rotation in degrees, clockwise positive. This is a gesture, not the device orientation                                    |
@@ -534,16 +534,13 @@ A gesture that resolves no selector passes with a warning when the runner cannot
 
 ### Replace text in a field
 
-The `type` step enters text at the cursor. To replace the entire value, tap the field, clear it with `keyboard`, and then type.
+The `type` step enters text at the cursor. To replace the entire value, add `clear: true`. The step focuses the field, clears it, and then types.
 
 ```yaml
-- tap: { id: name }
-- tool: keyboard
-  args: { clear: true }
-- type: { into: { id: name }, text: Ada, submit: false }
+- type: { into: { id: name }, text: Ada, clear: true, submit: false }
 ```
 
-`clear` requires a focused, editable field. Mac apps, HarmonyOS, TV targets, and Vega do not support it. On a physical iPhone, `clear` deletes up to 100 characters before the cursor. Check that the field is empty before typing.
+The step fails, without clearing, when another field keeps the focus after the tap on `into`. It reports an error when no field has the focus. HarmonyOS, TV targets, and Vega do not support `clear`. On a physical iPhone, the step cannot tell which field has the focus, and `clear` deletes up to 100 characters before the cursor without verification. Check the value of the field after the step.
 
 ### Typed secrets in a report
 
