@@ -22,6 +22,11 @@ export const URL_NOT_ACCEPTED_STAGE = {
   androidUnresolved: "android_launch_url_unresolved",
 } as const;
 
+/** Every {@link URL_NOT_ACCEPTED_STAGE}. */
+export const URL_NOT_ACCEPTED_STAGES: ReadonlySet<string> = new Set(
+  Object.values(URL_NOT_ACCEPTED_STAGE)
+);
+
 const UNSUPPORTED: Partial<Record<DeviceInfo["platform"], string>> = {
   "macos": "Mac apps",
   "vega": "Vega",
