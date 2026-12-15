@@ -13,8 +13,8 @@ const capability: ToolCapability = {
 export const biometricsTool: ToolDefinition<BiometricsParams, BiometricsResult> = {
   id: "biometrics",
   description: `Simulate Face ID, Touch ID, or a fingerprint on an iOS simulator or Android emulator.
-Use to test biometric sign-in: \`enroll\` first on iOS, trigger the app's prompt, then \`match\` or \`fail\`.
-Returns { action, enrolled } on iOS and { action, fingerId } on Android. Android enrollment goes through Settings: \`enroll\` fails with the steps. Fails on physical devices and TVs.`,
+Use to test biometric sign-in: \`enroll\` first on iOS (again after a reboot), trigger the app's prompt, then \`match\` or \`fail\`.
+Returns { action, enrolled } on iOS and { action, fingerId } on Android. Android enrollment goes through Settings: \`enroll\` and \`unenroll\` fail with the steps. Fails on physical devices and TVs.`,
   zodSchema: biometricsZodSchema,
   searchHint: "biometrics face id touch id fingerprint enroll match fail authentication sign in",
   interaction: {

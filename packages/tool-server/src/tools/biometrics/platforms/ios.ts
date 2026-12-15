@@ -62,6 +62,19 @@ async function present(udid: string, outcome: "match" | "fail"): Promise<void> {
   for (const name of MATCH_NOTIFICATIONS[outcome]) await notifyutil(udid, ["-p", name]);
 }
 
+function notEnrolledError(udid: string, action: "match" | "fail"): FailureError {
+  return new FailureError(
+    `Nothing is enrolled on ${udid}, so \`${action}\` has no effect. ` +
+      "Call biometrics with action `enroll` first. A reboot of the simulator turns enrollment off.",
+    {
+      error_code: FAILURE_CODES.IOS_BIOMETRICS_FAILED,
+      failure_stage: "ios_biometrics_not_enrolled",
+      failure_area: "tool_server",
+      error_kind: "validation",
+    }
+  );
+}
+
 export const iosImpl: PlatformImpl<BiometricsServices, BiometricsParams, BiometricsResult> = {
   requires: ["xcrun"],
   async handler(_services, params, device): Promise<BiometricsResult> {
@@ -71,9 +84,10 @@ export const iosImpl: PlatformImpl<BiometricsServices, BiometricsParams, Biometr
     }
     if (action === "enroll" || action === "unenroll") {
       await setEnrolled(udid, action === "enroll");
-    } else {
-      await present(udid, action);
+      return { action, enrolled: await readEnrolled(udid) };
     }
-    return { action, enrolled: await readEnrolled(udid) };
+    if (!(await readEnrolled(udid))) throw notEnrolledError(udid, action);
+    await present(udid, action);
+    return { action, enrolled: true };
   },
 };
