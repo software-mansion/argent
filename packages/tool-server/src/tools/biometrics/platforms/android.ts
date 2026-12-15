@@ -7,7 +7,7 @@ import type { BiometricsParams, BiometricsResult, BiometricsServices } from "../
 
 const DEFAULT_FINGER = { match: 1, fail: 2 } as const;
 
-export const ANDROID_ENROLL_HINT =
+const ANDROID_ENROLL_HINT =
   "Android enrolls a fingerprint only in Settings. Set a screen lock " +
   "(`adb shell locksettings set-pin 1111`), open the setup " +
   "(`adb shell am start -a android.settings.FINGERPRINT_ENROLL`), and call biometrics " +

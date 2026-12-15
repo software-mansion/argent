@@ -10,7 +10,7 @@ import type { BiometricsParams, BiometricsResult, BiometricsServices } from "../
 const execFileAsync = promisify(execFile);
 
 /** The Darwin notifications Simulator.app posts from its Features > Face ID / Touch ID menu. */
-export const ENROLLMENT_NOTIFICATION = "com.apple.BiometricKit.enrollmentChanged";
+const ENROLLMENT_NOTIFICATION = "com.apple.BiometricKit.enrollmentChanged";
 const MATCH_NOTIFICATIONS = {
   match: ["com.apple.BiometricKit_Sim.pearl.match", "com.apple.BiometricKit_Sim.fingerTouch.match"],
   fail: [
