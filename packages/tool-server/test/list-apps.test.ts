@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { getFailureSignal } from "@argent/registry";
 
 const SIMCTL_LISTAPPS_JSON = JSON.stringify({
   "com.apple.Preferences": {
@@ -88,6 +89,22 @@ describe("list-apps", () => {
       { bundleId: "com.android.chrome", system: false },
       { bundleId: "com.example.app", system: false },
     ]);
+  });
+
+  it("tells the caller to boot a shut-down iOS simulator", async () => {
+    execFileMock.mockImplementationOnce(() =>
+      Object.assign(
+        Promise.reject(
+          Object.assign(new Error("Command failed: xcrun simctl listapps"), {
+            stderr: "Unable to lookup in current state: Shutdown\n",
+          })
+        ),
+        { child: { stdin: { end: () => undefined } } }
+      )
+    );
+    const error = await listAppsTool.execute!({}, { udid: IOS_UDID }).catch((err) => err);
+    expect(error.message).toContain("Boot the simulator first");
+    expect(getFailureSignal(error)?.error_code).toBe("IOS_LIST_APPS_FAILED");
   });
 
   it("marks Android system packages with includeSystem", async () => {

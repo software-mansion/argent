@@ -1,7 +1,13 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { z } from "zod";
-import type { ToolCapability, ToolDefinition } from "@argent/registry";
+import {
+  FAILURE_CODES,
+  FailureError,
+  subprocessFailureMetadata,
+  type ToolCapability,
+  type ToolDefinition,
+} from "@argent/registry";
 import { dispatchByPlatform } from "../../utils/cross-platform-tool";
 import { simctlArgsForUdid } from "../../utils/ios-device-sets";
 import { SIMCTL_KILL_SIGNAL } from "../../utils/simctl-config";
@@ -52,12 +58,33 @@ function byBundleId(a: InstalledApp, b: InstalledApp): number {
   return a.bundleId.localeCompare(b.bundleId);
 }
 
-async function readSimctlApps(udid: string): Promise<Record<string, SimctlAppInfo>> {
-  const { stdout: plist } = await execFileAsync(
-    "xcrun",
-    await simctlArgsForUdid(udid, ["listapps", udid]),
-    { timeout: LIST_TIMEOUT_MS, killSignal: SIMCTL_KILL_SIGNAL, maxBuffer: DEFAULT_EXEC_MAX_BUFFER }
+function listAppsFailure(udid: string, err: unknown): FailureError {
+  const detail = ((err as { stderr?: string }).stderr || (err as Error).message).trim();
+  const hint = /current state:\s*shutdown/i.test(detail)
+    ? " Boot the simulator first, for example with boot-device."
+    : "";
+  return new FailureError(
+    `Failed to list the apps on ${udid}: ${detail}${hint}`,
+    {
+      error_code: FAILURE_CODES.IOS_LIST_APPS_FAILED,
+      failure_stage: "ios_list_apps_simctl_listapps",
+      failure_area: "tool_server",
+      error_kind: "subprocess",
+      ...subprocessFailureMetadata(err, "xcrun_simctl"),
+    },
+    { cause: err as Error }
   );
+}
+
+async function readSimctlApps(udid: string): Promise<Record<string, SimctlAppInfo>> {
+  const args = await simctlArgsForUdid(udid, ["listapps", udid]);
+  const { stdout: plist } = await execFileAsync("xcrun", args, {
+    timeout: LIST_TIMEOUT_MS,
+    killSignal: SIMCTL_KILL_SIGNAL,
+    maxBuffer: DEFAULT_EXEC_MAX_BUFFER,
+  }).catch((err: unknown) => {
+    throw listAppsFailure(udid, err);
+  });
   return JSON.parse(await runPlutilToJson(plist)) as Record<string, SimctlAppInfo>;
 }
 
