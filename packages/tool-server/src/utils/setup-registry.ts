@@ -26,6 +26,7 @@ import { reactProfilerSessionBlueprint } from "../blueprints/react-profiler-sess
 import { createListDevicesTool } from "../tools/devices/list-devices";
 import { releaseDeviceTool } from "../tools/devices/release-device";
 import { createBootDeviceTool } from "../tools/devices/boot-device";
+import { createShutdownDeviceTool } from "../tools/devices/shutdown-device";
 import { createLaunchAppTool } from "../tools/launch-app";
 import { createRestartAppTool } from "../tools/restart-app";
 import { terminateAppTool } from "../tools/terminate-app";
@@ -166,6 +167,7 @@ export function createRegistry(): Registry {
   registry.registerTool(createListDevicesTool(registry));
   registry.registerTool(releaseDeviceTool);
   registry.registerTool(createBootDeviceTool(registry));
+  registry.registerTool(createShutdownDeviceTool(registry));
   registry.registerTool(createLaunchAppTool(registry));
   registry.registerTool(createRestartAppTool(registry));
   registry.registerTool(terminateAppTool);
