@@ -219,7 +219,8 @@ export const deviceLogCaptureBlueprint: ServiceBlueprint<DeviceLogCaptureApi, st
       stop();
       const output = stderr.trim();
       throw new Error(
-        `Could not start the log capture on ${device.id}: ${(err as Error).message}${output ? `. ${output}` : ""}`
+        `Could not start the log capture on ${device.id}: ${(err as Error).message}${output ? `. ${output}` : ""}`,
+        { cause: err }
       );
     } finally {
       signal?.removeEventListener("abort", onAbort);
