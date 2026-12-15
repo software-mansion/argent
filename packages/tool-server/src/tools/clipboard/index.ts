@@ -2,10 +2,11 @@ import type { Registry, ToolCapability, ToolDefinition } from "@argent/registry"
 import { dispatchByPlatform } from "../../utils/cross-platform-tool";
 import { clipboardZodSchema, type ClipboardParams, type ClipboardResult } from "./schema";
 import { makeIosImpl } from "./platforms/ios";
+import { iosDeviceImpl } from "./platforms/ios-device";
 import { makeAndroidImpl } from "./platforms/android";
 
 const capability: ToolCapability = {
-  apple: { simulator: true },
+  apple: { simulator: true, device: true },
   android: { emulator: true },
 };
 
@@ -16,8 +17,8 @@ export function createClipboardTool(
     id: "clipboard",
     description: `Read or set the device clipboard without pasting.
 Use to check what the app copied (copy buttons, share links, OTP copy), or to fill the clipboard before the app reads it. To paste into a field, use \`paste\`.
-With \`text\`, sets the clipboard (iOS simulator, Android emulator). Without \`text\`, reads it (iOS simulator only).
-Returns \`{ text }\`, the clipboard content. Fails on physical devices, Apple TV, and when reading on Android.`,
+With \`text\`, sets the clipboard (iOS simulator, iPhone, Android emulator). Without \`text\`, reads it (iOS only).
+Returns \`{ text }\`, the clipboard content. Fails on physical Android devices, Apple TV, and when reading on Android.`,
     zodSchema: clipboardZodSchema,
     searchHint: "clipboard pasteboard copy read get set text",
     interaction: {
@@ -38,6 +39,7 @@ Returns \`{ text }\`, the clipboard content. Fails on physical devices, Apple TV
       toolId: "clipboard",
       capability,
       ios: makeIosImpl(registry),
+      iosDevice: iosDeviceImpl,
       android: makeAndroidImpl(registry),
     }),
   };

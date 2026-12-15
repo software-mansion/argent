@@ -15,9 +15,15 @@ vi.mock("node:child_process", async (importOriginal) => ({
   ...(await importOriginal<typeof import("node:child_process")>()),
   execFile: vi.fn(),
 }));
+vi.mock("../src/utils/ios-device/devicectl", () => ({
+  ensureDeviceReady: vi.fn(async () => null),
+  readPasteboardText: vi.fn(),
+  setPasteboardText: vi.fn(),
+}));
 
 import { execFile } from "node:child_process";
 import { isTvOsSimulator } from "../src/utils/ios-devices";
+import { setPasteboardText } from "../src/utils/ios-device/devicectl";
 
 const IOS_UDID = "AAAAAAAA-BBBB-CCCC-DDDD-EEEEFFFF0000";
 const ANDROID_SERIAL = "emulator-5554";
@@ -144,5 +150,22 @@ describe("clipboard tool", () => {
       FAILURE_CODES.TOOL_CAPABILITY_UNSUPPORTED_OPERATION
     );
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
+
+describe("clipboard tool on an iPhone", () => {
+  it("names the Xcode update when devicectl has no pasteboard command", async () => {
+    vi.mocked(setPasteboardText).mockRejectedValueOnce(
+      new Error("Failed to set the pasteboard: Error: Unknown option '--device'")
+    );
+
+    const err = await toolFor({})
+      .execute({}, { udid: "00008110-001455603CF8801E", text: "hi" })
+      .catch((e: unknown) => e);
+
+    expect((err as Error).message).toContain("Xcode 27.1 or later");
+    expect(getFailureSignal(err)?.error_code).toBe(
+      FAILURE_CODES.TOOL_CAPABILITY_UNSUPPORTED_OPERATION
+    );
   });
 });

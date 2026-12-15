@@ -4,12 +4,12 @@ export const clipboardZodSchema = z.object({
   udid: z
     .string()
     .min(1)
-    .describe("iOS simulator UDID or Android emulator serial from `list-devices`."),
+    .describe("iOS simulator or iPhone UDID, or Android emulator serial, from `list-devices`."),
   text: z
     .string()
     .optional()
     .describe(
-      "Text to put on the device clipboard, as given: `{{secret:NAME}}` is not resolved (use `paste` for secrets). Omit to read the clipboard (iOS simulator only)."
+      "Text to put on the device clipboard, as given: `{{secret:NAME}}` is not resolved (use `paste` for secrets). Omit to read the clipboard (iOS only)."
     ),
 });
 
