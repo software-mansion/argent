@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { FAILURE_CODES, getFailureSignal } from "@argent/registry";
-import type { DescribeFrame, DescribeNode } from "../src/tools/describe/contract";
+import type { DescribeFrame, DescribeNode, DescribeSource } from "../src/tools/describe/contract";
 import {
   formatDescribeTree,
   layoutDescribeTree,
@@ -22,10 +22,10 @@ function screen(...children: DescribeNode[]): DescribeNode {
   return { role: "AXGroup", frame: { x: 0, y: 0, width: 1, height: 1 }, children };
 }
 
-function describeText(root: DescribeNode): string {
-  const opts = { source: "ax-service" as const };
+function describeText(root: DescribeNode, source: DescribeSource = "ax-service"): string {
+  const opts = { source };
   const items = layoutDescribeTree(root, opts);
-  const refs = assignElementRefs(DEVICE, layoutNodes(items));
+  const refs = assignElementRefs(DEVICE, layoutNodes(items), source);
   return formatDescribeTree(root, { ...opts, refs }, items);
 }
 
@@ -61,7 +61,7 @@ describe("element refs", () => {
     );
     expect(text).toContain('[e2] AXButton "B"');
     expect(text).toContain('[e3] AXButton "C"');
-    expect(failureCode(() => locateElementRef(DEVICE, "e1", []))).toBe(
+    expect(failureCode(() => locateElementRef(DEVICE, "e1", [], "ax-service"))).toBe(
       FAILURE_CODES.ELEMENT_REF_STALE
     );
   });
@@ -69,13 +69,13 @@ describe("element refs", () => {
   it("finds a moved element at its new frame", () => {
     describeText(screen(node("AXButton", "General", frame(0.4))));
     const moved = node("AXButton", "General", frame(0.2));
-    expect(locateElementRef(DEVICE, "e1", [moved])).toBe(moved);
+    expect(locateElementRef(DEVICE, "e1", [moved], "ax-service")).toBe(moved);
   });
 
   it("reports an element that is gone as stale", () => {
     describeText(screen(node("AXButton", "General", frame(0.4))));
     const other = node("AXButton", "Privacy", frame(0.4));
-    expect(failureCode(() => locateElementRef(DEVICE, "e1", [other]))).toBe(
+    expect(failureCode(() => locateElementRef(DEVICE, "e1", [other], "ax-service"))).toBe(
       FAILURE_CODES.ELEMENT_REF_STALE
     );
   });
@@ -86,20 +86,101 @@ describe("element refs", () => {
     );
     const first = node("AXButton", "Delete", frame(0.2));
     const second = node("AXButton", "Delete", frame(0.4));
-    expect(locateElementRef(DEVICE, "e2", [first, second])).toBe(second);
+    expect(locateElementRef(DEVICE, "e2", [first, second], "ax-service")).toBe(second);
 
     const scrolled = [
       node("AXButton", "Delete", frame(0.6)),
       node("AXButton", "Delete", frame(0.8)),
     ];
-    expect(failureCode(() => locateElementRef(DEVICE, "e2", scrolled))).toBe(
+    expect(failureCode(() => locateElementRef(DEVICE, "e2", scrolled, "ax-service"))).toBe(
+      FAILURE_CODES.ELEMENT_REF_AMBIGUOUS
+    );
+  });
+
+  it("fails a look-alike's ref once another took its place, and renumbers the rest", () => {
+    const rows = (...ys: number[]) => ys.map((y) => node("AXButton", "Delete", frame(y)));
+    describeText(screen(...rows(0.2, 0.3, 0.4)));
+    const afterDelete = rows(0.2, 0.3);
+    expect(failureCode(() => locateElementRef(DEVICE, "e2", afterDelete, "ax-service"))).toBe(
+      FAILURE_CODES.ELEMENT_REF_STALE
+    );
+
+    const text = describeText(screen(...afterDelete));
+    expect(text).toContain('[e4] AXButton "Delete"');
+    expect(text).toContain('[e5] AXButton "Delete"');
+    expect(failureCode(() => locateElementRef(DEVICE, "e2", afterDelete, "ax-service"))).toBe(
+      FAILURE_CODES.ELEMENT_REF_STALE
+    );
+  });
+
+  it("keeps look-alikes' refs on a re-read of an unchanged screen", () => {
+    const rows = () => [0.2, 0.3].map((y) => node("AXButton", "Delete", frame(y)));
+    describeText(screen(...rows()));
+    const text = describeText(screen(...rows()));
+    expect(text).toContain('[e1] AXButton "Delete"');
+    expect(text).toContain('[e2] AXButton "Delete"');
+  });
+
+  it("keeps an Android text field's ref when the text it holds becomes its label", () => {
+    const fields = (company: string) => [
+      node("TextField", company, frame(0.2)),
+      node("TextField", "Title", frame(0.3)),
+    ];
+    describeText(screen(...fields("Company")), "uiautomator");
+    const filled = fields("Acme");
+    expect(locateElementRef(DEVICE, "e1", filled, "uiautomator")).toBe(filled[0]);
+    expect(describeText(screen(...filled), "uiautomator")).toContain('[e1] TextField "Acme"');
+  });
+
+  it("tells iOS text fields apart by label when a form scrolls", () => {
+    describeText(
+      screen(node("AXTextField", "Name", frame(0.2)), node("AXTextField", "Email", frame(0.3)))
+    );
+    const scrolled = [
+      node("AXTextField", "Email", frame(0.2)),
+      node("AXTextField", "Phone", frame(0.3)),
+    ];
+    expect(locateElementRef(DEVICE, "e2", scrolled, "ax-service")).toBe(scrolled[0]);
+  });
+
+  it("tells look-alike row buttons apart by the text on their row", () => {
+    const row = (name: string, y: number) => [
+      node("AXStaticText", name, frame(y, 0.05)),
+      node("AXButton", "Delete", frame(y, 0.6)),
+    ];
+    describeText(screen(...row("Item 1", 0.2), ...row("Item 2", 0.3), ...row("Item 3", 0.4)));
+    const afterDelete = [...row("Item 2", 0.2), ...row("Item 3", 0.3), ...row("Item 4", 0.4)];
+    expect(failureCode(() => locateElementRef(DEVICE, "e1", afterDelete, "ax-service"))).toBe(
+      FAILURE_CODES.ELEMENT_REF_STALE
+    );
+    expect(locateElementRef(DEVICE, "e2", afterDelete, "ax-service")).toBe(afterDelete[1]);
+    expect(describeText(screen(...afterDelete))).toMatch(
+      /\[e2\] AXButton "Delete"[^\n]*\n[^\n]*Item 3/
+    );
+  });
+
+  it("tells look-alike buttons apart by a clickable row's label", () => {
+    const row = (name: string, y: number): DescribeNode[] => [
+      { ...node("Button", name, frame(y, 0.05)), clickable: true },
+      { ...node("Button", "Delete", frame(y, 0.6)), clickable: true },
+    ];
+    describeText(screen(...row("Item 1", 0.2), ...row("Item 2", 0.3)), "uiautomator");
+    const afterDelete = [...row("Item 2", 0.2), ...row("Item 3", 0.3)];
+    expect(locateElementRef(DEVICE, "e4", afterDelete, "uiautomator")).toBe(afterDelete[1]);
+  });
+
+  it("refuses identical look-alikes once anything on the screen moved", () => {
+    const rows = (...ys: number[]) => ys.map((y) => node("AXButton", "Delete", frame(y)));
+    describeText(screen(...rows(0.2, 0.3)));
+    const shifted = [node("AXStaticText", "Header", frame(0.05)), ...rows(0.2, 0.3)];
+    expect(failureCode(() => locateElementRef(DEVICE, "e1", shifted, "ax-service"))).toBe(
       FAILURE_CODES.ELEMENT_REF_AMBIGUOUS
     );
   });
 
   it("keeps each device's refs apart", () => {
     describeText(screen(node("AXButton", "A", frame(0.1))));
-    expect(failureCode(() => locateElementRef("sim-2", "e1", []))).toBe(
+    expect(failureCode(() => locateElementRef("sim-2", "e1", [], "ax-service"))).toBe(
       FAILURE_CODES.ELEMENT_REF_STALE
     );
   });

@@ -33,7 +33,7 @@ function withDescription(deviceId: string, data: DescribeTreeData, raw?: boolean
   const refs =
     raw || data.source === "vega-automation"
       ? undefined
-      : assignElementRefs(deviceId, layoutNodes(items));
+      : assignElementRefs(deviceId, layoutNodes(items), data.source);
   const out: DescribeResult = {
     description: formatDescribeTree(data.tree, { ...opts, refs }, items),
     source: data.source,
@@ -212,7 +212,7 @@ export function createDescribeTool(registry: Registry): ToolDefinition<Params, D
     longRunning: true,
     description: `Read the accessibility / DOM element tree (or focused/focusable elements on TV; no screenshot—call \`screenshot\` for pixels). Physical iPhone: covers only the \`launch-app\` target (launch \`com.apple.springboard\` for system dialogs). Android: system UI shows only when the user opened it (notification shade, quick settings, lock screen).<flag:harmonyos> HarmonyOS (\`source: "harmony-uitest"\`): top-level children are windows keyed by bundle id; suspended display dumps last frame with \`hint\`.</flag:harmonyos><flag:macos-apps> Mac app: frames are fractions of the app window (expanded for sheets/menus).</flag:macos-apps>
 Use when no fresh tree covers the screen (interaction tools attach one after each action).
-Returns \`{ description, source, hint? }\`: normalized \`[0,1]\` tap points \`@(x,y)\` for routine controls and full \`(x,y,w,h)\` bounds for scrollables, sliders, dialogs, opaque surfaces, large images, wide switches without a resolved tap point, and clipped or off-viewport/zero-area nodes (use \`raw: true\` for all frames). A line starting \`[eN]\` is an element that takes an action, and \`eN\` its ref, which stays the same while the element stays on screen (not with \`raw\`). Tap \`@(x,y)\` directly, or \`tap=(x,y)\` when shown, else frame center (for off-viewport or zero-area bounds, scroll into view if scrollable and re-check bounds before tapping). No occlusion info; call \`screenshot\` if a tap hits an overlay or a field shows its placeholder as value. Fails if the tree backend is unreachable. For UIKit views use \`native-find-views\`; for React Native components use \`debugger-component-tree\`.`,
+Returns \`{ description, source, hint? }\`: normalized \`[0,1]\` tap points \`@(x,y)\` for routine controls and full \`(x,y,w,h)\` bounds for scrollables, sliders, dialogs, opaque surfaces, large images, wide switches without a resolved tap point, and clipped or off-viewport/zero-area nodes (use \`raw: true\` for all frames). A line starting \`[eN]\` is an element that takes an action, and \`eN\` its ref, which stays the same while the element stays on screen (not with \`raw\`); look-alikes on rows with the same text keep theirs only while nothing on screen moves, comes, or goes. Tap \`@(x,y)\` directly, or \`tap=(x,y)\` when shown, else frame center (for off-viewport or zero-area bounds, scroll into view if scrollable and re-check bounds before tapping). No occlusion info; call \`screenshot\` if a tap hits an overlay or a field shows its placeholder as value. Fails if the tree backend is unreachable. For UIKit views use \`native-find-views\`; for React Native components use \`debugger-component-tree\`.`,
     zodSchema,
     alwaysLoad: true,
     searchHint:
