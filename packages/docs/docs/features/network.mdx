@@ -45,6 +45,8 @@ Ask the agent to start the capture and then do the action that sends the request
 
 The agent reads the URL, the status, the duration, the headers, and the bodies of a request, and each redirect of a native request. Read a body before the app exits or restarts.
 
+On Android, read the bodies of native requests that you need before you stop the capture. After the capture stops, the requests stay in the log, but their bodies can become unavailable, even while the app still runs.
+
 Argent hides the values of sensitive headers and of your [secrets](/docs/reference/configuration#secrets). Other credentials still show (for example, a token that the server sends), so treat the log as app data.
 
 ## Wait for a request

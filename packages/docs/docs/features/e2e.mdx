@@ -75,9 +75,9 @@ The [E2E YAML reference](/docs/reference/e2e-yaml#example) shows a recorded e2e 
 
 Ask the agent to run an e2e test by its name. The agent replays each step in order on the connected device. When a step fails, Argent stops the test, marks the later steps as skipped, and adds a screenshot to the failed step. When another element covers the target of a step, Argent waits for it to go away. If it stays, the step fails and the report names the cover.
 
-To replay without an agent (for example, in CI), run `argent e2e run`. It runs one e2e test, a file, or a directory, prints the result of each step, and exits with a status code. For a directory, it prints each failed test with the reason and a command that runs only that test.
+To replay without an agent (for example, in CI), run `argent e2e run <name>`. `<name>` is the name of a saved e2e test: `checkout` runs `.argent/e2e/checkout.yaml`. In place of a name, you can pass the path of a YAML file or a directory. The command prints the result of each step and exits with a status code. For a directory, it prints each failed test with the reason and a command that runs only that test.
 
-After you edit a file by hand, run `argent e2e check`. It checks the file and the tests it reaches without a device.
+After you edit a file by hand, run `argent e2e check <name>`, with a test name or a YAML file path. It checks the test and the tests it reaches without a device.
 
 ## Suites
 
