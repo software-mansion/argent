@@ -96,7 +96,7 @@ On iOS and tvOS simulators, these rules apply:
 - If Argent cannot read which app is in front, as on tvOS, the tool fails only when the app does not run.
 - Argent Cloud simulators do not support `url`.
 
-On Android, the intent goes to the package and does not name an activity, so the intent filter of the app must accept the link. The tool fails when no activity of the app accepts the link. An `https` link reaches the app also when Android has not verified the domain of the app. Thus a test with an `https` link does not test App Links verification. On a physical iPhone, `launchArgs` and `url` can be used together.
+On Android, the intent goes to the package and does not name an activity, so the intent filter of the app must accept the link. The tool fails when no activity of the app accepts the link. An `https` link reaches the app also when Android has not verified the domain of the app. Thus a test with an `https` link does not test App Links verification. On apksim, the tool fails, because apksim does not open URLs. On a physical iPhone, `launchArgs` and `url` can be used together.
 
 `reinstall-app` uninstalls the app first, so Argent checks the app at `appPath` before the uninstall. The tool fails and keeps the installed app when one of these checks fails:
 
@@ -404,7 +404,7 @@ On Android, Chrome 158 and later does not give the page of a regular tab to the 
 - The `source` is `android-devtools+cdp` or `uiautomator+cdp`, and the `hint` tells that the page came from the DOM.
 - When the DevTools read fails, `describe` returns the accessibility tree without the page.
 
-On Android, `describe`, `fill`, e2e tests, and other tools use the Argent Android helper. The helper holds the UiAutomation connection of the device. Android allows only one UiAutomation connection for each device. While the helper runs, `uiautomator dump`, instrumented tests, and other UiAutomation tools on the device fail. Argent stops the helper after 3 minutes without a call that uses it. The next call starts the helper again. The first call after a stop takes approximately 1 second longer. While the helper runs, `screenshot` and `screenshot-diff` also use the helper and keep it running. To stop the helper at once, call `stop-all-simulator-servers` with the serial of the device in `devices`.
+On Android emulators and physical devices, `describe`, `fill`, e2e tests, and other tools use the Argent Android helper. The helper holds the UiAutomation connection of the device. Android allows only one UiAutomation connection for each device. While the helper runs, `uiautomator dump`, instrumented tests, and other UiAutomation tools on the device fail. Argent stops the helper after 3 minutes without a call that uses it. The next call starts the helper again. The first call after a stop takes approximately 1 second longer. While the helper runs, `screenshot` and `screenshot-diff` also use the helper and keep it running. To stop the helper at once, call `stop-all-simulator-servers` with the serial of the device in `devices`.
 
 On Android, the panel of an alert dialog shows `(x,y,w,h)` in `describe`. Argent finds the panel by its `parentPanel` resource ID, because Android reports no dialog role.
 
@@ -500,6 +500,8 @@ On an Apple TV simulator, `keyboard` types these characters:
 Each accented letter can be lowercase or uppercase. Argent types the accented letters with the dead keys of the US keyboard layout. Argent rejects text that contains a different character (for example, an emoji). Argent then types no part of the text.
 
 On an iOS simulator, `paste` reads the field back in the same way as `keyboard`. When the app refuses the paste, the result contains `verified: false` and a `warning`.
+
+On apksim, `paste` enters the text in the focused field and leaves the clipboard unchanged.
 
 On Chromium, `keyboard` inserts a character outside ASCII, such as `Ż` or an emoji, as text. The page receives an `input` event for it, but no `keydown` or `keyup`.
 

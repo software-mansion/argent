@@ -127,12 +127,8 @@ export async function injectAndroidKeycode(
   await adbShell(serial, `input keyevent ${keycodes}`, { timeoutMs: ADB_INPUT_TIMEOUT_MS });
 }
 
-/** Press a named key (keyboard tool `key` vocabulary) on Android. */
-export async function injectAndroidNamedKey(
-  serial: string,
-  name: string,
-  repeat = 1
-): Promise<void> {
+/** The keycode of a named key (keyboard tool `key` vocabulary) on Android. */
+export function androidNamedKeycode(name: string): number {
   const lower = name.toLowerCase();
   // Own-property check: `key` is a free string, so "constructor" would otherwise
   // pass the nullish guard with Object.prototype.constructor.
@@ -151,5 +147,14 @@ export async function injectAndroidNamedKey(
       }
     );
   }
-  await injectAndroidKeycode(serial, keycode, repeat);
+  return keycode;
+}
+
+/** Press a named key (keyboard tool `key` vocabulary) on Android. */
+export async function injectAndroidNamedKey(
+  serial: string,
+  name: string,
+  repeat = 1
+): Promise<void> {
+  await injectAndroidKeycode(serial, androidNamedKeycode(name), repeat);
 }
