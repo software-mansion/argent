@@ -12,6 +12,8 @@ const exec = vi.hoisted(() => ({
   schemes: [] as string[],
   /** The app has a process before the URL. */
   running: false,
+  /** Reading the app's Info.plist fails. */
+  plistFails: false,
 }));
 
 vi.mock("node:child_process", async () => {
@@ -28,6 +30,10 @@ vi.mock("node:child_process", async () => {
             stderr: "",
           });
         else callback(null, { stdout: '{"ok":true,"pid":42}\n', stderr: "" });
+        return;
+      }
+      if (cmd === "plutil" && exec.plistFails) {
+        callback(new Error("plutil: file is corrupt"), { stdout: "", stderr: "" });
         return;
       }
       let stdout = "";
@@ -135,6 +141,7 @@ beforeEach(() => {
   exec.calls.length = 0;
   exec.schemes = [];
   exec.running = false;
+  exec.plistFails = false;
   adb.calls.length = 0;
   adb.reply = "Status: ok\n";
   helper.present = false;
@@ -223,6 +230,18 @@ describe("open-url with bundleId on an iOS simulator", () => {
     expect([...URL_NOT_ACCEPTED_STAGES]).toContain(getFailureSignal(err)?.failure_stage);
     expect(simctl()).toEqual(["get_app_container"]);
     expect(assertIosUrlLaunchInFront).not.toHaveBeenCalled();
+  });
+
+  it("fails with open-url's own code when the app's URL schemes cannot be read", async () => {
+    exec.plistFails = true;
+
+    const err = await failure(open({ udid: SIM, url: "myapp://orders/7", bundleId: APP }));
+
+    expect(getFailureSignal(err)).toMatchObject({
+      error_code: FAILURE_CODES.IOS_OPEN_URL_FAILED,
+      failure_stage: "ios_launch_url_info_plist",
+    });
+    expect(simctl()).toEqual(["get_app_container"]);
   });
 
   it("opens an https URL through the system's routing, with no hold for an app that did not run", async () => {
