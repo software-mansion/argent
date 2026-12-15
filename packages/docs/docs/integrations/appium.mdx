@@ -25,13 +25,13 @@ Give Argent the URL of the server, with its base path:
 argent config set appium.url http://127.0.0.1:4723
 ```
 
-When the server asks for a user name and a key, put them in the URL: `https://<user>:<key>@<host>/wd/hub`. The `ARGENT_APPIUM_URL` environment variable of the tool-server replaces `appium.url`.
+When the server asks for a user name and a key, put them in the URL: `https://<user>:<key>@<host>/wd/hub`. Percent-encode `@`, `:`, `/`, `%`, and `#` in the user name and the key. For example, write `/` as `%2F`. The `ARGENT_APPIUM_URL` environment variable of the tool-server replaces `appium.url`.
 
 Set the capabilities that every session gets with `appium.capabilities`. See [Configuration keys](/docs/reference/configuration#available-keys).
 
 ## Open a device
 
-Ask the agent to open a device on the Appium server. The agent can give capabilities that replace the configured capabilities with the same name. Each session needs `platformName`. These capabilities open an Android emulator:
+Ask the agent to open a device on the Appium server. The agent can give capabilities that replace the configured capabilities with the same name. In a `<vendor>:options` object, they replace only the options with the same name. Each session needs `platformName`. These capabilities open an Android emulator:
 
 ```json
 {
@@ -43,7 +43,7 @@ Ask the agent to open a device on the Appium server. The agent can give capabili
 
 For an iOS simulator, use `"platformName": "iOS"`, `"appium:automationName": "XCUITest"`, and the UDID of the simulator. The first iOS session can take about one minute.
 
-To install your app at the start of the session, set `appium:app` to the path of the `.apk` or `.app` file on the computer of the Appium server.
+To install your app at the start of the session, set `appium:app` to the absolute path of the `.apk` or `.app` file on the computer of the Appium server.
 
 ## What the agent can do
 
@@ -52,6 +52,8 @@ The agent reads the screen, takes screenshots, taps, swipes, types, and presses 
 - Logs, network capture, profiling, screen recording, JavaScript debugging, pinch, and rotation do not work.
 - On iOS, `button` presses only `home`, `volumeUp`, and `volumeDown`.
 - On iOS, the agent taps a text field before it types.
+- A device has one session at a time.
+- When the server ends the session, for example after a long pause, Argent opens a new session at the next tool call. The app restarts, and Argent tells the agent.
 
 ## Release the device
 
