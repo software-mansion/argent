@@ -22,6 +22,7 @@ async function readClipboard(udid: string): Promise<string> {
       {
         timeout: 15_000,
         killSignal: SIMCTL_KILL_SIGNAL,
+        maxBuffer: 64 * 1024 * 1024,
       }
     );
     return stdout;

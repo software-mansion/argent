@@ -9,7 +9,7 @@ export const clipboardZodSchema = z.object({
     .string()
     .optional()
     .describe(
-      "Text to put on the device clipboard. Omit to read the clipboard (iOS simulator only)."
+      "Text to put on the device clipboard, as given: `{{secret:NAME}}` is not resolved (use `paste` for secrets). Omit to read the clipboard (iOS simulator only)."
     ),
 });
 
