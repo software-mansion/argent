@@ -155,6 +155,7 @@ describe("flow script executor — the environment allowlist", () => {
     "npm_config_userconfig",
     "npm_config_globalconfig",
     "ELECTRON_RUN_AS_NODE",
+    "BUN_BE_BUN",
     "ARGENT_FLOW_SCRIPT_RUNNER",
   ])("refuses %s in a caller-supplied environment", async (name) => {
     const ws = workspace();
@@ -206,6 +207,18 @@ describe("flow script executor — the environment allowlist", () => {
       expect((result.output?.env as Record<string, string>).ELECTRON_RUN_AS_NODE).toBe("1");
     }
   );
+
+  it("keeps BUN_BE_BUN from the server's environment", async () => {
+    // A tool server running on a Bun single-file executable has that binary as
+    // `process.execPath`, and only this flag makes a forked child run the
+    // script rather than the embedded program.
+    withEnv("BUN_BE_BUN", "1");
+    const ws = workspace();
+    const script = ws.write("env.mjs", reporter(["BUN_BE_BUN"]));
+    const result = await executor().execute({ scriptPath: script, projectRoot: ws.dir });
+
+    expect((result.output?.env as Record<string, string>).BUN_BE_BUN).toBe("1");
+  });
 
   it("copies an allowlisted name in non-canonical casing on Windows", async () => {
     // Windows environment names are case-insensitive, so a host may surface
