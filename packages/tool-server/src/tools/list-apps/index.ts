@@ -61,7 +61,7 @@ function byBundleId(a: InstalledApp, b: InstalledApp): number {
 function listAppsFailure(udid: string, err: unknown): FailureError {
   const detail = ((err as { stderr?: string }).stderr || (err as Error).message).trim();
   const hint = /current state:\s*shutdown/i.test(detail)
-    ? " Boot the simulator first, for example with boot-device."
+    ? ". Boot the simulator first, for example with boot-device."
     : "";
   return new FailureError(
     `Failed to list the apps on ${udid}: ${detail}${hint}`,
