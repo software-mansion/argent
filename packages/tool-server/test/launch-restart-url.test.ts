@@ -416,3 +416,64 @@ describe("a secret in url", () => {
     expect(chain.join("\n")).toContain("{{secret:TOKEN}}");
   });
 });
+
+describe("a secret in the scheme", () => {
+  // Schemes are case-insensitive, so Argent compares and writes them lowercased.
+  // No run of this value survives lowercasing, so only the lowercased form can find it.
+  const VALUE = "QzXwVkPjMn";
+  const url = "{{secret:SCHEME}}://login";
+  const options = {
+    clientSecrets: clientSecrets({ SCHEME: VALUE }),
+    artifacts: new ArtifactStore(),
+  };
+
+  /** Every message along the cause chain, which the agent sees too. */
+  function chainText(err: Error): string {
+    const chain: string[] = [];
+    for (let e: unknown = err; e instanceof Error; e = e.cause) chain.push(e.message);
+    return chain.join("\n");
+  }
+
+  function expectPlaceholderOnly(err: Error) {
+    const text = chainText(err).toLowerCase();
+    const lower = VALUE.toLowerCase();
+    for (let i = 0; i + 4 <= lower.length; i++) expect(text).not.toContain(lower.slice(i, i + 4));
+    expect(err.message).toContain("{{secret:SCHEME}}");
+  }
+
+  it("is named by its placeholder when the app does not declare the scheme", async () => {
+    declares("other");
+    const tool = createRestartAppTool(makeRegistry());
+
+    const err = await failure(tool.execute!({}, { udid: SIM, bundleId: BUNDLE_ID, url }, options));
+
+    expect(err.message).toContain("does not declare the URL scheme");
+    expectPlaceholderOnly(err);
+  });
+
+  it("is named by its placeholder when the approval cannot be written", async () => {
+    declares("qzxwvkpjmn");
+    const reply = exec.reply;
+    exec.reply = (cmd, args) =>
+      args.includes("com.apple.launchservices.schemeapproval")
+        ? { error: new Error(`Command failed: xcrun simctl spawn ${args.slice(1).join(" ")}`) }
+        : reply(cmd, args);
+    const tool = createRestartAppTool(makeRegistry());
+
+    const err = await failure(tool.execute!({}, { udid: SIM, bundleId: BUNDLE_ID, url }, options));
+
+    expect(err.message).toContain("Could not approve the URL scheme");
+    expectPlaceholderOnly(err);
+  });
+
+  it("is named by its placeholder when another app comes to the front", async () => {
+    declares("qzxwvkpjmn");
+    front.verdict = { other: { bundleId: "com.apple.springboard", alertVisible: true } };
+    const tool = createLaunchAppTool(makeRegistry());
+
+    const err = await failure(tool.execute!({}, { udid: SIM, bundleId: BUNDLE_ID, url }, options));
+
+    expect(err.message).toContain("If another installed app declares the scheme");
+    expectPlaceholderOnly(err);
+  });
+});
