@@ -242,13 +242,15 @@ const ANDROID_KEYCODES: Record<string, number> = {
 };
 
 const IOS_BUTTONS: Record<string, string> = {
-  home: "home",
   volumeUp: "volumeup",
   volumeDown: "volumedown",
 };
 
+/** XCUITest's home press does nothing on some simulators (iOS 27.1); bringing SpringBoard forward works everywhere. */
+const IOS_HOME_SCREEN_BUNDLE_ID = "com.apple.springboard";
+
 const WEBDRIVER_ANDROID_BUTTONS = Object.keys(ANDROID_KEYCODES);
-const WEBDRIVER_IOS_BUTTONS = Object.keys(IOS_BUTTONS);
+const WEBDRIVER_IOS_BUTTONS = ["home", ...Object.keys(IOS_BUTTONS)];
 
 export async function webDriverPressButton(device: WebDriverDevice, button: string): Promise<void> {
   if (device.os === "android") {
@@ -256,6 +258,10 @@ export async function webDriverPressButton(device: WebDriverDevice, button: stri
     if (keycode === undefined)
       throw unsupportedButton(button, "Android", WEBDRIVER_ANDROID_BUTTONS);
     await mobile(device, "pressKey", { keycode });
+    return;
+  }
+  if (button === "home") {
+    await webDriverActivateApp(device, IOS_HOME_SCREEN_BUNDLE_ID);
     return;
   }
   const name = IOS_BUTTONS[button];
