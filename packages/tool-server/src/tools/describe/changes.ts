@@ -1,19 +1,25 @@
-import type { DescribeNode } from "./contract";
+import type { DescribeFrame, DescribeNode, DescribeSource } from "./contract";
 import { escapeForLine } from "./format-tree";
+import { labelIsText } from "../../utils/element-refs";
 
 /**
  * What changed on a device's screen since its last `describe`: elements that
- * came and went, by role, label and identifier, and elements whose value or
- * state changed. A moved element is not a change, so a scroll shows only the
- * rows that came in and went out.
+ * came and went, and elements whose label, value or state changed. An element
+ * is known by its role and its identifier when no other element has it, else
+ * also by its label, unless the label is a text field's text. A
+ * moved element is not a change, so a scroll shows only the rows that came in
+ * and went out.
  */
 interface ElementState {
   key: string;
+  frame: DescribeFrame;
   name: string;
+  label?: string;
   state: string;
 }
 
 const MAX_CHANGE_LINES = 12;
+const SAME_PLACE = 0.02;
 
 const lastSeen = new Map<string, ElementState[]>();
 
@@ -28,14 +34,43 @@ function stateOf(n: DescribeNode): string {
   return [value, flags.length > 0 ? `[${flags.join(",")}]` : ""].filter(Boolean).join(" ");
 }
 
-function elementState(n: DescribeNode, ref: string | undefined): ElementState {
-  const label = n.label ? ` "${escapeForLine(n.label)}"` : "";
+function quoted(text: string | undefined): string {
+  return text ? ` "${escapeForLine(text)}"` : "";
+}
+
+function elementState(
+  n: DescribeNode,
+  ref: string | undefined,
+  uniqueId: boolean,
+  source: DescribeSource
+): ElementState {
+  const label = quoted(n.label);
   const id = n.identifier ? ` id="${escapeForLine(n.identifier)}"` : "";
+  const labelInKey = !uniqueId && !labelIsText(n, source);
   return {
-    key: `${n.role}${label}${id}`,
+    key: `${n.role}${labelInKey ? label : ""}${id}`,
+    frame: n.frame,
     name: `${ref ? `[${ref}] ` : ""}${n.role}${label}${id}`,
+    ...(labelInKey ? {} : { label: n.label ?? "" }),
     state: stateOf(n),
   };
+}
+
+function roleAndId(n: DescribeNode): string | undefined {
+  return n.identifier ? JSON.stringify([n.role, n.identifier]) : undefined;
+}
+
+function elementStates(
+  nodes: readonly DescribeNode[],
+  refs: ReadonlyMap<DescribeNode, string> | undefined,
+  source: DescribeSource
+): ElementState[] {
+  const idCounts = new Map<string, number>();
+  for (const id of nodes.map(roleAndId)) {
+    if (id) idCounts.set(id, (idCounts.get(id) ?? 0) + 1);
+  }
+  const hasUniqueId = (n: DescribeNode) => idCounts.get(roleAndId(n) ?? "") === 1;
+  return nodes.map((n) => elementState(n, refs?.get(n), hasUniqueId(n), source));
 }
 
 function withState(e: ElementState): string {
@@ -48,29 +83,83 @@ function byKey(elements: readonly ElementState[]): Map<string, ElementState[]> {
   return groups;
 }
 
-function diffLines(before: readonly ElementState[], after: readonly ElementState[]): string[] {
-  const old = byKey(before);
-  const lines: string[] = [];
-  const kept = new Map<string, number>();
+function changeLine(previous: ElementState, e: ElementState): string | undefined {
+  const was: string[] = [];
+  const bothLeftLabelOut = previous.label !== undefined && e.label !== undefined;
+  if (bothLeftLabelOut && previous.label !== e.label)
+    was.push(`"${escapeForLine(previous.label ?? "")}"`);
+  if (previous.state !== e.state && (previous.state || was.length === 0)) {
+    was.push(previous.state || "no value or state");
+  }
+  return was.length > 0 ? `~ ${withState(e)} (was ${was.join(" ")})` : undefined;
+}
+
+interface ChangeLines {
+  added: string[];
+  changed: string[];
+  removed: string[];
+}
+
+// Elements a key leaves the label out of pair by label, else only in the same
+// place, so a scrolled form pairs each field with itself.
+function samePlace(a: DescribeFrame, b: DescribeFrame): boolean {
+  return Math.abs(a.x - b.x) <= SAME_PLACE && Math.abs(a.y - b.y) <= SAME_PLACE;
+}
+
+function pairUp(
+  before: readonly ElementState[],
+  after: readonly ElementState[]
+): { previous: Map<ElementState, ElementState>; unpaired: Map<string, ElementState[]> } {
+  const unpaired = byKey(before);
+  const previous = new Map<ElementState, ElementState>();
+  const take = (e: ElementState, matches: (p: ElementState) => boolean) => {
+    const group = unpaired.get(e.key) ?? [];
+    const i = group.findIndex(matches);
+    if (i >= 0) previous.set(e, group.splice(i, 1)[0]!);
+  };
+  for (const e of after) take(e, (p) => p.label === e.label);
+  for (const e of after) if (!previous.has(e)) take(e, (p) => samePlace(p.frame, e.frame));
+  return { previous, unpaired };
+}
+
+function diffLines(before: readonly ElementState[], after: readonly ElementState[]): ChangeLines {
+  const { previous, unpaired } = pairUp(before, after);
+  const lines: ChangeLines = { added: [], changed: [], removed: [] };
   for (const e of after) {
-    const i = kept.get(e.key) ?? 0;
-    kept.set(e.key, i + 1);
-    const previous = old.get(e.key)?.[i];
-    if (!previous) lines.push(`+ ${withState(e)}`);
-    else if (previous.state !== e.state) {
-      lines.push(`~ ${withState(e)} (was ${previous.state || "no value or state"})`);
+    const p = previous.get(e);
+    if (!p) lines.added.push(`+ ${withState(e)}`);
+    else {
+      const line = changeLine(p, e);
+      if (line) lines.changed.push(line);
     }
   }
-  for (const [key, elements] of old) {
-    for (const e of elements.slice(kept.get(key) ?? 0)) lines.push(`- ${withState(e)}`);
-  }
+  for (const e of [...unpaired.values()].flat()) lines.removed.push(`- ${withState(e)}`);
   return lines;
 }
 
-function capped(lines: string[]): string[] {
-  if (lines.length <= MAX_CHANGE_LINES) return lines;
-  const shown = lines.slice(0, MAX_CHANGE_LINES - 1);
-  return [...shown, `… ${lines.length - shown.length} more changes; call describe for the tree`];
+/** How many lines of each kind fit `budget`, shared out one line at a time. */
+function shares(kinds: readonly string[][], budget: number): number[] {
+  const taken = kinds.map(() => 0);
+  let left = budget;
+  const longest = Math.max(...kinds.map((kind) => kind.length));
+  for (let round = 0; round < longest && left > 0; round++) {
+    for (const [i, kind] of kinds.entries()) {
+      if (left > 0 && round < kind.length) {
+        taken[i]!++;
+        left--;
+      }
+    }
+  }
+  return taken;
+}
+
+function capped({ added, changed, removed }: ChangeLines): string[] {
+  const kinds = [added, changed, removed];
+  const total = added.length + changed.length + removed.length;
+  if (total <= MAX_CHANGE_LINES) return kinds.flat();
+  const taken = shares(kinds, MAX_CHANGE_LINES - 1);
+  const shown = kinds.flatMap((kind, i) => kind.slice(0, taken[i]));
+  return [...shown, `… ${total - shown.length} more changes; call describe for the tree`];
 }
 
 /**
@@ -80,9 +169,10 @@ function capped(lines: string[]): string[] {
 export function recordScreenChanges(
   deviceId: string,
   nodes: readonly DescribeNode[],
-  refs: ReadonlyMap<DescribeNode, string> | undefined
+  refs: ReadonlyMap<DescribeNode, string> | undefined,
+  source: DescribeSource
 ): string[] | undefined {
-  const now = nodes.map((n) => elementState(n, refs?.get(n)));
+  const now = elementStates(nodes, refs, source);
   const before = lastSeen.get(deviceId);
   lastSeen.set(deviceId, now);
   return before && capped(diffLines(before, now));

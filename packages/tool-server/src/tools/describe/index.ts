@@ -40,7 +40,9 @@ function withDescription(
     raw || data.source === "vega-automation"
       ? undefined
       : assignElementRefs(deviceId, layoutNodes(items), data.source);
-  const changes = raw ? undefined : recordScreenChanges(deviceId, layoutNodes(items), refs);
+  const changes = raw
+    ? undefined
+    : recordScreenChanges(deviceId, layoutNodes(items), refs, data.source);
   const withChanges = params.changes === true && changes !== undefined ? { changes } : {};
   const out: DescribeResult = {
     description: formatDescribeTree(data.tree, { ...opts, refs }, items),
@@ -214,7 +216,7 @@ const zodSchema = z.object({
     .boolean()
     .optional()
     .describe(
-      "Also return `changes`: what appeared (+), went (-), or changed value or state (~) since this device's last describe (not raw), at most 12 lines. Absent without an earlier describe."
+      "Also return `changes`: what appeared (+), went (-), or changed value, state, or label (~) since this device's last describe (not raw), at most 12 lines. Absent without an earlier describe."
     ),
 });
 

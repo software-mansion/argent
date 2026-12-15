@@ -10,7 +10,9 @@ beforeEach(() => resetScreenChanges());
 
 describe("describe changes", () => {
   it("has nothing to compare on a device's first describe", () => {
-    expect(recordScreenChanges("d", [el("AXButton", "A", 0.1)], undefined)).toBeUndefined();
+    expect(
+      recordScreenChanges("d", [el("AXButton", "A", 0.1)], undefined, "ax-service")
+    ).toBeUndefined();
   });
 
   it("lists elements that came, went, or changed state, and ignores moves", () => {
@@ -18,7 +20,8 @@ describe("describe changes", () => {
     recordScreenChanges(
       "d",
       [el("AXButton", "Edit", 0.1), wifiOff, el("AXStaticText", "Row", 0.3)],
-      undefined
+      undefined,
+      "ax-service"
     );
 
     const wifiOn = el("AXSwitch", "Wi-Fi", 0.2, { value: "1" });
@@ -27,7 +30,12 @@ describe("describe changes", () => {
       [wifiOn, "e2"],
       [done, "e4"],
     ]);
-    const lines = recordScreenChanges("d", [done, wifiOn, el("AXStaticText", "Row", 0.6)], refs);
+    const lines = recordScreenChanges(
+      "d",
+      [done, wifiOn, el("AXStaticText", "Row", 0.6)],
+      refs,
+      "ax-service"
+    );
 
     expect(lines).toEqual([
       '+ [e4] AXButton "Done"',
@@ -37,19 +45,84 @@ describe("describe changes", () => {
   });
 
   it("counts look-alike elements", () => {
-    recordScreenChanges("d", [el("AXButton", "Delete", 0.1)], undefined);
+    recordScreenChanges("d", [el("AXButton", "Delete", 0.1)], undefined, "ax-service");
     const lines = recordScreenChanges(
       "d",
       [el("AXButton", "Delete", 0.1), el("AXButton", "Delete", 0.2)],
-      undefined
+      undefined,
+      "ax-service"
     );
     expect(lines).toEqual(['+ AXButton "Delete"']);
   });
 
-  it("caps a large change", () => {
-    recordScreenChanges("d", [], undefined);
+  it("reports a new label of an element with its own id, or of an Android text field, as a change", () => {
+    recordScreenChanges(
+      "d",
+      [el("AXStaticText", "deleted=", 0.1, { identifier: "log" }), el("TextField", "Company", 0.2)],
+      undefined,
+      "uiautomator"
+    );
+    const lines = recordScreenChanges(
+      "d",
+      [
+        el("AXStaticText", "deleted=Item 2", 0.1, { identifier: "log" }),
+        el("TextField", "Acme", 0.2, { focused: true }),
+      ],
+      undefined,
+      "uiautomator"
+    );
+    expect(lines).toEqual([
+      '~ AXStaticText "deleted=Item 2" id="log" (was "deleted=")',
+      '~ TextField "Acme" [focused] (was "Company")',
+    ]);
+  });
+
+  it("keeps an iOS text field's label, which is not its text, in its key", () => {
+    const field = (label: string, y: number) => el("AXTextField", label, y);
+    recordScreenChanges("d", [field("Name", 0.1), field("Email", 0.2)], undefined, "ax-service");
+    const lines = recordScreenChanges(
+      "d",
+      [field("Name", 0.1), field("Middle name", 0.2), field("Email", 0.3)],
+      undefined,
+      "ax-service"
+    );
+    expect(lines).toEqual(['+ AXTextField "Middle name"']);
+  });
+
+  it("shows a scrolled Android form without changes to its fields", () => {
+    const fields = (...labels: string[]) =>
+      labels.map((label, i) => el("TextField", label, 0.1 + i * 0.1));
+    recordScreenChanges("d", fields("First", "Last", "Company"), undefined, "uiautomator");
+    const lines = recordScreenChanges(
+      "d",
+      fields("Last", "Company", "Phone"),
+      undefined,
+      "uiautomator"
+    );
+    expect(lines).toEqual(['+ TextField "Phone"', '- TextField "First"']);
+  });
+
+  it("keeps removals in view when it caps a large change", () => {
+    recordScreenChanges(
+      "d",
+      [el("AXButton", "Close", 0.9), el("AXStaticText", "Dialog", 0.8)],
+      undefined,
+      "ax-service"
+    );
     const many = Array.from({ length: 30 }, (_, i) => el("AXStaticText", `Row ${i}`, i / 30));
-    const lines = recordScreenChanges("d", many, undefined)!;
+    const lines = recordScreenChanges("d", many, undefined, "ax-service")!;
+    expect(lines).toHaveLength(12);
+    expect(lines.slice(9)).toEqual([
+      '- AXButton "Close"',
+      '- AXStaticText "Dialog"',
+      "… 21 more changes; call describe for the tree",
+    ]);
+  });
+
+  it("caps a large change", () => {
+    recordScreenChanges("d", [], undefined, "ax-service");
+    const many = Array.from({ length: 30 }, (_, i) => el("AXStaticText", `Row ${i}`, i / 30));
+    const lines = recordScreenChanges("d", many, undefined, "ax-service")!;
     expect(lines).toHaveLength(12);
     expect(lines[11]).toBe("… 19 more changes; call describe for the tree");
   });
