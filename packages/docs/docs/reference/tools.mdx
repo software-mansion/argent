@@ -591,9 +591,9 @@ On Chromium, `keyboard` inserts a character outside ASCII, such as `Ż` or an em
 - `dismiss` taps the button that denies or cancels, for example Don’t Allow, Deny, or Cancel.
 - `press` taps the button with the label in `button`. Case and the apostrophe style do not matter. A call with `button` and without `action` presses that button.
 
-After a tap, the result has `pressed` and `closed`. `closed: false` means that the dialog still showed after the tap, so call `alert` again.
+After a tap, the result has `pressed` and `closed`. `closed: false` means that the same dialog still showed after the tap. Check it with `action: "get"` before you press again. When Argent cannot read the screen after the tap, the result has no `closed`. Argent does not press a disabled button.
 
-On iOS, an action sheet in a popover counts as a dialog. When none of its buttons dismisses it, `dismiss` taps outside the popover. A sheet and a popover without an alert, such as a tip, do not count. On Android, Argent first uses the button IDs of the permission prompt and of `AlertDialog`. When a dialog has one button, `accept` and `dismiss` both tap it. When no button matches, Argent taps nothing and the error lists the buttons. When no dialog shows, `accept`, `dismiss`, and `press` fail and tap nothing.
+On iOS, an action sheet in a popover counts as a dialog. When none of its buttons dismisses it, `dismiss` taps outside the popover. A sheet and a popover without an alert, such as a tip, do not count. When a dialog has one button, `accept` and `dismiss` both tap it, except that `dismiss` taps outside a popover. On Android, Argent first uses the button IDs of the permission prompt and of `AlertDialog`. When no button matches, Argent taps nothing and the error lists the buttons. When no dialog shows, `accept`, `dismiss`, and `press` fail and tap nothing.
 
 In `run-sequence`, Argent waits for the element tree to stop changing after some steps:
 

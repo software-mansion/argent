@@ -89,17 +89,21 @@ function sameAlert(a: FoundAlert, b: FoundAlert | undefined): boolean {
   return a.title === b.title && a.message === b.message && labels(a) === labels(b);
 }
 
-/** Whether the pressed dialog went away within {@link CLOSE_CHECK_MS}. */
+/** `undefined` when the screen could not be read after the tap. */
 async function closedAfterPress(
   alert: FoundAlert,
   read: () => Promise<FoundAlert | undefined>
-): Promise<boolean> {
+): Promise<boolean | undefined> {
   const deadline = Date.now() + CLOSE_CHECK_MS;
-  do {
-    await sleep(CLOSE_POLL_MS);
-    if (!sameAlert(alert, await read())) return true;
-  } while (Date.now() < deadline);
-  return false;
+  try {
+    do {
+      await sleep(CLOSE_POLL_MS);
+      if (!sameAlert(alert, await read())) return true;
+    } while (Date.now() < deadline);
+    return false;
+  } catch {
+    return undefined;
+  }
 }
 
 async function handleAlert(
@@ -121,7 +125,7 @@ async function handleAlert(
     ...getDescribeTapPoint(button.frame),
   });
   const closed = await closedAfterPress(alert, read);
-  return { ...present(alert), pressed: button.label, closed };
+  return { ...present(alert), pressed: button.label, ...(closed !== undefined ? { closed } : {}) };
 }
 
 export function createAlertTool(registry: Registry): ToolDefinition<Params, Result> {
@@ -129,7 +133,7 @@ export function createAlertTool(registry: Registry): ToolDefinition<Params, Resu
     id: "alert",
     description: `Read or answer the dialog on screen: a permission prompt, a system alert, or an app alert.
 Use instead of describe + gesture-tap when a dialog blocks the app.
-Returns { present, title, message, buttons, source, pressed, closed }. closed: false means the dialog was still showing after the tap; call again. accept, dismiss, and press fail when no dialog shows; accept and dismiss fail with the button list when no button matches.`,
+Returns { present, title, message, buttons, source, pressed, closed }. closed: false means the same dialog still showed after the tap; check it with get before pressing again. accept, dismiss, and press fail when no dialog shows; accept and dismiss fail with the button list when no button matches.`,
     zodSchema,
     searchHint: "alert dialog permission prompt allow deny dismiss accept popup system",
     interaction: {

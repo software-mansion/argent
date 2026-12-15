@@ -289,13 +289,51 @@ describe("findIosAlert", () => {
     expect(alert.buttons.map((b) => b.label)).toEqual(["Option A", "Option B"]);
     const outside = pickButton(alert, "dismiss");
     expect(outside.label).toBe("outside the popover");
-    expect(outside.frame.y).toBeLessThan(sheetFrame.y);
+    expect(outside.frame.y).toBeGreaterThan(sheetFrame.y + sheetFrame.height);
+    expect(outside.frame.y).toBeLessThanOrEqual(0.88);
+
+    const oneOption = ax("Popover", { frame: sheetFrame }, [
+      ax("Group", { label: "Photo", frame: sheetFrame }, [ax("Button", { label: "Delete photo" })]),
+    ]);
+    expect(pickButton(findIosAlert(app(oneOption))!, "dismiss").label).toBe("outside the popover");
 
     const tip = ax("Popover", { frame: { x: 0.18, y: 0.68, width: 0.8, height: 0.23 } }, [
       ax("StaticText", { role: "AXHeading", label: "View Bookmarks" }),
       ax("Button", { label: "Close", identifier: "xmark.circle.fill" }),
     ]);
     expect(findIosAlert(app(tip))).toBeUndefined();
+  });
+
+  it("does not tap outside for an alert that is not in the popover", () => {
+    const region = ax("Other", { label: "dismiss popup", identifier: "PopoverDismissRegion" });
+    const tip = ax("Popover", {}, [ax("Button", { label: "Close" })]);
+    const alert = ax("Group", { label: "Saved" }, [
+      ax("StaticText", { label: "Saved" }),
+      ax("Button", { label: "Got it" }),
+    ]);
+    const tree = iosTree([
+      ax("Other", { bundleId: "com.example" }, [
+        ax("Application", {}, [ax("Other", {}, [region, tip]), ax("Other", {}, [alert])]),
+      ]),
+    ]);
+    expect(findIosAlert(tree)).toMatchObject({ title: "Saved", buttons: [{ label: "Got it" }] });
+    expect(findIosAlert(tree)?.outside).toBeUndefined();
+  });
+
+  it("refuses to press a disabled button", () => {
+    const tree = iosTree([
+      ax("Other", { bundleId: "com.example" }, [
+        ax("Application", {}, [
+          ax("Group", { label: "Your name" }, [
+            ax("Button", { label: "Cancel" }),
+            ax("Button", { label: "Submit", disabled: true }),
+          ]),
+        ]),
+      ]),
+    ]);
+    const alert = findIosAlert(tree)!;
+    expect(() => findButtonByLabel(alert, "Submit")).toThrow(/"Submit" is disabled/);
+    expect(pickButton(alert, "dismiss").label).toBe("Cancel");
   });
 
   it("finds nothing on a plain screen", () => {
