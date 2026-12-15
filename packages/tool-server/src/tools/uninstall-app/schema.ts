@@ -2,7 +2,10 @@ import { z } from "zod";
 import { BUNDLE_ID_MESSAGE, BUNDLE_ID_PATTERN } from "../../utils/bundle-id";
 
 export const uninstallAppZodSchema = z.object({
-  udid: z.string().min(1).describe("iOS simulator UDID or Android serial from `list-devices`."),
+  udid: z
+    .string()
+    .min(1)
+    .describe("iOS simulator or iPhone UDID, or Android serial, from `list-devices`."),
   bundleId: z
     .string()
     .regex(BUNDLE_ID_PATTERN, BUNDLE_ID_MESSAGE)

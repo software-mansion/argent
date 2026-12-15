@@ -10,12 +10,19 @@ vi.mock("node:child_process", async (importOriginal) => ({
   ...(await importOriginal<typeof import("node:child_process")>()),
   execFile: vi.fn(),
 }));
+vi.mock("../src/utils/ios-device/devicectl", () => ({
+  ensureDeviceReady: vi.fn(async () => null),
+  findInstalledApp: vi.fn(),
+  uninstallApp: vi.fn(async () => {}),
+}));
 
 import { execFile } from "node:child_process";
 import { uninstallAppTool } from "../src/tools/uninstall-app";
+import { findInstalledApp, uninstallApp } from "../src/utils/ios-device/devicectl";
 
 const UDID = "AAAAAAAA-BBBB-CCCC-DDDD-EEEEFFFF0000";
 const BUNDLE_ID = "com.example.probe";
+const IPHONE_UDID = "00008110-001455603CF8801E";
 
 type Callback = (err: unknown, out?: unknown) => void;
 
@@ -57,5 +64,46 @@ describe("uninstall-app on an iOS simulator", () => {
       failure_stage: "ios_uninstall_app_lookup",
     });
     expect(simctlArgs()).toHaveLength(1);
+  });
+});
+
+describe("uninstall-app on an iPhone", () => {
+  it("uninstalls an installed app and checks that it is gone", async () => {
+    vi.mocked(findInstalledApp)
+      .mockResolvedValueOnce({ removable: true })
+      .mockResolvedValueOnce(null);
+
+    await expect(
+      uninstallAppTool.execute({}, { udid: IPHONE_UDID, bundleId: BUNDLE_ID })
+    ).resolves.toEqual({ uninstalled: true });
+    expect(uninstallApp).toHaveBeenCalledWith(IPHONE_UDID, BUNDLE_ID);
+  });
+
+  it("fails for an app iOS does not let anyone remove, without trying", async () => {
+    vi.mocked(findInstalledApp).mockResolvedValue({ removable: false });
+
+    const err = await uninstallAppTool
+      .execute({}, { udid: IPHONE_UDID, bundleId: "com.apple.Preferences" })
+      .catch((e: unknown) => e);
+
+    expect(getFailureSignal(err)).toMatchObject({
+      error_code: FAILURE_CODES.IOS_UNINSTALL_APP_FAILED,
+      failure_stage: "ios_device_uninstall_app_system",
+    });
+    expect(uninstallApp).not.toHaveBeenCalled();
+  });
+
+  it("fails when the app is still installed after the uninstall", async () => {
+    vi.mocked(findInstalledApp).mockResolvedValue({ removable: true });
+
+    const err = await uninstallAppTool
+      .execute({}, { udid: IPHONE_UDID, bundleId: BUNDLE_ID })
+      .catch((e: unknown) => e);
+
+    expect(getFailureSignal(err)).toMatchObject({
+      error_code: FAILURE_CODES.IOS_UNINSTALL_APP_FAILED,
+      failure_stage: "ios_device_uninstall_app_verify",
+    });
+    expect(uninstallApp).toHaveBeenCalledWith(IPHONE_UDID, BUNDLE_ID);
   });
 });

@@ -319,6 +319,24 @@ export async function installedAppUrl(udid: string, bundleId: string): Promise<s
   return result.apps.find((app) => app.bundleIdentifier === bundleId)?.url ?? null;
 }
 
+/** Any app on the device, system and App Store apps included, or null when it is not installed. */
+export async function findInstalledApp(
+  udid: string,
+  bundleId: string
+): Promise<{ removable: boolean } | null> {
+  const { json } = await runDevicectl(
+    ["device", "info", "apps", "--device", udid, "--bundle-id", bundleId, "--include-all-apps"],
+    `look up ${bundleId}`,
+    { json: true }
+  );
+  const apps = (
+    json as { result?: { apps?: Array<{ bundleIdentifier?: string; removable?: boolean }> } } | null
+  )?.result?.apps;
+  if (!apps) throw new Error(`devicectl returned no app list for ${bundleId}.`);
+  const app = apps.find((entry) => entry.bundleIdentifier === bundleId);
+  return app ? { removable: app.removable !== false } : null;
+}
+
 /** An app a developer installed on the device. */
 export interface DeveloperApp {
   bundleId: string;
