@@ -30,7 +30,7 @@ const zodSchema = z.object({
     .describe(
       `Most matching lines to return. Default ${DEFAULT_LIMIT}. With \`since\`, the oldest come first; without it, the newest.`
     ),
-  clear: z.boolean().optional().describe("Drop every buffered line after this read."),
+  clear: z.boolean().optional().describe("Drop the buffered lines up to the returned `cursor`."),
 });
 
 type Params = z.infer<typeof zodSchema>;
@@ -49,7 +49,6 @@ function matcher(grep: string | undefined): (line: LogLine) => boolean {
   return (line) => pattern.test(line.text);
 }
 
-/** Takes lines in order until `limit` lines or `MAX_RESPONSE_CHARS` characters, at least one line. */
 function takeWithinBudget(lines: LogLine[], limit: number): LogLine[] {
   const taken: LogLine[] = [];
   let chars = 0;
@@ -62,7 +61,6 @@ function takeWithinBudget(lines: LogLine[], limit: number): LogLine[] {
   return taken;
 }
 
-/** With `since`, the oldest lines first and a cursor right after them; without it, the newest lines. */
 function page(matching: LogLine[], since: number | undefined, limit: number, end: number) {
   if (since === undefined) {
     const newest = takeWithinBudget([...matching].reverse(), limit).reverse();
@@ -87,7 +85,7 @@ export function createDeviceLogsTool(registry: Registry): ToolDefinition<Params,
       if (params.since !== undefined && dropped > 0) result.dropped = dropped;
       const exitReason = capture.exitReason();
       if (exitReason) result.stopped = exitReason;
-      if (params.clear) capture.clear();
+      if (params.clear) capture.clearBefore(cursor);
       return result;
     },
   };

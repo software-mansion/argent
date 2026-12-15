@@ -6,7 +6,7 @@ import {
   type ServiceBlueprint,
   type ServiceEvents,
 } from "@argent/registry";
-import { adbArgv } from "../utils/adb";
+import { adbArgv, adbShell } from "../utils/adb";
 import { resolveAndroidBinary } from "../utils/android-binary";
 import { simctlArgsForUdid } from "../utils/ios-device-sets";
 
@@ -16,8 +16,9 @@ export const MAX_BUFFERED_LINES = 20_000;
 
 const START_TIMEOUT_MS = 10_000;
 
-/** logcat prints `--------- beginning of main` (or another buffer) between lines. */
-const LOGCAT_DIVIDER = /^-{9} /;
+const LOGCAT_DIVIDER = /^-{9} beginning of /;
+
+const LOG_STREAM_HEADER = /^Timestamp\s+Ty\s/;
 
 /** Where the next capture on a device continues counting, so an older cursor never skips lines. */
 const nextCursorByDevice = new Map<string, number>();
@@ -40,7 +41,7 @@ export interface LogLine {
 export interface DeviceLogCaptureApi {
   cursor(): number;
   linesSince(since: number): { lines: LogLine[]; dropped: number };
-  clear(): void;
+  clearBefore(cursor: number): void;
   exitReason(): string | undefined;
   filter(): string | undefined;
 }
@@ -63,9 +64,7 @@ export class LogBuffer {
   append(text: string): void {
     this.lines.push(text);
     if (this.lines.length < 2 * this.capacity) return;
-    const excess = this.lines.length - this.capacity;
-    this.lines.splice(0, excess);
-    this.firstCursor += excess;
+    this.dropFirst(this.lines.length - this.capacity);
   }
 
   cursor(): number {
@@ -80,21 +79,44 @@ export class LogBuffer {
     return { lines, dropped: Math.max(0, this.firstCursor - since) };
   }
 
-  clear(): void {
-    this.firstCursor += this.lines.length;
-    this.lines = [];
+  clearBefore(cursor: number): void {
+    this.dropFirst(Math.min(cursor, this.cursor()) - this.firstCursor);
+  }
+
+  private dropFirst(count: number): void {
+    if (count <= 0) return;
+    this.lines.splice(0, count);
+    this.firstCursor += count;
   }
 }
 
-async function logCommand(device: DeviceInfo): Promise<{ command: string; args: string[] }> {
-  if (device.platform === "android") {
-    const adb = await resolveAndroidBinary("adb");
-    if (!adb) throw new Error("`adb` not found on PATH or under `$ANDROID_HOME/platform-tools`.");
-    return {
-      command: adb,
-      args: adbArgv(["-s", device.id, "logcat", "-v", "threadtime", "-T", "1"]),
-    };
-  }
+interface LogCommand {
+  command: string;
+  args: string[];
+  /** Whether the stream prints a header first, which then marks it as attached. */
+  waitsForHeader: boolean;
+}
+
+/** Starting logcat at the device's own clock includes every line from now on, also on a quiet device. */
+async function androidLogCommand(device: DeviceInfo): Promise<LogCommand> {
+  const adb = await resolveAndroidBinary("adb");
+  if (!adb) throw new Error("`adb` not found on PATH or under `$ANDROID_HOME/platform-tools`.");
+  const clock = await adbShell(device.id, "date +%s.%N", { timeoutMs: 10_000 });
+  return {
+    command: adb,
+    args: adbArgv(["-s", device.id, "logcat", "-v", "threadtime", "-T", logcatStartTime(clock)]),
+    waitsForHeader: false,
+  };
+}
+
+function logcatStartTime(dateOutput: string): string {
+  const match = /^(\d+)(\.\d+)?/.exec(dateOutput.trim());
+  if (!match) throw new Error(`Could not read the device clock: ${dateOutput.trim()}`);
+  return `${match[1]}${match[2] ?? ".0"}`;
+}
+
+async function logCommand(device: DeviceInfo): Promise<LogCommand> {
+  if (device.platform === "android") return androidLogCommand(device);
   const args = await simctlArgsForUdid(device.id, [
     "spawn",
     device.id,
@@ -103,33 +125,34 @@ async function logCommand(device: DeviceInfo): Promise<{ command: string; args: 
     "--style",
     "compact",
   ]);
-  return { command: "xcrun", args };
+  return { command: "xcrun", args, waitsForHeader: true };
 }
 
-function waitForStart(
-  child: ChildProcess,
-  firstLine: Promise<void>,
-  signal: AbortSignal | undefined
-): Promise<void> {
+/** Resolves on the `log stream` header; rejects when the process ends, fails to spawn, or stays silent. */
+function waitForHeader(child: ChildProcess, lines: readline.Interface): Promise<void> {
   return new Promise((resolve, reject) => {
+    const onLine = (text: string) => {
+      if (LOG_STREAM_HEADER.test(text)) finish();
+    };
+    const onClose = (code: number | null, signal: NodeJS.Signals | null) =>
+      finish(new Error(`the log process exited (${signal ?? `code ${code}`})`));
+    const onError = (err: Error) =>
+      finish(new Error(`the log process failed to start: ${err.message}`));
     const timer = setTimeout(
-      () => reject(new Error(`the log process printed nothing within ${START_TIMEOUT_MS} ms`)),
+      () => finish(new Error(`the log process printed nothing within ${START_TIMEOUT_MS} ms`)),
       START_TIMEOUT_MS
     );
-    const settle = (done: () => void) => {
+    const finish = (err?: Error) => {
       clearTimeout(timer);
-      done();
+      child.off("close", onClose);
+      child.off("error", onError);
+      lines.off("line", onLine);
+      if (err) reject(err);
+      else resolve();
     };
-    void firstLine.then(() => settle(resolve));
-    child.once("exit", (code, exitSignal) =>
-      settle(() => reject(new Error(`the log process exited (${exitSignal ?? `code ${code}`})`)))
-    );
-    child.once("error", (err) =>
-      settle(() => reject(new Error(`the log process failed to start: ${err.message}`)))
-    );
-    signal?.addEventListener("abort", () => settle(() => reject(new Error("aborted"))), {
-      once: true,
-    });
+    child.on("close", onClose);
+    child.on("error", onError);
+    lines.on("line", onLine);
   });
 }
 
@@ -144,7 +167,9 @@ export const deviceLogCaptureBlueprint: ServiceBlueprint<DeviceLogCaptureApi, st
     const device = options?.device as DeviceInfo;
     const filter = options?.filter as string | undefined;
     const pattern = filter === undefined ? undefined : new RegExp(filter, "i");
-    const { command, args } = await logCommand(device);
+    const { command, args, waitsForHeader } = await logCommand(device);
+    if (signal?.aborted) throw new Error("The log capture was stopped while it started.");
+
     const child: ChildProcess = spawn(command, args, {
       stdio: ["ignore", "pipe", "pipe"],
       windowsHide: true,
@@ -153,24 +178,15 @@ export const deviceLogCaptureBlueprint: ServiceBlueprint<DeviceLogCaptureApi, st
     let exitReason: string | undefined;
     let stopping = false;
     let stderr = "";
-    let started = false;
-    let markStarted = () => {};
-    const firstLine = new Promise<void>((resolve) => (markStarted = resolve));
-
-    readline.createInterface({ input: child.stdout! }).on("line", (raw: string) => {
-      const text = raw.replace(/\r$/, "");
-      if (LOGCAT_DIVIDER.test(text)) return;
-      if (!started) {
-        started = true;
-        markStarted();
-        return;
-      }
+    const lines = readline.createInterface({ input: child.stdout! });
+    lines.on("line", (text: string) => {
+      if (!text || LOGCAT_DIVIDER.test(text) || LOG_STREAM_HEADER.test(text)) return;
       if (pattern?.test(text) ?? true) buffer.append(text);
     });
     child.stderr!.on("data", (chunk: Buffer) => {
       stderr = (stderr + chunk.toString()).slice(-2_000);
     });
-    child.on("exit", (code, exitSignal) => {
+    child.on("close", (code, exitSignal) => {
       if (stopping) return;
       exitReason = `the log process exited (${exitSignal ?? `code ${code}`}): ${stderr.trim() || "no output"}`;
     });
@@ -182,21 +198,25 @@ export const deviceLogCaptureBlueprint: ServiceBlueprint<DeviceLogCaptureApi, st
       stopping = true;
       child.kill("SIGTERM");
     };
+    const onAbort = () => stop();
+    signal?.addEventListener("abort", onAbort, { once: true });
 
     try {
-      await waitForStart(child, firstLine, signal);
+      if (waitsForHeader) await waitForHeader(child, lines);
     } catch (err) {
       stop();
       const output = stderr.trim();
       throw new Error(
         `Could not start the log capture on ${device.id}: ${(err as Error).message}${output ? `. ${output}` : ""}`
       );
+    } finally {
+      signal?.removeEventListener("abort", onAbort);
     }
 
     const api: DeviceLogCaptureApi = {
       cursor: () => buffer.cursor(),
       linesSince: (since) => buffer.linesSince(since),
-      clear: () => buffer.clear(),
+      clearBefore: (cursor) => buffer.clearBefore(cursor),
       exitReason: () => exitReason,
       filter: () => filter,
     };

@@ -12,6 +12,14 @@ vi.mock("../src/utils/ios-device-sets", async (importOriginal) => ({
   simctlArgsForUdid: vi.fn(async (_udid: string, args: string[]) => ["simctl", ...args]),
 }));
 vi.mock("../src/utils/check-deps", () => ({ ensureDeps: vi.fn(async () => {}) }));
+vi.mock("../src/utils/adb", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../src/utils/adb")>()),
+  adbShell: vi.fn(async () => "1797354234.828271525\n"),
+}));
+vi.mock("../src/utils/android-binary", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../src/utils/android-binary")>()),
+  resolveAndroidBinary: vi.fn(async () => "/sdk/platform-tools/adb"),
+}));
 
 import { spawn } from "node:child_process";
 import { deviceLogCaptureBlueprint, LogBuffer } from "../src/blueprints/device-log-capture";
@@ -24,6 +32,7 @@ class FakeLogProcess extends EventEmitter {
   stderr = new PassThrough();
   kill = vi.fn(() => {
     this.emit("exit", null, "SIGTERM");
+    this.emit("close", null, "SIGTERM");
     return true;
   });
 
@@ -114,9 +123,10 @@ describe("device-logs tools", () => {
 
     const started = start.execute({}, { udid: UDID });
     await vi.waitFor(() => expect(processes.length).toBe(1));
+    processes[0]!.emit("exit", 1, null);
     processes[0]!.stderr.write("Unable to lookup in current state: Shutdown\n");
     await flush();
-    processes[0]!.emit("exit", 1, null);
+    processes[0]!.emit("close", 1, null);
 
     await expect(started).rejects.toThrow(/exited \(code 1\).*Shutdown/);
   });
@@ -142,9 +152,10 @@ describe("device-logs tools", () => {
     await flush();
 
     expect(cursor).toBe(2);
-    await expect(read.execute({}, { udid: UDID, since: 1 })).resolves.toMatchObject({
+    await expect(read.execute({}, { udid: UDID, since: 1 })).resolves.toEqual({
       lines: ["three"],
       cursor: 3,
+      dropped: 1,
     });
   });
 
@@ -161,5 +172,36 @@ describe("device-logs tools", () => {
     expect(second).toEqual({ lines: ["c"], cursor: 3 });
     const newest = await read.execute({}, { udid: UDID, limit: 2 });
     expect(newest).toEqual({ lines: ["b", "c"], cursor: 3, omitted: 1 });
+  });
+
+  it("clears only the lines a paged read returned", async () => {
+    const { start, read } = tools();
+
+    await startWithHeader(start);
+    processes[0]!.print("a", "b", "c");
+    await flush();
+
+    const first = await read.execute({}, { udid: UDID, since: 0, limit: 2, clear: true });
+    expect(first.cursor).toBe(2);
+    await expect(read.execute({}, { udid: UDID, since: first.cursor })).resolves.toEqual({
+      lines: ["c"],
+      cursor: 3,
+    });
+  });
+
+  it("starts logcat at the device clock, so a quiet phone needs no first line", async () => {
+    const { start, read } = tools();
+    const serial = `emulator-${5500 + deviceNumber}`;
+
+    await expect(start.execute({}, { udid: serial })).resolves.toEqual({ cursor: 0 });
+    expect(vi.mocked(spawn).mock.calls[0]![1]).toEqual(
+      expect.arrayContaining(["logcat", "-T", "1797354234.828271525"])
+    );
+    processes[0]!.print("--------- beginning of main", "12-15 18:03:54.858  9017  9017 I App: hi");
+    await flush();
+    await expect(read.execute({}, { udid: serial, since: 0 })).resolves.toEqual({
+      lines: ["12-15 18:03:54.858  9017  9017 I App: hi"],
+      cursor: 1,
+    });
   });
 });
