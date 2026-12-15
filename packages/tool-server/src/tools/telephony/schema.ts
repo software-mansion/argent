@@ -15,7 +15,11 @@ export const telephonyZodSchema = z
       .string()
       .regex(PHONE_NUMBER, "phoneNumber must be digits with an optional leading +")
       .describe("Caller or sender number, for example +15551234567."),
-    message: z.string().min(1).optional().describe("Required for `sms`: the text to deliver."),
+    message: z
+      .string()
+      .min(1)
+      .optional()
+      .describe("Required for `sms`: the text to deliver. May span lines; no emoji."),
   })
   .refine((p) => p.action !== "sms" || p.message !== undefined, {
     message: "action `sms` requires message",

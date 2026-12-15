@@ -3,6 +3,7 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 vi.mock("../src/utils/adb", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../src/utils/adb")>()),
   runAdb: vi.fn(async () => ({ stdout: "OK\n", stderr: "" })),
+  isAndroidTv: vi.fn(async () => false),
 }));
 
 vi.mock("../src/utils/check-deps", async (importOriginal) => ({
@@ -12,7 +13,7 @@ vi.mock("../src/utils/check-deps", async (importOriginal) => ({
 }));
 
 import { telephonyTool } from "../src/tools/telephony";
-import { runAdb } from "../src/utils/adb";
+import { isAndroidTv, runAdb } from "../src/utils/adb";
 
 const emulator = "emulator-5554";
 const services = {} as never;
@@ -52,6 +53,44 @@ describe("telephony", () => {
         message: "hi",
       })
     ).rejects.toThrow(/not supported/);
+    expect(runAdb).not.toHaveBeenCalled();
+  });
+
+  it("escapes a multi-line SMS so the console delivers it as one message", async () => {
+    await telephonyTool.execute(services, {
+      udid: emulator,
+      action: "sms",
+      phoneNumber: "5559999",
+      message: "<#> Your code is 333333\r\nFA+9qCX9VSu C:\\temp\tend",
+    });
+    expect(vi.mocked(runAdb).mock.calls[0]![0]).toEqual([
+      "-s",
+      emulator,
+      "emu",
+      "sms",
+      "send",
+      "5559999",
+      "<#> Your code is 333333\\nFA+9qCX9VSu C:\\\\temp\\x09end",
+    ]);
+  });
+
+  it("refuses an SMS with an emoji, which the emulator would drop", async () => {
+    await expect(
+      telephonyTool.execute(services, {
+        udid: emulator,
+        action: "sms",
+        phoneNumber: "123",
+        message: "Code 1234 \u{1F600}",
+      })
+    ).rejects.toThrow(/emoji/);
+    expect(runAdb).not.toHaveBeenCalled();
+  });
+
+  it("refuses an Android TV emulator, which has no dialer or messaging app", async () => {
+    vi.mocked(isAndroidTv).mockResolvedValueOnce(true);
+    await expect(
+      telephonyTool.execute(services, { udid: emulator, action: "call", phoneNumber: "123" })
+    ).rejects.toThrow(/Android TV/);
     expect(runAdb).not.toHaveBeenCalled();
   });
 });

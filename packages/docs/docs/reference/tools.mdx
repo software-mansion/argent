@@ -372,7 +372,7 @@ A second `device-logs-start` with the same `grep` keeps the capture and its line
 
 ### Telephony
 
-`telephony` simulates an incoming phone call or SMS on an Android emulator. iOS simulators and physical devices are unsupported. Pass the `udid`, an `action`, and the `phoneNumber` of the caller or sender. A `phoneNumber` has digits and an optional leading `+`.
+`telephony` simulates an incoming phone call or SMS on an Android emulator. iOS simulators, physical devices, and Android TV emulators are unsupported. Pass the `udid`, an `action`, and the `phoneNumber` of the caller or sender. A `phoneNumber` has digits and an optional leading `+`.
 
 | `action` | Effect                                                    |
 | -------- | --------------------------------------------------------- |
@@ -382,6 +382,8 @@ A second `device-logs-start` with the same `grep` keeps the capture and its line
 | `sms`    | Delivers `message` from `phoneNumber` to the messages app |
 
 The result gives `action` and `phoneNumber`. Use a call to test how the app handles an interruption. Use an SMS to test how the app reads a verification code.
+
+An SMS `message` can span several lines, for example a verification code with the app hash on its own line. The emulator cannot deliver emoji, so the tool refuses a `message` that holds one. `hangup` does not check that a call from `phoneNumber` exists, so it also succeeds for a mistyped number.
 
 ### Device claims
 
