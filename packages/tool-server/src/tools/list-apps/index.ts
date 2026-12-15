@@ -49,7 +49,9 @@ const zodSchema = z.object({
   includeSystem: z
     .boolean()
     .optional()
-    .describe("Also list apps that ship with the OS. Default false: user-installed apps only."),
+    .describe(
+      "Also list apps that ship with the OS. Default false: user-installed apps only. On Android this lists every package, some with no app to launch."
+    ),
 });
 
 type Params = z.infer<typeof zodSchema>;
