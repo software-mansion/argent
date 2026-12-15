@@ -160,17 +160,21 @@ function noFocusedField(): InvalidToolInputError {
   );
 }
 
-/** Types into the focused field. iOS (XCUITest) types only through the focused element. */
+/**
+ * Types at the cursor of the focused field. UiAutomator2 runs the element value
+ * command as a replace of the whole text, and its key actions cannot type
+ * non-ASCII characters. iOS (XCUITest) types only through the focused element.
+ */
 export async function webDriverType(device: WebDriverDevice, text: string): Promise<void> {
-  const element = await activeElementId(device);
-  if (element) {
-    await webDriverCommand(device, "POST", `/element/${element}/value`, {
-      body: { text, value: [...text] },
-    });
+  if (device.os === "android") {
+    await mobile(device, "type", { text });
     return;
   }
-  if (device.os === "ios") throw noFocusedField();
-  await webDriverKeyActions(device, [...text]);
+  const element = await activeElementId(device);
+  if (!element) throw noFocusedField();
+  await webDriverCommand(device, "POST", `/element/${element}/value`, {
+    body: { text, value: [...text] },
+  });
 }
 
 async function webDriverKeyActions(device: WebDriverDevice, values: string[]): Promise<void> {

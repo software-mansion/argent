@@ -3,7 +3,7 @@ import { PNG } from "pngjs";
 import type { ActionEnv } from "../src/tools/flows/flow-actions";
 import { capturePixelsWithin } from "../src/tools/flows/flow-pixels";
 import { resolveDevice } from "../src/utils/device-info";
-import { webDriverPressButton } from "../src/utils/webdriver/actions";
+import { webDriverPressButton, webDriverType } from "../src/utils/webdriver/actions";
 import type { WebDriverDevice } from "../src/utils/webdriver/sessions";
 
 const command = vi.hoisted(() => vi.fn());
@@ -51,6 +51,19 @@ describe("WebDriver iOS home button", () => {
     expect(command).toHaveBeenCalledTimes(1);
     expect(command).toHaveBeenCalledWith(IOS, "POST", "/execute/sync", {
       body: { script: "mobile: activateApp", args: [{ bundleId: "com.apple.springboard" }] },
+    });
+  });
+});
+
+describe("WebDriver Android typing", () => {
+  it("types at the cursor: UiAutomator2's element value command replaces the field", async () => {
+    const android = { id: "webdriver-appium-def456", os: "android" } as WebDriverDevice;
+
+    await webDriverType(android, "zażółć");
+
+    expect(command).toHaveBeenCalledTimes(1);
+    expect(command).toHaveBeenCalledWith(android, "POST", "/execute/sync", {
+      body: { script: "mobile: type", args: [{ text: "zażółć" }] },
     });
   });
 });
