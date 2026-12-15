@@ -19,7 +19,9 @@ export const telephonyZodSchema = z
       .string()
       .min(1)
       .optional()
-      .describe("Required for `sms`: the text to deliver. May span lines; no emoji."),
+      .describe(
+        "Required for `sms`: the text to deliver. May span lines; no emoji such as 😀; up to about 4000 bytes."
+      ),
   })
   .refine((p) => p.action !== "sms" || p.message !== undefined, {
     message: "action `sms` requires message",

@@ -5,15 +5,29 @@ import { runEmuConsole } from "../../../utils/emulator-console";
 import { InvalidToolInputError, UnsupportedOperationError } from "../../../utils/capability";
 import type { TelephonyParams, TelephonyResult, TelephonyServices } from "../types";
 
-const ASTRAL_CHARACTER = /[\u{10000}-\u{10FFFF}]/u;
+/** Characters past U+FFFF (most emoji) and lone surrogates, which the emulator drops from an SMS. */
+const DROPPED_CHARACTER = /[\u{10000}-\u{10FFFF}\uD800-\uDFFF]/u;
+
+/** The console reads at most 4096 bytes per line and runs the rest as a new command. */
+const MAX_SMS_TEXT_BYTES = 4000;
 
 /** The console reads one command per line and decodes `\n`, `\\`, `\xNN`, and `\uNNNN` in an SMS body. */
 function consoleSmsText(message: string): string {
-  if (ASTRAL_CHARACTER.test(message)) {
+  if (DROPPED_CHARACTER.test(message)) {
     throw new InvalidToolInputError(
-      "`message` holds an emoji or another character outside the Basic Multilingual Plane, which the emulator drops from an SMS. Remove it."
+      "`message` holds an emoji such as 😀 that the emulator drops from an SMS. Remove it."
     );
   }
+  const text = escapeForConsole(message);
+  if (Buffer.byteLength(text) > MAX_SMS_TEXT_BYTES) {
+    throw new InvalidToolInputError(
+      `\`message\` is too long for the emulator console. Keep it under about ${MAX_SMS_TEXT_BYTES} bytes.`
+    );
+  }
+  return text;
+}
+
+function escapeForConsole(message: string): string {
   return message
     .replace(/\\/g, "\\\\")
     .replace(/\r\n|\r|\n/g, "\\n")
@@ -46,6 +60,7 @@ export const androidImpl: PlatformImpl<TelephonyServices, TelephonyParams, Telep
         "calls and SMS go through the emulator console, which a physical device lacks"
       );
     }
+    const args = consoleArgs(params);
     if (await isAndroidTv(params.udid)) {
       throw new UnsupportedOperationError(
         "telephony",
@@ -53,7 +68,6 @@ export const androidImpl: PlatformImpl<TelephonyServices, TelephonyParams, Telep
         "Android TV has no dialer or messaging app to show a call or SMS"
       );
     }
-    const args = consoleArgs(params);
     try {
       await runEmuConsole(params.udid, args);
     } catch (err) {

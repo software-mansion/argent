@@ -18,7 +18,7 @@ import { isAndroidTv, runAdb } from "../src/utils/adb";
 const emulator = "emulator-5554";
 const services = {} as never;
 
-beforeEach(() => vi.mocked(runAdb).mockClear());
+beforeEach(() => vi.clearAllMocks());
 
 describe("telephony", () => {
   it("ends a call with the console's `gsm cancel`, which has no `hangup` verb", async () => {
@@ -54,6 +54,7 @@ describe("telephony", () => {
       })
     ).rejects.toThrow(/not supported/);
     expect(runAdb).not.toHaveBeenCalled();
+    expect(isAndroidTv).not.toHaveBeenCalled();
   });
 
   it("escapes a multi-line SMS so the console delivers it as one message", async () => {
@@ -61,7 +62,7 @@ describe("telephony", () => {
       udid: emulator,
       action: "sms",
       phoneNumber: "5559999",
-      message: "<#> Your code is 333333\r\nFA+9qCX9VSu C:\\temp\tend",
+      message: "<#> Your code is 333333\r\nFA+9qCX9VSu C:\\temp C:\\new\rx\tend",
     });
     expect(vi.mocked(runAdb).mock.calls[0]![0]).toEqual([
       "-s",
@@ -70,7 +71,7 @@ describe("telephony", () => {
       "sms",
       "send",
       "5559999",
-      "<#> Your code is 333333\\nFA+9qCX9VSu C:\\\\temp\\x09end",
+      "<#> Your code is 333333\\nFA+9qCX9VSu C:\\\\temp C:\\\\new\\nx\\x09end",
     ]);
   });
 
@@ -83,6 +84,7 @@ describe("telephony", () => {
         message: "Code 1234 \u{1F600}",
       })
     ).rejects.toThrow(/emoji/);
+    expect(isAndroidTv).not.toHaveBeenCalled();
     expect(runAdb).not.toHaveBeenCalled();
   });
 
