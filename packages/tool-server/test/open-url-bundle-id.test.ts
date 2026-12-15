@@ -309,6 +309,18 @@ describe("open-url with bundleId on Android", () => {
   });
 });
 
+describe("open-url with bundleId on apksim", () => {
+  it("refuses it before sending the intent", async () => {
+    adb.apksim = true;
+
+    const err = await failure(open({ udid: EMULATOR, url: "myapp://orders/7", bundleId: APP }));
+
+    expect(err.message).toContain("does not support opening URLs on apksim");
+    expect(getFailureSignal(err)?.error_code).toBe(FAILURE_CODES.APKSIM_TOOL_UNSUPPORTED);
+    expect(adb.calls).toEqual([]);
+  });
+});
+
 describe("open-url with bundleId on an Argent Cloud simulator", () => {
   it("refuses it before opening anything, as it cannot check the app's schemes", async () => {
     const err = await failure(
