@@ -259,9 +259,10 @@ function formatLine(
   n: DescribeNode,
   indent: number,
   source: DescribeSource,
-  fullFrame: boolean
+  fullFrame: boolean,
+  ref: string | undefined
 ): string {
-  const pad = "  ".repeat(indent);
+  const pad = "  ".repeat(indent) + (ref ? `[${ref}] ` : "");
   // With `AutomationEnabled` set (cloud iOS sims), a text input reports its
   // placeholder as both label and value; printing it twice costs bytes for no signal.
   const dedupedValue = n.value && n.value !== n.label ? n.value : undefined;
@@ -524,12 +525,12 @@ function matchingKeyboardMarker(n: DescribeNode, markers: ReadonlySet<string>): 
  * Search, Done, Go, Next, Send, delete, Dismiss). Requires UIKit system-keyboard
  * utility and action identifiers in the same band so app-drawn and web keyboards
  * (word games, custom PIN pads, A-Z filter chips) are never collapsed.
- * Every other node is printed with `formatNode`.
+ * Every other node becomes an item of its own.
  */
 function collapseSoftwareKeyboard(
   nodes: DescribeNode[],
-  formatNode: (n: DescribeNode) => string
-): string[] {
+  toItem: (n: DescribeNode) => LayoutItem
+): LayoutItem[] {
   const isCandidateBandKey = (n: DescribeNode): boolean =>
     n.frame.y >= 0.42 &&
     (n.role === "AXGroup" || n.role === "AXButton") &&
@@ -555,7 +556,7 @@ function collapseSoftwareKeyboard(
     }
   }
   if (utilityMarkers.size < 2 || !hasActionKey) {
-    return nodes.map(formatNode);
+    return nodes.map(toItem);
   }
 
   // Group single-character keys into horizontal rows (matching y and height
@@ -603,14 +604,14 @@ function collapseSoftwareKeyboard(
     matchedRows.push(row);
   }
   if (new Set(matchedRows.flatMap((r) => [...r.characters])).size < 18) {
-    return nodes.map(formatNode);
+    return nodes.map(toItem);
   }
 
   const keyRows = unionFrame(matchedRows.flatMap((r) => r.keys.map((k) => k.frame)));
   // A software keyboard spans most of the screen width; a narrow vertical A-Z
   // index strip does not.
   if (keyRows.width < 0.6) {
-    return nodes.map(formatNode);
+    return nodes.map(toItem);
   }
 
   const bandTop = keyRows.y - 0.015;
@@ -631,20 +632,20 @@ function collapseSoftwareKeyboard(
     (isBandKey(n) && matchingKeyboardMarker(n, KEYBOARD_UTILITY_MARKERS) !== undefined);
 
   const collapsed = new Set(nodes.filter(isCollapsedKey));
-  const keyboardFrame = fmtFrame(unionFrame([...collapsed].map((n) => n.frame)));
-  const lines: string[] = [];
+  const keyboard = unionFrame([...collapsed].map((n) => n.frame));
+  const items: LayoutItem[] = [];
   let insertedSummary = false;
   for (const n of nodes) {
     if (collapsed.has(n)) {
       if (!insertedSummary) {
-        lines.push(`  [software keyboard visible ${keyboardFrame} — use \`keyboard\` tool]`);
+        items.push({ keyboard });
         insertedSummary = true;
       }
       continue;
     }
-    lines.push(formatNode(n));
+    items.push(toItem(n));
   }
-  return lines;
+  return items;
 }
 
 const FLAT_CONTROL_ROLES = new Set(["AXButton", "AXLink", "AXTextField"]);
@@ -680,22 +681,25 @@ function isFlatContainerGroup(n: DescribeNode, nodes: readonly DescribeNode[]): 
   );
 }
 
-function renderFlat(
+function layoutFlat(
   root: DescribeNode,
   contentRoles: ReadonlySet<string>,
-  source: DescribeSource,
   raw: boolean
-): string[] {
+): LayoutItem[] {
   const sorted = root.children
     .filter((n) => (raw || !isIosScrollBar(n)) && (shouldEmit(n, contentRoles) || hasIosState(n)))
     .slice()
     .sort((a, b) => a.frame.y - b.frame.y || a.frame.x - b.frame.x);
   if (raw) {
-    return sorted.map((n) => formatLine(n, 1, source, true));
+    return sorted.map((node) => ({ node, depth: 1, fullFrame: true }));
   }
   const kept = pruneFlatDuplicates(sorted);
   const containers = new Set(kept.filter((n) => isFlatContainerGroup(n, kept)));
-  return collapseSoftwareKeyboard(kept, (n) => formatLine(n, 1, source, containers.has(n)));
+  return collapseSoftwareKeyboard(kept, (node) => ({
+    node,
+    depth: 1,
+    fullFrame: containers.has(node),
+  }));
 }
 
 function isRedundantChildImage(parent: DescribeNode, child: DescribeNode): boolean {
@@ -706,13 +710,13 @@ function isRedundantChildImage(parent: DescribeNode, child: DescribeNode): boole
   return normalizeLabel(child.label) === normalizeLabel(parent.label);
 }
 
-function renderNested(
+function layoutNested(
   root: DescribeNode,
   contentRoles: ReadonlySet<string>,
   source: DescribeSource,
   raw: boolean
-): string[] {
-  const lines: string[] = [];
+): LayoutItem[] {
+  const items: LayoutItem[] = [];
   const suppressBrowserSurface =
     !raw &&
     (source === "uiautomator+cdp" ||
@@ -738,7 +742,7 @@ function renderNested(
           Boolean(node.selected || node.disabled || node.hint)));
     const emit = raw ? shouldEmit(node, contentRoles) || node.children.length > 0 : meaningful;
     if (emit) {
-      lines.push(formatLine(node, depth, source, raw));
+      items.push({ node, depth, fullFrame: raw });
     }
     const childDepth = emit ? depth + 1 : depth;
     const nextParent = emit ? node : parent;
@@ -746,13 +750,27 @@ function renderNested(
       stack.push({ node: node.children[i]!, depth: childDepth, parent: nextParent });
     }
   }
-  return lines;
+  return items;
 }
 
-interface FormatDescribeOptions {
+interface LayoutDescribeOptions {
   source: DescribeSource;
   /** Keep bare structural wrappers and contained duplicate child nodes. */
   raw?: boolean;
+}
+
+interface FormatDescribeOptions extends LayoutDescribeOptions {
+  /** Printed before the role of each node that has one. */
+  refs?: ReadonlyMap<DescribeNode, string>;
+}
+
+/** A line of the tree text: a node, or the summary of a collapsed iOS software keyboard. */
+export type LayoutItem =
+  { node: DescribeNode; depth: number; fullFrame: boolean } | { keyboard: DescribeFrame };
+
+/** The nodes the tree text prints, in its order. */
+export function layoutNodes(items: readonly LayoutItem[]): DescribeNode[] {
+  return items.flatMap((item) => ("node" in item ? [item.node] : []));
 }
 
 function isDefaultRoot(root: DescribeNode): boolean {
@@ -777,26 +795,50 @@ export function frameLegend(source: DescribeSource): string {
   return isMacosSource(source) ? "Frame: (x,y,w,h) [0,1] app window" : "Frame: (x,y,w,h) [0,1]";
 }
 
-export function formatDescribeTree(root: DescribeNode, opts: FormatDescribeOptions): string {
-  const raw = opts.raw === true;
-  const isMacos = isMacosSource(opts.source);
+function layoutMode(source: DescribeSource): "flat" | "nested" {
   // The iOS providers emit a flat list of leaves under a synthetic root; the
   // sources below return a real parent/child tree, whose descendants beyond
   // depth 1 are only visible in nested mode.
-  const mode: "flat" | "nested" =
-    opts.source === "uiautomator" ||
-    opts.source === "android-devtools" ||
-    opts.source === "uiautomator+cdp" ||
-    opts.source === "android-devtools+cdp" ||
-    opts.source === "cdp-dom" ||
-    opts.source === "vega-automation" ||
-    opts.source === "harmony-uitest" ||
+  return source === "uiautomator" ||
+    source === "android-devtools" ||
+    source === "uiautomator+cdp" ||
+    source === "android-devtools+cdp" ||
+    source === "cdp-dom" ||
+    source === "vega-automation" ||
+    source === "harmony-uitest" ||
     // Physical iOS: the runner reports a parent/child tree. Nested mode keeps that structure.
-    opts.source === "xcuitest-runner" ||
+    source === "xcuitest-runner" ||
     // A Mac app: the library's accessibility tree, with web content under its web view.
-    isMacos
-      ? "nested"
-      : "flat";
+    isMacosSource(source)
+    ? "nested"
+    : "flat";
+}
+
+/** What the tree text of `root` prints, line by line, without its header. */
+export function layoutDescribeTree(root: DescribeNode, opts: LayoutDescribeOptions): LayoutItem[] {
+  const raw = opts.raw === true;
+  // Vega's lowercase toolkit roles count as content only for its own source.
+  const contentRoles = opts.source === "vega-automation" ? VEGA_CONTENT_ROLES : CONTENT_ROLES;
+  return layoutMode(opts.source) === "flat"
+    ? layoutFlat(root, contentRoles, raw)
+    : layoutNested(root, contentRoles, opts.source, raw);
+}
+
+function formatItem(item: LayoutItem, opts: FormatDescribeOptions): string {
+  if ("keyboard" in item) {
+    return `  [software keyboard visible ${fmtFrame(item.keyboard)} — use \`keyboard\` tool]`;
+  }
+  return formatLine(item.node, item.depth, opts.source, item.fullFrame, opts.refs?.get(item.node));
+}
+
+export function formatDescribeTree(
+  root: DescribeNode,
+  opts: FormatDescribeOptions,
+  items: readonly LayoutItem[] = layoutDescribeTree(root, opts)
+): string {
+  const raw = opts.raw === true;
+  const isMacos = isMacosSource(opts.source);
+  const mode = layoutMode(opts.source);
   const isVega = opts.source === "vega-automation";
   const header: string[] = [];
   if (isVega) {
@@ -829,11 +871,6 @@ export function formatDescribeTree(root: DescribeNode, opts: FormatDescribeOptio
     header.push(`ROOT ${root.role} ${fmtFrame(root.frame)}`);
   }
 
-  // Vega's lowercase toolkit roles count as content only for its own source.
-  const contentRoles = isVega ? VEGA_CONTENT_ROLES : CONTENT_ROLES;
-  const body =
-    mode === "flat"
-      ? renderFlat(root, contentRoles, opts.source, raw)
-      : renderNested(root, contentRoles, opts.source, raw);
+  const body = items.map((item) => formatItem(item, opts));
   return [...header, ...body].join("\n").replace(/\n+$/, "\n");
 }
