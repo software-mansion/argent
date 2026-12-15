@@ -37,7 +37,7 @@ interface FakeServer {
 
 function fakeClient(server: FakeServer) {
   const order: string[] = [];
-  const callTool = vi.fn(async (name: string) => {
+  const callTool = vi.fn(async (name: string, _args?: unknown) => {
     order.push(`start:${name}`);
     await new Promise((r) => setTimeout(r, 5));
     order.push(`end:${name}`);
