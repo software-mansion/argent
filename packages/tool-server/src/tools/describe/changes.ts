@@ -102,12 +102,14 @@ interface ChangeLines {
   removed: string[];
 }
 
-// Elements of one key pair by ref, then unchanged, then by label, and else
-// only in the same place, so a scrolled form pairs each field with itself.
 function samePlace(a: DescribeFrame, b: DescribeFrame): boolean {
   return Math.abs(a.x - b.x) <= SAME_PLACE && Math.abs(a.y - b.y) <= SAME_PLACE;
 }
 
+// Elements of one key pair by ref, then unchanged, then by a label the key
+// leaves out, then in the same place, so a scrolled form pairs each field with
+// itself. An element whose key holds its label pairs last as the only one of
+// the key left on both sides.
 function pairUp(
   before: readonly ElementState[],
   after: readonly ElementState[]
@@ -122,11 +124,15 @@ function pairUp(
   const rules: ((p: ElementState, e: ElementState) => boolean)[] = [
     (p, e) => e.ref !== undefined && p.ref === e.ref,
     (p, e) => p.label === e.label && p.state === e.state,
-    (p, e) => p.label === e.label,
+    (p, e) => e.label !== undefined && p.label === e.label,
     (p, e) => samePlace(p.frame, e.frame),
   ];
   for (const rule of rules) {
     for (const e of after) if (!previous.has(e)) take(e, (p) => rule(p, e));
+  }
+  for (const [key, left] of byKey(after.filter((e) => !previous.has(e)))) {
+    const onlyOneEachSide = left.length === 1 && unpaired.get(key)?.length === 1;
+    if (onlyOneEachSide && left[0]!.label === undefined) take(left[0]!, () => true);
   }
   return { previous, unpaired };
 }

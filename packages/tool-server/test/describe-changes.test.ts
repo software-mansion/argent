@@ -127,6 +127,26 @@ describe("describe changes", () => {
     expect(lines).toEqual(['- AXStaticText value="Eggs"', '- [e2] AXButton "Delete"']);
   });
 
+  it("pairs a Mac app's texts by place, not by an empty label", () => {
+    const text = (value: string, y: number) => el("AXStaticText", "", y, { value });
+    recordScreenChanges(
+      "d",
+      [text("Milk", 0.1), text("Eggs", 0.2), text("Total: 2", 0.3)],
+      undefined,
+      "macos-fallback"
+    );
+    const lines = recordScreenChanges(
+      "d",
+      [text("Eggs", 0.1), text("Total: 1", 0.3)],
+      undefined,
+      "macos-fallback"
+    );
+    expect(lines).toEqual([
+      '~ AXStaticText value="Total: 1" (was value="Total: 2")',
+      '- AXStaticText value="Milk"',
+    ]);
+  });
+
   it("keeps removals in view when it caps a large change", () => {
     recordScreenChanges(
       "d",
