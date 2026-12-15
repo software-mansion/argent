@@ -163,7 +163,11 @@ export async function reinstallFromUrl(
     } else if (!conflictsWithInstalled(trial.output, bundleId)) {
       throw installFailed(
         `The emulator did not install the APK at appUrl over the installed ${bundleId}: ${refusal(trial)}. ` +
-          `${NOTHING_UNINSTALLED} If only the installed build stands in the way (an older version, for example), ${USE_APP_PATH}.`,
+          NOTHING_UNINSTALLED +
+          // Only a verdict of the package manager can be about the installed build.
+          (trial.output
+            ? ` If only the installed build stands in the way (an older version, for example), ${USE_APP_PATH}.`
+            : ""),
         "android_reinstall_url_trial_install"
       );
     }
