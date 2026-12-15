@@ -460,6 +460,8 @@ export const FAILURE_CODES = {
   ELEMENT_REF_STALE: "ELEMENT_REF_STALE",
   /** An element ref whose element the screen now shows more than once. */
   ELEMENT_REF_AMBIGUOUS: "ELEMENT_REF_AMBIGUOUS",
+  /** No visible element matches the selector an action was given instead of coordinates. */
+  ELEMENT_SELECTOR_NO_MATCH: "ELEMENT_SELECTOR_NO_MATCH",
   SECRET_PLACEHOLDER_UNKNOWN: "SECRET_PLACEHOLDER_UNKNOWN",
 
   SCREENSHOT_DIFF_INPUT_INVALID: "SCREENSHOT_DIFF_INPUT_INVALID",

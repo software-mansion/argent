@@ -1,5 +1,12 @@
 import { z } from "zod";
-import type { ServiceRef, ToolCapability, ToolDefinition } from "@argent/registry";
+import type {
+  DeviceInfo,
+  Registry,
+  ServiceRef,
+  ToolCapability,
+  ToolContext,
+  ToolDefinition,
+} from "@argent/registry";
 import { simulatorServerRef, type SimulatorServerApi } from "../../blueprints/simulator-server";
 import { chromiumCdpRef, type ChromiumCdpApi } from "../../blueprints/chromium-cdp";
 import { iosDeviceRunnerRef, type IosDeviceRunnerApi } from "../../blueprints/ios-device-runner";
@@ -22,6 +29,13 @@ import { FLAG_META_KEY, renderFlagGated } from "../../utils/flag-gated-text";
 import { macosAppServices, macosClick, requireMacosApp } from "../../utils/macos-input";
 import { MACOS_MODIFIERS } from "../../utils/macos-modifiers";
 import { sendCommand } from "../../utils/simulator-client";
+import {
+  assertOneTarget,
+  elementTargetFields,
+  hasElementTarget,
+  resolveTargetPoint,
+  targetLabel,
+} from "../../utils/element-target";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -58,7 +72,7 @@ function tapDescription(params: Params, tense: "present" | "past"): string {
   const modifiers = params.modifiers?.length
     ? ` holding ${[...new Set(params.modifiers)].join("+")}`
     : "";
-  return `${action} at (${Math.round(params.x * 100)}%, ${Math.round(params.y * 100)}%)${button}${modifiers}`;
+  return `${action} at ${targetLabel(params)}${button}${modifiers}`;
 }
 
 const capability: ToolCapability = {
@@ -135,8 +149,9 @@ async function tapHarmony(
 
 const zodSchema = z.object({
   udid: z.string().describe("Target device id from `list-devices`."),
-  x: z.number().min(0).max(1).describe("Horizontal screen fraction [0,1]."),
-  y: z.number().min(0).max(1).describe("Vertical screen fraction [0,1]."),
+  x: z.number().min(0).max(1).optional().describe("Horizontal screen fraction [0,1]."),
+  y: z.number().min(0).max(1).optional().describe("Vertical screen fraction [0,1]."),
+  ...elementTargetFields,
   clickCount: z
     .number()
     .int()
@@ -161,10 +176,117 @@ const zodSchema = z.object({
 
 type Params = z.infer<typeof zodSchema>;
 
+type PointParams = Params & { x: number; y: number };
+
+/** Only a Mac app takes a right-click or modifier keys. */
+function refuseMouseOnlyOptions(device: DeviceInfo, params: Params): void {
+  if (device.platform === "macos") return;
+  // The other backends would land a right-click as a plain tap.
+  if (params.button === "right") {
+    // gesture-custom has a backend on iOS and Android only.
+    const refusal =
+      device.platform === "chromium"
+        ? `<flag:macos-apps>, which argent sends only to a Mac app</flag:macos-apps>: argent ` +
+          `does not support a right-click on a chromium app yet.`
+        : `<flag:macos-apps>, which only a Mac app takes</flag:macos-apps>: ${device.platform} ` +
+          `${device.kind} takes no right-click.` +
+          (device.platform === "harmony"
+            ? ""
+            : ` To open a context menu on a touch screen, press and hold: gesture-custom with ` +
+              `a Down, then an Up after 800 ms.`);
+    throw new InvalidToolInputError(
+      renderFlagGated(`gesture-tap button "right" is a mouse right-click${refusal}`, isFlagOffered)
+    );
+  }
+  if (params.modifiers?.length) {
+    const refusal =
+      device.platform === "chromium"
+        ? `<flag:macos-apps>, which argent sends only to a Mac app</flag:macos-apps>: argent ` +
+          `does not support modifier keys in a tap on a chromium app yet.`
+        : `<flag:macos-apps>, which only a Mac app takes</flag:macos-apps>: ${device.platform} ` +
+          `${device.kind} takes no modifier keys in a tap.`;
+    throw new InvalidToolInputError(
+      renderFlagGated(
+        `gesture-tap modifiers hold keyboard keys through a mouse click${refusal}`,
+        isFlagOffered
+      )
+    );
+  }
+}
+
+async function tapAtPoint(
+  services: Record<string, unknown>,
+  params: PointParams,
+  ctx?: ToolContext
+): Promise<Result> {
+  const device = resolveDevice(params.udid);
+  const timestampMs = Date.now();
+  const clickCount = params.clickCount ?? 1;
+  refuseMouseOnlyOptions(device, params);
+  if (device.platform === "macos") {
+    const app = requireMacosApp(services, "gesture-tap", device);
+    await macosClick(app, params.x, params.y, {
+      clickCount,
+      button: params.button,
+      modifiers: params.modifiers,
+    });
+    return { tapped: true, timestampMs };
+  }
+  if (device.platform === "chromium") {
+    const chromium = services.chromium as ChromiumCdpApi;
+    // Mouse dispatch stalls at ~5s per event on a hidden window.
+    await assertChromiumWindowVisible(chromium, "tap");
+    await tapChromium(chromium, params.x, params.y, clickCount);
+    return { tapped: true, timestampMs };
+  }
+  if (isIosPhysicalDevice(device)) {
+    const runner = services.iosDeviceRunner as IosDeviceRunnerApi;
+    const bundleId = requireCurrentIosDeviceApp(device.id);
+    const viewport = await getViewport(runner, bundleId);
+    const point = toPoints(viewport, params.x, params.y);
+    // The whole count is one runner command: a double-tap must be the native one, and any loop
+    // above 2 stays on-device (single taps either way, but without wire round trips between them).
+    const tap = await tapAt(runner, bundleId, point, clickCount);
+    // Either leg can be the one that re-fronted a backgrounded target: the
+    // viewport read fronts it first, so the tap then finds it foreground.
+    const reactivated = viewport.reactivated === true || tap.reactivated;
+    return { tapped: true, timestampMs, ...(reactivated ? { reactivated: true as const } : {}) };
+  }
+  if (device.platform === "harmony") {
+    await ensureDep("hdc");
+    await tapHarmony(harmonyConnectKey(device.id), params.x, params.y, clickCount, ctx?.signal);
+    return { tapped: true, timestampMs };
+  }
+  const api = services.simulatorServer as SimulatorServerApi;
+  let warning: string | undefined;
+  for (let i = 1; i <= clickCount; i++) {
+    if (i > 1) await sleep(MULTI_TAP_GAP_MS);
+    const down = await sendCommand(api, {
+      cmd: "touch",
+      type: "Down",
+      x: params.x,
+      y: params.y,
+      second_x: null,
+      second_y: null,
+    });
+    warning ??= down.warning;
+    await sleep(TAP_HOLD_MS);
+    await sendCommand(api, {
+      cmd: "touch",
+      type: "Up",
+      x: params.x,
+      y: params.y,
+      second_x: null,
+      second_y: null,
+    });
+  }
+  return { tapped: true, timestampMs, ...(warning !== undefined ? { warning } : {}) };
+}
+
 export const gestureTapTool: ToolDefinition<Params, Result> = {
   id: "gesture-tap",
-  description: `Press (tap, or click on Chromium<flag:macos-apps>/Mac</flag:macos-apps>) at normalized [0,1] coordinates taken from \`describe\`.
-Use when tapping a button, link, or control. Returns { tapped: true, timestampMs, reactivated?, warning? } (on physical iOS, \`reactivated: true\` means re-fronted; re-describe). Fails if the device backend is unreachable.`,
+  description: `Press (tap, or click on Chromium<flag:macos-apps>/Mac</flag:macos-apps>) at normalized [0,1] \`x\`,\`y\` taken from \`describe\`, or at an element given by \`ref\` or \`selector\` (exactly one of the three), which a fresh read locates.
+Use when tapping a button, link, or control. Returns { tapped: true, timestampMs, reactivated?, warning? } (on physical iOS, \`reactivated: true\` means re-fronted; re-describe). Fails with ELEMENT_REF_STALE or ELEMENT_REF_AMBIGUOUS (call \`describe\` again) or ELEMENT_SELECTOR_NO_MATCH, or if the device backend is unreachable.`,
   zodSchema,
   alwaysLoad: true,
   // A physical iPhone's first call waits out the runner build, past the MCP fetch timeout,
@@ -176,7 +298,7 @@ Use when tapping a button, link, or control. Returns { tapped: true, timestampMs
     startedMsg: ({ params }) => tapDescription(params, "present"),
     completedMsg: ({ params }) => tapDescription(params, "past"),
     failedMsg: ({ params, failureSignal }) =>
-      `Failed to tap at (${Math.round(params.x * 100)}%, ${Math.round(params.y * 100)}%): ${failureSignal.error_code}`,
+      `Failed to tap at ${targetLabel(params)}: ${failureSignal.error_code}`,
   },
   capability,
   services: (params): Record<string, ServiceRef> => {
@@ -197,100 +319,24 @@ Use when tapping a button, link, or control. Returns { tapped: true, timestampMs
     return { simulatorServer: simulatorServerRef(device) };
   },
   async execute(services, params, ctx) {
-    const device = resolveDevice(params.udid);
-    const timestampMs = Date.now();
-    const clickCount = params.clickCount ?? 1;
-    if (device.platform === "macos") {
-      const app = requireMacosApp(services, "gesture-tap", device);
-      await macosClick(app, params.x, params.y, {
-        clickCount,
-        button: params.button,
-        modifiers: params.modifiers,
-      });
-      return { tapped: true, timestampMs };
+    assertOneTarget("gesture-tap", params);
+    if (hasElementTarget(params)) {
+      throw new InvalidToolInputError("This gesture-tap takes x and y only.");
     }
-    // The other backends would land a right-click as a plain tap.
-    if (params.button === "right") {
-      // gesture-custom has a backend on iOS and Android only.
-      const refusal =
-        device.platform === "chromium"
-          ? `<flag:macos-apps>, which argent sends only to a Mac app</flag:macos-apps>: argent ` +
-            `does not support a right-click on a chromium app yet.`
-          : `<flag:macos-apps>, which only a Mac app takes</flag:macos-apps>: ${device.platform} ` +
-            `${device.kind} takes no right-click.` +
-            (device.platform === "harmony"
-              ? ""
-              : ` To open a context menu on a touch screen, press and hold: gesture-custom with ` +
-                `a Down, then an Up after 800 ms.`);
-      throw new InvalidToolInputError(
-        renderFlagGated(
-          `gesture-tap button "right" is a mouse right-click${refusal}`,
-          isFlagOffered
-        )
-      );
-    }
-    if (params.modifiers?.length) {
-      const refusal =
-        device.platform === "chromium"
-          ? `<flag:macos-apps>, which argent sends only to a Mac app</flag:macos-apps>: argent ` +
-            `does not support modifier keys in a tap on a chromium app yet.`
-          : `<flag:macos-apps>, which only a Mac app takes</flag:macos-apps>: ${device.platform} ` +
-            `${device.kind} takes no modifier keys in a tap.`;
-      throw new InvalidToolInputError(
-        renderFlagGated(
-          `gesture-tap modifiers hold keyboard keys through a mouse click${refusal}`,
-          isFlagOffered
-        )
-      );
-    }
-    if (device.platform === "chromium") {
-      const chromium = services.chromium as ChromiumCdpApi;
-      // Mouse dispatch stalls at ~5s per event on a hidden window.
-      await assertChromiumWindowVisible(chromium, "tap");
-      await tapChromium(chromium, params.x, params.y, clickCount);
-      return { tapped: true, timestampMs };
-    }
-    if (isIosPhysicalDevice(device)) {
-      const runner = services.iosDeviceRunner as IosDeviceRunnerApi;
-      const bundleId = requireCurrentIosDeviceApp(device.id);
-      const viewport = await getViewport(runner, bundleId);
-      const point = toPoints(viewport, params.x, params.y);
-      // The whole count is one runner command: a double-tap must be the native one, and any loop
-      // above 2 stays on-device (single taps either way, but without wire round trips between them).
-      const tap = await tapAt(runner, bundleId, point, clickCount);
-      // Either leg can be the one that re-fronted a backgrounded target: the
-      // viewport read fronts it first, so the tap then finds it foreground.
-      const reactivated = viewport.reactivated === true || tap.reactivated;
-      return { tapped: true, timestampMs, ...(reactivated ? { reactivated: true as const } : {}) };
-    }
-    if (device.platform === "harmony") {
-      await ensureDep("hdc");
-      await tapHarmony(harmonyConnectKey(device.id), params.x, params.y, clickCount, ctx?.signal);
-      return { tapped: true, timestampMs };
-    }
-    const api = services.simulatorServer as SimulatorServerApi;
-    let warning: string | undefined;
-    for (let i = 1; i <= clickCount; i++) {
-      if (i > 1) await sleep(MULTI_TAP_GAP_MS);
-      const down = await sendCommand(api, {
-        cmd: "touch",
-        type: "Down",
-        x: params.x,
-        y: params.y,
-        second_x: null,
-        second_y: null,
-      });
-      warning ??= down.warning;
-      await sleep(TAP_HOLD_MS);
-      await sendCommand(api, {
-        cmd: "touch",
-        type: "Up",
-        x: params.x,
-        y: params.y,
-        second_x: null,
-        second_y: null,
-      });
-    }
-    return { tapped: true, timestampMs, ...(warning !== undefined ? { warning } : {}) };
+    return tapAtPoint(services, params as PointParams, ctx);
   },
 };
+
+/** gesture-tap with `ref` and `selector`, which a fresh read of the device's tree resolves. */
+export function createGestureTapTool(registry: Registry): ToolDefinition<Params, Result> {
+  return {
+    ...gestureTapTool,
+    async execute(services, params, ctx) {
+      assertOneTarget("gesture-tap", params);
+      const device = resolveDevice(params.udid);
+      refuseMouseOnlyOptions(device, params);
+      const point = await resolveTargetPoint(registry, device, services, params);
+      return tapAtPoint(services, { ...params, ...point }, ctx);
+    },
+  };
+}
