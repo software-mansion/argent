@@ -419,8 +419,11 @@ const FLOW_STEP_DEFINITIONS: {
   },
   "type": {
     role: "other",
+    // `clear` changes what the field holds after replay, so the summary spells
+    // it the way swipe spells `momentum`.
     summary: (step) =>
-      `${yamlSelectorLabel(step.into)} ← ${escapeInline(JSON.stringify(step.text))}`,
+      `${yamlSelectorLabel(step.into)} ← ${escapeInline(JSON.stringify(step.text))}` +
+      (step.clear === true ? " (clear first)" : ""),
     // The typed text rides along, the way an await/assert target carries its
     // expectation: two steps into the same field with different text would
     // otherwise render identical targets.

@@ -114,12 +114,120 @@ describe("type directive focus wait", () => {
     expect(tap).toBeDefined();
     // Text first, then the submitting Enter as a separate call.
     expect(keys.map((c) => c.args.text ?? c.args.key)).toEqual(["a@b.com", "enter"]);
+    expect(keys[0]!.args).not.toHaveProperty("clear");
     // The gap covers the fixed settle (500ms) plus at least one poll interval
     // (300ms) before read 4 confirmed focus. Lower bound only (an upper one
     // would price CI jitter), 10% under the sum because a setTimeout measured
     // on Date.now() can span a millisecond less than its delay — while losing
     // either wait costs the gap hundreds of them.
     expect(keys[0]!.t - tap!.t).toBeGreaterThanOrEqual(720);
+  });
+
+  it("clears and types in one keyboard call after focus lands when clear is set", async () => {
+    // As above: read 4 is the first to report focus, so exactly 4 reads mean
+    // the clear waited for it.
+    let hierarchyReads = 0;
+    const calls: Call[] = [];
+    const registry = mockRegistry(calls, () => {
+      hierarchyReads++;
+      return { xml: emailXml(hierarchyReads >= 4) };
+    });
+
+    await writeFlow("replace", {
+      executionPrerequisite: "",
+      steps: [
+        {
+          kind: "type",
+          into: { identifier: "email" },
+          text: "a@b.com",
+          clear: true,
+          submit: false,
+        },
+      ],
+    });
+
+    const result = asRun(
+      await createRunFlowTool(registry).execute(
+        {},
+        { name: "replace", project_root: tmpDir, device: ANDROID_DEVICE }
+      )
+    );
+
+    expect(result.ok).toBe(true);
+    expect(hierarchyReads).toBe(4);
+    // One call, so the keyboard tool can refuse un-typeable text before it
+    // clears the field.
+    expect(calls.filter((c) => c.id === "keyboard").map((c) => c.args)).toEqual([
+      { text: "a@b.com", clear: true, udid: ANDROID_DEVICE },
+    ]);
+  });
+
+  it("fails without clearing when another field keeps focus", async () => {
+    // `clear` empties whichever field has focus: tapping a label leaves it on
+    // the email field, whose value the step must not destroy.
+    const xml = `<?xml version='1.0' encoding='UTF-8' standalone='yes' ?>
+<hierarchy rotation="0">
+  <node index="0" class="android.widget.FrameLayout" package="com.acme.app" bounds="[0,0][1080,1920]">
+    <node index="0" class="android.widget.EditText" resource-id="email" text="old@b.com" focused="true" package="com.acme.app" bounds="[40,200][1040,280]" />
+    <node index="1" class="android.widget.TextView" resource-id="hint" text="Your name" package="com.acme.app" bounds="[40,400][1040,480]" />
+  </node>
+</hierarchy>`;
+    const calls: Call[] = [];
+    await writeFlow("wrong-field", {
+      executionPrerequisite: "",
+      steps: [{ kind: "type", into: { identifier: "hint" }, text: "Ada", clear: true }],
+    });
+
+    const result = asRun(
+      await createRunFlowTool(mockRegistry(calls, () => ({ xml }))).execute(
+        {},
+        { name: "wrong-field", project_root: tmpDir, device: ANDROID_DEVICE }
+      )
+    );
+
+    expect(result.steps.map((s) => `${s.kind}:${s.status}`)).toEqual(["type:fail"]);
+    expect(result.steps[0]!.reason).toMatch(/left focus on TextField "old@b.com" id=email/);
+    expect(calls.some((c) => c.id === "gesture-tap")).toBe(true);
+    expect(calls.filter((c) => c.id === "keyboard")).toEqual([]);
+  });
+
+  it("clears the field the tap moved focus to, even when it is not under the tap", async () => {
+    // A web `<label for>`: the tap lands on the label and focus moves to its
+    // field, which the label does not overlap. Focus moved, so it is the field
+    // the step means, unlike a field that kept focus through the tap.
+    let reads = 0;
+    const xml = (emailFocused: boolean) => `<?xml version='1.0' encoding='UTF-8' standalone='yes' ?>
+<hierarchy rotation="0">
+  <node index="0" class="android.widget.FrameLayout" package="com.acme.app" bounds="[0,0][1080,1920]">
+    <node index="0" class="android.widget.TextView" resource-id="label" text="Email" package="com.acme.app" bounds="[40,100][1040,180]" />
+    <node index="1" class="android.widget.EditText" resource-id="email" text="old@b.com" focused="${emailFocused}" package="com.acme.app" bounds="[40,200][1040,280]" />
+  </node>
+</hierarchy>`;
+    const calls: Call[] = [];
+    const registry = mockRegistry(calls, () => {
+      reads++;
+      // Unfocused until the focus tap has been sent.
+      return { xml: xml(calls.some((c) => c.id === "gesture-tap")) };
+    });
+    await writeFlow("label-for", {
+      executionPrerequisite: "",
+      steps: [
+        { kind: "type", into: { identifier: "label" }, text: "Ada", clear: true, submit: false },
+      ],
+    });
+
+    const result = asRun(
+      await createRunFlowTool(registry).execute(
+        {},
+        { name: "label-for", project_root: tmpDir, device: ANDROID_DEVICE }
+      )
+    );
+
+    expect(result.steps.map((s) => `${s.kind}:${s.status}`)).toEqual(["type:pass"]);
+    expect(calls.filter((c) => c.id === "keyboard").map((c) => c.args)).toEqual([
+      { text: "Ada", clear: true, udid: ANDROID_DEVICE },
+    ]);
+    expect(reads).toBeGreaterThan(3);
   });
 
   /** An iOS screen with one email field, focused once `focusedFrom` reads have happened. */

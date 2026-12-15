@@ -1477,27 +1477,34 @@ function collectFocused(node: DescribeNode, acc: DescribeNode[]): DescribeNode[]
  * returns immediately, and an unconfirmed poll falls through to typing rather
  * than failing the step, since "no focus seen" can also mean the focused view
  * didn't make it into the tree.
+ *
+ * Returns the element that still held focus elsewhere when the wait timed out,
+ * with the tree it was read from; undefined when focus landed, the source
+ * cannot tell, no element reported focus, or the run was aborted.
  */
 async function waitForFocus(
   env: ActionEnv,
   into: FlowSelector,
   tappedFrame: DescribeFrame
-): Promise<void> {
+): Promise<{ data: DescribeTreeData; node: DescribeNode } | undefined> {
   const deadline = Date.now() + TYPE_FOCUS_TIMEOUT_MS;
+  let elsewhere: { data: DescribeTreeData; node: DescribeNode } | undefined;
   for (;;) {
-    if (env.signal?.aborted) return;
+    if (env.signal?.aborted) return undefined;
     try {
-      const { tree, source } = await readFlowTree(env);
-      if (!FOCUS_REPORTING_SOURCES.has(source)) return;
+      const data = await readFlowTree(env);
+      if (!FOCUS_REPORTING_SOURCES.has(data.source)) return undefined;
       const target =
-        flowSelectorToNode(tree, into, true, namesOneElement(env, true))?.frame ?? tappedFrame;
-      if (collectFocused(tree, []).some((n) => framesOverlap(n.frame, target))) return;
+        flowSelectorToNode(data.tree, into, true, namesOneElement(env, true))?.frame ?? tappedFrame;
+      const focused = collectFocused(data.tree, []);
+      if (focused.some((n) => framesOverlap(n.frame, target))) return undefined;
+      elsewhere = focused[0] && { data, node: focused[0] };
     } catch {
       // transient describe failure — retry until the deadline
     }
-    if (Date.now() >= deadline) return;
+    if (Date.now() >= deadline) return elsewhere;
     const sleepMs = Math.min(POLL_INTERVAL_MS, Math.max(0, deadline - Date.now()));
-    if (!(await sleepOrAbort(sleepMs, env.signal))) return;
+    if (!(await sleepOrAbort(sleepMs, env.signal))) return undefined;
   }
 }
 
@@ -3733,17 +3740,25 @@ function markActed(err: unknown, acted: string): unknown {
 
 /**
  * Resolve `into` → tap to focus → wait for focus to land → type text via the
- * keyboard tool. Unless `submit` is explicitly `false`, a trailing Enter commits
- * the value and dismisses the keyboard so it can't obscure later steps (chained
- * form fields ending in an explicit submit `tap` should pass `submit: false`).
+ * keyboard tool. With `clear: true`, the same keyboard call first empties the
+ * field, so the text replaces the old value instead of joining it; the step
+ * fails instead when focus stayed on another field. Unless
+ * `submit` is explicitly `false`, a trailing Enter commits the value and
+ * dismisses the keyboard so it can't obscure later steps (chained form fields
+ * ending in an explicit submit `tap` should pass `submit: false`).
  */
 async function runType(
   env: ActionEnv,
-  step: { into: FlowSelector; text: string; submit?: boolean }
+  step: { into: FlowSelector; text: string; clear?: boolean; submit?: boolean }
 ): Promise<DirectiveOutcome> {
   const resolved = await waitForTouchFrame(env, step.into, "text", true);
   if ("fail" in resolved) return resolved.fail;
   const { frame } = resolved;
+  // The tree `into` was resolved on, read before the tap: the `clear` guard
+  // below tells a tap that moved focus (a web `<label for>` moves it to its
+  // field, which need not overlap the label) from one that left it on another
+  // field. No tree keeps the guard on.
+  const before = env.lastRead?.tree;
   const focusTap = await invokeOnDevice(env, "gesture-tap", getDescribeTapPoint(frame));
   // Keys are injected at the HID level and go to whatever holds focus, so the
   // tap→type gap must cover the app's focus round-trip (see the constants).
@@ -3752,14 +3767,40 @@ async function runType(
   }
   let acted = "tapped its field";
   try {
-    await waitForFocus(env, step.into, frame);
-    // waitForFocus returns void on abort as well as on focus/timeout — re-check
+    const elsewhere = await waitForFocus(env, step.into, frame);
+    // waitForFocus returns undefined on abort as well as on focus — re-check
     // before every keyboard dispatch (the keyboard tool has no abort handling of
     // its own), so a cancelled run can never type into whatever the app has
     // focused after the caller gave up.
     if (env.signal?.aborted) return ABORTED_OUTCOME;
-    acted = "may have typed a part of its text";
-    await invokeOnDevice(env, "keyboard", { text: step.text });
+    // `clear` empties whichever field has focus. When the tap left focus on
+    // another field, clearing would destroy that field's value while the step
+    // passed.
+    if (
+      step.clear &&
+      elsewhere !== undefined &&
+      (before === undefined ||
+        collectFocused(before, []).some((n) => framesOverlap(n.frame, elsewhere.node.frame)))
+    ) {
+      const holder = elementLine(elsewhere.data, env.device.id, elsewhere.node);
+      return {
+        ok: false,
+        reason:
+          `the tap on ${describeSelector(step.into)} left focus on ${holder}, so nothing ` +
+          "was cleared or typed. Point `into` at the editable field itself",
+        acted,
+      };
+    }
+    // The keyboard backends still clear and then type as two edits, but one
+    // call lets iOS, Android, and Chromium refuse un-typeable text before they
+    // clear the field.
+    acted = step.clear
+      ? "may have cleared its field or typed a part of its text"
+      : "may have typed a part of its text";
+    await invokeOnDevice(env, "keyboard", {
+      text: step.text,
+      ...(step.clear === true ? { clear: true } : {}),
+    });
   } catch (err) {
     throw markActed(err, acted);
   }

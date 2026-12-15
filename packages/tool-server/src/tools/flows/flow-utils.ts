@@ -957,7 +957,7 @@ export type FlowStep =
       momentum?: boolean;
       duration?: number;
     }
-  | { kind: "type"; into: FlowSelector; text: string; submit?: boolean }
+  | { kind: "type"; into: FlowSelector; text: string; clear?: boolean; submit?: boolean }
   | {
       kind: "await";
       condition: WaitCondition;
@@ -1326,7 +1326,7 @@ type YamlStep =
   | { tap: TapBody }
   | { "long-press": YamlTarget | { on: YamlTarget; duration?: number } }
   | { swipe: SwipeBody }
-  | { type: { into: YamlSelector; text: string; submit?: boolean } }
+  | { type: { into: YamlSelector; text: string; clear?: boolean; submit?: boolean } }
   | { await: (YamlWaitCondition & { timeout?: number }) | YamlIdleCondition }
   | { assert: YamlWaitCondition | YamlOutputCheck }
   | { wait: number }
@@ -1963,10 +1963,11 @@ function toYamlStep(step: FlowStep): YamlStep {
       return { swipe: body };
     }
     case "type": {
-      const body: { into: YamlSelector; text: string; submit?: boolean } = {
+      const body: { into: YamlSelector; text: string; clear?: boolean; submit?: boolean } = {
         into: selectorToYaml(step.into),
         text: step.text,
       };
+      if (step.clear === true) body.clear = true;
       // `submit` defaults to true; only serialize the explicit opt-out.
       if (step.submit === false) body.submit = false;
       return { type: body };
@@ -4800,12 +4801,22 @@ function fromYamlStep(
   if ("swipe" in raw) return parseSwipe((raw as { swipe: unknown }).swipe, raw);
 
   if ("type" in raw) {
-    const body = (raw as { type: { into?: unknown; text?: unknown; submit?: unknown } }).type;
+    const body = (
+      raw as { type: { into?: unknown; text?: unknown; clear?: unknown; submit?: unknown } }
+    ).type;
     if (!body || typeof body !== "object") badEntry(raw, "type needs { into, text }");
     // A misspelled `sumbit` would silently drop the submit opt-out.
-    rejectUnknownKeys(raw, body as Record<string, unknown>, ["into", "text", "submit"], "type");
+    rejectUnknownKeys(
+      raw,
+      body as Record<string, unknown>,
+      ["into", "text", "clear", "submit"],
+      "type"
+    );
     if (typeof body.text !== "string" || body.text.length === 0) {
       badEntry(raw, "type needs a non-empty text");
+    }
+    if (body.clear !== undefined && typeof body.clear !== "boolean") {
+      badEntry(raw, "type.clear must be a boolean");
     }
     if (body.submit !== undefined && typeof body.submit !== "boolean") {
       badEntry(raw, "type.submit must be a boolean");
@@ -4815,6 +4826,8 @@ function fromYamlStep(
       into: parseSelector(body.into, "type.into"),
       text: body.text,
     };
+    // `clear` defaults to false; only keep the explicit opt-in.
+    if (body.clear === true) step.clear = true;
     if (body.submit === false) step.submit = false;
     return step;
   }
@@ -5034,7 +5047,8 @@ function fromYamlStep(
  *   only for a landscape or upside-down UI on an iOS simulator.
  * - 3: its points are as in version 2. On an iOS simulator, its selectors
  *   resolve against the accessibility tree `describe` shows, not the UIView
- *   hierarchy. Selector states, `has`, and `scroll-to.from` need it.
+ *   hierarchy. Selector states, `has`, `text.equals`, and `scroll-to.from`
+ *   need it.
  *
  * An older file still runs as it was recorded. On an iOS simulator, a version 1
  * or 2 e2e test runs on the runner from before version 3
