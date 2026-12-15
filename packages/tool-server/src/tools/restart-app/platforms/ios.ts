@@ -92,6 +92,7 @@ export function makeIosImpl(
           ready: accessibility,
           errorCode: FAILURE_CODES.IOS_RESTART_LAUNCH_FAILED,
         });
+        await assertIosUrlLaunchInFront(registry, device, bundleId, params.url, options?.signal);
       } else {
         await terminate();
         await accessibility;
@@ -123,10 +124,6 @@ export function makeIosImpl(
             { cause: err instanceof Error ? err : new Error(String(err)) }
           );
         }
-      }
-      if (params.url !== undefined) {
-        await assertIosUrlLaunchInFront(registry, device, bundleId, params.url, options?.signal);
-      } else {
         await awaitIosAppInFront(registry, device, bundleId, options?.signal);
       }
       // A cancelled call stops waiting for the new process to be armed.
