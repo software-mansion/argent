@@ -96,7 +96,7 @@ On iOS and tvOS simulators, these rules apply:
 - If Argent cannot read which app is in front, as on tvOS, the tool fails only when the app does not run.
 - Argent Cloud simulators do not support `url`.
 
-On Android, the intent goes to the package and does not name an activity, so the intent filter of the app must accept the link. The tool fails when no activity of the app accepts the link. An `https` link reaches the app also when Android has not verified the domain of the app. Thus a test with an `https` link does not test App Links verification. On a physical iPhone, `launchArgs` and `url` can be used together.
+On Android, the intent goes to the package and does not name an activity, so the intent filter of the app must accept the link. The tool fails when no activity of the app accepts the link. An `https` link reaches the app also when Android has not verified the domain of the app. Thus a test with an `https` link does not test App Links verification. On apksim, the tool fails, because apksim does not open URLs. On a physical iPhone, `launchArgs` and `url` can be used together.
 
 `reinstall-app` uninstalls the app first, so Argent checks the app at `appPath` before the uninstall. The tool fails and keeps the installed app when one of these checks fails:
 
