@@ -12,7 +12,7 @@ import { simctlArgsForUdid } from "../utils/ios-device-sets";
 
 export const DEVICE_LOG_CAPTURE_NAMESPACE = "DeviceLogCapture";
 
-export const MAX_BUFFERED_LINES = 20_000;
+const MAX_BUFFERED_LINES = 20_000;
 
 const START_TIMEOUT_MS = 10_000;
 
