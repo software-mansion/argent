@@ -15,7 +15,7 @@ const MAX_SMS_TEXT_BYTES = 4000;
 function consoleSmsText(message: string): string {
   if (DROPPED_CHARACTER.test(message)) {
     throw new InvalidToolInputError(
-      "`message` holds an emoji such as 😀 that the emulator drops from an SMS. Remove it."
+      "`message` holds a character the emulator drops from an SMS (most emoji such as 😀, or any character above U+FFFF). Remove it."
     );
   }
   const text = escapeForConsole(message);
