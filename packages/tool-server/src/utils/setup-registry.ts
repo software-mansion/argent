@@ -48,6 +48,7 @@ import { gestureRotateTool } from "../tools/gesture-rotate";
 import { buttonTool } from "../tools/button";
 import { createKeyboardTool } from "../tools/keyboard";
 import { createPasteTool } from "../tools/paste";
+import { createClipboardTool } from "../tools/clipboard";
 import { createRotateTool } from "../tools/rotate";
 import { shakeTool } from "../tools/shake";
 import { networkConditionsTool } from "../tools/network-conditions";
@@ -198,6 +199,7 @@ export function createRegistry(): Registry {
   registry.registerTool(buttonTool);
   registry.registerTool(createKeyboardTool(registry));
   registry.registerTool(createPasteTool(registry));
+  registry.registerTool(createClipboardTool(registry));
   registry.registerTool(filePanelTool);
   registry.registerTool(menuBarTool);
   registry.registerTool(createRotateTool(registry));
