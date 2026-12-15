@@ -14,7 +14,7 @@ export const uninstallAppTool: ToolDefinition<UninstallAppParams, UninstallAppRe
   id: "uninstall-app",
   description: `Uninstall an app and its data from an iOS simulator or Android device. On iOS, its keychain items stay.
 Use when a test needs the app absent (first-install flows, deep links with no app installed) or to clean up. To install a build, use \`reinstall-app\`.
-Returns \`{ uninstalled }\`, \`false\` when the app was not installed. Fails if the app stays installed (Android system apps).`,
+Returns \`{ uninstalled }\`, \`false\` when the app was not installed. Fails if the app stays installed (system apps).`,
   zodSchema: uninstallAppZodSchema,
   destructive: true,
   searchHint: "uninstall remove delete app package bundle",

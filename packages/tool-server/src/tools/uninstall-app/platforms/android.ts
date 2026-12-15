@@ -1,8 +1,22 @@
-import { FAILURE_CODES, FailureError } from "@argent/registry";
+import { FAILURE_CODES, FailureError, getFailureSignal } from "@argent/registry";
 import type { PlatformImpl } from "../../../utils/cross-platform-tool";
 import { runAdb } from "../../../utils/adb";
 import { isInstalled } from "../../reinstall-app/platforms/android";
 import type { UninstallAppParams, UninstallAppResult } from "../schema";
+
+function uninstallFailure(message: string, stage: string, cause?: unknown): FailureError {
+  return new FailureError(
+    message,
+    {
+      error_kind: "subprocess",
+      ...getFailureSignal(cause),
+      error_code: FAILURE_CODES.ANDROID_UNINSTALL_APP_FAILED,
+      failure_stage: stage,
+      failure_area: "tool_server",
+    },
+    cause instanceof Error ? { cause } : undefined
+  );
+}
 
 export const androidImpl: PlatformImpl<
   Record<string, never>,
@@ -16,15 +30,17 @@ export const androidImpl: PlatformImpl<
       ({ stdout, stderr }) => `${stdout}\n${stderr}`.trim(),
       (err: unknown) => (err instanceof Error ? err.message : String(err))
     );
-    if (await isInstalled(udid, bundleId)) {
-      throw new FailureError(
-        `${bundleId} is still on ${udid} after \`adb uninstall\`. A system app or an active device admin cannot be uninstalled. adb said: ${output}`,
-        {
-          error_code: FAILURE_CODES.ANDROID_UNINSTALL_APP_FAILED,
-          failure_stage: "android_uninstall_app_adb",
-          failure_area: "tool_server",
-          error_kind: "subprocess",
-        }
+    const stillInstalled = await isInstalled(udid, bundleId).catch((err: unknown) => {
+      throw uninstallFailure(
+        `Could not check whether \`adb uninstall\` removed ${bundleId} from ${udid}, so the app may be gone. adb said: ${output}. The check failed: ${err instanceof Error ? err.message : String(err)}`,
+        "android_uninstall_app_check",
+        err
+      );
+    });
+    if (stillInstalled) {
+      throw uninstallFailure(
+        `${bundleId} is still on ${udid} after \`adb uninstall\`. A system app, an active device admin, or a device policy can block the uninstall. adb said: ${output}`,
+        "android_uninstall_app_adb"
       );
     }
     return { uninstalled: true };
