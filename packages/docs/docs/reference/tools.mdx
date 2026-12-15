@@ -330,6 +330,7 @@ A device claim prevents two sessions of one tool-server from using one device:
 - A call from a different session to a claimed device fails with `DEVICE_IN_USE`. The error names the device and does not name the other session. Two MCP connections (such as two editors or two agent CLIs) cannot use one device at the same time.
 - A call without a session claims no device and is never refused, also when it names a device.
 - `list-devices` adds `claim: "this session"` or `claim: "another session"` to a claimed device.
+- A CLI or SDK session can call `claim-device` with `udid` before it uses a device. With `hold`, the claim lasts until `release-device`, also when the device is idle. With `waitSeconds` (at most 240), the call waits for another session to free the device and fails with `DEVICE_IN_USE` only when the time runs out. For example, `ARGENT_SESSION=build-42 argent run claim-device --udid <UDID> --hold --waitSeconds 120`. Only `release-device`, a restart of the tool-server, or a new boot of the device ends a held claim. `claim-device` needs `ARGENT_SESSION`. An MCP connection does not see it.
 - Each tool-server keeps its own claims, and each [Argent home](/docs/reference/configuration#argent-home) starts its own tool-server. A session of a different tool-server (such as one with a different `ARGENT_HOME_DIR`) does not see them.
 
 A claim ends when one of these events occurs:
@@ -1484,6 +1485,7 @@ Argent hides these tools from MCP, so the agent does not see them. Call them wit
 | `react-profiler-renders`                 | Count mounted instances of each component in the live fiber tree         | `profiler-commit-query`, mode `render_counts`    |
 | `e2e-read-prerequisite`                  | Read the execution prerequisite of an e2e test without running it        | `e2e-execute` without `prerequisiteAcknowledged` |
 | `gather-workspace-data`                  | Fetch a structured snapshot of the app project’s workspace               | None                                             |
+| `claim-device`                           | Claim a device, optionally until `release-device`, or wait for it        | None                                             |
 
 Some agent tools do not always give the same result as the hidden tool:
 

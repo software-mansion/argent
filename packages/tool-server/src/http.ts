@@ -79,6 +79,7 @@ import { isProfiling } from "./utils/profiling-devices";
 import { attributeDeviceForTelemetry, type DeviceAttribution } from "./utils/telemetry-platform";
 import { deriveInvalidParams } from "./utils/invalid-params";
 import {
+  CLAIM_DEVICE_TOOL_ID,
   DeviceInUseError,
   RELEASE_DEVICE_TOOL_ID,
   claimTargets,
@@ -1273,7 +1274,8 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
       if (callerGone) return;
 
       let endClaim: ((succeeded: boolean, result: unknown) => void) | undefined;
-      if (session && def.id !== RELEASE_DEVICE_TOOL_ID) {
+      const managesClaims = def.id === RELEASE_DEVICE_TOOL_ID || def.id === CLAIM_DEVICE_TOOL_ID;
+      if (session && !managesClaims) {
         const claim = await deviceClaims.claim(
           session,
           claimTargets(parsedData),

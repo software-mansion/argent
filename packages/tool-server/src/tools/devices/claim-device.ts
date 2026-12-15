@@ -1,0 +1,68 @@
+import { z } from "zod";
+import type { ToolDefinition } from "@argent/registry";
+import { InvalidToolInputError } from "../../utils/capability";
+import {
+  CLAIM_DEVICE_TOOL_ID,
+  DeviceInUseError,
+  claimKey,
+  deviceClaims,
+} from "../../utils/device-claims";
+
+const MAX_WAIT_SECONDS = 240;
+
+const zodSchema = z
+  .object({
+    udid: z.string().describe("The device to claim."),
+    hold: z
+      .boolean()
+      .default(false)
+      .describe("Keep the claim until release-device, also when the device is idle."),
+    waitSeconds: z
+      .number()
+      .int()
+      .min(0)
+      .max(MAX_WAIT_SECONDS)
+      .default(0)
+      .describe("How long to wait for another session to free the device before DEVICE_IN_USE."),
+  })
+  .strict();
+
+type Params = z.infer<typeof zodSchema>;
+
+interface ClaimDeviceResult {
+  claimed: string;
+  hold: boolean;
+}
+
+export const claimDeviceTool: ToolDefinition<Params, ClaimDeviceResult> = {
+  id: CLAIM_DEVICE_TOOL_ID,
+  description:
+    "Claim a device for this session. Set hold to keep it until release-device, and waitSeconds to wait while another session holds it.",
+  zodSchema,
+  hideFromMcp: true,
+  longRunning: true,
+  interaction: {
+    startedMsg: () => "Claiming device",
+    completedMsg: ({ result }) => `Claimed ${result.claimed}`,
+    failedMsg: ({ failureSignal }) => `Failed to claim device: ${failureSignal.error_code}`,
+  },
+  services: () => ({}),
+  async execute(_services, params, ctx) {
+    if (!ctx?.session) {
+      throw new InvalidToolInputError(
+        "claim-device needs a session. Set ARGENT_SESSION to name the session."
+      );
+    }
+    const device = claimKey(params.udid);
+    const claim = await deviceClaims.claimWithin(
+      ctx.session,
+      [device],
+      params.waitSeconds * 1_000,
+      ctx.signal
+    );
+    if (!claim.ok) throw new DeviceInUseError(claim.device);
+    claim.done(true);
+    if (params.hold) deviceClaims.holdUntilRelease(ctx.session, device);
+    return { claimed: device, hold: params.hold };
+  },
+};

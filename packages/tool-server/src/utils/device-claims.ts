@@ -1,3 +1,4 @@
+import { setTimeout as sleep } from "node:timers/promises";
 import { parse as yamlParse } from "yaml";
 import {
   FAILURE_CODES,
@@ -22,6 +23,7 @@ import { isCloudAndroidDeviceId } from "./cloud-android/leases";
 const CLAIM_IDLE_SECONDS = 60;
 const CLAIM_IDLE_TIMEOUT_MS = CLAIM_IDLE_SECONDS * 1_000;
 const BOOT_PROBE_DEADLINE_MS = 3_000;
+const CLAIM_RETRY_MS = 500;
 export const CAPTURE_HOLD_MS = 30 * 60_000;
 
 /** The hold of a live e2e recording on its device, kept beside the capture holds. */
@@ -38,6 +40,7 @@ const CAPTURE_STARTS = new Set(Object.values(CAPTURE_STOPS));
 const RECORDED_STEP_TOOL = "e2e-add-step";
 
 export const RELEASE_DEVICE_TOOL_ID = "release-device";
+export const CLAIM_DEVICE_TOOL_ID = "claim-device";
 
 const UUID_SHAPE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -100,6 +103,8 @@ interface Claim {
   captures: Map<string, number>;
   /** Released while a call was in flight: the claim ends when the last call does. */
   released?: boolean;
+  /** Kept past the idle window until the session releases it. */
+  untilRelease?: boolean;
 }
 
 export type ClaimResult =
@@ -109,7 +114,8 @@ export type ClaimResult =
 /**
  * Which session drives each device. A claim lasts while its session keeps
  * calling: it ends on release, or once the device has had no call in flight
- * for {@link CLAIM_IDLE_TIMEOUT_MS}, or once its id names another boot.
+ * for {@link CLAIM_IDLE_TIMEOUT_MS} (unless held until release), or once its
+ * id names another boot.
  */
 export class DeviceClaims {
   private readonly claims = new Map<string, Claim>();
@@ -152,6 +158,31 @@ export class DeviceClaims {
         }
       },
     };
+  }
+
+  /**
+   * Like {@link claim}, but while another session holds a device, tries again
+   * until `waitMs` has passed. Rejects when `signal` aborts.
+   */
+  async claimWithin(
+    session: string,
+    devices: readonly string[],
+    waitMs: number,
+    signal?: AbortSignal
+  ): Promise<ClaimResult> {
+    const deadline = this.now() + waitMs;
+    let result = await this.claim(session, devices);
+    while (!result.ok && this.now() < deadline) {
+      await sleep(CLAIM_RETRY_MS, undefined, { signal });
+      result = await this.claim(session, devices);
+    }
+    return result;
+  }
+
+  /** Keeps `session`'s claim on `device` past the idle window, until a release. */
+  holdUntilRelease(session: string, device: string): void {
+    const claim = this.liveClaim(device);
+    if (claim?.session === session) claim.untilRelease = true;
   }
 
   /**
@@ -259,7 +290,8 @@ export class DeviceClaims {
     const claim = this.claims.get(foldCase(device));
     if (!claim) return undefined;
     const idleSince = Math.max(claim.lastUsedAt, ...claim.captures.values());
-    if (claim.activeCalls === 0 && this.now() - idleSince > this.idleTimeoutMs) {
+    const expired = this.now() - idleSince > this.idleTimeoutMs;
+    if (!claim.untilRelease && claim.activeCalls === 0 && expired) {
       this.claims.delete(foldCase(device));
       return undefined;
     }
