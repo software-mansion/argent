@@ -636,7 +636,9 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
   }, 60_000);
   uploadSweeper.unref();
 
-  const idleTimer = createIdleTimer(options?.idleTimeoutMs ?? 0, options?.onIdle);
+  const idleTimer = createIdleTimer(options?.idleTimeoutMs ?? 0, options?.onIdle, () =>
+    deviceClaims.hasHeld()
+  );
   let toolCallsInFlight = 0;
   // A connected MCP session lists tools every 30 s as a health check, which
   // keeps the idle timer warm. The automatic update waits for tool calls alone.

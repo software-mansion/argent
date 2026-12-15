@@ -1,18 +1,20 @@
 import { z } from "zod";
-import type { ToolDefinition } from "@argent/registry";
+import type { Registry, ToolDefinition } from "@argent/registry";
 import { InvalidToolInputError } from "../../utils/capability";
+import { isCloudAndroidDeviceId } from "../../utils/cloud-android/leases";
 import {
   CLAIM_DEVICE_TOOL_ID,
   DeviceInUseError,
   claimKey,
   deviceClaims,
 } from "../../utils/device-claims";
+import { LIST_DEVICES_TOOL_ID } from "./list-devices";
 
 const MAX_WAIT_SECONDS = 240;
 
 const zodSchema = z
   .object({
-    udid: z.string().describe("The device to claim."),
+    udid: z.string().describe("The device to claim, as list-devices names it."),
     hold: z
       .boolean()
       .default(false)
@@ -34,35 +36,65 @@ interface ClaimDeviceResult {
   hold: boolean;
 }
 
-export const claimDeviceTool: ToolDefinition<Params, ClaimDeviceResult> = {
-  id: CLAIM_DEVICE_TOOL_ID,
-  description:
-    "Claim a device for this session. Set hold to keep it until release-device, and waitSeconds to wait while another session holds it.",
-  zodSchema,
-  hideFromMcp: true,
-  longRunning: true,
-  interaction: {
-    startedMsg: () => "Claiming device",
-    completedMsg: ({ result }) => `Claimed ${result.claimed}`,
-    failedMsg: ({ failureSignal }) => `Failed to claim device: ${failureSignal.error_code}`,
-  },
-  services: () => ({}),
-  async execute(_services, params, ctx) {
-    if (!ctx?.session) {
-      throw new InvalidToolInputError(
-        "claim-device needs a session. Set ARGENT_SESSION to name the session."
-      );
-    }
-    const device = claimKey(params.udid);
-    const claim = await deviceClaims.claimWithin(
-      ctx.session,
-      [device],
-      params.waitSeconds * 1_000,
-      ctx.signal
+interface ListedIds {
+  udid?: string;
+  serial?: string;
+  id?: string;
+}
+
+async function isListed(registry: Registry, device: string): Promise<boolean> {
+  const { devices } = await registry.invokeTool<{ devices: ListedIds[] }>(LIST_DEVICES_TOOL_ID);
+  const wanted = device.toLowerCase();
+  return devices.some((listed) =>
+    [listed.udid, listed.serial, listed.id].some(
+      (id) => typeof id === "string" && claimKey(id).toLowerCase() === wanted
+    )
+  );
+}
+
+async function assertClaimable(registry: Registry, udid: string, device: string): Promise<void> {
+  if (isCloudAndroidDeviceId(udid)) {
+    throw new InvalidToolInputError(`claim-device cannot claim the Argent Cloud emulator ${udid}.`);
+  }
+  if (!(await isListed(registry, device))) {
+    throw new InvalidToolInputError(
+      `No device ${udid} in list-devices. Pass the udid, serial, or id of a listed device.`
     );
-    if (!claim.ok) throw new DeviceInUseError(claim.device);
-    claim.done(true);
-    if (params.hold) deviceClaims.holdUntilRelease(ctx.session, device);
-    return { claimed: device, hold: params.hold };
-  },
-};
+  }
+}
+
+export function createClaimDeviceTool(
+  registry: Registry
+): ToolDefinition<Params, ClaimDeviceResult> {
+  return {
+    id: CLAIM_DEVICE_TOOL_ID,
+    description:
+      "Claim a device for this session. Set hold to keep it until release-device, and waitSeconds to wait while another session holds it.",
+    zodSchema,
+    hideFromMcp: true,
+    longRunning: true,
+    interaction: {
+      startedMsg: () => "Claiming device",
+      completedMsg: ({ result }) => `Claimed ${result.claimed}`,
+      failedMsg: ({ failureSignal }) => `Failed to claim device: ${failureSignal.error_code}`,
+    },
+    services: () => ({}),
+    async execute(_services, params, ctx) {
+      if (!ctx?.session) {
+        throw new InvalidToolInputError(
+          "claim-device needs a session. Set ARGENT_SESSION to name the session."
+        );
+      }
+      const startedAt = Date.now();
+      const device = claimKey(params.udid);
+      await assertClaimable(registry, params.udid, device);
+      ctx.signal?.throwIfAborted();
+      const waitMs = Math.max(0, params.waitSeconds * 1_000 - (Date.now() - startedAt));
+      const claim = await deviceClaims.claimWithin(ctx.session, [device], waitMs, ctx.signal);
+      if (!claim.ok) throw new DeviceInUseError(claim.device);
+      claim.done(true);
+      if (params.hold) deviceClaims.holdUntilRelease(ctx.session, device);
+      return { claimed: device, hold: deviceClaims.isHeldUntilRelease(device) };
+    },
+  };
+}

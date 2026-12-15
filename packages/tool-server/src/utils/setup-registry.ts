@@ -25,7 +25,7 @@ import { networkInspectorBlueprint } from "../blueprints/network-inspector";
 import { reactProfilerSessionBlueprint } from "../blueprints/react-profiler-session";
 import { createListDevicesTool } from "../tools/devices/list-devices";
 import { releaseDeviceTool } from "../tools/devices/release-device";
-import { claimDeviceTool } from "../tools/devices/claim-device";
+import { createClaimDeviceTool } from "../tools/devices/claim-device";
 import { createBootDeviceTool } from "../tools/devices/boot-device";
 import { createLaunchAppTool } from "../tools/launch-app";
 import { createRestartAppTool } from "../tools/restart-app";
@@ -166,7 +166,7 @@ export function createRegistry(): Registry {
 
   registry.registerTool(createListDevicesTool(registry));
   registry.registerTool(releaseDeviceTool);
-  registry.registerTool(claimDeviceTool);
+  registry.registerTool(createClaimDeviceTool(registry));
   registry.registerTool(createBootDeviceTool(registry));
   registry.registerTool(createLaunchAppTool(registry));
   registry.registerTool(createRestartAppTool(registry));
