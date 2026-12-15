@@ -571,9 +571,9 @@ function flowSelectorToNode(
  * {@link flowSelectorToNode}'s pick, with the strict selector alternative that
  * gave it. With `index`, the element of the place at that position
  * ({@link indexPlaces}), and none past the end. `soleMatch`: while recording
- * an action ({@link namesOneElement}), a selector with `index` that the
- * selector without it names alone takes what it takes without the index,
- * whatever the number: the step is saved without it.
+ * an action, a selector with `index` that the selector without it names alone
+ * takes what it takes without the index, whatever the number: the step is
+ * saved without it (see {@link SelectorResolution.indexNotNeeded}).
  */
 function flowSelectorPick(
   tree: DescribeNode,
@@ -620,16 +620,6 @@ function indexMissReason(sel: FlowSelector, count: number, cut = false): string 
   const matches = count === 1 ? "one element" : `${count} elements`;
   const before = cut ? " before the cut" : "";
   return `${describeSelector(rest)} matches ${matches}${before}, so index ${index} names none`;
-}
-
-/**
- * While recording, an action's selector (`acts`) must name one element:
- * several matches refuse the step ({@link severalMatches}). With `index`, a
- * selector that names one element without it takes the action, and the step
- * is saved without the index (see {@link SelectorResolution.indexNotNeeded}).
- */
-function namesOneElement(env: ActionEnv, acts: boolean): boolean {
-  return env.recording === true && acts;
 }
 
 /**
@@ -1171,7 +1161,7 @@ async function waitForFrames(
   let indexCount: number | undefined;
   // While recording, the element a selector with `index` presses is the one it
   // matches when it matches one.
-  const soleMatch = (i: number): boolean => namesOneElement(env, touched[i] !== undefined);
+  const soleMatch = (i: number): boolean => env.recording === true && touched[i] !== undefined;
   // Where the step presses on a read, with the element it means to press.
   const presses = (data: DescribeTreeData): Press[] => [
     ...pending.flatMap(({ i, selector }) => {
@@ -1495,7 +1485,7 @@ async function waitForFocus(
       const data = await readFlowTree(env);
       if (!FOCUS_REPORTING_SOURCES.has(data.source)) return undefined;
       const target =
-        flowSelectorToNode(data.tree, into, true, namesOneElement(env, true))?.frame ?? tappedFrame;
+        flowSelectorToNode(data.tree, into, true, env.recording === true)?.frame ?? tappedFrame;
       const focused = collectFocused(data.tree, []);
       if (focused.some((n) => framesOverlap(n.frame, target))) return undefined;
       elsewhere = focused[0] && { data, node: focused[0] };
@@ -1983,7 +1973,7 @@ async function scrollToVisible(
           tree,
           withinSole ? { ...within, index: undefined } : within,
           false,
-          withinSole === undefined && namesOneElement(env, true)
+          withinSole === undefined && env.recording === true
         )
       : { count: 0 };
     const container = containerPick?.node;
@@ -2013,7 +2003,7 @@ async function scrollToVisible(
     // While recording, the swipes go into one container and start at one
     // `from` (see `waitForFrames`), checked on the first read: `from` is
     // resolved only when a swipe is due, and a target that shows needs none.
-    if (namesOneElement(env, true) && i === 0) {
+    if (env.recording && i === 0) {
       const fromPick = fromSelector && indexedPick(tree, fromSelector, false, true);
       const scopes: [FlowSelector | undefined, SelectorPick | undefined][] = [
         [within, containerPick],
