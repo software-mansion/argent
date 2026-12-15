@@ -179,6 +179,7 @@ export const FAILURE_CODES = {
   PASTE_CLIPBOARD_SET_FAILED: "PASTE_CLIPBOARD_SET_FAILED",
   PASTE_CLIPBOARD_UNSUPPORTED: "PASTE_CLIPBOARD_UNSUPPORTED",
   SETTINGS_PERMISSION_UNSUPPORTED: "SETTINGS_PERMISSION_UNSUPPORTED",
+  SHUTDOWN_DEVICE_FAILED: "SHUTDOWN_DEVICE_FAILED",
   // system-settings: a requested setting cannot be changed on this device (no
   // backend on the platform, API level too low, a TV, a wireless adb link the
   // change would cut), raised before any write vs. a write that reported

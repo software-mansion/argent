@@ -15,6 +15,55 @@ async function isInstalled(udid: string, bundleId: string): Promise<boolean> {
   return listing.split("\n").some((line) => line.trim() === `package:${bundleId}`);
 }
 
+/**
+ * Uninstalls `bundleId` so the install that follows is a clean wipe, and
+ * throws when the package is still on the device afterwards.
+ */
+export async function uninstallForReinstall(udid: string, bundleId: string): Promise<void> {
+  // Match iOS semantics: uninstall first so the reinstall is a clean wipe.
+  // adb's verdict is not trusted: it fails alike for "not installed" and
+  // "cannot be uninstalled", exits 0 on failure before API 24, and reports
+  // Success for an updated system app while only removing the update.
+  const uninstall = await runAdb(["-s", udid, "uninstall", bundleId], {
+    timeoutMs: 30_000,
+  }).then(
+    ({ stdout, stderr }) => `${stdout}\n${stderr}`.trim(),
+    (err: unknown) => (err instanceof Error ? err.message : String(err))
+  );
+  const stillInstalled = await isInstalled(udid, bundleId).catch((err: unknown) => {
+    const signal = getFailureSignal(err);
+    // adb never ran (e.g. the device's provider did not grant it), so neither
+    // did the uninstall.
+    if (signal && signal.error_code !== FAILURE_CODES.ANDROID_ADB_COMMAND_FAILED) throw err;
+    throw new FailureError(
+      `Could not check whether \`adb uninstall\` removed ${bundleId}, so nothing was installed and the app may be gone. ` +
+        `adb uninstall said: ${uninstall}. The check failed: ${err instanceof Error ? err.message : String(err)}`,
+      {
+        error_kind: "subprocess",
+        ...signal,
+        error_code: FAILURE_CODES.ANDROID_REINSTALL_UNINSTALL_FAILED,
+        failure_stage: "android_reinstall_check_uninstall",
+        failure_area: "tool_server",
+      },
+      { cause: err instanceof Error ? err : new Error(String(err)) }
+    );
+  });
+  if (stillInstalled) {
+    throw new FailureError(
+      `${bundleId} is still on the device after \`adb uninstall\`, so nothing was installed. ` +
+        `A system app or an active device admin cannot be uninstalled, and keeps its data. ` +
+        `An updated system app only loses its update, and its data too when the update was a newer version. ` +
+        `adb uninstall said: ${uninstall}`,
+      {
+        error_code: FAILURE_CODES.ANDROID_REINSTALL_UNINSTALL_FAILED,
+        failure_stage: "android_reinstall_adb_uninstall",
+        failure_area: "tool_server",
+        error_kind: "subprocess",
+      }
+    );
+  }
+}
+
 export const androidImpl: PlatformImpl<
   ReinstallAppServices,
   ReinstallAppParams,
@@ -26,48 +75,7 @@ export const androidImpl: PlatformImpl<
     const absolute = resolvePath(appPath);
     await assertApk(absolute, bundleId);
 
-    // Match iOS semantics: uninstall first so the reinstall is a clean wipe.
-    // adb's verdict is not trusted: it fails alike for "not installed" and
-    // "cannot be uninstalled", exits 0 on failure before API 24, and reports
-    // Success for an updated system app while only removing the update.
-    const uninstall = await runAdb(["-s", udid, "uninstall", bundleId], {
-      timeoutMs: 30_000,
-    }).then(
-      ({ stdout, stderr }) => `${stdout}\n${stderr}`.trim(),
-      (err: unknown) => (err instanceof Error ? err.message : String(err))
-    );
-    const stillInstalled = await isInstalled(udid, bundleId).catch((err: unknown) => {
-      const signal = getFailureSignal(err);
-      // adb never ran (e.g. the device's provider did not grant it), so neither
-      // did the uninstall.
-      if (signal && signal.error_code !== FAILURE_CODES.ANDROID_ADB_COMMAND_FAILED) throw err;
-      throw new FailureError(
-        `Could not check whether \`adb uninstall\` removed ${bundleId}, so nothing was installed and the app may be gone. ` +
-          `adb uninstall said: ${uninstall}. The check failed: ${err instanceof Error ? err.message : String(err)}`,
-        {
-          error_kind: "subprocess",
-          ...signal,
-          error_code: FAILURE_CODES.ANDROID_REINSTALL_UNINSTALL_FAILED,
-          failure_stage: "android_reinstall_check_uninstall",
-          failure_area: "tool_server",
-        },
-        { cause: err instanceof Error ? err : new Error(String(err)) }
-      );
-    });
-    if (stillInstalled) {
-      throw new FailureError(
-        `${bundleId} is still on the device after \`adb uninstall\`, so nothing was installed. ` +
-          `A system app or an active device admin cannot be uninstalled, and keeps its data. ` +
-          `An updated system app only loses its update, and its data too when the update was a newer version. ` +
-          `adb uninstall said: ${uninstall}`,
-        {
-          error_code: FAILURE_CODES.ANDROID_REINSTALL_UNINSTALL_FAILED,
-          failure_stage: "android_reinstall_adb_uninstall",
-          failure_area: "tool_server",
-          error_kind: "subprocess",
-        }
-      );
-    }
+    await uninstallForReinstall(udid, bundleId);
 
     // -r - allow overwrite (no-op after the uninstall above)
     // -d - allow version downgrade

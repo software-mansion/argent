@@ -19,6 +19,7 @@ Run `argent tools` to list them from the terminal, `argent tools describe <name>
 | ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `list-devices`               | List iOS simulators, Android emulators and devices, Chromium apps, Mac apps, Vega (Fire TV) devices, and, with the `harmonyos` flag, HarmonyOS phones and emulators                                                |
 | `boot-device`                | Boot a simulator, emulator, Vega Virtual Device, or, with the `harmonyos` flag, a HarmonyOS emulator, spawn an Electron app or web browser, or start a Mac app                                                     |
+| `shutdown-device`            | Shut down an iOS simulator or Android emulator. Argent first stops the services that it runs for the device                                                                                                        |
 | `release-device`             | End the [device claim](#device-claims) of the session                                                                                                                                                              |
 | `launch-app`                 | Open an app by bundle id (iOS) or package name (Android)                                                                                                                                                           |
 | `restart-app`                | Terminate then relaunch an app                                                                                                                                                                                     |
@@ -86,6 +87,27 @@ On Android, Argent also checks the device after the uninstall. If the package is
 If Argent cannot check the device after the uninstall, the tool also fails and does not install the `.apk`. The app may already be uninstalled.
 
 On a local iOS simulator, the tool fails and does not install the `.app` if the uninstall does not finish within 30 seconds.
+
+#### Install from a URL on an Argent Cloud Android emulator
+
+On a running Argent Cloud Android emulator, `reinstall-app` takes `appUrl` in place of `appPath`. `appUrl` is the `https://` URL of an `.apk`. The emulator downloads the file, so the file does not pass through your computer. The emulator sends no header and no login, so use a public link or a presigned link. With `sha256`, the install fails unless the download has that SHA-256 hash. A URL with a user name or a password, a URL of an `.aab` or `.apks` file, and a zip that contains the `.apk` are refused.
+
+Argent has no file to check before the uninstall. So when the app is already on the emulator, Argent first installs the `.apk` from the URL over it, and uninstalls the app only after that install worked. The emulator then downloads and installs the `.apk` a second time, into a clean state. The tool fails and keeps the installed app in these cases:
+
+- The emulator cannot download the file, or the hash does not match.
+- The package manager refuses the `.apk`. One exception is a refusal that names only a signature conflict with the installed `bundleId`. In that case, Argent uninstalls the app and installs the new build.
+- The `.apk` has a different package name than `bundleId`. Android then keeps the `.apk` installed under its own package name.
+
+The tool also fails, and uninstalls nothing, in these cases. Download the `.apk` and pass its path as `appPath` instead:
+
+- The device is not a running Argent Cloud Android emulator that this tool-server started. A local emulator and a phone do not take `appUrl`.
+- The Argent Cloud client that comes with Argent does not install from a URL yet. Update Argent.
+- The image of the emulator does not fetch a URL yet.
+- The `.apk` at the URL is an older version than the installed app, and the package manager refuses the downgrade.
+
+If the install after the uninstall fails (for example, the connection drops), the app is no longer on the emulator. The error says so.
+
+When the emulator installs the `.apk` with a warning, the result contains `warning`. An example is an `.apk` with only `arm64-v8a` native code on an `x86_64` emulator: the emulator runs that code through translation, and the app is slower.
 
 On a local iOS simulator, `boot-device`, `launch-app`, `restart-app`, `reinstall-app`, and `open-url` give `error_kind: "timeout"` when a `simctl` step does not finish within its time limit. The message names the step and the limit. On a remote simulator, `launch-app` and `restart-app` do the same for an Argent Cloud client step that does not finish within 30 seconds.
 
@@ -346,7 +368,7 @@ A device claim prevents two sessions of one tool-server from using one device:
 
 A claim ends when one of these events occurs:
 
-- The session calls `release-device`. With `udid`, the call releases that device. A call without `udid` releases all devices of the session—for example, `argent run release-device`. A device with a call of the session in progress stays claimed until that call ends. A release of a device that the session does not hold does nothing.
+- The session calls `release-device`. With `udid`, the call releases that device. A call without `udid` releases all devices of the session—for example, `argent run release-device`. A device with a call of the session in progress stays claimed until that call ends. A release of a device that the session does not hold, or a second release, does nothing and returns an empty `released` list. Without a session, `release-device` fails.
 - The MCP connection closes, or the MCP server gets `SIGTERM`, `SIGINT` or `SIGHUP`.
 - No call of the session to the device is in progress, no network capture, screen recording or profiler session that the session started on the device runs, and the last call ended more than 60 seconds ago. This also frees the device of an MCP server that was killed. A capture runs from a successful `network-capture-start`, `screen-recording-start`, `react-profiler-start` or `native-profiler-start`, also one recorded with `e2e-add-step`, until the matching stop call, for at most 30 minutes. A screen recording runs for at most its `timeLimitSeconds`. A live e2e recording keeps the claim of the session that started it, until the recording ends or for 30 minutes after its last call. When a capture reaches its limit, the 60 seconds count from that moment, so the session can still call the stop tool. `stop-all-simulator-servers` ends the captures on the devices that it stops. A `react-profiler-start` that answers `already_running` starts no capture.
 - A different emulator, Chromium instance or boot of a phone now answers on the device id, and the session made no call since that start. Android gives the serial of an emulator that stopped to the next emulator on the same port, and a new Chromium instance can use the port of an old one. Argent checks this when a different session uses or lists the device.
