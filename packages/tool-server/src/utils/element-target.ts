@@ -27,7 +27,10 @@ import { coversOf, uncoveredPoint } from "./uncovered-point";
 import {
   countedMatches,
   coverName,
+  findAll,
+  frameArea,
   frameContains,
+  isVisible,
   selectorSchema,
   selectorToNode,
   type Selector,
@@ -110,6 +113,27 @@ function targetError(
   });
 }
 
+// Focus alone makes an element actionable, and a web view root that holds
+// focus carries the page's title.
+function takesTap(n: DescribeNode): boolean {
+  return isActionable({ ...n, focused: false });
+}
+
+// A match that takes no action can be the label inside a control of the same
+// label, such as a switch row's text; the control is the one meant.
+function actionableHolder(
+  root: DescribeNode,
+  selector: Selector,
+  inner: DescribeNode
+): DescribeNode | undefined {
+  const cx = inner.frame.x + inner.frame.width / 2;
+  const cy = inner.frame.y + inner.frame.height / 2;
+  return findAll(root, selector)
+    .filter((n) => n.label === inner.label && takesTap(n) && isVisible(n))
+    .filter((n) => frameContains(n.frame, cx, cy))
+    .sort((a, b) => frameArea(a.frame) - frameArea(b.frame))[0];
+}
+
 // A control's text often shows again in a title or a label beside it; the
 // control is the one meant.
 function findBySelector(root: DescribeNode, selector: Selector): DescribeNode {
@@ -130,7 +154,8 @@ function findBySelector(root: DescribeNode, selector: Selector): DescribeNode {
       `${candidates.length} visible elements match the selector ${named}. Narrow it, or call describe and use a ref.`
     );
   }
-  return candidates[0] ?? pick;
+  const found = candidates[0] ?? pick;
+  return isActionable(found) ? found : (actionableHolder(root, selector, found) ?? found);
 }
 
 function keyboardFrame(items: readonly LayoutItem[]): DescribeFrame | undefined {

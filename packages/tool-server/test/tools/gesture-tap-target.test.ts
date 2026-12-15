@@ -124,6 +124,74 @@ describe("gesture-tap element targets", () => {
     expect(sent[0]).toMatchObject({ type: "Down", x: 0.5, y: 0.225 });
   });
 
+  it("refuses a selector that names the text inside a switch row with no point on its switch", async () => {
+    show({
+      role: "AXSwitch",
+      label: "Notify",
+      frame: { x: 0.05, y: 0.2, width: 0.9, height: 0.05 },
+      children: [
+        {
+          role: "AXStaticText",
+          label: "Notify",
+          frame: { x: 0.08, y: 0.21, width: 0.2, height: 0.03 },
+          children: [],
+        },
+      ],
+    });
+
+    expect(
+      await errorCode(tool.execute(services, { udid: UDID, selector: { text: "Notify" } }))
+    ).toBe(FAILURE_CODES.ELEMENT_SWITCH_NO_POINT);
+    expect(sent).toEqual([]);
+  });
+
+  it("taps text inside a clickable card whose label differs from it, not the card", async () => {
+    const text = (label: string, y: number): DescribeNode => ({
+      role: "TextView",
+      label,
+      frame: { x: 0.1, y, width: 0.4, height: 0.04 },
+      children: [],
+    });
+    show({
+      role: "View",
+      label: "Order 123 / Cancel order / Track package",
+      clickable: true,
+      frame: { x: 0, y: 0.1, width: 1, height: 0.4 },
+      children: [
+        text("Order 123", 0.12),
+        button("Cancel order", 0.25),
+        text("Track package", 0.42),
+      ],
+    });
+
+    await tool.execute(services, { udid: UDID, selector: { text: "Track package" } });
+    expect(sent[0]).toMatchObject({
+      type: "Down",
+      x: expect.closeTo(0.3),
+      y: expect.closeTo(0.44),
+    });
+  });
+
+  it("taps a heading inside a focused web view titled like it, not the web view", async () => {
+    show({
+      role: "WebView",
+      label: "Settings",
+      focused: true,
+      frame: { x: 0, y: 0.1, width: 1, height: 0.9 },
+      children: [
+        {
+          role: "StaticText",
+          label: "Settings",
+          frame: { x: 0.1, y: 0.15, width: 0.4, height: 0.05 },
+          children: [],
+        },
+      ],
+    });
+
+    await tool.execute(services, { udid: UDID, selector: { text: "Settings" } });
+    expect(sent[0]).toMatchObject({ x: expect.closeTo(0.3), y: expect.closeTo(0.175) });
+  });
+
   it("taps the one control among matches that also show as text", async () => {
     show(
       {
