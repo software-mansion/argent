@@ -21,6 +21,14 @@ interface ElementRefEntry {
   frame: DescribeFrame;
   /** How many actionable elements of the describe had this identity. */
   lookAlikes: number;
+  field?: FieldKind;
+}
+
+/** A text field's role and identifier, how many fields share them, and its hint. */
+interface FieldKind {
+  kind: string;
+  count: number;
+  hint: string;
 }
 
 interface DeviceRefs {
@@ -55,7 +63,8 @@ function isTextInput(n: Pick<DescribeNode, "role" | "password">): boolean {
 }
 
 // Android and HarmonyOS label a text field with the text it holds, so there a
-// field's label is left out: filling it would make it another element.
+// field is known by its hint (Android) or by role and identifier only:
+// filling it would make it another element.
 const TEXT_LABEL_SOURCES: ReadonlySet<DescribeSource> = new Set([
   "uiautomator",
   "android-devtools",
@@ -69,7 +78,7 @@ function labelIsText(n: DescribeNode, source: DescribeSource): boolean {
 }
 
 function ownIdentity(n: DescribeNode, source: DescribeSource): string {
-  const label = labelIsText(n, source) ? "" : (n.label ?? "");
+  const label = labelIsText(n, source) ? (n.hint ?? "") : (n.label ?? "");
   return JSON.stringify([n.role, n.identifier ?? "", label]);
 }
 
@@ -116,6 +125,7 @@ interface Identity {
   row: string;
   /** How many actionable nodes have `identity`. */
   count: number;
+  field?: FieldKind;
 }
 
 /** Each actionable node's identity, with its row's text when it has look-alikes. */
@@ -132,15 +142,32 @@ function identities(
     return { n, row, identity: ownCounts.get(own)! > 1 ? row : own };
   });
   const counts = countBy(withRows, ({ identity }) => identity);
+  const kindOf = (n: DescribeNode) => JSON.stringify([n.role, n.identifier ?? ""]);
+  const fields = actionable.filter((n) => labelIsText(n, source));
+  const kindCounts = countBy(fields, kindOf);
+  const fieldOf = (n: DescribeNode): FieldKind | undefined =>
+    labelIsText(n, source)
+      ? { kind: kindOf(n), count: kindCounts.get(kindOf(n))!, hint: n.hint ?? "" }
+      : undefined;
   return new Map(
-    withRows.map(({ n, row, identity }) => [n, { identity, row, count: counts.get(identity)! }])
+    withRows.map(({ n, row, identity }) => [
+      n,
+      { identity, row, count: counts.get(identity)!, field: fieldOf(n) },
+    ])
   );
+}
+
+// A placeholder a field draws can go once it holds text, which leaves it no hint.
+function isOnlyField(a: FieldKind | undefined, b: FieldKind | undefined): boolean {
+  if (!a || !b || a.kind !== b.kind || a.count !== 1 || b.count !== 1) return false;
+  return a.hint === "" || b.hint === "";
 }
 
 // An element that alone has its identity also stays itself while look-alikes
 // of it come or go, as long as its row's text stays.
 function isEntryOf(entry: ElementRefEntry, id: Identity): boolean {
   if (entry.identity === id.identity) return entry.lookAlikes === id.count;
+  if (isOnlyField(entry.field, id.field)) return true;
   return entry.lookAlikes === 1 && id.count === 1 && entry.row === id.row;
 }
 
@@ -188,7 +215,13 @@ export function assignElementRefs(
     const ref =
       previousRef(device, device.layout === layout, claimed, n, id) ?? `e${device.next++}`;
     claimed.add(ref);
-    entries.set(ref, { identity: id.identity, row: id.row, frame: n.frame, lookAlikes: id.count });
+    entries.set(ref, {
+      identity: id.identity,
+      row: id.row,
+      frame: n.frame,
+      lookAlikes: id.count,
+      field: id.field,
+    });
     refs.set(n, ref);
   }
   devices.set(deviceId, { entries, next: device.next, layout });

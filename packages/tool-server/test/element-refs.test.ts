@@ -6,6 +6,7 @@ import {
   layoutDescribeTree,
   layoutNodes,
 } from "../src/tools/describe/format-tree";
+import { parseUiAutomatorDump } from "../src/tools/describe/platforms/android/uiautomator-parser";
 import { assignElementRefs, locateElementRef, resetElementRefs } from "../src/utils/element-refs";
 
 const DEVICE = "sim-1";
@@ -152,6 +153,83 @@ describe("element refs", () => {
     const filled = fields("Acme");
     expect(locateElementRef(DEVICE, "e1", filled, "uiautomator")).toBe(filled[0]);
     expect(describeText(screen(...filled), "uiautomator")).toContain('[e1] TextField "Acme"');
+  });
+
+  it("keeps Android text fields' refs by their hints while filling scrolls the form", () => {
+    const field = (text: string, hint: string, top: number) =>
+      `<node class="android.widget.EditText" text="${text}" hint="${hint}" clickable="true" bounds="[100,${top}][900,${top + 100}]"/>`;
+    const dump = (...fields: string[]) =>
+      parseUiAutomatorDump(`<hierarchy>${fields.join("")}</hierarchy>`, 1000, 2000);
+    const nodesOf = (root: DescribeNode) =>
+      layoutNodes(layoutDescribeTree(root, { source: "android-devtools" }));
+    describeText(
+      dump(
+        field("First name", "First name", 600),
+        field("Last name", "Last name", 800),
+        field("Company", "Company", 1000),
+        field("Notes", "Notes", 1800)
+      ),
+      "android-devtools"
+    );
+    const filled = nodesOf(
+      dump(
+        field("Ann", "First name", 300),
+        field("Last name", "Last name", 500),
+        field("Company", "Company", 700)
+      )
+    );
+    expect(locateElementRef(DEVICE, "e2", filled, "android-devtools").label).toBe("Last name");
+    expect(locateElementRef(DEVICE, "e1", filled, "android-devtools").label).toBe("Ann");
+  });
+
+  it("keeps a Compose text field's ref by the label it draws inside itself", () => {
+    const company = (text: string, top: number, inside: string) =>
+      `<node class="android.widget.EditText" text="${text}" clickable="true" bounds="[100,${top}][900,${top + 100}]">${inside}</node>`;
+    const label = (top: number) =>
+      `<node class="android.widget.TextView" text="Company" bounds="[120,${top}][400,${top + 40}]"/>`;
+    const clear = (top: number) =>
+      `<node class="android.view.View" content-desc="Delete Company" clickable="true" bounds="[800,${top}][900,${top + 100}]"/>`;
+    const notes = (top: number) =>
+      `<node class="android.widget.EditText" text="" clickable="true" bounds="[100,${top}][900,${top + 100}]"><node class="android.widget.TextView" text="Notes" bounds="[120,${top + 30}][400,${top + 70}]"/></node>`;
+    const dump = (...fields: string[]) =>
+      parseUiAutomatorDump(`<hierarchy>${fields.join("")}</hierarchy>`, 1000, 2000);
+    describeText(dump(company("", 600, label(630)), notes(800)), "android-devtools");
+    const filled = layoutNodes(
+      layoutDescribeTree(dump(company("Acme", 500, label(490) + clear(500)), notes(700)), {
+        source: "android-devtools",
+      })
+    );
+    expect(locateElementRef(DEVICE, "e1", filled, "android-devtools").label).toBe("Acme");
+    expect(locateElementRef(DEVICE, "e2", filled, "android-devtools").label).toBe("Notes");
+  });
+
+  it("keeps a lone Android field's ref when the placeholder it draws goes", () => {
+    const message = (text: string, inside: string) =>
+      `<hierarchy><node class="android.widget.EditText" text="${text}" clickable="true" bounds="[100,1800][900,1900]">${inside}</node></hierarchy>`;
+    const placeholder = `<node class="android.widget.TextView" text="Message" bounds="[120,1830][400,1870]"/>`;
+    describeText(parseUiAutomatorDump(message("", placeholder), 1000, 2000), "android-devtools");
+    const typed = layoutNodes(
+      layoutDescribeTree(parseUiAutomatorDump(message("hi", ""), 1000, 2000), {
+        source: "android-devtools",
+      })
+    );
+    expect(locateElementRef(DEVICE, "e1", typed, "android-devtools").label).toBe("hi");
+  });
+
+  it("gives no lone Android field the ref of a lone field with another hint", () => {
+    const screenWith = (hint: string) =>
+      parseUiAutomatorDump(
+        `<hierarchy><node class="android.widget.EditText" text="" hint="${hint}" clickable="true" bounds="[100,200][900,300]"/></hierarchy>`,
+        1000,
+        2000
+      );
+    describeText(screenWith("Search"), "android-devtools");
+    const other = layoutNodes(
+      layoutDescribeTree(screenWith("Write a comment"), { source: "android-devtools" })
+    );
+    expect(failureCode(() => locateElementRef(DEVICE, "e1", other, "android-devtools"))).toBe(
+      FAILURE_CODES.ELEMENT_REF_STALE
+    );
   });
 
   it("tells iOS text fields apart by label when a form scrolls", () => {

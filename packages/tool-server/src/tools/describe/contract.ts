@@ -24,8 +24,9 @@ export interface DescribeNode {
   tapPoint?: DescribePoint;
   children: DescribeNode[];
   label?: string;
-  // The element's VoiceOver hint (iOS simulator). Not the same thing as the
-  // result-level `hint` on DescribeTreeData, which is a note about the read.
+  // The element's VoiceOver hint (iOS simulator), or a text field's placeholder
+  // (Android). Not the same thing as the result-level `hint` on
+  // DescribeTreeData, which is a note about the read.
   hint?: string;
   identifier?: string;
   value?: string;

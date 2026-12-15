@@ -263,6 +263,7 @@ interface UiNode {
   label?: string;
   identifier?: string;
   value?: string;
+  hint?: string;
   clickable: boolean;
   longClickable: boolean;
   scrollable: boolean;
@@ -407,6 +408,26 @@ export function descendantText(parsed: ParsedXmlNode, maxChars = 120): string {
     }
   }
   return joinDescendantText(parts, maxChars);
+}
+
+function isTappable(attrs: Record<string, string>): boolean {
+  return attrIsTrue(attrs, "clickable") || attrIsTrue(attrs, "long-clickable");
+}
+
+function drawnTexts(parsed: ParsedXmlNode): string[] {
+  return parsed.children
+    .filter((c) => c.tag === "node" && visibleToUser(c.attrs) && !isTappable(c.attrs))
+    .filter((c) => !attrIsTrue(c.attrs, "password"))
+    .flatMap((c) => [c.attrs.text ?? "", c.attrs["content-desc"] ?? "", ...drawnTexts(c)]);
+}
+
+/**
+ * A text field's placeholder: its hint, else the first text a Compose field
+ * draws inside it, its label, which stays while its own text changes.
+ */
+function fieldHint(parsed: ParsedXmlNode): string {
+  const hint = (parsed.attrs.hint ?? "").trim();
+  return hint || (drawnTexts(parsed).find((t) => t.trim()) ?? "").trim();
 }
 
 /**
@@ -641,11 +662,7 @@ function computeNodeOutput(
 
   // Compound clickable with no label of its own: borrow descendant labels. Pure
   // scrollables are excluded — their descendants are a screenful of text.
-  if (
-    (attrIsTrue(attrs, "clickable") || attrIsTrue(attrs, "long-clickable")) &&
-    !label &&
-    keptChildren.length > 0
-  ) {
+  if (isTappable(attrs) && !label && keptChildren.length > 0) {
     const agg = descendantText(parsed);
     if (agg) label = agg;
   }
@@ -692,6 +709,10 @@ function computeNodeOutput(
       )
     : deriveUiAutomatorRole(cls);
   const node = makeUiNode(attrs, role, bounds, label, keptChildren);
+  if (isUiAutomatorTextInputClass(cls)) {
+    const hint = fieldHint(parsed);
+    if (hint) node.hint = hint;
+  }
   if (hiddenInScroll > 0) node.scrollHidden = hiddenInScroll;
   // Chromium sets a web node's bounds in parent in CSS pixels, not screen ones.
   if (!inWebView && isCutOff(attrs, bounds, opts)) node.clipped = true;
@@ -765,6 +786,7 @@ function finalizeUiNode(
   if (n.label) out.label = n.label;
   if (n.identifier) out.identifier = n.identifier;
   if (n.value) out.value = n.value;
+  if (n.hint) out.hint = n.hint;
   if (n.clickable) out.clickable = true;
   if (n.longClickable) out.longClickable = true;
   if (n.scrollable) out.scrollable = true;
