@@ -51,6 +51,11 @@ vi.mock("../src/utils/simulator-client", async (importOriginal) => ({
   sendCommand: (...args: unknown[]) => sendCommandMock(...args),
 }));
 
+vi.mock("../src/utils/apksim", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../src/utils/apksim")>()),
+  isApksim: async () => false,
+}));
+
 vi.mock("@argent/native-devtools-ios", () => ({
   simulatorServerBinaryPath: () => "/fake/bin/simulator-server",
   simulatorServerRunDir: () => "/fake/bin",

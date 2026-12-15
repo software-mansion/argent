@@ -24,6 +24,7 @@ import type { DescribeTreeData } from "./tools/describe/contract";
 import { describeIos } from "./tools/describe/platforms/ios";
 import { readUiOrientation } from "./utils/ios-ui-orientation";
 import { describeAndroid } from "./tools/describe/platforms/android";
+import { isApksim } from "./utils/apksim";
 
 function findUiFile(name: string): string | null {
   const candidates = [
@@ -239,7 +240,17 @@ export function createPreviewRouter(registry: Registry): Router {
         return;
       }
       const { urn, options } = simulatorServerRef(device);
-      const api = await registry.resolveService<SimulatorServerApi>(urn, options);
+      let api = await registry.resolveService<SimulatorServerApi>(urn, options);
+      if (api.transport) {
+        if (await isApksim(udid)) {
+          res.status(400).json({
+            error: `Preview is not available for apksim (id "${udid}"). Use the MCP tools (screenshot, describe, gesture-*) directly.`,
+          });
+          return;
+        }
+        await registry.disposeService(urn);
+        api = await registry.resolveService<SimulatorServerApi>(urn, options);
+      }
       // A foldable is handed the stream of the panel it renders to, resolved
       // now: the UI re-asks this route while connected to one and moves its
       // stream (and the screen its touches name) when the answer changes. When
