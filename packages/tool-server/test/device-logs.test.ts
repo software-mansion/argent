@@ -204,4 +204,17 @@ describe("device-logs tools", () => {
       cursor: 1,
     });
   });
+
+  it("fails the start when logcat exits at once", async () => {
+    const { start } = tools();
+    const serial = `emulator-${5500 + deviceNumber}`;
+
+    const started = start.execute({}, { udid: serial });
+    await vi.waitFor(() => expect(processes.length).toBe(1));
+    processes[0]!.stderr.write("logcat: invalid time\n");
+    await flush();
+    processes[0]!.emit("close", 1, null);
+
+    await expect(started).rejects.toThrow(/exited \(code 1\).*invalid time/);
+  });
 });

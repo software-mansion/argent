@@ -16,6 +16,9 @@ export const MAX_BUFFERED_LINES = 20_000;
 
 const START_TIMEOUT_MS = 10_000;
 
+/** How long logcat must keep running before its start counts, as it prints nothing on a quiet device. */
+const LOGCAT_SETTLE_MS = 500;
+
 const LOGCAT_DIVIDER = /^-{9} beginning of /;
 
 const LOG_STREAM_HEADER = /^Timestamp\s+Ty\s/;
@@ -128,8 +131,15 @@ async function logCommand(device: DeviceInfo): Promise<LogCommand> {
   return { command: "xcrun", args, waitsForHeader: true };
 }
 
-/** Resolves on the `log stream` header; rejects when the process ends, fails to spawn, or stays silent. */
-function waitForHeader(child: ChildProcess, lines: readline.Interface): Promise<void> {
+/**
+ * Resolves on the `log stream` header, or once logcat has run for a moment;
+ * rejects when the process ends, fails to spawn, or prints no header.
+ */
+function waitForStart(
+  child: ChildProcess,
+  lines: readline.Interface,
+  waitsForHeader: boolean
+): Promise<void> {
   return new Promise((resolve, reject) => {
     const onLine = (text: string) => {
       if (LOG_STREAM_HEADER.test(text)) finish();
@@ -138,10 +148,12 @@ function waitForHeader(child: ChildProcess, lines: readline.Interface): Promise<
       finish(new Error(`the log process exited (${signal ?? `code ${code}`})`));
     const onError = (err: Error) =>
       finish(new Error(`the log process failed to start: ${err.message}`));
-    const timer = setTimeout(
-      () => finish(new Error(`the log process printed nothing within ${START_TIMEOUT_MS} ms`)),
-      START_TIMEOUT_MS
-    );
+    const timer = waitsForHeader
+      ? setTimeout(
+          () => finish(new Error(`the log process printed nothing within ${START_TIMEOUT_MS} ms`)),
+          START_TIMEOUT_MS
+        )
+      : setTimeout(() => finish(), LOGCAT_SETTLE_MS);
     const finish = (err?: Error) => {
       clearTimeout(timer);
       child.off("close", onClose);
@@ -187,7 +199,7 @@ export const deviceLogCaptureBlueprint: ServiceBlueprint<DeviceLogCaptureApi, st
       stderr = (stderr + chunk.toString()).slice(-2_000);
     });
     child.on("close", (code, exitSignal) => {
-      if (stopping) return;
+      if (stopping || exitReason) return;
       exitReason = `the log process exited (${exitSignal ?? `code ${code}`}): ${stderr.trim() || "no output"}`;
     });
     child.on("error", (err) => {
@@ -202,7 +214,7 @@ export const deviceLogCaptureBlueprint: ServiceBlueprint<DeviceLogCaptureApi, st
     signal?.addEventListener("abort", onAbort, { once: true });
 
     try {
-      if (waitsForHeader) await waitForHeader(child, lines);
+      await waitForStart(child, lines, waitsForHeader);
     } catch (err) {
       stop();
       const output = stderr.trim();
