@@ -45,7 +45,7 @@ const ACTIONABLE_ROLE =
 const TEXT_INPUT_ROLE =
   /^(ax)?(textfield|securetextfield|textarea|textbox|searchfield|searchbox)$/i;
 
-function isActionable(n: DescribeNode): boolean {
+export function isActionable(n: DescribeNode): boolean {
   return Boolean(
     n.clickable ||
     n.longClickable ||

@@ -134,16 +134,14 @@ function defaultDelayMs(step: Step, next: Step | undefined, settled: boolean): n
   return DEFAULT_INTER_STEP_DELAY_MS;
 }
 
-function tapTarget(step: Step): string {
-  const { x, y, ref, selector } = step.args;
-  return JSON.stringify([x, y, ref, selector]);
-}
-
+// A tap by ref or selector reads the screen, so it waits for the last tap to settle.
 function repeatsTap(step: Step, next: Step): boolean {
   return (
     step.tool === "gesture-tap" &&
     next.tool === "gesture-tap" &&
-    tapTarget(step) === tapTarget(next)
+    step.args.x !== undefined &&
+    step.args.x === next.args.x &&
+    step.args.y === next.args.y
   );
 }
 

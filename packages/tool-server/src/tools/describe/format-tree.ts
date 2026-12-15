@@ -107,6 +107,16 @@ function isLargeImage(n: DescribeNode): boolean {
   );
 }
 
+export function isWideSwitchWithoutTapPoint(n: DescribeNode): boolean {
+  return (
+    !n.tapPoint &&
+    n.frame.width >= 0.35 &&
+    (Boolean(n.checkable || n.checked) ||
+      SWITCH_ROLE_RE.test(n.role) ||
+      (n.role === "AXButton" && (n.value === "0" || n.value === "1")))
+  );
+}
+
 function needsBounds(n: DescribeNode): boolean {
   if (
     n.scrollable ||
@@ -122,13 +132,7 @@ function needsBounds(n: DescribeNode): boolean {
   }
   // Wide toggle/switch rows without a computed tapPoint keep bounds so the
   // agent sees the full row span and can target the switch near the trailing edge.
-  if (
-    !n.tapPoint &&
-    n.frame.width >= 0.35 &&
-    (Boolean(n.checkable || n.checked) ||
-      SWITCH_ROLE_RE.test(n.role) ||
-      (n.role === "AXButton" && (n.value === "0" || n.value === "1")))
-  ) {
+  if (isWideSwitchWithoutTapPoint(n)) {
     return true;
   }
   // Large images keep bounds so agents and adaptive screenshot checks can
@@ -516,6 +520,10 @@ function matchingKeyboardMarker(n: DescribeNode, markers: ReadonlySet<string>): 
   // `keyboard`.
   const idNorm = n.identifier?.trim().toLowerCase();
   return idNorm && markers.has(idNorm) ? idNorm : undefined;
+}
+
+export function isKeyboardActionKey(n: DescribeNode): boolean {
+  return matchingKeyboardMarker(n, KEYBOARD_ACTION_MARKERS) !== undefined;
 }
 
 /**

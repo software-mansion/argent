@@ -3,11 +3,17 @@ import { FAILURE_CODES } from "@argent/registry";
 import type { DeviceInfo, Registry } from "@argent/registry";
 import type { ChromiumCdpApi } from "../blueprints/chromium-cdp";
 import {
-  getDescribeTapPoint,
+  type DescribeFrame,
   type DescribeNode,
   type DescribeTreeData,
 } from "../tools/describe/contract";
-import { layoutDescribeTree, layoutNodes } from "../tools/describe/format-tree";
+import {
+  isKeyboardActionKey,
+  isWideSwitchWithoutTapPoint,
+  layoutDescribeTree,
+  layoutNodes,
+  type LayoutItem,
+} from "../tools/describe/format-tree";
 import { describeIos } from "../tools/describe/platforms/ios";
 import { describeIosDevice } from "../tools/describe/platforms/ios-device";
 import { describeAndroid } from "../tools/describe/platforms/android";
@@ -16,8 +22,16 @@ import { describeHarmony } from "../tools/describe/platforms/harmony";
 import { describeMacos } from "../tools/describe/platforms/macos";
 import { InvalidToolInputError } from "./capability";
 import { harmonyConnectKey } from "./device-info";
-import { locateElementRef } from "./element-refs";
-import { selectorSchema, selectorToNode, type Selector } from "./ui-tree-match";
+import { isActionable, locateElementRef } from "./element-refs";
+import { coversOf, uncoveredPoint } from "./uncovered-point";
+import {
+  countedMatches,
+  coverName,
+  frameContains,
+  selectorSchema,
+  selectorToNode,
+  type Selector,
+} from "./ui-tree-match";
 
 export const elementTargetFields = {
   ref: z
@@ -27,7 +41,7 @@ export const elementTargetFields = {
     .describe("Element ref `eN` from the device's last `describe`."),
   selector: selectorSchema
     .optional()
-    .describe("Element to act on: the best visible match (all given fields must match)."),
+    .describe("Element to act on: the only visible match (all given fields must match)."),
 };
 
 export interface ElementTarget {
@@ -62,7 +76,6 @@ export function assertOneTarget(toolId: string, target: ElementTarget): void {
   }
 }
 
-/** A fresh read of the tree `describe` prints for the device. */
 function readDescribeTree(
   registry: Registry,
   device: DeviceInfo,
@@ -82,38 +95,120 @@ function readDescribeTree(
   throw new InvalidToolInputError(`${device.platform} takes no ref or selector.`);
 }
 
-function findTarget(deviceId: string, data: DescribeTreeData, target: ElementTarget): DescribeNode {
-  if (target.ref) {
-    const nodes = layoutNodes(layoutDescribeTree(data.tree, { source: data.source }));
-    return locateElementRef(deviceId, target.ref, nodes);
-  }
-  const node = selectorToNode(data.tree, target.selector!);
-  if (!node) {
-    throw new InvalidToolInputError(
-      `No visible element matches the selector ${JSON.stringify(target.selector)}.`,
-      { error_code: FAILURE_CODES.ELEMENT_SELECTOR_NO_MATCH, failure_stage: "element_target" }
+function targetError(
+  code:
+    | "ELEMENT_SELECTOR_NO_MATCH"
+    | "ELEMENT_SELECTOR_AMBIGUOUS"
+    | "ELEMENT_SWITCH_NO_POINT"
+    | "ELEMENT_UNDER_KEYBOARD"
+    | "ELEMENT_COVERED",
+  message: string
+): InvalidToolInputError {
+  return new InvalidToolInputError(message, {
+    error_code: FAILURE_CODES[code],
+    failure_stage: "element_target",
+  });
+}
+
+// A control's text often shows again in a title or a label beside it; the
+// control is the one meant.
+function findBySelector(root: DescribeNode, selector: Selector): DescribeNode {
+  const named = JSON.stringify(selector);
+  const pick = selectorToNode(root, selector);
+  if (!pick) {
+    throw targetError(
+      "ELEMENT_SELECTOR_NO_MATCH",
+      `No visible element matches the selector ${named}.`
     );
   }
-  return node;
+  const matches = countedMatches(root, selector, pick);
+  const actionable = matches.filter(isActionable);
+  const candidates = actionable.length > 0 ? actionable : matches;
+  if (candidates.length > 1) {
+    throw targetError(
+      "ELEMENT_SELECTOR_AMBIGUOUS",
+      `${candidates.length} visible elements match the selector ${named}. Narrow it, or call describe and use a ref.`
+    );
+  }
+  return candidates[0] ?? pick;
 }
+
+function keyboardFrame(items: readonly LayoutItem[]): DescribeFrame | undefined {
+  for (const item of items) if ("keyboard" in item) return item.keyboard;
+  return undefined;
+}
+
+function assertAboveKeyboard(
+  node: DescribeNode,
+  point: TapPoint,
+  items: readonly LayoutItem[],
+  target: ElementTarget
+): void {
+  const keyboard = keyboardFrame(items);
+  if (!keyboard || isKeyboardActionKey(node) || !frameContains(keyboard, point.x, point.y)) return;
+  throw targetError(
+    "ELEMENT_UNDER_KEYBOARD",
+    `The software keyboard covers ${targetLabel(target)}. Dismiss the keyboard or scroll the element into view first.`
+  );
+}
+
+type TapPoint = { x: number; y: number };
 
 function clamp01(n: number): number {
   return Math.min(1, Math.max(0, n));
 }
 
+function tapPointOf(node: DescribeNode, data: DescribeTreeData, target: ElementTarget): TapPoint {
+  if (node.tapPoint) return { x: clamp01(node.tapPoint.x), y: clamp01(node.tapPoint.y) };
+  const covers = coversOf(data.tree, node, data.source);
+  const point = uncoveredPoint(node.frame, covers);
+  if (!point) {
+    throw targetError(
+      "ELEMENT_COVERED",
+      `${coverName(covers[0]!)} covers ${targetLabel(target)}. Scroll it into view or close what covers it first.`
+    );
+  }
+  return { x: clamp01(point.x), y: clamp01(point.y) };
+}
+
+function findTarget(
+  deviceId: string,
+  data: DescribeTreeData,
+  target: ElementTarget
+): { node: DescribeNode; point: TapPoint } {
+  const items = layoutDescribeTree(data.tree, { source: data.source });
+  const node = target.ref
+    ? locateElementRef(deviceId, target.ref, layoutNodes(items), data.source)
+    : findBySelector(data.tree, target.selector!);
+  const point = tapPointOf(node, data, target);
+  assertAboveKeyboard(node, point, items, target);
+  return { node, point };
+}
+
+// The middle of a wide switch row can be its label, which toggles nothing. An
+// Android row that takes the click itself toggles wherever it is tapped.
+function assertTapPointToggles(node: DescribeNode, target: ElementTarget): void {
+  if (node.clickable || !isWideSwitchWithoutTapPoint(node)) return;
+  throw targetError(
+    "ELEMENT_SWITCH_NO_POINT",
+    `${targetLabel(target)} is a switch row with no known point on its switch. Tap the switch with x and y inside the row's bounds from describe.`
+  );
+}
+
 /**
  * The normalized point to act on: x and y as given, or where a fresh read
- * shows the element of `ref` or `selector` (its tap point, else its center).
+ * shows the element of `ref` or `selector`: its tap point, else a point of it
+ * nothing drawn over it holds.
  */
 export async function resolveTargetPoint(
   registry: Registry,
   device: DeviceInfo,
   services: Record<string, unknown>,
   target: ElementTarget
-): Promise<{ x: number; y: number }> {
+): Promise<TapPoint> {
   if (!hasElementTarget(target)) return { x: target.x!, y: target.y! };
   const data = await readDescribeTree(registry, device, services);
-  const node = findTarget(device.id, data, target);
-  const point = node.tapPoint ?? getDescribeTapPoint(node.frame);
-  return { x: clamp01(point.x), y: clamp01(point.y) };
+  const { node, point } = findTarget(device.id, data, target);
+  assertTapPointToggles(node, target);
+  return point;
 }

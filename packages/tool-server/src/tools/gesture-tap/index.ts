@@ -286,7 +286,7 @@ async function tapAtPoint(
 export const gestureTapTool: ToolDefinition<Params, Result> = {
   id: "gesture-tap",
   description: `Press (tap, or click on Chromium<flag:macos-apps>/Mac</flag:macos-apps>) at normalized [0,1] \`x\`,\`y\` taken from \`describe\`, or at an element given by \`ref\` or \`selector\` (exactly one of the three), which a fresh read locates.
-Use when tapping a button, link, or control. Returns { tapped: true, timestampMs, reactivated?, warning? } (on physical iOS, \`reactivated: true\` means re-fronted; re-describe). Fails with ELEMENT_REF_STALE or ELEMENT_REF_AMBIGUOUS (call \`describe\` again) or ELEMENT_SELECTOR_NO_MATCH, or if the device backend is unreachable.`,
+Use when tapping a button, link, or control. Returns { tapped: true, timestampMs, reactivated?, warning? } (on physical iOS, \`reactivated: true\` means re-fronted; re-describe). Fails with ELEMENT_REF_STALE or ELEMENT_REF_AMBIGUOUS (call \`describe\` again), ELEMENT_SELECTOR_NO_MATCH, ELEMENT_SELECTOR_AMBIGUOUS (narrow the selector or use a ref), ELEMENT_SWITCH_NO_POINT (tap the switch by x and y), ELEMENT_UNDER_KEYBOARD, ELEMENT_COVERED, or if the device backend is unreachable.`,
   zodSchema,
   alwaysLoad: true,
   // A physical iPhone's first call waits out the runner build, past the MCP fetch timeout,

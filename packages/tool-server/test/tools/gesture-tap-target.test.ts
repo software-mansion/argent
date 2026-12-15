@@ -62,7 +62,7 @@ beforeEach(() => {
 
 describe("gesture-tap element targets", () => {
   it("taps a ref where a fresh read shows its element", async () => {
-    assignElementRefs(UDID, show(button("Save", 0.1)));
+    assignElementRefs(UDID, show(button("Save", 0.1)), "uiautomator");
     show(button("Cancel", 0.1), button("Save", 0.5));
 
     await tool.execute(services, { udid: UDID, ref: "e1" });
@@ -74,7 +74,7 @@ describe("gesture-tap element targets", () => {
   });
 
   it("fails without a touch when the element of a ref is gone", async () => {
-    assignElementRefs(UDID, show(button("Save", 0.1)));
+    assignElementRefs(UDID, show(button("Save", 0.1)), "uiautomator");
     show(button("Cancel", 0.1));
 
     expect(await errorCode(tool.execute(services, { udid: UDID, ref: "e1" }))).toBe(
@@ -92,6 +92,124 @@ describe("gesture-tap element targets", () => {
     expect(
       await errorCode(tool.execute(services, { udid: UDID, selector: { text: "Delete" } }))
     ).toBe(FAILURE_CODES.ELEMENT_SELECTOR_NO_MATCH);
+  });
+
+  it("fails without a touch when several elements match the selector", async () => {
+    show(button("Delete", 0.1), button("Delete", 0.3));
+
+    expect(
+      await errorCode(tool.execute(services, { udid: UDID, selector: { text: "Delete" } }))
+    ).toBe(FAILURE_CODES.ELEMENT_SELECTOR_AMBIGUOUS);
+    expect(sent).toEqual([]);
+  });
+
+  it("refuses a wide switch row with no point on its switch, but taps a clickable one", async () => {
+    const row = (clickable: boolean): DescribeNode => ({
+      role: "Switch",
+      label: "Notify",
+      checkable: true,
+      clickable,
+      frame: { x: 0.05, y: 0.2, width: 0.9, height: 0.05 },
+      children: [],
+    });
+    assignElementRefs(UDID, show(row(false)), "uiautomator");
+
+    expect(await errorCode(tool.execute(services, { udid: UDID, ref: "e1" }))).toBe(
+      FAILURE_CODES.ELEMENT_SWITCH_NO_POINT
+    );
+    expect(sent).toEqual([]);
+
+    show(row(true));
+    await tool.execute(services, { udid: UDID, selector: { text: "Notify" } });
+    expect(sent[0]).toMatchObject({ type: "Down", x: 0.5, y: 0.225 });
+  });
+
+  it("taps the one control among matches that also show as text", async () => {
+    show(
+      {
+        role: "TextView",
+        label: "Home",
+        frame: { x: 0.1, y: 0.02, width: 0.3, height: 0.05 },
+        children: [],
+      },
+      button("Home", 0.9)
+    );
+
+    await tool.execute(services, { udid: UDID, selector: { text: "Home" } });
+    expect(sent[0]).toMatchObject({ type: "Down", x: 0.5, y: expect.closeTo(0.95) });
+  });
+
+  it("refuses an element under the iOS software keyboard, but taps its submit key", async () => {
+    const key = (label: string, x: number, y: number, identifier?: string): DescribeNode => ({
+      role: identifier ? "AXButton" : "AXGroup",
+      label,
+      ...(identifier ? { identifier } : {}),
+      frame: { x, y, width: 0.095, height: 0.06 },
+      children: [],
+    });
+    const rows = ["QWERTYUIOP", "ASDFGHJKL", "ZXCVBNM"];
+    screen = {
+      source: "ax-service",
+      tree: {
+        role: "AXGroup",
+        frame: { x: 0, y: 0, width: 1, height: 1 },
+        children: [
+          {
+            role: "AXButton",
+            label: "Save",
+            frame: { x: 0.1, y: 0.7, width: 0.8, height: 0.05 },
+            children: [],
+          },
+          ...rows.flatMap((row, r) =>
+            [...row].map((l, c) => key(l, 0.01 + c * 0.098, 0.675 + r * 0.062))
+          ),
+          key("shift", 0.01, 0.8, "shift"),
+          key("space", 0.25, 0.86, "space"),
+          key("delete", 0.86, 0.8, "delete"),
+          key("Return", 0.76, 0.86, "Return"),
+        ],
+      },
+    };
+
+    expect(
+      await errorCode(tool.execute(services, { udid: UDID, selector: { text: "Save" } }))
+    ).toBe(FAILURE_CODES.ELEMENT_UNDER_KEYBOARD);
+    expect(sent).toEqual([]);
+
+    await tool.execute(services, { udid: UDID, selector: { identifier: "Return" } });
+    expect(sent[0]).toMatchObject({ type: "Down" });
+  });
+
+  it("taps the part of an element that a view drawn over it leaves free", async () => {
+    const row: DescribeNode = {
+      role: "LinearLayout",
+      label: "Display",
+      clickable: true,
+      frame: { x: 0.026, y: 0.929, width: 0.948, height: 0.068 },
+      children: [],
+    };
+    const searchBar: DescribeNode = {
+      role: "LinearLayout",
+      label: "Search",
+      clickable: true,
+      frame: { x: 0.182, y: 0.908, width: 0.635, height: 0.062 },
+      children: [],
+    };
+    assignElementRefs(UDID, show(row, searchBar), "uiautomator");
+
+    await tool.execute(services, { udid: UDID, ref: "e1" });
+    expect(sent[0]).toMatchObject({
+      type: "Down",
+      x: expect.closeTo(0.5),
+      y: expect.closeTo(0.9835),
+    });
+
+    sent.length = 0;
+    show(row, { ...searchBar, frame: { x: 0, y: 0.9, width: 1, height: 0.1 } });
+    expect(await errorCode(tool.execute(services, { udid: UDID, ref: "e1" }))).toBe(
+      FAILURE_CODES.ELEMENT_COVERED
+    );
+    expect(sent).toEqual([]);
   });
 
   it("takes exactly one target", async () => {

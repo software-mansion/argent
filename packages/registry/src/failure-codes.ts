@@ -463,6 +463,14 @@ export const FAILURE_CODES = {
   ELEMENT_REF_AMBIGUOUS: "ELEMENT_REF_AMBIGUOUS",
   /** No visible element matches the selector an action was given instead of coordinates. */
   ELEMENT_SELECTOR_NO_MATCH: "ELEMENT_SELECTOR_NO_MATCH",
+  /** More than one visible element matches the selector an action was given. */
+  ELEMENT_SELECTOR_AMBIGUOUS: "ELEMENT_SELECTOR_AMBIGUOUS",
+  /** A ref or selector names a wide switch row with no known point on its switch. */
+  ELEMENT_SWITCH_NO_POINT: "ELEMENT_SWITCH_NO_POINT",
+  /** The software keyboard covers the element that a ref or selector names. */
+  ELEMENT_UNDER_KEYBOARD: "ELEMENT_UNDER_KEYBOARD",
+  /** Views drawn over the element that a ref or selector names leave no point of it to tap. */
+  ELEMENT_COVERED: "ELEMENT_COVERED",
   SECRET_PLACEHOLDER_UNKNOWN: "SECRET_PLACEHOLDER_UNKNOWN",
 
   SCREENSHOT_DIFF_INPUT_INVALID: "SCREENSHOT_DIFF_INPUT_INVALID",
