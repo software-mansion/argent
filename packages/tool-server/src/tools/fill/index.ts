@@ -1,6 +1,12 @@
 import { z } from "zod";
 import { FAILURE_CODES, getFailureSignal } from "@argent/registry";
-import type { Registry, ServiceRef, ToolCapability, ToolDefinition } from "@argent/registry";
+import type {
+  DeviceInfo,
+  Registry,
+  ServiceRef,
+  ToolCapability,
+  ToolDefinition,
+} from "@argent/registry";
 import { dispatchByPlatform } from "../../utils/cross-platform-tool";
 import {
   assertSupported,
@@ -21,7 +27,7 @@ import { fillByDeviceKeys } from "./keys";
 import type { FillParams, FillResult } from "./types";
 import { elementTargetFields, hasElementTarget } from "../../utils/element-target";
 import { sleep } from "../../utils/timing";
-import { resolveDevice } from "../../utils/device-info";
+import { isIosPhysicalDevice, resolveDevice } from "../../utils/device-info";
 import { chromiumCdpRef } from "../../blueprints/chromium-cdp";
 import { FOCUS_POLL_MS, FOCUS_WAIT_MS, focusTarget } from "./target";
 
@@ -48,6 +54,26 @@ const zodSchema = z.object({
 });
 
 type Params = z.infer<typeof zodSchema>;
+
+async function tvKind(device: DeviceInfo): Promise<string | undefined> {
+  if (device.platform === "ios" && !isIosPhysicalDevice(device)) {
+    return (await isTvOsSimulator(device.id)) ? "tvOS" : undefined;
+  }
+  if (device.platform === "ios-remote") {
+    return (await isRemoteTvOsSimulator(device.id)) ? "tvOS" : undefined;
+  }
+  if (device.platform === "android") {
+    return (await isAndroidTv(device.id)) ? "Android TV" : undefined;
+  }
+  return undefined;
+}
+
+/** Refuses a device fill does not support before anything taps it. */
+async function assertFillable(device: DeviceInfo): Promise<void> {
+  assertSupported("fill", capability, device);
+  const tv = await tvKind(device);
+  if (tv) throw new UnsupportedOperationError("fill", device, tv);
+}
 
 function isNoFocusedField(err: unknown): boolean {
   return getFailureSignal(err)?.error_code === FAILURE_CODES.FILL_NO_FOCUSED_FIELD;
@@ -158,7 +184,7 @@ Fails with FILL_TARGET_NOT_TEXT_FIELD when \`ref\` or \`selector\` names no text
           throw new InvalidToolInputError("fill takes ref or selector, not both.");
         }
         const device = resolveDevice(params.udid);
-        assertSupported("fill", capability, device);
+        await assertFillable(device);
         await focusTarget(registry, device, services, params, options);
         return await fillOnceFocused(fill);
       } catch (err) {

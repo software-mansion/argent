@@ -434,6 +434,16 @@ describe("fill: ref or selector", () => {
     expect(helper.setText).not.toHaveBeenCalled();
   });
 
+  it("refuses a tvOS simulator before any tap", async () => {
+    vi.mocked(isTvOsSimulator).mockResolvedValueOnce(true);
+    const registry = targetRegistry({});
+    const err = await createFillTool(registry)
+      .execute({}, { udid: IOS, text: "x", ref: "e1" })
+      .catch((e: unknown) => e);
+    expect(getFailureSignal(err)?.error_code).toBe("TOOL_CAPABILITY_UNSUPPORTED_OPERATION");
+    expect(registry.invokeTool).not.toHaveBeenCalled();
+  });
+
   it("does not retry a fill without a target", async () => {
     const helper = helperAnswers({ focused: false, verified: false });
     const err = await failure({ helper }, ANDROID, "x");
