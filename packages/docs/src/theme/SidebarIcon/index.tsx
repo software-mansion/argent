@@ -28,6 +28,7 @@ import {
   SquareTerminal,
   SwatchBook,
   Terminal,
+  TestTubeDiagonal,
   Timer,
   Video,
   Workflow,
@@ -49,7 +50,6 @@ import {
   Jenkins,
   Maestro,
   Patrol,
-  WebdriverIO,
   Xcode,
   type BrandIcon,
 } from "./brands";
@@ -91,6 +91,7 @@ export const ICONS: Record<string, LucideIcon | BrandIcon> = {
   "square-terminal": SquareTerminal,
   "swatch-book": SwatchBook,
   "terminal": Terminal,
+  "test-tube-diagonal": TestTubeDiagonal,
   "timer": Timer,
   "video": Video,
   "workflow": Workflow,
@@ -108,7 +109,6 @@ export const ICONS: Record<string, LucideIcon | BrandIcon> = {
   "brand-jenkins": Jenkins,
   "brand-maestro": Maestro,
   "brand-patrol": Patrol,
-  "brand-webdriverio": WebdriverIO,
   "brand-xcode": Xcode,
 };
 

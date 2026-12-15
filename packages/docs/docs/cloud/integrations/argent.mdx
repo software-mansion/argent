@@ -89,7 +89,7 @@ The CLI has builds for these platforms:
 
 On macOS, use the Apple silicon build of Node.js. Under Rosetta, Argent cannot run the CLI. On other computers, Argent has no CLI and shows no hosted simulators. On Windows, install Argent in WSL.
 
-For development, set `ARGENT_DEV_CLOUD_BIN` to the path of another CLI binary. The file name must start with `argent-cloud`. Argent then runs that binary instead. Argent ignores `ARGENT_CLOUD_BIN`. `argent cloud install-shims` sets that variable for the [Maestro](/docs/cloud/integrations/maestro) and [Appium](/docs/cloud/integrations/appium) shims. See [Configuration](/docs/reference/configuration#devices).
+For development, set `ARGENT_DEV_CLOUD_BIN` to the path of another CLI binary. The file name must start with `argent-cloud`. Argent then runs that binary instead. Argent ignores `ARGENT_CLOUD_BIN`. `argent cloud install-shims` sets that variable for the [Maestro](/docs/cloud/integrations/test-frameworks/maestro) and [Appium](/docs/cloud/integrations/test-frameworks/appium) shims. See [Configuration](/docs/reference/configuration#devices).
 
 The CLI that Argent includes and the standalone CLI use the same daemon when they use the same `ARGENT_CLOUD_SESSION`. A CLI version 1.6.0 or later can take over a daemon that an older CLI version 1.6.0 or later started. The daemon keeps its login and continues to hold its sessions.
 
