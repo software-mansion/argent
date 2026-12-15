@@ -240,8 +240,9 @@ export interface DescribeTreeData {
   cursorNotLanded?: boolean;
   // Size the frames were normalized against, in the source's native units
   // (Android px, iOS pt), so only the aspect ratio compares across sources —
-  // which is what the rotate directive's circle geometry reads it for. Set
-  // only by the flow tree adapters that know it.
+  // which is what the rotate directive's circle geometry reads it for, and
+  // what `describe` with `format: "json"` scales its rects by. Set by the
+  // sources that know it.
   screen?: { width: number; height: number };
   // `tree` as a result may quote it, node for node, from the iOS simulator
   // adapter once a secret was typed on the device: the text of each text input

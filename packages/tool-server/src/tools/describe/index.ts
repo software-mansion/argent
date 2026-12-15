@@ -22,18 +22,25 @@ import { isTvOsSimulator } from "../../utils/ios-devices";
 import { isAndroidTv } from "../../utils/adb";
 import { formatDescribeTree, layoutDescribeTree, layoutNodes } from "./format-tree";
 import { assignElementRefs } from "../../utils/element-refs";
+import { toDescribeJson, type DescribeJsonResult } from "./json-tree";
 import { consumeSettledTree } from "../../utils/settled-tree-cache";
 
 // Renders the adapter-internal `tree` to text and drops it, so the caller (LLM)
 // never pays for the JSON tree. Most pruning stays in the per-platform adapters.
 // Vega is remote-driven, so nothing there takes a ref.
-function withDescription(deviceId: string, data: DescribeTreeData, raw?: boolean): DescribeResult {
+function withDescription(
+  deviceId: string,
+  data: DescribeTreeData,
+  params: Pick<Params, "raw" | "format">
+): DescribeResult | DescribeJsonResult {
+  const raw = params.raw;
   const opts = { source: data.source, raw };
   const items = layoutDescribeTree(data.tree, opts);
   const refs =
     raw || data.source === "vega-automation"
       ? undefined
       : assignElementRefs(deviceId, layoutNodes(items));
+  if (params.format === "json") return toDescribeJson(data, items, refs);
   const out: DescribeResult = {
     description: formatDescribeTree(data.tree, { ...opts, refs }, items),
     source: data.source,
@@ -44,6 +51,11 @@ function withDescription(deviceId: string, data: DescribeTreeData, raw?: boolean
   if (data.partial) out.partial = data.partial;
   if (data.stale) out.stale = data.stale;
   return out;
+}
+
+function viewportSize(chromium: ChromiumCdpApi): { width: number; height: number } {
+  const { width, height } = chromium.getViewport();
+  return { width, height };
 }
 
 const capability: ToolCapability = {
@@ -76,7 +88,7 @@ function makeDescribeExecute(
   services: Record<string, unknown>,
   params: Params,
   options?: InvokeToolOptions
-) => Promise<DescribeResult> {
+) => Promise<DescribeResult | DescribeJsonResult> {
   const tryCached = (
     deviceId: string,
     params: Params,
@@ -90,7 +102,7 @@ function makeDescribeExecute(
     Record<string, unknown>,
     Record<string, unknown>,
     Params,
-    DescribeResult,
+    DescribeResult | DescribeJsonResult,
     ChromiumServices,
     Record<string, unknown>
   >({
@@ -109,7 +121,7 @@ function makeDescribeExecute(
                 tryCached(device.id, params, options) ??
                   (await describeIos(registry, device, params, { isTvOs: false }))
               ),
-              params.raw
+              params
             ),
     },
     iosDevice: {
@@ -118,7 +130,7 @@ function makeDescribeExecute(
         withDescription(
           device.id,
           tryCached(device.id, params, options) ?? (await describeIosDevice(registry, device)),
-          params.raw
+          params
         ),
     },
     iosRemote: {
@@ -134,7 +146,7 @@ function makeDescribeExecute(
             tryCached(device.id, params, options) ??
               (await describeIos(registry, device, params, { isTvOs: false }))
           ),
-          params.raw
+          params
         ),
     },
     android: {
@@ -148,15 +160,18 @@ function makeDescribeExecute(
               device.id,
               tryCached(device.id, params, options) ??
                 (await describeAndroid(registry, params.udid, params.bundleId, false)),
-              params.raw
+              params
             ),
     },
     chromium: {
       handler: async (services, params, device, options) =>
         withDescription(
           device.id,
-          tryCached(device.id, params, options) ?? (await describeChromium(services.chromium)),
-          params.raw
+          tryCached(device.id, params, options) ?? {
+            ...(await describeChromium(services.chromium)),
+            screen: viewportSize(services.chromium),
+          },
+          params
         ),
     },
     vega: {
@@ -165,7 +180,7 @@ function makeDescribeExecute(
         withDescription(
           device.id,
           tryCached(device.id, params, options) ?? (await describeVega(params.udid)),
-          params.raw
+          params
         ),
     },
     harmony: {
@@ -175,14 +190,14 @@ function makeDescribeExecute(
           device.id,
           tryCached(device.id, params, options) ??
             (await describeHarmony(harmonyConnectKey(device.id))),
-          params.raw
+          params
         ),
     },
     // The in-app library's connection resolves through the closed-over
     // registry, after the macos-apps flag check, as the iOS services do.
     macos: {
       handler: async (_services, params, device) =>
-        withDescription(device.id, await describeMacos(registry, device), params.raw),
+        withDescription(device.id, await describeMacos(registry, device), params),
     },
   });
 }
@@ -201,11 +216,19 @@ const zodSchema = z.object({
     .describe(
       "Return the unpruned tree with full `(x,y,w,h)` frames on every node, keeping wrapper containers, duplicate child labels, and software keyboard keys."
     ),
+  format: z
+    .enum(["text", "json"])
+    .optional()
+    .describe(
+      '"json": return { source, screen?, normalized?, nodes: [{ ref?, type, label?, identifier?, value?, rect, hittable }], keyboard?, hint? } for scripts instead of text; rects in screen units (iOS pt, Android px, CSS px), or [0,1] with normalized: true.'
+    ),
 });
 
 type Params = z.infer<typeof zodSchema>;
 
-export function createDescribeTool(registry: Registry): ToolDefinition<Params, DescribeResult> {
+export function createDescribeTool(
+  registry: Registry
+): ToolDefinition<Params, DescribeResult | DescribeJsonResult> {
   return {
     id: "describe",
     // Android's device probes plus the tree dump can outlast the 30s MCP fetch timeout.

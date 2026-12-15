@@ -81,7 +81,10 @@ export async function describeAndroid(
         size,
         readTab
       );
-      return withTabHint(read, "android-devtools", hint);
+      return withTabHint(read, "android-devtools", hint, {
+        width: size.width,
+        height: size.height,
+      });
     } catch (serviceErr) {
       if (isApksimServiceFailure(serviceErr)) throw serviceErr;
       // Debug level: the legacy path below is expected to recover, so this
@@ -106,7 +109,7 @@ export async function describeAndroid(
     orientScreenSize(size, parseDumpRotation(raw)),
     readTab
   );
-  return withTabHint(read, "uiautomator", hint);
+  return withTabHint(read, "uiautomator", hint, orientScreenSize(size, parseDumpRotation(raw)));
 }
 
 const CHROME_TAB_HINT =
@@ -115,12 +118,14 @@ const CHROME_TAB_HINT =
 function withTabHint(
   read: { tree: DescribeNode; fromCdp: boolean; webHint?: string },
   source: "android-devtools" | "uiautomator",
-  hint: string | undefined
+  hint: string | undefined,
+  screen: { width: number; height: number }
 ): DescribeTreeData {
-  if (!read.fromCdp) return { tree: read.tree, source, hint };
+  if (!read.fromCdp) return { tree: read.tree, source, hint, screen };
   return {
     tree: read.tree,
     source: `${source}+cdp`,
+    screen,
     hint: [hint, CHROME_TAB_HINT, read.webHint].filter(Boolean).join("\n"),
   };
 }

@@ -37,7 +37,7 @@ import {
   readUiOrientation,
   unknownOrientationNote,
 } from "../../../../utils/ios-ui-orientation";
-import { isTurned, nativeTreeToUi } from "../../../../utils/ui-orientation";
+import { isTurned, nativeTreeToUi, uiScreenSize } from "../../../../utils/ui-orientation";
 import { adaptAXDescribeToDescribeResult, hasSwitchRow } from "./ios-ax-adapter";
 import { adaptNativeDescribeToDescribeResult } from "./ios-native-adapter";
 
@@ -414,6 +414,7 @@ async function readIos(
   }
 
   let frontBundleId: string | undefined;
+  let screen: DescribeTreeData["screen"];
   if (axApi) {
     try {
       const [response, bundleId] = await Promise.all([
@@ -424,6 +425,8 @@ async function readIos(
       facts.axAnswered = true;
       facts.uiOrientation = response.interfaceOrientation;
       noteUiOrientation(device.id, response.interfaceOrientation, response.screenFrame);
+      screen =
+        response.screenFrame && uiScreenSize(response.screenFrame, response.interfaceOrientation);
       tree = adaptAXDescribeToDescribeResult(response, {
         stockSwitches: hasSwitchRow(response) && isAppleStockSwitchApp(frontBundleId),
       });
@@ -480,6 +483,7 @@ async function readIos(
       source: "ax-service",
       hint,
       ...(frontBundleId ? { bundleId: frontBundleId } : {}),
+      ...(screen ? { screen } : {}),
     };
   }
 
