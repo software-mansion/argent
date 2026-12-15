@@ -4,20 +4,26 @@ import { createClaimDeviceTool } from "../src/tools/devices/claim-device";
 import { deviceClaims } from "../src/utils/device-claims";
 
 const SIM = "11111111-2222-3333-4444-555555555555";
+const CHROMIUM = "chromium-cdp-9222";
+const LENT_SIM = "AAAAAAAA-2222-3333-4444-555555555555";
 
-function tool(listed: Array<{ udid?: string; serial?: string; id?: string }>) {
-  const registry = { invokeTool: vi.fn(async () => ({ devices: listed })) } as unknown as Registry;
-  return createClaimDeviceTool(registry);
-}
+vi.mock("../src/utils/ios-devices", () => ({
+  listIosSimulators: async () => [{ udid: SIM }],
+}));
+
+const invokeTool = vi.fn(async () => ({
+  devices: [{ udid: SIM }, { id: CHROMIUM }, { udid: LENT_SIM }],
+}));
 
 function call(params: Record<string, unknown>, session = "ci") {
-  const t = tool([{ udid: SIM }]);
+  const t = createClaimDeviceTool({ invokeTool } as unknown as Registry);
   const parsed = t.zodSchema!.parse(params) as Parameters<typeof t.execute>[1];
   return t.execute({}, parsed, { session } as never);
 }
 
 describe("claim-device", () => {
   afterEach(() => {
+    invokeTool.mockClear();
     deviceClaims.release("ci");
     deviceClaims.release("other");
   });
@@ -27,6 +33,17 @@ describe("claim-device", () => {
       /No device not-a-device in list-devices/
     );
     expect(deviceClaims.hasHeld()).toBe(false);
+  });
+
+  it("checks a local simulator without running list-devices", async () => {
+    await call({ udid: SIM });
+    expect(invokeTool).not.toHaveBeenCalled();
+    await call({ udid: CHROMIUM });
+    expect(invokeTool).toHaveBeenCalledOnce();
+  });
+
+  it("accepts a simulator that only list-devices shows, such as one a provider lends", async () => {
+    expect(await call({ udid: LENT_SIM })).toEqual({ claimed: LENT_SIM, hold: false });
   });
 
   it("refuses an Argent Cloud emulator", async () => {

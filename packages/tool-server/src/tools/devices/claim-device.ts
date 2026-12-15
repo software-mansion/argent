@@ -8,6 +8,8 @@ import {
   claimKey,
   deviceClaims,
 } from "../../utils/device-claims";
+import { resolveDevice } from "../../utils/device-info";
+import { listIosSimulators } from "../../utils/ios-devices";
 import { LIST_DEVICES_TOOL_ID } from "./list-devices";
 
 const MAX_WAIT_SECONDS = 240;
@@ -42,21 +44,31 @@ interface ListedIds {
   id?: string;
 }
 
-async function isListed(registry: Registry, device: string): Promise<boolean> {
+async function localSimulators(udid: string, device: string): Promise<string[]> {
+  if (udid.toLowerCase() !== device.toLowerCase()) return [];
+  const { platform, kind } = resolveDevice(udid);
+  if (platform !== "ios" || kind !== "simulator") return [];
+  return (await listIosSimulators().catch(() => [])).map((sim) => sim.udid);
+}
+
+async function listedIds(registry: Registry): Promise<string[]> {
   const { devices } = await registry.invokeTool<{ devices: ListedIds[] }>(LIST_DEVICES_TOOL_ID);
-  const wanted = device.toLowerCase();
-  return devices.some((listed) =>
-    [listed.udid, listed.serial, listed.id].some(
-      (id) => typeof id === "string" && claimKey(id).toLowerCase() === wanted
-    )
+  return devices.flatMap((listed) =>
+    [listed.udid, listed.serial, listed.id].filter((id): id is string => typeof id === "string")
   );
+}
+
+async function isListed(registry: Registry, udid: string, device: string): Promise<boolean> {
+  const wanted = device.toLowerCase();
+  const matches = (ids: string[]) => ids.some((id) => claimKey(id).toLowerCase() === wanted);
+  return matches(await localSimulators(udid, device)) || matches(await listedIds(registry));
 }
 
 async function assertClaimable(registry: Registry, udid: string, device: string): Promise<void> {
   if (isCloudAndroidDeviceId(udid)) {
     throw new InvalidToolInputError(`claim-device cannot claim the Argent Cloud emulator ${udid}.`);
   }
-  if (!(await isListed(registry, device))) {
+  if (!(await isListed(registry, udid, device))) {
     throw new InvalidToolInputError(
       `No device ${udid} in list-devices. Pass the udid, serial, or id of a listed device.`
     );
