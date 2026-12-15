@@ -169,6 +169,37 @@ describe("element refs", () => {
     expect(locateElementRef(DEVICE, "e4", afterDelete, "uiautomator")).toBe(afterDelete[1]);
   });
 
+  it("tells look-alike buttons apart by a Mac app's static text that holds its text as a value", () => {
+    const row = (name: string, y: number): DescribeNode[] => [
+      { ...node("AXStaticText", "", frame(y, 0.05)), value: name },
+      node("AXButton", "Delete", frame(y, 0.6)),
+    ];
+    const inWindow = (...rows: DescribeNode[]) =>
+      screen({ ...screen(...rows), role: "AXWindow", label: "Groceries" });
+    describeText(
+      inWindow(...row("Milk", 0.45), ...row("Eggs", 0.55), ...row("Bread", 0.65)),
+      "macos-fallback"
+    );
+    const afterDelete = [...row("Milk", 0.55), ...row("Bread", 0.65)];
+    expect(describeText(inWindow(...afterDelete), "macos-fallback")).toMatch(
+      /Milk[^\n]*\n[^\n]*\[e1\] AXButton "Delete"[\s\S]*Bread[^\n]*\n[^\n]*\[e3\] AXButton "Delete"/
+    );
+  });
+
+  it("keeps a row button's ref while look-alikes of it come and go", () => {
+    const row = (name: string, y: number) => [
+      node("AXStaticText", name, frame(y, 0.05)),
+      node("AXButton", "Delete", frame(y, 0.6)),
+    ];
+    describeText(screen(...row("Milk", 0.2), ...row("Bread", 0.3)));
+    const onlyBread = row("Bread", 0.2);
+    expect(locateElementRef(DEVICE, "e2", onlyBread, "ax-service")).toBe(onlyBread[1]);
+    expect(describeText(screen(...onlyBread))).toContain('[e2] AXButton "Delete"');
+    const withButter = [...row("Butter", 0.2), ...row("Bread", 0.3)];
+    expect(locateElementRef(DEVICE, "e2", withButter, "ax-service")).toBe(withButter[3]);
+    expect(describeText(screen(...withButter))).toMatch(/\[e3\] AXButton[\s\S]*\[e2\] AXButton/);
+  });
+
   it("refuses identical look-alikes once anything on the screen moved", () => {
     const rows = (...ys: number[]) => ys.map((y) => node("AXButton", "Delete", frame(y)));
     describeText(screen(...rows(0.2, 0.3)));

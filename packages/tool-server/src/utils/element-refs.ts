@@ -16,6 +16,8 @@ import { InvalidToolInputError } from "./capability";
  */
 interface ElementRefEntry {
   identity: string;
+  /** Its own identity with its row's text, which outlasts look-alikes coming or going. */
+  row: string;
   frame: DescribeFrame;
   /** How many actionable elements of the describe had this identity. */
   lookAlikes: number;
@@ -79,13 +81,21 @@ function rowText(
 ): string[] {
   const top = n.frame.y;
   const bottom = n.frame.y + n.frame.height;
+  const onRow = (o: DescribeNode) => {
+    const middle = o.frame.y + o.frame.height / 2;
+    const rowSized = o.frame.height <= 3 * n.frame.height;
+    return middle >= top && middle <= bottom && rowSized;
+  };
   return nodes
-    .filter((o) => o.label && ownIdentity(o, source) !== own)
-    .filter((o) => {
-      const middle = o.frame.y + o.frame.height / 2;
-      return middle >= top && middle <= bottom;
-    })
-    .map((o) => o.label!);
+    .filter((o) => ownIdentity(o, source) !== own)
+    .filter(onRow)
+    .map(shownText)
+    .filter((text): text is string => Boolean(text));
+}
+
+// A Mac app's static text can hold its text as its value.
+function shownText(n: DescribeNode): string | undefined {
+  return n.label || (isActionable(n) ? undefined : n.value);
 }
 
 /** Where everything is on the screen, by identity; a text field's new text keeps it. */
@@ -97,20 +107,36 @@ function sameFrame(a: DescribeFrame, b: DescribeFrame): boolean {
   return a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height;
 }
 
+interface Identity {
+  identity: string;
+  row: string;
+  /** How many actionable nodes have `identity`. */
+  count: number;
+}
+
 /** Each actionable node's identity, with its row's text when it has look-alikes. */
 function identities(
   nodes: readonly DescribeNode[],
   source: DescribeSource
-): Map<DescribeNode, string> {
+): Map<DescribeNode, Identity> {
   const actionable = nodes.filter(isActionable);
-  const counts = countBy(actionable, (n) => ownIdentity(n, source));
+  const ownCounts = countBy(actionable, (n) => ownIdentity(n, source));
+  const withRows = actionable.map((n) => {
+    const own = ownIdentity(n, source);
+    const row = JSON.stringify([own, rowText(n, nodes, own, source)]);
+    return { n, row, identity: ownCounts.get(own)! > 1 ? row : own };
+  });
+  const counts = countBy(withRows, ({ identity }) => identity);
   return new Map(
-    actionable.map((n) => {
-      const own = ownIdentity(n, source);
-      const lookAlike = counts.get(own)! > 1;
-      return [n, lookAlike ? JSON.stringify([own, rowText(n, nodes, own, source)]) : own];
-    })
+    withRows.map(({ n, row, identity }) => [n, { identity, row, count: counts.get(identity)! }])
   );
+}
+
+// An element that alone has its identity also stays itself while look-alikes
+// of it come or go, as long as its row's text stays.
+function isEntryOf(entry: ElementRefEntry, id: Identity): boolean {
+  if (entry.identity === id.identity) return entry.lookAlikes === id.count;
+  return entry.lookAlikes === 1 && id.count === 1 && entry.row === id.row;
 }
 
 function countBy<T>(items: Iterable<T>, keyOf: (item: T) => string): Map<string, number> {
@@ -120,24 +146,20 @@ function countBy<T>(items: Iterable<T>, keyOf: (item: T) => string): Map<string,
 }
 
 /**
- * The previous ref of `n`, one of `lookAlikes` elements with its identity: the
- * only one with that identity, or of several the one in the same place on an
- * unchanged screen.
+ * The previous ref of `n`: the only element with its identity, or of several
+ * the one in the same place on an unchanged screen.
  */
 function previousRef(
   previous: DeviceRefs,
   sameLayout: boolean,
   claimed: Set<string>,
   n: DescribeNode,
-  identity: string,
-  lookAlikes: number
+  id: Identity
 ): string | undefined {
-  if (lookAlikes > 1 && !sameLayout) return undefined;
+  if (id.count > 1 && !sameLayout) return undefined;
   for (const [ref, entry] of previous.entries) {
-    if (claimed.has(ref) || entry.identity !== identity || entry.lookAlikes !== lookAlikes) {
-      continue;
-    }
-    if (lookAlikes === 1 || sameFrame(entry.frame, n.frame)) return ref;
+    if (claimed.has(ref) || !isEntryOf(entry, id)) continue;
+    if (id.count === 1 || sameFrame(entry.frame, n.frame)) return ref;
   }
   return undefined;
 }
@@ -154,18 +176,14 @@ export function assignElementRefs(
 ): Map<DescribeNode, string> {
   const device = devices.get(deviceId) ?? { entries: new Map(), next: 1, layout: "" };
   const layout = layoutOf(nodes, source);
-  const identityOf = identities(nodes, source);
-  const counts = countBy(identityOf.values(), (identity) => identity);
   const entries = new Map<string, ElementRefEntry>();
   const refs = new Map<DescribeNode, string>();
   const claimed = new Set<string>();
-  for (const [n, identity] of identityOf) {
-    const lookAlikes = counts.get(identity)!;
+  for (const [n, id] of identities(nodes, source)) {
     const ref =
-      previousRef(device, device.layout === layout, claimed, n, identity, lookAlikes) ??
-      `e${device.next++}`;
+      previousRef(device, device.layout === layout, claimed, n, id) ?? `e${device.next++}`;
     claimed.add(ref);
-    entries.set(ref, { identity, frame: n.frame, lookAlikes });
+    entries.set(ref, { identity: id.identity, row: id.row, frame: n.frame, lookAlikes: id.count });
     refs.set(n, ref);
   }
   devices.set(deviceId, { entries, next: device.next, layout });
@@ -195,9 +213,10 @@ export function locateElementRef(
   if (!device || !entry) {
     throw refError("ELEMENT_REF_STALE", `Ref ${ref} is not in the last describe of this device.`);
   }
-  const candidates = [...identities(nodes, source)]
-    .filter(([, identity]) => identity === entry.identity)
-    .map(([n]) => n);
+  const found = [...identities(nodes, source)];
+  const matches = found.filter(([, id]) => isEntryOf(entry, id));
+  const sameIdentity = found.filter(([, id]) => id.identity === entry.identity);
+  const candidates = (matches.length > 0 ? matches : sameIdentity).map(([n]) => n);
   if (candidates.length === 0) {
     throw refError(
       "ELEMENT_REF_STALE",
