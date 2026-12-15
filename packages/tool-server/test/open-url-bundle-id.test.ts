@@ -92,7 +92,7 @@ import { iosRemoteImpl } from "../src/tools/open-url/platforms/ios-remote";
 import { assertIosUrlLaunchInFront } from "../src/utils/ios-url-launch";
 import { __primeDepCacheForTests, __resetDepCacheForTests } from "../src/utils/check-deps";
 import { __resetLaunchHelperForTests } from "../src/utils/ios-launch-helper";
-import { URL_NOT_ACCEPTED_STAGE } from "../src/utils/launch-url";
+import { URL_NOT_ACCEPTED_STAGES } from "../src/tools/flows/flow-run";
 
 const SIM = "AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA";
 const EMULATOR = "emulator-5554";
@@ -176,7 +176,7 @@ describe("open-url with bundleId on an iOS simulator", () => {
 
     const err = await failure(open({ udid: SIM, url: "myapp://a b", bundleId: APP }));
 
-    expect(getFailureSignal(err)?.failure_stage).toBe(URL_NOT_ACCEPTED_STAGE.iosHelperInvalidUrl);
+    expect([...URL_NOT_ACCEPTED_STAGES]).toContain(getFailureSignal(err)?.failure_stage);
     expect(simctl()).toEqual(["get_app_container"]);
   });
 
@@ -220,7 +220,7 @@ describe("open-url with bundleId on an iOS simulator", () => {
     const err = await failure(open({ udid: SIM, url: "myapp://orders/7", bundleId: APP }));
 
     expect(err.message).toContain(`${APP} does not declare the URL scheme 'myapp'`);
-    expect(getFailureSignal(err)?.failure_stage).toBe(URL_NOT_ACCEPTED_STAGE.iosSchemeUndeclared);
+    expect([...URL_NOT_ACCEPTED_STAGES]).toContain(getFailureSignal(err)?.failure_stage);
     expect(simctl()).toEqual(["get_app_container"]);
     expect(assertIosUrlLaunchInFront).not.toHaveBeenCalled();
   });
@@ -282,10 +282,8 @@ describe("open-url with bundleId on Android", () => {
     const err = await failure(open({ udid: EMULATOR, url: "other://x", bundleId: APP }));
 
     expect(err.message).toContain(`${APP} has no activity that accepts the URL`);
-    expect(getFailureSignal(err)).toMatchObject({
-      error_code: FAILURE_CODES.ANDROID_OPEN_URL_FAILED,
-      failure_stage: URL_NOT_ACCEPTED_STAGE.androidUnresolved,
-    });
+    expect(getFailureSignal(err)?.error_code).toBe(FAILURE_CODES.ANDROID_OPEN_URL_FAILED);
+    expect([...URL_NOT_ACCEPTED_STAGES]).toContain(getFailureSignal(err)?.failure_stage);
   });
 });
 

@@ -4,7 +4,6 @@ import { adbShell, shellQuote, isAndroidTv } from "../../../utils/adb";
 import { attachAndroidNetworkInspectorToLaunch } from "../../../blueprints/android-network-inspector";
 import type { LaunchAppParams, LaunchAppResult } from "../types";
 import { similarPackages } from "./similar-packages";
-import { URL_NOT_ACCEPTED_STAGE } from "../../../utils/launch-url";
 
 // `am start -W` always prints a `Status:` banner, so a positive match on
 // `Status: ok` beats scanning for keywords like "Error": those false-fail on
@@ -220,7 +219,7 @@ export async function startAndroidAppWithUrl(
         `(action VIEW, category DEFAULT, and the URL's scheme and host): ${out.trim()}`,
       {
         error_code: errorCode,
-        failure_stage: URL_NOT_ACCEPTED_STAGE.androidUnresolved,
+        failure_stage: "android_launch_url_unresolved",
         failure_area: "tool_server",
         error_kind: "subprocess",
       }

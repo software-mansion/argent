@@ -6,7 +6,6 @@ import { FAILURE_CODES, FailureError, type DeviceInfo, type Registry } from "@ar
 import type { DescribeNode, DescribeTreeData } from "../../src/tools/describe/contract";
 import type { FlowTreeTarget } from "../../src/tools/flows/flow-actions";
 import { InvalidToolInputError } from "../../src/utils/capability";
-import { URL_NOT_ACCEPTED_STAGE } from "../../src/utils/launch-url";
 
 // A `tool: open-url` step that names no `bundleId` sends a custom-scheme link
 // to the app `launch` pinned, as `launch` with `url` would minus the restart.
@@ -213,14 +212,14 @@ describe("tool: open-url after a launch", () => {
       "an iOS app that does not declare the scheme",
       IOS,
       new InvalidToolInputError("com.acme.app does not declare the URL scheme 'other'.", {
-        failure_stage: URL_NOT_ACCEPTED_STAGE.iosSchemeUndeclared,
+        failure_stage: "ios_launch_url_scheme_undeclared",
       }),
     ],
     [
       "an iOS link the launch helper does not take as a URL",
       IOS,
       new InvalidToolInputError("The simulator does not accept `url` as a URL.", {
-        failure_stage: URL_NOT_ACCEPTED_STAGE.iosHelperInvalidUrl,
+        failure_stage: "ios_launch_url_helper_invalid_url",
       }),
     ],
     [
@@ -228,7 +227,7 @@ describe("tool: open-url after a launch", () => {
       ANDROID,
       new FailureError("com.acme.app has no activity that accepts the URL.", {
         error_code: FAILURE_CODES.ANDROID_OPEN_URL_FAILED,
-        failure_stage: URL_NOT_ACCEPTED_STAGE.androidUnresolved,
+        failure_stage: "android_launch_url_unresolved",
         failure_area: "tool_server",
         error_kind: "subprocess",
       }),
@@ -248,7 +247,7 @@ describe("tool: open-url after a launch", () => {
 
   it("reports the step as written, with no warning, when it ran as written", async () => {
     refusal = new InvalidToolInputError("com.acme.app does not declare the URL scheme 'other'.", {
-      failure_stage: URL_NOT_ACCEPTED_STAGE.iosSchemeUndeclared,
+      failure_stage: "ios_launch_url_scheme_undeclared",
     });
     webNote = "Opening the link through the system can show a browser.";
 
@@ -261,7 +260,7 @@ describe("tool: open-url after a launch", () => {
 
   it("fails the step with the error of the open as written", async () => {
     refusal = new InvalidToolInputError("com.acme.app does not declare the URL scheme 'other'.", {
-      failure_stage: URL_NOT_ACCEPTED_STAGE.iosSchemeUndeclared,
+      failure_stage: "ios_launch_url_scheme_undeclared",
     });
     writtenRefusal = new FailureError("Failed to open URL on iOS simulator X.", {
       error_code: FAILURE_CODES.IOS_OPEN_URL_FAILED,
@@ -353,7 +352,7 @@ describe("tool: open-url after a launch", () => {
 
   it("does not run the step again when the run is aborted during the first open", async () => {
     refusal = new InvalidToolInputError("com.acme.app does not declare the URL scheme 'other'.", {
-      failure_stage: URL_NOT_ACCEPTED_STAGE.iosSchemeUndeclared,
+      failure_stage: "ios_launch_url_scheme_undeclared",
     });
     abortOnRefusal = true;
 

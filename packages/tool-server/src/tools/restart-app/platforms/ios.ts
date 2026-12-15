@@ -15,7 +15,6 @@ import { awaitIosAppInFront } from "../../../utils/ios-front-app";
 import {
   assertIosUrlLaunchInFront,
   launchIosSimulatorAppWithUrl,
-  type IosUrlOpened,
 } from "../../../utils/ios-url-launch";
 import type { RestartAppParams, RestartAppResult } from "../types";
 
@@ -58,9 +57,9 @@ export function makeIosImpl(
           }
         }
       };
-      let opened: IosUrlOpened | undefined;
+      let note: string | undefined;
       if (params.url !== undefined) {
-        opened = await launchIosSimulatorAppWithUrl({
+        const opened = await launchIosSimulatorAppWithUrl({
           udid,
           bundleId,
           url: params.url,
@@ -70,6 +69,14 @@ export function makeIosImpl(
           launchEnv,
           errorCode: FAILURE_CODES.IOS_RESTART_LAUNCH_FAILED,
         });
+        note = await assertIosUrlLaunchInFront(
+          registry,
+          device,
+          bundleId,
+          params.url,
+          options?.signal,
+          opened
+        );
       } else {
         await terminate();
         await accessibility;
@@ -101,18 +108,6 @@ export function makeIosImpl(
             { cause: err instanceof Error ? err : new Error(String(err)) }
           );
         }
-      }
-      let note: string | undefined;
-      if (params.url !== undefined) {
-        note = await assertIosUrlLaunchInFront(
-          registry,
-          device,
-          bundleId,
-          params.url,
-          options?.signal,
-          opened
-        );
-      } else {
         await awaitIosAppInFront(registry, device, bundleId, options?.signal);
       }
       const networkCapture = await prepared.launch.networkCaptureAfterLaunch(
