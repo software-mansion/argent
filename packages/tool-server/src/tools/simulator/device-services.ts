@@ -25,6 +25,7 @@ import { JS_RUNTIME_DEBUGGER_NAMESPACE } from "../../blueprints/js-runtime-debug
 import { NETWORK_INSPECTOR_NAMESPACE } from "../../blueprints/network-inspector";
 import { REACT_PROFILER_SESSION_NAMESPACE } from "../../blueprints/react-profiler-session";
 import { MACOS_APP_NAMESPACE } from "../../blueprints/macos-app";
+import { DEVICE_LOG_CAPTURE_NAMESPACE } from "../../blueprints/device-log-capture";
 import { ANDROID_NETWORK_INSPECTOR_NAMESPACE } from "../../blueprints/android-network-inspector";
 import { isLogicalKeyedDevice } from "../../utils/debugger/device-alias";
 import { claimKey } from "../../utils/device-claims";
@@ -115,6 +116,7 @@ export const DEVICE_OWNED_NAMESPACES: readonly string[] = [
   IOS_REMOTE_AUDIO_SESSION_NAMESPACE,
   NATIVE_PROFILER_SESSION_NAMESPACE,
   MACOS_APP_NAMESPACE,
+  DEVICE_LOG_CAPTURE_NAMESPACE,
   ...PORT_KEYED_NAMESPACES,
   ...APP_KEYED_NAMESPACES,
 ];

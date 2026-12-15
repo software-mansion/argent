@@ -38,6 +38,9 @@ Run `argent tools` to list them from the terminal, `argent tools describe <name>
 | `stop-simulator-server`      | Stop the transport session for one device and free its resources                                                                                                                                                   |
 | `stop-all-simulator-servers` | Stop the services Argent runs for a device: simulator-server, native devtools, accessibility, TV daemons, Chromium CDP, screen recordings, profilers, debugger sessions, network capture (not on Vega), throttling |
 | `stop-metro`                 | Stop the Metro bundler listening on a given port                                                                                                                                                                   |
+| `device-logs-start`          | Start a capture of the native system log of an iOS simulator or Android emulator. See [Device logs](#device-logs)                                                                                                  |
+| `device-logs`                | Read the captured native log lines, filtered and from a cursor                                                                                                                                                     |
+| `device-logs-stop`           | Stop the native log capture and drop its lines                                                                                                                                                                     |
 
 `list-devices` returns `devices` and, when one applies, `notes`. Each device has a `platform`, a `kind`, and a `state`:
 
@@ -345,6 +348,26 @@ Argent checks support for every requested setting before writing. `SYSTEM_SETTIN
 | `ANDROID_SYSTEM_SETTING_FAILED` | An Android settings command failed. Check the device error in the result.                 |
 
 A failure during a change can leave some settings changed. Use the undo arguments in the error, when available, before retrying.
+
+### Device logs
+
+`device-logs-start` captures the native system log of an iOS simulator (`log stream`) or an Android emulator (logcat). The capture starts at the call. It continues until `device-logs-stop` or `stop-all-simulator-servers` stops it. The result has a `cursor`.
+
+| Parameter | Tool                | Meaning                                                                                                                    |
+| --------- | ------------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| `grep`    | `device-logs-start` | Case-insensitive regular expression. The capture keeps only the matching lines. Use it on iOS simulators, which log a lot. |
+| `since`   | `device-logs`       | The `cursor` from `device-logs-start` or from an earlier read. The tool returns only the lines from that point.            |
+| `grep`    | `device-logs`       | Case-insensitive regular expression. The tool returns only the matching lines.                                             |
+| `limit`   | `device-logs`       | The number of newest matching lines to return, from 1 to 2000. Defaults to 200.                                            |
+| `clear`   | `device-logs`       | Use `true` to drop the captured lines after the read.                                                                      |
+
+Argent keeps the newest 20,000 lines. Each read returns a new `cursor`. The result can also have these fields:
+
+- `omitted`: The number of older matching lines that `limit` removed.
+- `dropped`: The number of lines after `since` that left the buffer before the read.
+- `stopped`: The reason that the capture process ended.
+
+A second `device-logs-start` with the same `grep` keeps the capture and its lines. A different `grep` starts a new capture.
 
 ### Device claims
 

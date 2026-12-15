@@ -20,6 +20,7 @@
 | Paste text                  | `paste`                                  | Only where a user would paste; sim/emu, Mac app                            |
 | Read / set clipboard        | `clipboard`                              | Check a copy button; read on iOS sim/iPhone, set on sim/iPhone/emu         |
 | Slow or offline network     | `network-conditions`                     | iOS sim app, Android emu, or Chromium tab                                  |
+| Native device log           | `device-logs-start` / `device-logs`      | sim/emu; `grep` on iOS; read with `since: cursor`                          |
 | Dark mode or text size      | `system-settings`                        | Device-wide settings on local iOS simulators and Android, excluding TVs    |
 | Shut down device            | `shutdown-device`                        | sim/emu; only devices you booted                                           |
 | Wait for UI / idle          | `await-ui-element` / `await-screen-idle` | Server-side waits                                                          |
