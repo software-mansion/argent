@@ -209,20 +209,97 @@ describe("findIosAlert", () => {
     });
   });
 
-  it("reads a popover over the app without its dismiss region, and nothing on a plain screen", () => {
-    const back = ax("Button", { label: "Back" });
-    const popover = ax("Other", {}, [
-      ax("Other", { label: "dismiss popup", identifier: "PopoverDismissRegion" }),
-      ax("Popover", {}, [
-        ax("StaticText", { role: "AXHeading", label: "View Bookmarks" }),
-        ax("Button", { label: "Close", identifier: "xmark.circle.fill" }),
+  it("reads an app alert with a text field while the keyboard covers nothing", () => {
+    const field = ax("TextField", { role: "AXTextField", editable: true, value: "Jane" });
+    const tree = iosTree([
+      ax("Other", { label: "Notes", bundleId: "com.example.notes" }, [
+        ax("Application", {}, [
+          ax("Other", {}, [ax("Button", { label: "Rename" })]),
+          ax("Other", {}, [
+            ax("Group", { label: "Your name" }, [
+              ax("StaticText", { label: "Your name" }),
+              ax("StaticText", { label: "Type it" }),
+              field,
+              ax("Button", { label: "Cancel" }),
+              ax("Button", { label: "Submit" }),
+            ]),
+          ]),
+        ]),
+        ax("Application", {}, [ax("Other", { identifier: "inputView" })]),
       ]),
     ]);
-    const covered = iosTree([ax("Application", {}, [{ ...back, covered: true }, popover])]);
-    expect(findIosAlert(covered)).toMatchObject({
-      title: "View Bookmarks",
-      buttons: [{ label: "Close" }],
+    expect(findIosAlert(tree)).toMatchObject({
+      title: "Your name",
+      message: "Type it",
+      buttons: [{ label: "Cancel" }, { label: "Submit" }],
+      source: "app",
     });
+  });
+
+  it("takes the source from the system app's root when alertVisible is false", () => {
+    const tree = iosTree([
+      ax("Other", { label: " ", bundleId: "com.apple.springboard" }, [
+        ax("Application", {}, [
+          ax("Other", {}, [
+            ax("Group", { label: "Allow “Probe” to access your camera?" }, [
+              ax("StaticText", { label: "Allow “Probe” to access your camera?" }),
+              ax("Button", { label: "Don’t Allow" }),
+              ax("Button", { label: "Allow" }),
+            ]),
+          ]),
+        ]),
+      ]),
+    ]);
+    expect(findIosAlert(tree)?.source).toBe("system");
+  });
+
+  it("does not report a full-width sheet, even over a covered app", () => {
+    const full = { x: 0, y: 0.07, width: 1, height: 0.93 };
+    const sheet = ax("Other", { frame: full }, [
+      ax("Button", { label: "Cancel" }),
+      ax("StaticText", { role: "AXHeading", label: "Settings Sheet" }),
+      ax("Button", { label: "Done" }),
+    ]);
+    const back = ax("Button", { label: "Back", covered: true });
+    const tree = iosTree([
+      ax("Other", { bundleId: "com.example" }, [ax("Application", {}, [back, sheet])]),
+    ]);
+    expect(findIosAlert(tree)).toBeUndefined();
+  });
+
+  it("dismisses an action sheet popover outside it, and does not report a tip popover", () => {
+    const region = ax("Other", { label: "dismiss popup", identifier: "PopoverDismissRegion" });
+    const sheetFrame = { x: 0.2, y: 0.24, width: 0.6, height: 0.21 };
+    const sheet = ax("Popover", { frame: sheetFrame }, [
+      ax("Other", { frame: sheetFrame }, [
+        ax("Group", { label: "Pick one", frame: sheetFrame }, [
+          ax("StaticText", { label: "Pick one" }),
+          ax("Button", { label: "Option A" }),
+          ax("Button", { label: "Option B" }),
+        ]),
+      ]),
+    ]);
+    const app = (popover: UiTreeNode) =>
+      iosTree([
+        ax("Other", { bundleId: "com.example" }, [
+          ax("Application", {}, [ax("Other", {}, [region, popover])]),
+        ]),
+      ]);
+    const alert = findIosAlert(app(sheet))!;
+    expect(alert.buttons.map((b) => b.label)).toEqual(["Option A", "Option B"]);
+    const outside = pickButton(alert, "dismiss");
+    expect(outside.label).toBe("outside the popover");
+    expect(outside.frame.y).toBeLessThan(sheetFrame.y);
+
+    const tip = ax("Popover", { frame: { x: 0.18, y: 0.68, width: 0.8, height: 0.23 } }, [
+      ax("StaticText", { role: "AXHeading", label: "View Bookmarks" }),
+      ax("Button", { label: "Close", identifier: "xmark.circle.fill" }),
+    ]);
+    expect(findIosAlert(app(tip))).toBeUndefined();
+  });
+
+  it("finds nothing on a plain screen", () => {
+    const back = ax("Button", { label: "Back" });
     expect(findIosAlert(iosTree([ax("Application", {}, [back])]))).toBeUndefined();
   });
 });

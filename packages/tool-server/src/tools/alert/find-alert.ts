@@ -14,6 +14,8 @@ export interface FoundAlert {
   message?: string;
   buttons: AlertButton[];
   source: "system" | "app";
+  /** A tap outside a popover, which dismisses it when it has no button that does. */
+  outside?: AlertButton;
 }
 
 export type AlertAction = "accept" | "dismiss";
@@ -26,6 +28,10 @@ const SAFARI_DIALOG_ID = "SFDialogView";
 // The region around a popover that dismisses it, and scroll bars: neither is dialog text.
 const DISMISS_REGION_ID = "PopoverDismissRegion";
 const SCROLL_BAR_ROLE = "AXAdjustable";
+
+// An alert or a popover sits a few levels under its window, far above the app's content.
+const DIALOG_MAX_DEPTH = 5;
+const SCREEN_EDGE = 0.03;
 
 function readable(text: string | undefined): string | undefined {
   const trimmed = text?.trim();
@@ -59,7 +65,7 @@ function collect(nodes: UiTreeNode[]): { buttons: AlertButton[]; texts: string[]
       }
       return;
     }
-    const text = label ?? readable(node.value);
+    const text = node.editable ? undefined : (label ?? readable(node.value));
     if (frame && text && node.children.length === 0 && !texts.includes(text)) texts.push(text);
     for (const child of node.children) walk(child);
   };
@@ -89,6 +95,50 @@ function findNode(nodes: UiTreeNode[], test: (n: UiTreeNode) => boolean): UiTree
   return undefined;
 }
 
+/** Narrower than the screen, as an alert or a popover is and a sheet or a screen is not. */
+function dialogShaped(frame: DescribeFrame | undefined): boolean {
+  return (
+    !!frame && frame.width > 0 && frame.x >= SCREEN_EDGE && frame.x + frame.width <= 1 - SCREEN_EDGE
+  );
+}
+
+/** An alert's container: a dialog-shaped group with a button. */
+function isAlertGroup(node: UiTreeNode): boolean {
+  return node.type === "Group" && dialogShaped(node.frame) && !!findNode([node], isButton);
+}
+
+/** An alert near the top of a window, or one shown in a popover. A popover without one, such as a tip, is not a dialog. */
+function findShallow(node: UiTreeNode, depth: number): UiTreeNode | undefined {
+  if (node.covered || depth > DIALOG_MAX_DEPTH) return undefined;
+  if (node.type === "Popover") return findNode([node], isAlertGroup);
+  if (isAlertGroup(node)) return node;
+  for (const child of node.children) {
+    const found = findShallow(child, depth + 1);
+    if (found) return found;
+  }
+  return undefined;
+}
+
+function findDialog(root: UiTreeNode): UiTreeNode | undefined {
+  return (
+    findNode([root], (node) => node.type === "Alert" || node.identifier === SAFARI_DIALOG_ID) ??
+    findShallow(root, 0)
+  );
+}
+
+/** A point on the region around a popover, above the popover or else below it. */
+function outsideTap(root: UiTreeNode, dialog: UiTreeNode): AlertButton | undefined {
+  const region = findNode([root], (node) => node.identifier === DISMISS_REGION_ID);
+  const frame = dialog.frame;
+  if (!region || !frame) return undefined;
+  const bottom = frame.y + frame.height;
+  const y = frame.y >= 0.1 ? frame.y / 2 : (bottom + 1) / 2;
+  return {
+    label: "outside the popover",
+    frame: { x: frame.x + frame.width / 2, y, width: 0, height: 0 },
+  };
+}
+
 /** The subtrees after the last covered node: what the accessibility service found covering the app. */
 function afterLastCovered(roots: UiTreeNode[]): UiTreeNode[] {
   let after: UiTreeNode[] = [];
@@ -109,10 +159,23 @@ function afterLastCovered(roots: UiTreeNode[]): UiTreeNode[] {
   return after;
 }
 
+function sourceOf(root: UiTreeNode): FoundAlert["source"] {
+  return root.bundleId === IOS_SYSTEM_APP ? "system" : "app";
+}
+
+function dialogIn(root: UiTreeNode): FoundAlert | undefined {
+  const dialog = findDialog(root);
+  const alert = dialog && toAlert([dialog], sourceOf(root));
+  if (!dialog || !alert) return undefined;
+  const outside = outsideTap(root, dialog);
+  return outside ? { ...alert, outside } : alert;
+}
+
 /**
- * The dialog on an iOS simulator: under a system alert the system app's root
- * holds it; an app alert is an element of type Alert, Safari's web page dialog,
- * or what the accessibility service reports covering the app.
+ * The dialog on an iOS simulator: an alert or a permission prompt near the top
+ * of a window or in a popover, Safari's web page dialog, or a dialog-shaped
+ * view that the accessibility service reports covering the app. The system
+ * app's root holds system dialogs.
  */
 export function findIosAlert(tree: UiTree): FoundAlert | undefined {
   if (tree.alertVisible) {
@@ -120,12 +183,19 @@ export function findIosAlert(tree: UiTree): FoundAlert | undefined {
     const alert = system && toAlert(system.children, "system");
     if (alert) return alert;
   }
-  const typed = findNode(
-    tree.roots,
-    (node) => node.type === "Alert" || node.identifier === SAFARI_DIALOG_ID
-  );
-  if (typed) return toAlert([typed], "app");
-  return toAlert(afterLastCovered(tree.roots), "app");
+  const roots = tree.roots.filter((root) => !root.covered);
+  for (const root of roots) {
+    const alert = dialogIn(root);
+    if (alert) return alert;
+  }
+  for (const root of roots) {
+    const covering = afterLastCovered([root]).filter(
+      (node) => node.type !== "Popover" && dialogShaped(node.frame)
+    );
+    const alert = toAlert(covering, sourceOf(root));
+    if (alert) return alert;
+  }
+  return undefined;
 }
 
 const ANDROID_DIALOG_IDS = new Set([
@@ -251,6 +321,7 @@ export function pickButton(alert: FoundAlert, action: AlertAction): AlertButton 
     const match = alert.buttons.find((b) => normalize(b.label) === label);
     if (match) return match;
   }
+  if (action === "dismiss" && alert.outside) return alert.outside;
   throw new InvalidToolInputError(
     `No button of the alert reads as "${action}". Buttons: ${buttonList(alert)}. ` +
       `Use action "press" with one of them.`

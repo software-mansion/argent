@@ -1,3 +1,4 @@
+import { setTimeout as sleep } from "node:timers/promises";
 import { z } from "zod";
 import type { DeviceInfo, Registry, ToolCapability, ToolDefinition } from "@argent/registry";
 import { dispatchByPlatform } from "../../utils/cross-platform-tool";
@@ -24,7 +25,13 @@ interface Result {
   buttons: string[];
   source?: FoundAlert["source"];
   pressed?: string;
+  closed?: boolean;
 }
+
+type Action = "get" | "accept" | "dismiss" | "press";
+
+const CLOSE_CHECK_MS = 2_000;
+const CLOSE_POLL_MS = 400;
 
 const capability: ToolCapability = {
   apple: { simulator: true },
@@ -35,53 +42,86 @@ const zodSchema = z.object({
   udid: z.string().min(1).describe("Target device id from `list-devices`."),
   action: z
     .enum(["get", "accept", "dismiss", "press"])
-    .default("get")
+    .optional()
     .describe(
-      'get: read the dialog. accept: press its affirmative button (Allow While Using App, Allow, OK). dismiss: press its negative button (Don\'t Allow, Deny, Cancel). press: press `button`. Default "get".'
+      'get: read the dialog. accept: press its affirmative button (Allow While Using App, Allow, OK). dismiss: press its negative button (Don\'t Allow, Deny, Cancel). press: press `button`. Default "press" with `button`, else "get".'
     ),
   button: z.string().min(1).optional().describe('Button label to press with action "press".'),
 });
 
 type Params = z.infer<typeof zodSchema>;
 
-function present(alert: FoundAlert, pressed?: AlertButton): Result {
+function present(alert: FoundAlert): Result {
   return {
     present: true,
     ...(alert.title !== undefined ? { title: alert.title } : {}),
     ...(alert.message !== undefined ? { message: alert.message } : {}),
     buttons: alert.buttons.map((b) => b.label),
     source: alert.source,
-    ...(pressed ? { pressed: pressed.label } : {}),
   };
 }
 
-function chooseButton(alert: FoundAlert, params: Params): AlertButton {
-  if (params.action === "press") {
-    if (!params.button) {
+function defaultAction(params: Pick<Params, "action" | "button">): Action {
+  return params.action ?? (params.button ? "press" : "get");
+}
+
+function actionOf(params: Params): Action {
+  const action = defaultAction(params);
+  if (params.button && action !== "press") {
+    throw new InvalidToolInputError(`\`button\` needs action "press", not "${action}".`);
+  }
+  return action;
+}
+
+function chooseButton(alert: FoundAlert, action: Action, label: string | undefined): AlertButton {
+  if (action === "press") {
+    if (!label) {
       throw new InvalidToolInputError('action "press" needs `button`, one of the alert\'s labels.');
     }
-    return findButtonByLabel(alert, params.button);
+    return findButtonByLabel(alert, label);
   }
-  return pickButton(alert, params.action === "dismiss" ? "dismiss" : "accept");
+  return pickButton(alert, action === "dismiss" ? "dismiss" : "accept");
+}
+
+function sameAlert(a: FoundAlert, b: FoundAlert | undefined): boolean {
+  if (!b) return false;
+  const labels = (alert: FoundAlert) => alert.buttons.map((button) => button.label).join("\n");
+  return a.title === b.title && a.message === b.message && labels(a) === labels(b);
+}
+
+/** Whether the pressed dialog went away within {@link CLOSE_CHECK_MS}. */
+async function closedAfterPress(
+  alert: FoundAlert,
+  read: () => Promise<FoundAlert | undefined>
+): Promise<boolean> {
+  const deadline = Date.now() + CLOSE_CHECK_MS;
+  do {
+    await sleep(CLOSE_POLL_MS);
+    if (!sameAlert(alert, await read())) return true;
+  } while (Date.now() < deadline);
+  return false;
 }
 
 async function handleAlert(
   registry: Registry,
   params: Params,
-  alert: FoundAlert | undefined
+  read: () => Promise<FoundAlert | undefined>
 ): Promise<Result> {
-  if (params.action === "get") return alert ? present(alert) : { present: false, buttons: [] };
+  const action = actionOf(params);
+  const alert = await read();
+  if (action === "get") return alert ? present(alert) : { present: false, buttons: [] };
   if (!alert) {
     throw new InvalidToolInputError(
       `No alert is showing, so nothing was pressed. Check with action "get" after the step that should open it.`
     );
   }
-  const button = chooseButton(alert, params);
+  const button = chooseButton(alert, action, params.button);
   await registry.invokeTool("gesture-tap", {
     udid: params.udid,
     ...getDescribeTapPoint(button.frame),
   });
-  return present(alert, button);
+  const closed = await closedAfterPress(alert, read);
+  return { ...present(alert), pressed: button.label, closed };
 }
 
 export function createAlertTool(registry: Registry): ToolDefinition<Params, Result> {
@@ -89,14 +129,14 @@ export function createAlertTool(registry: Registry): ToolDefinition<Params, Resu
     id: "alert",
     description: `Read or answer the dialog on screen: a permission prompt, a system alert, or an app alert.
 Use instead of describe + gesture-tap when a dialog blocks the app.
-Returns { present, title, message, buttons, source, pressed }. accept, dismiss, and press fail when no dialog shows; accept and dismiss fail with the button list when no button matches.`,
+Returns { present, title, message, buttons, source, pressed, closed }. closed: false means the dialog was still showing after the tap; call again. accept, dismiss, and press fail when no dialog shows; accept and dismiss fail with the button list when no button matches.`,
     zodSchema,
     searchHint: "alert dialog permission prompt allow deny dismiss accept popup system",
     interaction: {
-      startedMsg: ({ params }) => `Alert ${params.action ?? "get"}`,
-      completedMsg: ({ params }) => `Alert ${params.action ?? "get"} done`,
+      startedMsg: ({ params }) => `Alert ${defaultAction(params)}`,
+      completedMsg: ({ params }) => `Alert ${defaultAction(params)} done`,
       failedMsg: ({ params, failureSignal }) =>
-        `Failed to ${params.action ?? "get"} the alert: ${failureSignal.error_code}`,
+        `Failed to ${defaultAction(params)} the alert: ${failureSignal.error_code}`,
     },
     capability,
     services: () => ({}),
@@ -109,15 +149,15 @@ Returns { present, title, message, buttons, source, pressed }. accept, dismiss, 
           if (await isTvOsSimulator(device.id)) {
             throw new UnsupportedOperationError("alert", device, "tvOS");
           }
-          const tree = await readIosUiTree(registry, device);
-          return handleAlert(registry, params, findIosAlert(tree));
+          const read = async () => findIosAlert(await readIosUiTree(registry, device));
+          return handleAlert(registry, params, read);
         },
       },
       android: {
         requires: androidRequires,
         handler: async (_services, params, device) => {
-          const tree = await readAndroidUiTree(registry, device);
-          return handleAlert(registry, params, findAndroidAlert(tree));
+          const read = async () => findAndroidAlert(await readAndroidUiTree(registry, device));
+          return handleAlert(registry, params, read);
         },
       },
     }),

@@ -585,13 +585,15 @@ On Chromium, `keyboard` inserts a character outside ASCII, such as `Ż` or an em
 
 ### Alerts and permission prompts
 
-`alert` reads the dialog on the screen of an iOS simulator or an Android emulator or device. The dialog can be a permission prompt, a system alert, or an alert of the app. With `action: "get"` (the default), the result has `present`, `title`, `message`, `buttons`, and `source` (`system` or `app`).
+`alert` reads the dialog on the screen of an iOS simulator or an Android emulator or device. The dialog can be a permission prompt, a system alert, or an alert of the app. With `action: "get"` (the default), the result has `present`, `title`, `message`, `buttons`, and `source` (`system` or `app`). A dialog with one text reports it as `title`.
 
 - `accept` taps the button that grants or confirms, for example Allow While Using App, Allow, or OK.
 - `dismiss` taps the button that denies or cancels, for example Don’t Allow, Deny, or Cancel.
-- `press` taps the button with the label in `button`. Case and the apostrophe style do not matter.
+- `press` taps the button with the label in `button`. Case and the apostrophe style do not matter. A call with `button` and without `action` presses that button.
 
-On iOS, a popover over the app, such as a tip, also counts as a dialog. On Android, Argent first uses the button IDs of the permission prompt and of `AlertDialog`. When a dialog has one button, `accept` and `dismiss` both tap it. When no button matches, Argent taps nothing and the error lists the buttons. When no dialog shows, `accept`, `dismiss`, and `press` fail and tap nothing.
+After a tap, the result has `pressed` and `closed`. `closed: false` means that the dialog still showed after the tap, so call `alert` again.
+
+On iOS, an action sheet in a popover counts as a dialog. When none of its buttons dismisses it, `dismiss` taps outside the popover. A sheet and a popover without an alert, such as a tip, do not count. On Android, Argent first uses the button IDs of the permission prompt and of `AlertDialog`. When a dialog has one button, `accept` and `dismiss` both tap it. When no button matches, Argent taps nothing and the error lists the buttons. When no dialog shows, `accept`, `dismiss`, and `press` fail and tap nothing.
 
 In `run-sequence`, Argent waits for the element tree to stop changing after some steps:
 
