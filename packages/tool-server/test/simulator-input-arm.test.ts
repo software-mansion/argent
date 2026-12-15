@@ -138,6 +138,11 @@ vi.mock("../src/utils/external-devices", async (importOriginal) => ({
     id === CLAIMED_UDID ? { provider: { name: "Provider" } } : undefined,
 }));
 
+vi.mock("../src/utils/apksim", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../src/utils/apksim")>()),
+  isApksim: async () => false,
+}));
+
 vi.mock("../src/utils/moq-client", () => ({
   openMoqClient: async () => {
     throw new Error("moq dialed");

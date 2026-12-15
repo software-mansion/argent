@@ -27,6 +27,7 @@ vi.mock("node:child_process", async () => {
 
 const adb = vi.hoisted(() => ({
   calls: [] as string[],
+  apksim: false,
   reply: (_cmd: string): string => "Status: ok\n",
 }));
 
@@ -35,6 +36,8 @@ vi.mock("../src/utils/adb", async (importActual) => {
   return {
     ...actual,
     adbShell: vi.fn(async (_serial: string, cmd: string) => {
+      // The apksim probe, not a device command.
+      if (cmd === "getprop ro.droidsim") return adb.apksim ? "1\n" : "";
       adb.calls.push(cmd);
       return adb.reply(cmd);
     }),
@@ -155,6 +158,7 @@ beforeEach(() => {
   exec.calls.length = 0;
   exec.reply = () => ({});
   adb.calls.length = 0;
+  adb.apksim = false;
   adb.reply = () => "Status: ok\n";
   __resetDepCacheForTests();
   __primeDepCacheForTests(["xcrun", "adb"]);
@@ -906,6 +910,18 @@ describe("url checks", () => {
     );
 
     expect(err.message).toContain("'screen/a' has no scheme");
+    expect(adb.calls).toEqual([]);
+  });
+
+  it("refuses url on apksim before the app is stopped", async () => {
+    adb.apksim = true;
+    const tool = createRestartAppTool(makeRegistry());
+
+    const err = await failure(
+      tool.execute!({}, { udid: EMULATOR, bundleId: BUNDLE_ID, url: "myapp://x" })
+    );
+
+    expect(getFailureSignal(err)?.error_code).toBe("APKSIM_TOOL_UNSUPPORTED");
     expect(adb.calls).toEqual([]);
   });
 
