@@ -53,6 +53,8 @@ let taps: Array<{ x: number; y: number }>;
 let swipes: Array<{ x: number; y: number }>;
 // Each device call a step sends, by tool, for a tree that changes after one.
 let sent: string[];
+// The arguments of each keyboard call.
+let keys: Array<Record<string, unknown>>;
 
 function n(partial: Partial<DescribeNode> & { frame: DescribeNode["frame"] }): DescribeNode {
   return { role: "View", children: [], ...partial };
@@ -94,7 +96,10 @@ function registry(): Registry {
         swipes.push({ x: args.fromX as number, y: args.fromY as number });
         return { swiped: true };
       }
-      if (id === "keyboard") return { typed: true };
+      if (id === "keyboard") {
+        keys.push(args);
+        return { typed: true };
+      }
       if (id === "list-devices" || id === "screenshot") return {};
       throw new Error(`Tool "${id}" not found`);
     }),
@@ -143,6 +148,7 @@ beforeEach(async () => {
   taps = [];
   swipes = [];
   sent = [];
+  keys = [];
   truncated = false;
   hitCheckMissing = undefined;
   __resetRecordingsForTesting();
@@ -1532,6 +1538,40 @@ describe("a selector's index on a cut tree", () => {
     expect(result.steps[0]!.warning).toContain(counted);
     expect(result.steps[1]!.warning).toContain(counted);
     expect(taps).toEqual([]);
+  });
+});
+
+describe("a selector's index on a type step that clears its field", () => {
+  const field = (y: number) =>
+    n({ role: "EditText", label: "Name", frame: { x: 0.1, y, width: 0.8, height: 0.06 } });
+
+  it("clears the field at the index, and drops an index that one field does not need", async () => {
+    serve([field(0.2), field(0.4)]);
+    const indexed = await record(
+      "type: { into: { text: Name, index: 1 }, text: Ada, clear: true }",
+      "indexed"
+    );
+    serve([field(0.4)]);
+
+    const sole = await record("type: { into: { text: Name, index: 3 }, text: Ada, clear: true }");
+
+    expect(indexed.message).toBe("Recorded step 1.");
+    expect(sole.warning).toMatch(/index was not needed/);
+    expect(taps).toEqual(
+      [0, 1].map(() => ({ x: expect.closeTo(0.5, 9), y: expect.closeTo(0.43, 9) }))
+    );
+    expect(keys.filter((k) => k.text !== undefined)).toEqual(
+      [0, 1].map(() => expect.objectContaining({ text: "Ada", clear: true }))
+    );
+    expect(parseFlow(await fs.readFile(filePath("indexed"), "utf8")).steps[0]).toMatchObject({
+      into: { text: "Name", index: 1 },
+      clear: true,
+    });
+    expect(parseFlow(await fs.readFile(filePath("board"), "utf8")).steps[0]).toMatchObject({
+      into: { text: "Name" },
+      clear: true,
+    });
+    expect(await fs.readFile(filePath("board"), "utf8")).not.toContain("index");
   });
 });
 
