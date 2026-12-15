@@ -1,6 +1,7 @@
 import { FAILURE_CODES, FailureError } from "@argent/registry";
 import type { PlatformImpl } from "../../../utils/cross-platform-tool";
 import { runAdb } from "../../../utils/adb";
+import { isApksim, unsupportedOnApksim } from "../../../utils/apksim";
 import {
   followNativeNetworkCapture,
   startAndroidAppWithUrl,
@@ -11,10 +12,18 @@ import { httpDeepLinkNote } from "../deep-link-note";
 const EXIT_MARKER = "argent-am-start-exit:";
 const EXIT_STATUS = new RegExp(`${EXIT_MARKER}(\\d+)\\s*$`);
 
+async function rethrowUnlessApksim(udid: string, err: unknown): Promise<never> {
+  if (await isApksim(udid)) throw unsupportedOnApksim("opening URLs");
+  throw err;
+}
+
 export const androidImpl: PlatformImpl<OpenUrlServices, OpenUrlParams, OpenUrlResult> = {
   requires: ["adb"],
   handler: async (_services, params) => {
     if (params.bundleId !== undefined) {
+      // Asked first: apksim refuses the launch command's shell operators, which
+      // would read as a failed launch.
+      if (await isApksim(params.udid)) throw unsupportedOnApksim("opening URLs");
       // The intent `launch-app` with `url` sends, without stopping the app: a
       // running activity that takes it receives it in `onNewIntent`.
       const note = await startAndroidAppWithUrl(
@@ -38,7 +47,7 @@ export const androidImpl: PlatformImpl<OpenUrlServices, OpenUrlParams, OpenUrlRe
         `am start -a android.intent.action.VIEW -d ${quoted}; echo ${EXIT_MARKER}$?`,
       ],
       { timeoutMs: 15_000 }
-    );
+    ).catch((err: unknown) => rethrowUnlessApksim(params.udid, err));
     // Without `-W`, failures go to stderr, with a non-zero exit since Android 14
     // QPR2. The device shell echoes that exit, so the adb call itself succeeds.
     const exitCode = Number(EXIT_STATUS.exec(stdout)?.[1] ?? 0);

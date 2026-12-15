@@ -373,6 +373,17 @@ describe("paste tool", () => {
       expect(vi.mocked(injectAndroidKeycode)).not.toHaveBeenCalled();
     });
 
+    it("pastes on apksim through its transport instead of a silent adb key", async () => {
+      const api = { transport: { paste: vi.fn(async () => {}) } };
+
+      await expect(toolFor(api).execute({}, { udid: ANDROID_SERIAL, text: "x" })).resolves.toEqual({
+        pasted: true,
+      });
+      expect(api.transport.paste).toHaveBeenCalledWith("x");
+      expect(vi.mocked(injectAndroidKeycode)).not.toHaveBeenCalled();
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+
     it("rejects an Android TV emulator", async () => {
       vi.mocked(isAndroidTv).mockResolvedValueOnce(true);
       const { api } = fakeApi();

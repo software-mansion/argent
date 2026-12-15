@@ -70,11 +70,13 @@ vi.mock("../src/utils/ios-devices", () => ({
   isTvOsSimulator: vi.fn(async () => false),
 }));
 
-const adb = vi.hoisted(() => ({ calls: [] as string[], reply: "Status: ok\n" }));
+const adb = vi.hoisted(() => ({ calls: [] as string[], reply: "Status: ok\n", apksim: false }));
 
 vi.mock("../src/utils/adb", async (importActual) => ({
   ...(await importActual<typeof import("../src/utils/adb")>()),
   adbShell: vi.fn(async (_serial: string, cmd: string) => {
+    // The apksim check: a read, kept out of the commands the device ran.
+    if (cmd === "getprop ro.droidsim") return adb.apksim ? "1\n" : "";
     adb.calls.push(cmd);
     if (cmd.startsWith("pm path ")) return "package:/data/app/base.apk\n";
     return adb.reply;
@@ -144,6 +146,7 @@ beforeEach(() => {
   exec.plistFails = false;
   adb.calls.length = 0;
   adb.reply = "Status: ok\n";
+  adb.apksim = false;
   helper.present = false;
   helper.refusal = "";
   __resetLaunchHelperForTests();

@@ -32,6 +32,7 @@ import {
 import { restoreLaunch, type RecordingRunState } from "../../src/tools/flows/flow-run";
 import { ArtifactStore } from "../../src/artifacts";
 import { InvalidToolInputError } from "../../src/utils/capability";
+import { unsupportedOnApksim } from "../../src/utils/apksim";
 import { useAutoAdvancingClock } from "../helpers/auto-clock";
 
 useAutoAdvancingClock();
@@ -744,7 +745,13 @@ describe("a step line that fails", () => {
     expect(result.tree).toContain('"Lock screen"');
   });
 
-  it("keeps the pin and says nothing was stopped when restart-app refused its input", async () => {
+  it.each([
+    [
+      "refused its input",
+      () => new InvalidToolInputError("com.example.other does not declare the URL scheme 'acme'."),
+    ],
+    ["refused a url on apksim", () => unsupportedOnApksim("launching with `url`")],
+  ])("keeps the pin and says nothing was stopped when restart-app %s", async (_n, refusal) => {
     serve([LOCK]);
     await flowStartRecordingTool.execute(
       {},
@@ -756,10 +763,8 @@ describe("a step line that fails", () => {
     reg.invokeTool = vi.fn(async (id: string, args: Record<string, unknown>) => {
       // As the registry throws it: the tool's error is the cause.
       if (id === "restart-app") {
-        const refusal = new InvalidToolInputError(
-          "com.example.other does not declare the URL scheme 'acme'."
-        );
-        throw new ToolExecutionError(id, refusal.message, { cause: refusal });
+        const err = refusal();
+        throw new ToolExecutionError(id, err.message, { cause: err });
       }
       return invoke(id, args);
     }) as Registry["invokeTool"];
@@ -773,7 +778,7 @@ describe("a step line that fails", () => {
     vi.mocked(fetchFlowTree).mockClear();
     await createFlowTreeTool(registry()).execute({}, { udid: DEVICE });
 
-    expect(result.message).toMatch(/^Not recorded: restart-app failed: .*does not declare/);
+    expect(result.message).toMatch(/^Not recorded: restart-app failed: /);
     expect(result.message).not.toContain("may have stopped");
     expect(vi.mocked(fetchFlowTree).mock.calls[0]?.[2]).toEqual({
       bundleId: "com.android.settings",

@@ -1,4 +1,5 @@
 import type { DeviceInfo, InvokeToolOptions } from "@argent/registry";
+import { isApksim, unsupportedOnApksim } from "./apksim";
 import { InvalidToolInputError } from "./capability";
 import { isIosPhysicalDevice, resolveDevice } from "./device-info";
 import { redactSecretsFromError, resolveSecretPlaceholders } from "./secrets";
@@ -75,6 +76,10 @@ export function withLaunchUrl<
     if (params.url === undefined) return execute(services, params, options);
     const device = resolveDevice(params.udid);
     assertUrlSupported(device);
+    // apksim opens no URLs, so the app would start without the link.
+    if (device.platform === "android" && (await isApksim(params.udid))) {
+      throw unsupportedOnApksim("launching with `url`");
+    }
     const { text: url, secrets } = resolveSecretPlaceholders(params.url, {
       clientSecrets: options?.clientSecrets,
     });
