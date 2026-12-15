@@ -24,7 +24,7 @@ export function grepPattern(grep: string): RegExp {
   }
 }
 
-export function isCapturing(registry: Registry, device: DeviceInfo): boolean {
+function isCapturing(registry: Registry, device: DeviceInfo): boolean {
   return isLiveServiceState(registry.getServiceState(deviceLogCaptureRef(device).urn));
 }
 

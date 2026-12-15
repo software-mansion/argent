@@ -12,7 +12,7 @@ import { simctlArgsForUdid } from "../utils/ios-device-sets";
 
 export const DEVICE_LOG_CAPTURE_NAMESPACE = "DeviceLogCapture";
 
-export const MAX_BUFFERED_LINES = 20_000;
+const MAX_BUFFERED_LINES = 20_000;
 
 export function deviceLogCaptureRef(
   device: DeviceInfo,
@@ -24,7 +24,7 @@ export function deviceLogCaptureRef(
   return { urn: `${DEVICE_LOG_CAPTURE_NAMESPACE}:${device.id}`, options: { device, filter } };
 }
 
-export interface LogLine {
+interface LogLine {
   cursor: number;
   text: string;
 }
