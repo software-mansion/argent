@@ -9,6 +9,14 @@ export interface WebDriverSessionLinks {
   logs?: string;
 }
 
+/** A hub's answer to a failed command. */
+export interface WebDriverHubError {
+  status: number;
+  /** The W3C error code, such as `unknown error`. */
+  error: string;
+  message: string;
+}
+
 /**
  * One place that hands out devices over WebDriver: a self-hosted Appium server
  * or a device cloud. Everything else (sessions, keepalive, recovery, the tools)
@@ -38,9 +46,15 @@ export interface WebDriverProvider {
    */
   prepareCapabilities(capabilities: Capabilities): Capabilities;
   /**
+   * Capabilities besides `appium:app` that name the app (`kobiton:app`). When
+   * boot-device passes any app capability, the configured ones are dropped.
+   */
+  readonly appCapabilities?: readonly string[];
+  /**
    * Uploads a local `.apk`, `.aab`, `.ipa` or `.zip` and returns what the hub
-   * takes as `appium:app` (e.g. `bs://<id>`). Without it a local path is sent as is,
-   * which only a hub on this machine can open.
+   * takes as `appium:app` (e.g. `bs://<id>`). Without it a local path is sent
+   * as is, which only a hub on this machine can open. Stream the file
+   * (`openAsBlob`): `readFile` stops at 2 GiB.
    */
   uploadApp?(hub: WebDriverHub, localPath: string, signal?: AbortSignal): Promise<string>;
   /**
@@ -49,6 +63,11 @@ export interface WebDriverProvider {
    * device is in use.
    */
   idleTimeoutSeconds(capabilities: Capabilities): number;
+  /**
+   * The hub's own answer for a session it ended, when it is not W3C
+   * `invalid session id`. Argent then opens a new session, as for that error.
+   */
+  isSessionGone?(answer: WebDriverHubError): boolean;
   /** Links to the session's page, video and logs, when the hub has them. */
   sessionLinks?(hub: WebDriverHub, sessionId: string): Promise<WebDriverSessionLinks>;
   /** Called before Argent ends a session, e.g. to mark its status. Errors are ignored. */

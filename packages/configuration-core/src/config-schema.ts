@@ -223,7 +223,8 @@ export const CONFIG_SCHEMA: readonly ConfigDefinition[] = [
       const value = asString(raw);
       return value !== undefined && isHttpUrl(value) ? value : undefined;
     },
-    expected: "an http:// or https:// URL",
+    expected:
+      "an http:// or https:// URL; percent-encode `@`, `:`, `/`, `%`, and `#` in the user name and key",
     merge: "prioritize-local",
     example: "http://127.0.0.1:4723",
   },
@@ -232,7 +233,7 @@ export const CONFIG_SCHEMA: readonly ConfigDefinition[] = [
     description:
       "Appium capabilities sent with every `webdriver:appium` session, such as " +
       "`platformName`, `appium:automationName`, and `appium:udid`. The capabilities " +
-      "`boot-device` passes win key by key.",
+      "`boot-device` passes win key by key, also inside `<vendor>:options` objects.",
     scopes: ["project", "global"],
     parse: asPlainObject,
     expected: "a JSON object",

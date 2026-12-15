@@ -37,7 +37,7 @@ import {
   harmonyEmulatorId,
   macosAppIdFromBundleId,
 } from "../../utils/device-info";
-import type { WebDriverOs } from "../../utils/webdriver/provider";
+import type { WebDriverOs, WebDriverProvider } from "../../utils/webdriver/provider";
 import { WEBDRIVER_PROVIDERS } from "../../utils/webdriver/providers";
 import { listWebDriverDevices, webDriverBootId } from "../../utils/webdriver/sessions";
 import { listHarmonyInstances, listHarmonyHdcTargets } from "../../utils/harmony-devices";
@@ -232,8 +232,18 @@ type WebDriverListedDevice =
       sessionId: string;
     };
 
-function listWebDriverEntries(): WebDriverListedDevice[] {
-  const hubs = WEBDRIVER_PROVIDERS.filter((provider) => provider.hub() !== null).map(
+function hubIsSetUp(provider: WebDriverProvider, notes: string[]): boolean {
+  try {
+    return provider.hub() !== null;
+  } catch (err) {
+    notes.push(`${provider.name}: ${err instanceof Error ? err.message : String(err)}`);
+    return false;
+  }
+}
+
+function listWebDriverEntries(): { entries: WebDriverListedDevice[]; notes: string[] } {
+  const notes: string[] = [];
+  const hubs = WEBDRIVER_PROVIDERS.filter((provider) => hubIsSetUp(provider, notes)).map(
     (provider): WebDriverListedDevice => ({
       platform: "webdriver",
       kind: "hub",
@@ -251,7 +261,7 @@ function listWebDriverEntries(): WebDriverListedDevice[] {
     state: "connected",
     sessionId: device.sessionId,
   }));
-  return [...sessions, ...hubs];
+  return { entries: [...sessions, ...hubs], notes };
 }
 
 type ListedDevice = (
@@ -1187,6 +1197,7 @@ Use when starting a session to discover target ids. Returns { devices, notes? }.
         })),
       ];
 
+      const webDriver = listWebDriverEntries();
       const devices: ListedDevice[] = [
         ...iosTagged,
         ...iosPhysicalTagged,
@@ -1201,7 +1212,7 @@ Use when starting a session to discover target ids. Returns { devices, notes? }.
         ...vega,
         ...harmonyTagged,
         ...external.map(({ device, foldable }) => toListedExternal(device, foldable)),
-        ...listWebDriverEntries(),
+        ...webDriver.entries,
       ];
       devices.sort((a, b) => readinessRank(a) - readinessRank(b));
       const listed = await Promise.all(devices.map((device) => withClaim(device, ctx?.session)));
@@ -1237,6 +1248,7 @@ Use when starting a session to discover target ids. Returns { devices, notes? }.
         ...(external.length > 0 ? [EXTERNAL_DEVICES_HINT] : []),
         ...(foldableTimedOut.length > 0 ? [foldableCheckTimedOutHint(foldableTimedOut)] : []),
         ...(adbPrefix ? [adbServerHint(adbPrefix)] : []),
+        ...webDriver.notes,
       ];
 
       return { devices: withUsage(listed, registry), ...(notes.length > 0 ? { notes } : {}) };

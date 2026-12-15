@@ -1,7 +1,12 @@
 import { z } from "zod";
 import type { ToolDefinition } from "@argent/registry";
 import { InvalidToolInputError } from "../../utils/capability";
-import { releaseWebDriverDevice } from "../../utils/webdriver/sessions";
+import { WEBDRIVER_ID_PREFIX } from "../../utils/device-info";
+import {
+  releaseWebDriverDevice,
+  requireWebDriverDevice,
+  type WebDriverRelease,
+} from "../../utils/webdriver/sessions";
 import { RELEASE_DEVICE_TOOL_ID, claimKey, deviceClaims } from "../../utils/device-claims";
 
 const zodSchema = z
@@ -18,6 +23,16 @@ type Params = z.infer<typeof zodSchema>;
 interface ReleaseDeviceResult {
   /** The devices this call released, by their udid or serial. */
   released: string[];
+  /** WebDriver sessions the hub may still run because ending them failed. */
+  warnings?: string[];
+}
+
+function withWarnings(
+  released: string[],
+  closed: (WebDriverRelease | null)[]
+): ReleaseDeviceResult {
+  const warnings = closed.flatMap((entry) => (entry?.problem ? [entry.problem] : []));
+  return { released, ...(warnings.length > 0 ? { warnings } : {}) };
 }
 
 export const releaseDeviceTool: ToolDefinition<Params, ReleaseDeviceResult> = {
@@ -33,19 +48,20 @@ export const releaseDeviceTool: ToolDefinition<Params, ReleaseDeviceResult> = {
   },
   services: () => ({}),
   async execute(_services, params, ctx) {
-    const closedSession = params.udid !== undefined && (await releaseWebDriverDevice(params.udid));
+    const closed = params.udid === undefined ? null : await releaseWebDriverDevice(params.udid);
     if (!ctx?.session) {
-      if (closedSession) return { released: [params.udid!] };
+      if (closed) return withWarnings([closed.id], [closed]);
+      if (params.udid?.startsWith(WEBDRIVER_ID_PREFIX)) requireWebDriverDevice(params.udid);
       throw new InvalidToolInputError(
         "release-device needs a session. Set ARGENT_SESSION to the value the session used."
       );
     }
     const device = params.udid === undefined ? undefined : claimKey(params.udid);
     const released = deviceClaims.release(ctx.session, device);
-    await Promise.all(released.map(releaseWebDriverDevice));
-    return {
-      released:
-        closedSession && !released.includes(params.udid!) ? [...released, params.udid!] : released,
-    };
+    const closedClaims = await Promise.all(released.map(releaseWebDriverDevice));
+    return withWarnings(
+      closed && !released.includes(closed.id) ? [...released, closed.id] : released,
+      [closed, ...closedClaims]
+    );
   },
 };
