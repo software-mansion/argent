@@ -5,7 +5,7 @@ import { runEmuConsole } from "../../../utils/emulator-console";
 import { UnsupportedOperationError } from "../../../utils/capability";
 import type { TelephonyParams, TelephonyResult, TelephonyServices } from "../types";
 
-export function consoleArgs(params: TelephonyParams): string[] {
+function consoleArgs(params: TelephonyParams): string[] {
   switch (params.action) {
     case "call":
       return ["gsm", "call", params.phoneNumber];
