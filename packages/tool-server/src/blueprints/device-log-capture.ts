@@ -12,7 +12,15 @@ import { simctlArgsForUdid } from "../utils/ios-device-sets";
 
 export const DEVICE_LOG_CAPTURE_NAMESPACE = "DeviceLogCapture";
 
-const MAX_BUFFERED_LINES = 20_000;
+export const MAX_BUFFERED_LINES = 20_000;
+
+const START_TIMEOUT_MS = 10_000;
+
+/** logcat prints `--------- beginning of main` (or another buffer) between lines. */
+const LOGCAT_DIVIDER = /^-{9} /;
+
+/** Where the next capture on a device continues counting, so an older cursor never skips lines. */
+const nextCursorByDevice = new Map<string, number>();
 
 export function deviceLogCaptureRef(
   device: DeviceInfo,
@@ -24,7 +32,7 @@ export function deviceLogCaptureRef(
   return { urn: `${DEVICE_LOG_CAPTURE_NAMESPACE}:${device.id}`, options: { device, filter } };
 }
 
-interface LogLine {
+export interface LogLine {
   cursor: number;
   text: string;
 }
@@ -35,6 +43,47 @@ export interface DeviceLogCaptureApi {
   clear(): void;
   exitReason(): string | undefined;
   filter(): string | undefined;
+}
+
+/**
+ * Keeps at least the last `capacity` lines. Trimming waits until twice that, so a
+ * busy log does not copy the whole buffer on every line.
+ */
+export class LogBuffer {
+  private lines: string[] = [];
+  private firstCursor: number;
+
+  constructor(
+    startCursor = 0,
+    private readonly capacity = MAX_BUFFERED_LINES
+  ) {
+    this.firstCursor = startCursor;
+  }
+
+  append(text: string): void {
+    this.lines.push(text);
+    if (this.lines.length < 2 * this.capacity) return;
+    const excess = this.lines.length - this.capacity;
+    this.lines.splice(0, excess);
+    this.firstCursor += excess;
+  }
+
+  cursor(): number {
+    return this.firstCursor + this.lines.length;
+  }
+
+  linesSince(since: number): { lines: LogLine[]; dropped: number } {
+    const start = Math.max(since, this.firstCursor);
+    const lines = this.lines
+      .slice(start - this.firstCursor)
+      .map((text, i) => ({ cursor: start + i, text }));
+    return { lines, dropped: Math.max(0, this.firstCursor - since) };
+  }
+
+  clear(): void {
+    this.firstCursor += this.lines.length;
+    this.lines = [];
+  }
 }
 
 async function logCommand(device: DeviceInfo): Promise<{ command: string; args: string[] }> {
@@ -57,6 +106,33 @@ async function logCommand(device: DeviceInfo): Promise<{ command: string; args: 
   return { command: "xcrun", args };
 }
 
+function waitForStart(
+  child: ChildProcess,
+  firstLine: Promise<void>,
+  signal: AbortSignal | undefined
+): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(
+      () => reject(new Error(`the log process printed nothing within ${START_TIMEOUT_MS} ms`)),
+      START_TIMEOUT_MS
+    );
+    const settle = (done: () => void) => {
+      clearTimeout(timer);
+      done();
+    };
+    void firstLine.then(() => settle(resolve));
+    child.once("exit", (code, exitSignal) =>
+      settle(() => reject(new Error(`the log process exited (${exitSignal ?? `code ${code}`})`)))
+    );
+    child.once("error", (err) =>
+      settle(() => reject(new Error(`the log process failed to start: ${err.message}`)))
+    );
+    signal?.addEventListener("abort", () => settle(() => reject(new Error("aborted"))), {
+      once: true,
+    });
+  });
+}
+
 export const deviceLogCaptureBlueprint: ServiceBlueprint<DeviceLogCaptureApi, string> = {
   namespace: DEVICE_LOG_CAPTURE_NAMESPACE,
 
@@ -64,61 +140,70 @@ export const deviceLogCaptureBlueprint: ServiceBlueprint<DeviceLogCaptureApi, st
     return `${DEVICE_LOG_CAPTURE_NAMESPACE}:${deviceId}`;
   },
 
-  async factory(_deps, _deviceId, options) {
+  async factory(_deps, _deviceId, options, signal) {
     const device = options?.device as DeviceInfo;
     const filter = options?.filter as string | undefined;
     const pattern = filter === undefined ? undefined : new RegExp(filter, "i");
-    const keep = (line: string) => pattern?.test(line) ?? true;
     const { command, args } = await logCommand(device);
     const child: ChildProcess = spawn(command, args, {
       stdio: ["ignore", "pipe", "pipe"],
       windowsHide: true,
     });
-    let lines: string[] = [];
-    let firstCursor = 0;
+    const buffer = new LogBuffer(nextCursorByDevice.get(device.id) ?? 0);
     let exitReason: string | undefined;
     let stopping = false;
-
-    const append = (text: string) => {
-      if (!keep(text)) return;
-      lines.push(text);
-      if (lines.length > MAX_BUFFERED_LINES) {
-        const excess = lines.length - MAX_BUFFERED_LINES;
-        lines = lines.slice(excess);
-        firstCursor += excess;
-      }
-    };
-    readline.createInterface({ input: child.stdout! }).on("line", append);
     let stderr = "";
+    let started = false;
+    let markStarted = () => {};
+    const firstLine = new Promise<void>((resolve) => (markStarted = resolve));
+
+    readline.createInterface({ input: child.stdout! }).on("line", (raw: string) => {
+      const text = raw.replace(/\r$/, "");
+      if (LOGCAT_DIVIDER.test(text)) return;
+      if (!started) {
+        started = true;
+        markStarted();
+        return;
+      }
+      if (pattern?.test(text) ?? true) buffer.append(text);
+    });
     child.stderr!.on("data", (chunk: Buffer) => {
       stderr = (stderr + chunk.toString()).slice(-2_000);
     });
-    child.on("exit", (code, signal) => {
+    child.on("exit", (code, exitSignal) => {
       if (stopping) return;
-      exitReason = `the log process exited (${signal ?? `code ${code}`}): ${stderr.trim() || "no output"}`;
+      exitReason = `the log process exited (${exitSignal ?? `code ${code}`}): ${stderr.trim() || "no output"}`;
+    });
+    child.on("error", (err) => {
+      if (!stopping) exitReason = `the log process failed to start: ${err.message}`;
     });
 
+    const stop = () => {
+      stopping = true;
+      child.kill("SIGTERM");
+    };
+
+    try {
+      await waitForStart(child, firstLine, signal);
+    } catch (err) {
+      stop();
+      const output = stderr.trim();
+      throw new Error(
+        `Could not start the log capture on ${device.id}: ${(err as Error).message}${output ? `. ${output}` : ""}`
+      );
+    }
+
     const api: DeviceLogCaptureApi = {
-      cursor: () => firstCursor + lines.length,
-      linesSince(since) {
-        const start = Math.max(since, firstCursor);
-        const slice = lines.slice(start - firstCursor);
-        return {
-          lines: slice.map((text, i) => ({ cursor: start + i, text })),
-          dropped: start - since > 0 ? start - since : 0,
-        };
-      },
-      clear() {
-        firstCursor += lines.length;
-        lines = [];
-      },
+      cursor: () => buffer.cursor(),
+      linesSince: (since) => buffer.linesSince(since),
+      clear: () => buffer.clear(),
       exitReason: () => exitReason,
       filter: () => filter,
     };
 
     const dispose = async () => {
-      stopping = true;
-      child.kill("SIGTERM");
+      nextCursorByDevice.set(device.id, buffer.cursor());
+      stop();
     };
 
     return { api, dispose, events: new TypedEventEmitter<ServiceEvents>() };

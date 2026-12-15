@@ -1,0 +1,165 @@
+import { EventEmitter } from "node:events";
+import { PassThrough } from "node:stream";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { Registry } from "@argent/registry";
+
+vi.mock("node:child_process", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("node:child_process")>()),
+  spawn: vi.fn(),
+}));
+vi.mock("../src/utils/ios-device-sets", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../src/utils/ios-device-sets")>()),
+  simctlArgsForUdid: vi.fn(async (_udid: string, args: string[]) => ["simctl", ...args]),
+}));
+vi.mock("../src/utils/check-deps", () => ({ ensureDeps: vi.fn(async () => {}) }));
+
+import { spawn } from "node:child_process";
+import { deviceLogCaptureBlueprint, LogBuffer } from "../src/blueprints/device-log-capture";
+import { createDeviceLogsStartTool } from "../src/tools/device-logs/device-logs-start";
+import { createDeviceLogsTool } from "../src/tools/device-logs/device-logs";
+import { createDeviceLogsStopTool } from "../src/tools/device-logs/device-logs-stop";
+
+class FakeLogProcess extends EventEmitter {
+  stdout = new PassThrough();
+  stderr = new PassThrough();
+  kill = vi.fn(() => {
+    this.emit("exit", null, "SIGTERM");
+    return true;
+  });
+
+  print(...lines: string[]): void {
+    for (const line of lines) this.stdout.write(`${line}\n`);
+  }
+}
+
+let processes: FakeLogProcess[];
+let deviceNumber = 0;
+let UDID: string;
+
+const flush = () => new Promise((resolve) => setTimeout(resolve, 10));
+
+function tools() {
+  const registry = new Registry();
+  registry.registerBlueprint(deviceLogCaptureBlueprint);
+  return {
+    start: createDeviceLogsStartTool(registry),
+    read: createDeviceLogsTool(registry),
+    stop: createDeviceLogsStopTool(registry),
+  };
+}
+
+async function startWithHeader(start: ReturnType<typeof tools>["start"], grep?: string) {
+  const spawned = processes.length;
+  const started = start.execute({}, { udid: UDID, grep });
+  await vi.waitFor(() => expect(processes.length).toBe(spawned + 1));
+  processes.at(-1)!.print("Timestamp               Ty Process[PID:TID]");
+  return started;
+}
+
+beforeEach(() => {
+  processes = [];
+  UDID = `AAAAAAAA-BBBB-CCCC-DDDD-${String(++deviceNumber).padStart(12, "0")}`;
+  vi.mocked(spawn).mockImplementation((() => {
+    const child = new FakeLogProcess();
+    processes.push(child);
+    return child;
+  }) as never);
+});
+
+afterEach(() => vi.clearAllMocks());
+
+describe("LogBuffer", () => {
+  it("keeps cursors stable while it trims, and counts lines lost before `since`", () => {
+    const buffer = new LogBuffer(0, 3);
+    for (let i = 0; i < 6; i++) buffer.append(`line ${i}`);
+
+    expect(buffer.cursor()).toBe(6);
+    const { lines, dropped } = buffer.linesSince(1);
+    expect(lines.map((line) => line.text)).toEqual(["line 3", "line 4", "line 5"]);
+    expect(lines[0]!.cursor).toBe(3);
+    expect(dropped).toBe(2);
+  });
+
+  it("continues from the cursor it starts at", () => {
+    const buffer = new LogBuffer(40);
+    buffer.append("next");
+    expect(buffer.linesSince(40).lines).toEqual([{ cursor: 40, text: "next" }]);
+  });
+});
+
+describe("device-logs tools", () => {
+  it("reports that no capture runs on a fresh tool-server", async () => {
+    const { read, stop } = tools();
+
+    await expect(read.execute({}, { udid: UDID })).rejects.toThrow(/Call device-logs-start first/);
+    await expect(stop.execute({}, { udid: UDID })).resolves.toEqual({ stopped: false });
+  });
+
+  it("starts once the log process prints, and leaves out that first line", async () => {
+    const { start, read } = tools();
+
+    const { cursor } = await startWithHeader(start);
+    processes[0]!.print("app: hello");
+    await flush();
+
+    expect(cursor).toBe(0);
+    await expect(read.execute({}, { udid: UDID, since: cursor })).resolves.toEqual({
+      lines: ["app: hello"],
+      cursor: 1,
+    });
+  });
+
+  it("fails the start with the log process's error when it exits first", async () => {
+    const { start } = tools();
+
+    const started = start.execute({}, { udid: UDID });
+    await vi.waitFor(() => expect(processes.length).toBe(1));
+    processes[0]!.stderr.write("Unable to lookup in current state: Shutdown\n");
+    await flush();
+    processes[0]!.emit("exit", 1, null);
+
+    await expect(started).rejects.toThrow(/exited \(code 1\).*Shutdown/);
+  });
+
+  it("fails the start instead of crashing when the log process cannot spawn", async () => {
+    const { start } = tools();
+
+    const started = start.execute({}, { udid: UDID });
+    await vi.waitFor(() => expect(processes.length).toBe(1));
+    processes[0]!.emit("error", Object.assign(new Error("spawn xcrun ENOENT"), { code: "ENOENT" }));
+
+    await expect(started).rejects.toThrow(/failed to start: spawn xcrun ENOENT/);
+  });
+
+  it("continues the cursor count when another `grep` restarts the capture", async () => {
+    const { start, read } = tools();
+
+    await startWithHeader(start);
+    processes[0]!.print("one", "two");
+    await flush();
+    const { cursor } = await startWithHeader(start, "three");
+    processes[1]!.print("three");
+    await flush();
+
+    expect(cursor).toBe(2);
+    await expect(read.execute({}, { udid: UDID, since: 1 })).resolves.toMatchObject({
+      lines: ["three"],
+      cursor: 3,
+    });
+  });
+
+  it("pages oldest first from `since`, so omitted lines come in the next read", async () => {
+    const { start, read } = tools();
+
+    await startWithHeader(start);
+    processes[0]!.print("a", "b", "c");
+    await flush();
+
+    const first = await read.execute({}, { udid: UDID, since: 0, limit: 2 });
+    expect(first).toEqual({ lines: ["a", "b"], cursor: 2, omitted: 1 });
+    const second = await read.execute({}, { udid: UDID, since: first.cursor, limit: 2 });
+    expect(second).toEqual({ lines: ["c"], cursor: 3 });
+    const newest = await read.execute({}, { udid: UDID, limit: 2 });
+    expect(newest).toEqual({ lines: ["b", "c"], cursor: 3, omitted: 1 });
+  });
+});

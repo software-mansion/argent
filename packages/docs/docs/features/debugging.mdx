@@ -13,7 +13,7 @@ Argent lets your agent look inside the running app while it finds the cause of a
 
 - [Read the console logs](#what-did-the-app-log) of React Native, Chromium, and Electron apps.
 - [Read the native crash reports](#why-did-it-crash) of iOS simulators and Android, and the app logs from before a crash.
-- [Read the native system log](#why-did-it-crash) of iOS simulators and Android emulators while the agent reproduces a bug.
+- [Read the native system log](#why-did-it-crash) of iOS simulators and Android devices while the agent reproduces a bug.
 - [Inspect the network requests](#what-did-the-network-do) and their responses.
 - [Run JavaScript in the app](#what-is-in-the-app-state) to read a store or call a function.
 - [Find the React component](#what-is-on-screen) that renders an element, with its source file and line.
@@ -45,7 +45,7 @@ Argent keeps the console logs of each session for 24 hours. When the app crashes
 
 For a crash in native code, the agent reads the crash reports that your Mac saves for iOS simulators, and the Android system log.
 
-On iOS simulators and Android emulators, the agent can also capture the native system log. The agent starts the capture, does the action, and reads only the new lines. A filter keeps only the lines that match, for example the name of your app.
+On iOS simulators and Android devices, the agent can also capture the native system log. The agent starts the capture, does the action, and reads only the new lines. A filter keeps only the lines that match, for example the name of your app.
 
 ## What did the network do?
 

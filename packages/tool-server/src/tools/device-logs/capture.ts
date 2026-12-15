@@ -9,10 +9,10 @@ import { InvalidToolInputError } from "../../utils/capability";
 
 export const deviceLogsCapability: ToolCapability = {
   apple: { simulator: true },
-  android: { emulator: true },
+  android: { emulator: true, device: true, unknown: true },
 };
 
-export const udidSchemaText = "iOS simulator UDID or Android emulator serial from `list-devices`.";
+export const udidSchemaText = "iOS simulator UDID or Android serial from `list-devices`.";
 
 export function grepPattern(grep: string): RegExp {
   try {
@@ -25,7 +25,11 @@ export function grepPattern(grep: string): RegExp {
 }
 
 function isCapturing(registry: Registry, device: DeviceInfo): boolean {
-  return isLiveServiceState(registry.getServiceState(deviceLogCaptureRef(device).urn));
+  try {
+    return isLiveServiceState(registry.getServiceState(deviceLogCaptureRef(device).urn));
+  } catch {
+    return false;
+  }
 }
 
 export async function startCapture(

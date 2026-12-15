@@ -1,9 +1,11 @@
 import { z } from "zod";
 import type { Registry, ToolDefinition } from "@argent/registry";
 import { dispatchByPlatform, type PlatformImpl } from "../../utils/cross-platform-tool";
+import type { LogLine } from "../../blueprints/device-log-capture";
 import { deviceLogsCapability, grepPattern, runningCapture, udidSchemaText } from "./capture";
 
 const DEFAULT_LIMIT = 200;
+const MAX_RESPONSE_CHARS = 50_000;
 
 const zodSchema = z.object({
   udid: z.string().min(1).describe(udidSchemaText),
@@ -25,7 +27,9 @@ const zodSchema = z.object({
     .min(1)
     .max(2_000)
     .optional()
-    .describe(`Most recent matching lines to return. Default ${DEFAULT_LIMIT}.`),
+    .describe(
+      `Most matching lines to return. Default ${DEFAULT_LIMIT}. With \`since\`, the oldest come first; without it, the newest.`
+    ),
   clear: z.boolean().optional().describe("Drop every buffered line after this read."),
 });
 
@@ -39,22 +43,47 @@ interface Result {
   stopped?: string;
 }
 
-function matcher(grep: string | undefined): (line: string) => boolean {
+function matcher(grep: string | undefined): (line: LogLine) => boolean {
   if (grep === undefined) return () => true;
   const pattern = grepPattern(grep);
-  return (line) => pattern.test(line);
+  return (line) => pattern.test(line.text);
+}
+
+/** Takes lines in order until `limit` lines or `MAX_RESPONSE_CHARS` characters, at least one line. */
+function takeWithinBudget(lines: LogLine[], limit: number): LogLine[] {
+  const taken: LogLine[] = [];
+  let chars = 0;
+  for (const line of lines) {
+    if (taken.length === limit) break;
+    chars += line.text.length;
+    if (taken.length > 0 && chars > MAX_RESPONSE_CHARS) break;
+    taken.push(line);
+  }
+  return taken;
+}
+
+/** With `since`, the oldest lines first and a cursor right after them; without it, the newest lines. */
+function page(matching: LogLine[], since: number | undefined, limit: number, end: number) {
+  if (since === undefined) {
+    const newest = takeWithinBudget([...matching].reverse(), limit).reverse();
+    return { lines: newest, cursor: end };
+  }
+  const oldest = takeWithinBudget(matching, limit);
+  const more = oldest.length < matching.length;
+  return { lines: oldest, cursor: more ? oldest.at(-1)!.cursor + 1 : end };
 }
 
 export function createDeviceLogsTool(registry: Registry): ToolDefinition<Params, Result> {
   const impl: PlatformImpl<Record<string, never>, Params, Result> = {
     async handler(_services, params, device) {
       const capture = await runningCapture(registry, device);
-      const cursor = capture.cursor();
+      const end = capture.cursor();
       const { lines, dropped } = capture.linesSince(params.since ?? 0);
-      const matching = lines.map((line) => line.text).filter(matcher(params.grep));
+      const matching = lines.filter(matcher(params.grep));
       const limit = params.limit ?? DEFAULT_LIMIT;
-      const result: Result = { lines: matching.slice(-limit), cursor };
-      if (matching.length > limit) result.omitted = matching.length - limit;
+      const { lines: taken, cursor } = page(matching, params.since, limit, end);
+      const result: Result = { lines: taken.map((line) => line.text), cursor };
+      if (taken.length < matching.length) result.omitted = matching.length - taken.length;
       if (params.since !== undefined && dropped > 0) result.dropped = dropped;
       const exitReason = capture.exitReason();
       if (exitReason) result.stopped = exitReason;
@@ -66,7 +95,7 @@ export function createDeviceLogsTool(registry: Registry): ToolDefinition<Params,
     id: "device-logs",
     description: `Read native log lines captured by \`device-logs-start\`.
 Use after reproducing an issue: pass the cursor from \`device-logs-start\` as \`since\` to see only what was logged since then, and \`grep\` to filter (e.g. the app's process name or "error").
-Returns \`{ lines, cursor, omitted?, dropped?, stopped? }\`. Keep \`cursor\` to read only newer lines next time. The capture keeps the last 20000 lines. Fails if no capture runs on the device.`,
+Returns \`{ lines, cursor, omitted?, dropped?, stopped? }\`. Pass \`cursor\` as \`since\` next time. With \`since\`, lines come oldest first and \`omitted\` lines come in the next read; without it, the newest lines. At most about 50000 characters per read. The capture keeps the last 20000 lines. Fails if no capture runs on the device.`,
     zodSchema,
     readOnly: true,
     searchHint: "device native system log logcat os_log read grep since",
