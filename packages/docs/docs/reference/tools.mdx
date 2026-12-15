@@ -32,6 +32,7 @@ Run `argent tools` to list them from the terminal, `argent tools describe <name>
 | `rotate`                     | Set the device orientation: portrait, either landscape, or upside down                                                                                                                                                                  |
 | `fold`                       | Fold or unfold a foldable iOS simulator or Android emulator to a posture or a hinge angle                                                                                                                                               |
 | `shake`                      | Shake the device                                                                                                                                                                                                                        |
+| `telephony`                  | Ring an Android emulator with an incoming phone call, or send it an SMS                                                                                                                                                                 |
 | `network-conditions`         | Add latency, limit the download and upload speed, or set the network offline                                                                                                                                                            |
 | `button`                     | Press a hardware button: home, back, power, volume, app switch, action button                                                                                                                                                           |
 | `tv-remote`                  | Press a TV remote or D-pad button on Apple TV, Android TV, or Vega                                                                                                                                                                      |
@@ -368,6 +369,19 @@ Argent keeps the newest 20,000 lines. Without `since`, a read returns the newest
 - `stopped`: The reason that the capture process ended.
 
 A second `device-logs-start` with the same `grep` keeps the capture and its lines. A different `grep` starts a new capture. A new capture on the device continues the count, so a `cursor` from the earlier capture still works.
+
+### Telephony
+
+`telephony` simulates an incoming phone call or SMS on an Android emulator. iOS simulators and physical devices are unsupported. Pass the `udid`, an `action`, and the `phoneNumber` of the caller or sender. A `phoneNumber` has digits and an optional leading `+`.
+
+| `action` | Effect                                                    |
+| -------- | --------------------------------------------------------- |
+| `call`   | Rings the emulator with a call from `phoneNumber`         |
+| `accept` | Answers the call from `phoneNumber`                       |
+| `hangup` | Ends the call from `phoneNumber`                          |
+| `sms`    | Delivers `message` from `phoneNumber` to the messages app |
+
+The result gives `action` and `phoneNumber`. Use a call to test how the app handles an interruption. Use an SMS to test how the app reads a verification code.
 
 ### Device claims
 
