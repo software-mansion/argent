@@ -15,7 +15,6 @@ export interface FoundAlert {
   message?: string;
   buttons: AlertButton[];
   source: "system" | "app";
-  /** A tap outside a popover, which dismisses it when it has no button that does. */
   outside?: AlertButton;
 }
 
@@ -38,6 +37,8 @@ const SCREEN_EDGE = 0.03;
 const OUTSIDE_TAP_MIN_Y = 0.12;
 const OUTSIDE_TAP_MAX_Y = 0.88;
 
+const BAR_TYPES = new Set(["NavigationBar", "TabBar"]);
+
 function readable(text: string | undefined): string | undefined {
   const trimmed = text?.trim();
   return trimmed ? trimmed : undefined;
@@ -54,7 +55,6 @@ function isButton(node: UiTreeNode): boolean {
   return node.role === "AXButton" || node.role === "Button";
 }
 
-/** Buttons and texts of a dialog, in reading order. Covered nodes belong to what the dialog covers. */
 function collect(nodes: UiTreeNode[]): { buttons: AlertButton[]; texts: string[] } {
   const buttons: AlertButton[] = [];
   const texts: string[] = [];
@@ -120,7 +120,6 @@ function isAlertGroup(node: UiTreeNode): boolean {
   return node.type === "Group" && dialogShaped(node.frame) && !!findNode([node], isButton);
 }
 
-/** A popover without an alert, such as a tip, is not a dialog. */
 function findShallow(node: UiTreeNode, depth: number): Dialog | undefined {
   if (node.covered || depth > DIALOG_MAX_DEPTH) return undefined;
   if (node.type === "Popover") {
@@ -128,7 +127,7 @@ function findShallow(node: UiTreeNode, depth: number): Dialog | undefined {
     return alert && { node: alert, popover: node };
   }
   if (isAlertGroup(node)) return { node };
-  for (const child of node.children) {
+  for (const child of [...node.children].reverse()) {
     const found = findShallow(child, depth + 1);
     if (found) return found;
   }
@@ -143,6 +142,15 @@ function findDialog(root: UiTreeNode): Dialog | undefined {
   return typed ? { node: typed } : findShallow(root, 0);
 }
 
+function barFrames(node: UiTreeNode): DescribeFrame[] {
+  const own = node.frame && BAR_TYPES.has(node.type ?? "") ? [node.frame] : [];
+  return [...own, ...node.children.flatMap(barFrames)];
+}
+
+function spans(frame: DescribeFrame, y: number): boolean {
+  return y >= frame.y && y <= frame.y + frame.height;
+}
+
 /** UIKit opens a popover toward the larger gap, so its source sits on the other side. */
 function outsideTap(root: UiTreeNode, popover: UiTreeNode): AlertButton | undefined {
   const frame = popover.frame;
@@ -150,9 +158,13 @@ function outsideTap(root: UiTreeNode, popover: UiTreeNode): AlertButton | undefi
     return undefined;
   }
   const bottom = frame.y + frame.height;
-  const middle = frame.y >= 1 - bottom ? frame.y / 2 : (bottom + 1) / 2;
-  const y = Math.min(OUTSIDE_TAP_MAX_Y, Math.max(OUTSIDE_TAP_MIN_Y, middle));
-  if (y >= frame.y && y <= bottom) return undefined;
+  const above = frame.y / 2;
+  const below = (bottom + 1) / 2;
+  const bars = barFrames(root);
+  const y = (frame.y >= 1 - bottom ? [above, below] : [below, above])
+    .map((middle) => Math.min(OUTSIDE_TAP_MAX_Y, Math.max(OUTSIDE_TAP_MIN_Y, middle)))
+    .find((y) => !spans(frame, y) && !bars.some((bar) => spans(bar, y)));
+  if (y === undefined) return undefined;
   return { label: "outside the popover", frame: { x: 0.5, y, width: 0, height: 0 } };
 }
 
@@ -189,8 +201,8 @@ function dialogIn(root: UiTreeNode): FoundAlert | undefined {
 }
 
 /**
- * The dialog on an iOS simulator: an alert or a permission prompt near the top
- * of a window or in a popover, Safari's web page dialog, or a dialog-shaped
+ * The dialog on an iOS simulator: an alert or a permission prompt a few levels
+ * under a window or in a popover, Safari's web page dialog, or a dialog-shaped
  * view that the accessibility service reports covering the app. The system
  * app's root holds system dialogs.
  */
@@ -207,7 +219,7 @@ export function findIosAlert(tree: UiTree): FoundAlert | undefined {
   }
   for (const root of roots) {
     const covering = afterLastCovered([root]).filter(
-      (node) => node.type !== "Popover" && dialogShaped(node.frame)
+      (node) => node.type !== "Popover" && dialogShaped(node.frame) && floats(node.frame)
     );
     const alert = toAlert(covering, sourceOf(root));
     if (alert) return alert;
@@ -339,14 +351,12 @@ export function pickButton(alert: FoundAlert, action: AlertAction): AlertButton 
   if (alert.buttons.length === 1 && !dismissOutside) return assertEnabled(alert.buttons[0]!);
   const { ids, labels } = PREFERRED[action];
   for (const id of ids) {
-    const match = alert.buttons.find(
-      (b) => !b.disabled && b.identifier !== undefined && id.test(b.identifier)
-    );
-    if (match) return match;
+    const match = alert.buttons.find((b) => b.identifier !== undefined && id.test(b.identifier));
+    if (match) return assertEnabled(match);
   }
   for (const label of labels) {
-    const match = alert.buttons.find((b) => !b.disabled && normalize(b.label) === label);
-    if (match) return match;
+    const match = alert.buttons.find((b) => normalize(b.label) === label);
+    if (match) return assertEnabled(match);
   }
   if (action === "dismiss" && alert.outside) return alert.outside;
   throw new InvalidToolInputError(

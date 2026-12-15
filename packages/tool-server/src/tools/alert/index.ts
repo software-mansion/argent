@@ -89,7 +89,6 @@ function sameAlert(a: FoundAlert, b: FoundAlert | undefined): boolean {
   return a.title === b.title && a.message === b.message && labels(a) === labels(b);
 }
 
-/** `undefined` when the screen could not be read after the tap. */
 async function closedAfterPress(
   alert: FoundAlert,
   read: () => Promise<FoundAlert | undefined>

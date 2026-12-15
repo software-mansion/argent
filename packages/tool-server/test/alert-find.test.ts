@@ -267,6 +267,50 @@ describe("findIosAlert", () => {
     expect(findIosAlert(tree)).toBeUndefined();
   });
 
+  it("does not report a narrow sheet over a covered app", () => {
+    const sheet = ax("Other", { frame: { x: 0.05, y: 0.07, width: 0.9, height: 0.93 } }, [
+      ax("StaticText", { role: "AXHeading", label: "Edit profile" }),
+      ax("Button", { label: "Done" }),
+    ]);
+    const back = ax("Button", { label: "Back", covered: true });
+    const tree = iosTree([
+      ax("Other", { bundleId: "com.example" }, [ax("Application", {}, [back, sheet])]),
+    ]);
+    expect(findIosAlert(tree)).toBeUndefined();
+  });
+
+  it("prefers the alert in the topmost window", () => {
+    const card = ax("Group", { label: "Card" }, [ax("Button", { label: "Edit" })]);
+    const alert = ax("Group", { label: "Saved" }, [
+      ax("StaticText", { label: "Saved" }),
+      ax("Button", { label: "Got it" }),
+    ]);
+    const tree = iosTree([
+      ax("Other", { bundleId: "com.example" }, [
+        ax("Application", {}, [ax("Other", {}, [card]), ax("Other", {}, [alert])]),
+      ]),
+    ]);
+    expect(findIosAlert(tree)?.title).toBe("Saved");
+  });
+
+  it("taps outside a popover away from the navigation bar", () => {
+    const region = ax("Other", { identifier: "PopoverDismissRegion" });
+    const bar = ax("NavigationBar", { frame: { x: 0, y: 0.07, width: 1, height: 0.25 } });
+    const frame = { x: 0.2, y: 0.5, width: 0.6, height: 0.3 };
+    const popover = ax("Popover", { frame }, [
+      ax("Group", { frame }, [
+        ax("Button", { label: "Option A" }),
+        ax("Button", { label: "Option B" }),
+      ]),
+    ]);
+    const tree = iosTree([
+      ax("Other", { bundleId: "com.example" }, [
+        ax("Application", {}, [bar, ax("Other", {}, [region, popover])]),
+      ]),
+    ]);
+    expect(pickButton(findIosAlert(tree)!, "dismiss").frame.y).toBe(0.88);
+  });
+
   it("dismisses an action sheet popover outside it, and does not report a tip popover", () => {
     const region = ax("Other", { label: "dismiss popup", identifier: "PopoverDismissRegion" });
     const sheetFrame = { x: 0.2, y: 0.24, width: 0.6, height: 0.21 };
@@ -352,6 +396,18 @@ describe("pickButton", () => {
   it("presses the only button of a one-button alert for either action", () => {
     expect(pickButton(found(["Close"]), "accept").label).toBe("Close");
     expect(pickButton(found(["Close"]), "dismiss").label).toBe("Close");
+  });
+
+  it("refuses a disabled preferred button instead of pressing another one", () => {
+    const frame = { x: 0.1, y: 0.4, width: 0.8, height: 0.05 };
+    const alert: FoundAlert = {
+      buttons: [
+        { label: "Open", frame },
+        { label: "OK", frame, disabled: true },
+      ],
+      source: "app",
+    };
+    expect(() => pickButton(alert, "accept")).toThrow(/"OK" is disabled/);
   });
 
   it("lists the buttons when none reads as the action", () => {
