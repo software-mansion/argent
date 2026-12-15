@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { mkdir, readdir, rm } from "node:fs/promises";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import { promisify } from "node:util";
 import { FAILURE_CODES, FailureError, subprocessFailureMetadata } from "@argent/registry";
 import type { PlatformImpl } from "../../../utils/cross-platform-tool";
@@ -49,16 +49,35 @@ async function simctl(
   }
 }
 
-function dataContainer(udid: string, bundleId: string): Promise<string> {
-  return simctl(
+const SHUTDOWN_PATTERN = /current state:\s*shutdown|unable to lookup|device is not booted/i;
+
+function describeContainerFailure(udid: string, bundleId: string, detail: string): string {
+  if (SHUTDOWN_PATTERN.test(detail)) {
+    return `Cannot clear ${bundleId}: ${udid} is not booted. Boot it first with boot-device.`;
+  }
+  if (/No such file or directory/.test(detail)) return `${bundleId} is not installed on ${udid}.`;
+  return `Cannot find the data container of ${bundleId} on ${udid}: ${detail}`;
+}
+
+async function dataContainer(udid: string, bundleId: string): Promise<string> {
+  const container = await simctl(
     udid,
     ["get_app_container", udid, bundleId, "data"],
     "ios_clear_app_data_get_container",
-    (detail) =>
-      /No such file or directory/.test(detail)
-        ? `${bundleId} is not installed on ${udid}.`
-        : `Cannot find the data container of ${bundleId} on ${udid}: ${detail}`
+    (detail) => describeContainerFailure(udid, bundleId, detail)
   );
+  if (!isAbsolute(container)) {
+    throw new FailureError(
+      `${bundleId} has no data container on ${udid}, so there is nothing to clear.`,
+      {
+        error_code: FAILURE_CODES.IOS_CLEAR_APP_DATA_FAILED,
+        failure_stage: "ios_clear_app_data_no_container",
+        failure_area: "tool_server",
+        error_kind: "validation",
+      }
+    );
+  }
+  return container;
 }
 
 /**
@@ -108,6 +127,11 @@ export const iosImpl: PlatformImpl<ClearAppDataServices, ClearAppDataParams, Cle
     await tolerateNothingToTerminate(
       simctl(udid, ["terminate", udid, bundleId], "ios_clear_app_data_terminate"),
       SIMCTL_NOTHING_TO_TERMINATE
+    );
+    await simctl(
+      udid,
+      ["privacy", udid, "reset", "all", bundleId],
+      "ios_clear_app_data_privacy_reset"
     );
     await clearPreferences(udid, container);
     await emptyContainer(container);

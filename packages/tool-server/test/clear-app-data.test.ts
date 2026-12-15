@@ -28,6 +28,7 @@ vi.mock("../src/utils/check-deps", async (importOriginal) => ({
   ensureDeps: vi.fn(async () => {}),
 }));
 
+import { execFile } from "node:child_process";
 import { clearAppDataTool } from "../src/tools/clear-app-data";
 
 const iosUdid = "AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA";
@@ -40,7 +41,12 @@ beforeEach(async () => {
   await writeFile(join(container.path, metadata), "");
   await writeFile(join(container.path, "Documents/notes.db"), "data");
   await writeFile(join(container.path, "Library/Preferences/com.example.app.plist"), "prefs");
+  vi.mocked(execFile).mockClear();
 });
+
+function simctlVerbs(): string[] {
+  return vi.mocked(execFile).mock.calls.map(([, args]) => (args as string[])[1]!);
+}
 
 describe("clear-app-data on an iOS simulator", () => {
   it("empties the container but keeps the metadata that ties it to the app", async () => {
@@ -53,5 +59,22 @@ describe("clear-app-data on an iOS simulator", () => {
     );
     expect(await readdir(join(container.path, "Documents"))).toEqual([]);
     expect(await readdir(join(container.path, "Library/Preferences"))).toEqual([]);
+  });
+
+  it("resets the privacy permissions of the app so its prompts show again", async () => {
+    await clearAppDataTool.execute({} as never, { udid: iosUdid, bundleId: "com.example.app" });
+    const privacy = vi
+      .mocked(execFile)
+      .mock.calls.map(([, args]) => args as string[])
+      .find((args) => args[1] === "privacy");
+    expect(privacy).toEqual(["simctl", "privacy", iosUdid, "reset", "all", "com.example.app"]);
+  });
+
+  it("refuses an app without a data container before stopping it", async () => {
+    container.path = "(null)";
+    await expect(
+      clearAppDataTool.execute({} as never, { udid: iosUdid, bundleId: "com.apple.Preferences" })
+    ).rejects.toThrow("com.apple.Preferences has no data container");
+    expect(simctlVerbs()).toEqual(["get_app_container"]);
   });
 });
