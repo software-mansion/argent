@@ -8,7 +8,6 @@ import {
 } from "@argent/registry";
 import { simLauncherBinaryPath } from "@argent/native-devtools-ios";
 import { InvalidToolInputError } from "./capability";
-import { URL_NOT_ACCEPTED_STAGE } from "./launch-url";
 import { deviceSetForUdid, simctlTargetForUdid } from "./ios-device-sets";
 
 const execFileAsync = promisify(execFile);
@@ -185,7 +184,7 @@ function helperFailure(err: unknown, request: LaunchHelperRequest): Error {
       if (report.code === "invalid_url") {
         return new InvalidToolInputError(
           "The simulator does not accept `url` as a URL. Check its syntax.",
-          { failure_stage: URL_NOT_ACCEPTED_STAGE.iosHelperInvalidUrl }
+          { failure_stage: "ios_launch_url_helper_invalid_url" }
         );
       }
       return new FailureError(
