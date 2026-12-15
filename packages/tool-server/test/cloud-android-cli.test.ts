@@ -15,6 +15,8 @@ import {
   cloudAndroidSession,
   fold,
   heldAndroidLeases,
+  installTakesUrl,
+  installUrl,
   release,
   sessionAllowsAndroid,
 } from "../src/utils/cloud-android/cli";
@@ -66,6 +68,17 @@ if (args[0] === "configs") {
   }));
   process.exit(0);
 }
+if (args[0] === "install" && args[1] === "--help") {
+  console.log("Usage: argent-cloud install [OPTIONS] <TARGET> [APP]" + (env.FAKE_INSTALL_NO_URL ? "" : "\\n      --sha256 <HEX>"));
+  process.exit(0);
+}
+if (args[0] === "install") {
+  if (env.FAKE_INSTALL_STDOUT) process.stdout.write(env.FAKE_INSTALL_STDOUT + "\\n");
+  if (env.FAKE_INSTALL_ERROR) fail(1, "error: " + env.FAKE_INSTALL_ERROR);
+  if (env.FAKE_INSTALL_WARNING) process.stderr.write("warning: " + env.FAKE_INSTALL_WARNING + "\\n");
+  console.log("Success");
+  process.exit(0);
+}
 if (args[0] === "fold") {
   if (env.FAKE_FOLD_ERROR) fail(1, "error: " + env.FAKE_FOLD_ERROR);
   const angle = args[2] === "closed" ? 0 : args[2] === "half-open" ? 90 : args[2] === "open" ? 180 : Number(args[2]);
@@ -113,6 +126,10 @@ afterEach(() => {
   delete process.env.FAKE_CONFIGS_OUTDATED;
   delete process.env.FAKE_CONFIGS_ERROR;
   delete process.env.FAKE_FOLD_ERROR;
+  delete process.env.FAKE_INSTALL_NO_URL;
+  delete process.env.FAKE_INSTALL_STDOUT;
+  delete process.env.FAKE_INSTALL_ERROR;
+  delete process.env.FAKE_INSTALL_WARNING;
   process.env.PATH = process.env.PATH!.split(path.delimiter).slice(1).join(path.delimiter);
   fs.rmSync(dir, { recursive: true, force: true });
 });
@@ -438,6 +455,61 @@ describe("the Argent Cloud client's lease verbs", () => {
       kind: "failed",
       message: "you no longer hold a machine",
     });
+  });
+
+  it("installs from a URL by lease id and returns a refusal with the package manager's output and the hint", async () => {
+    fs.writeFileSync(loggedIn, "1");
+    const url = "https://ci.example/app.apk?sig=s3cret";
+    expect(await installUrl(CONFIG, "l1", url, { sha256: "ab".repeat(32) })).toEqual({
+      installed: true,
+      output: "Success",
+      warnings: [],
+    });
+    process.env.FAKE_INSTALL_WARNING = "the app runs through translation";
+    expect(await installUrl(CONFIG, "l1", url)).toEqual({
+      installed: true,
+      output: "Success",
+      warnings: ["the app runs through translation"],
+    });
+    delete process.env.FAKE_INSTALL_WARNING;
+    expect(calls()[0]!.args).toEqual([
+      "install",
+      "l1",
+      url,
+      "--allow-downgrade",
+      "--grant-permissions",
+      "--sha256",
+      "ab".repeat(32),
+    ]);
+
+    process.env.FAKE_INSTALL_STDOUT = "Failure [INSTALL_FAILED_UPDATE_INCOMPATIBLE: com.x]";
+    process.env.FAKE_INSTALL_ERROR =
+      "the package manager refused the app\n  hint: uninstall it first";
+    const refused = await installUrl(CONFIG, "l1", url);
+    expect(refused).toEqual({
+      installed: false,
+      output: "Failure [INSTALL_FAILED_UPDATE_INCOMPATIBLE: com.x]",
+      message: "the package manager refused the app",
+      hint: "uninstall it first",
+    });
+    expect(JSON.stringify(refused)).not.toContain("s3cret");
+  });
+
+  it("does not take a URL install that never ran for a refusal", async () => {
+    await expect(
+      installUrl({ session: "team" }, "l1", "https://ci.example/a.apk")
+    ).rejects.toMatchObject({ kind: "not_logged_in" });
+  });
+
+  it("tells a client whose `install` takes a URL from one that does not", async () => {
+    fs.writeFileSync(loggedIn, "1");
+    expect(await installTakesUrl(CONFIG)).toBe(true);
+    process.env.FAKE_INSTALL_NO_URL = "1";
+    expect(await installTakesUrl(CONFIG)).toBe(false);
+    delete process.env.FAKE_INSTALL_NO_URL;
+    // A client with no `install` at all.
+    process.env.FAKE_OUTDATED = "1";
+    expect(await installTakesUrl(CONFIG)).toBe(false);
   });
 
   it("resolves the client again after a spawn finds no binary, as the iOS path does", async () => {
