@@ -280,7 +280,8 @@ export class DeviceClaims implements LeaseHolder {
       while (!result.ok && this.now() < deadline) {
         await sleep(CLAIM_RETRY_MS, undefined, { signal });
         const claimed = result.hold !== undefined || this.claimedByAnother(session, devices);
-        if (claimed && this.now() - checkedAt < BOOT_RECHECK_MS) continue;
+        const lastTry = deadline - this.now() <= CLAIM_RETRY_MS;
+        if (claimed && !lastTry && this.now() - checkedAt < BOOT_RECHECK_MS) continue;
         checkedAt = this.now();
         result = await this.claim(session, devices);
       }
@@ -431,8 +432,11 @@ export class DeviceClaims implements LeaseHolder {
     const claim = this.liveClaim(device);
     if (!claim) return this.withoutSession.has(device) ? { until: "call" } : undefined;
     if (claim.untilRelease) {
-      const inMs = claim.activeCalls > 0 ? HELD_IDLE_TIMEOUT_MS : this.endOf(claim) - this.now();
-      return { until: "idle", inMs };
+      const inMs = this.endOf(claim) - this.now();
+      return {
+        until: "idle",
+        inMs: claim.activeCalls > 0 ? Math.max(inMs, HELD_IDLE_TIMEOUT_MS) : inMs,
+      };
     }
     const captureEnd = Math.max(0, ...claim.captures.values());
     if (claim.activeCalls > 0 && captureEnd <= this.now()) return { until: "call" };

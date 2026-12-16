@@ -136,6 +136,20 @@ describe("device claims across tool-servers", () => {
     expect(a.freed).toEqual([EMU]);
   });
 
+  it("asks another tool-server once more right before a waiting claim runs out", async () => {
+    const dir = leaseDir();
+    const a = server(dir);
+    const b = server(dir);
+    expect(await claimAndEnd(a, "a")).toBe(true);
+    a.claims.holdUntilRelease("a", EMU);
+    const waiting = b.claims.claimWithin("b", [EMU], 3_000);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+
+    a.claims.release("a", EMU);
+    b.advance(2_600);
+    expect(await waiting).toMatchObject({ ok: true });
+  });
+
   it("hands an idle device over after the holder stopped its services", async () => {
     const dir = leaseDir();
     const a = server(dir, 50);
