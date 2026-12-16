@@ -51,7 +51,7 @@ export interface WebDriverDevice {
 }
 
 const devices = new Map<string, WebDriverDevice>();
-/** `<provider>:<appium:udid>` of sessions that are being opened. */
+/** `<provider>:<appium:udid>` of sessions that are being opened; the udid is empty when none was given. */
 const opening = new Set<string>();
 /** boot-device calls still waiting for the hub. Shutdown waits for them and ends what they open. */
 const starting = new Set<Promise<WebDriverDevice>>();
@@ -345,28 +345,74 @@ async function uploadLocalApp(
   return { capabilities: { ...capabilities, [APP_CAPABILITY]: uploaded }, uploadKey: key };
 }
 
-/**
- * Marks the device in `appium:udid` as being opened. Throws when a device of
- * this tool-server already has a session on it: a second session on the same
- * device stops the first one's automation server.
- */
-function reserveDevice(provider: WebDriverProvider, capabilities: Capabilities): () => void {
-  const udid = stringCapability(capabilities, UDID_CAPABILITY);
-  if (!udid) return () => {};
-  const open = [...devices.values()].find(
-    (device) => device.provider.id === provider.id && device.request[UDID_CAPABILITY] === udid
+/** The device a session runs on: the requested one, or the one the hub reported. */
+function sessionUdid(device: WebDriverDevice): string | undefined {
+  return (
+    stringCapability(device.request, UDID_CAPABILITY) ??
+    stringCapability(device.capabilities, UDID_CAPABILITY, "udid")
   );
-  const key = `${provider.id}:${udid}`;
-  if (open || opening.has(key)) {
-    throw failure(
-      open
-        ? `${udid} already has a session: ${open.id}. Drive ${open.id}, or release it with release-device first.`
-        : `A session on ${udid} is still opening. Wait for that boot-device call to finish.`,
-      FAILURE_CODES.WEBDRIVER_SESSION_START_FAILED,
-      "webdriver_device_busy",
-      "validation"
+}
+
+function deviceBusy(message: string): FailureError {
+  return failure(
+    message,
+    FAILURE_CODES.WEBDRIVER_SESSION_START_FAILED,
+    "webdriver_device_busy",
+    "validation"
+  );
+}
+
+function openingKey(provider: WebDriverProvider, udid: string | undefined): string {
+  return `${provider.id}:${udid ?? ""}`;
+}
+
+/** A second session on the same device stops the first one's automation server. */
+function refuseBusyDevice(provider: WebDriverProvider, udid: string): void {
+  const open = [...devices.values()].find(
+    (device) => device.provider.id === provider.id && sessionUdid(device) === udid
+  );
+  if (open) {
+    throw deviceBusy(
+      `${udid} already has a session: ${open.id}. Drive ${open.id}, or release it with release-device first.`
     );
   }
+  if (opening.has(openingKey(provider, udid))) {
+    throw deviceBusy(
+      `A session on ${udid} is still opening. Wait for that boot-device call to finish.`
+    );
+  }
+}
+
+/** On a hub that does not allocate devices, a session without `appium:udid` may land on a busy device. */
+function refuseBusyServer(provider: WebDriverProvider, hub: WebDriverHub): void {
+  const open = [...devices.values()].find(
+    (device) => device.provider.id === provider.id && device.hub.url === hub.url
+  );
+  const pending = [...opening].some((key) => key.startsWith(openingKey(provider, undefined)));
+  if (!open && !pending) return;
+  const other = open
+    ? `is open on the ${provider.name} (${open.id})`
+    : `is opening on the ${provider.name}`;
+  throw deviceBusy(
+    `Another session ${other}, and a session without \`${UDID_CAPABILITY}\` may take its ` +
+      `device. Pass \`${UDID_CAPABILITY}\` to pick another device.`
+  );
+}
+
+/**
+ * Marks the session as being opened. Throws when it may take the device of a
+ * session this tool-server has open or is opening.
+ */
+function reserveDevice(
+  provider: WebDriverProvider,
+  hub: WebDriverHub,
+  capabilities: Capabilities
+): () => void {
+  const udid = stringCapability(capabilities, UDID_CAPABILITY);
+  if (udid) refuseBusyDevice(provider, udid);
+  else if (provider.allocatesDevices === false) refuseBusyServer(provider, hub);
+  else return () => {};
+  const key = openingKey(provider, udid);
   opening.add(key);
   return () => opening.delete(key);
 }
@@ -440,7 +486,7 @@ export async function openWebDriverSession({
     );
   }
   if (stopping) throw stoppingFailure();
-  const release = reserveDevice(provider, merged);
+  const release = reserveDevice(provider, hub, merged);
   const start = startSession(provider, hub, merged, signal);
   starting.add(start);
   try {

@@ -52,7 +52,7 @@ The agent reads the screen, takes screenshots, taps, swipes, types, and presses 
 - Logs, network capture, profiling, screen recording, JavaScript debugging, pinch, and rotation do not work.
 - On iOS, `button` presses only `home`, `volumeUp`, and `volumeDown`.
 - The agent taps a text field before it types.
-- A device has one session at a time.
+- A device has one session at a time. While a session is open, the agent gives `appium:udid` to open another device.
 - When the server ends the session, for example after a long pause, Argent opens a new session at the next tool call and tells the agent. The app can restart.
 
 ## Release the device

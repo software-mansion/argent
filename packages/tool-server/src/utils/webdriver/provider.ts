@@ -63,6 +63,12 @@ export interface WebDriverProvider {
    */
   readonly appFileTypes?: readonly string[];
   /**
+   * Whether the hub gives each new session a free device, as a cloud does.
+   * Defaults to true. Set false for a server that may open a session on a busy
+   * device: boot-device then needs `appium:udid` while another session is open.
+   */
+  readonly allocatesDevices?: boolean;
+  /**
    * How long the hub may queue a new session before Argent gives up, in
    * seconds. Defaults to 600. Set it to the hub's own queue limit.
    */

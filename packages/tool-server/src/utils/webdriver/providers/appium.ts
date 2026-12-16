@@ -33,6 +33,7 @@ function invalidUrl(): FailureError {
 export const appiumProvider: WebDriverProvider = {
   id: "appium",
   name: "Appium server",
+  allocatesDevices: false,
   setupHint:
     "Set the server URL with `argent config set appium.url http://127.0.0.1:4723` " +
     "or the ARGENT_APPIUM_URL environment variable of the tool-server.",

@@ -354,6 +354,28 @@ describe("WebDriver session lifecycle", () => {
     );
   });
 
+  it("refuses a session without appium:udid while another is open on a server that does not allocate devices", async () => {
+    const server = provider({ allocatesDevices: false });
+    wire.newSession.mockResolvedValueOnce({
+      sessionId: "first",
+      capabilities: { udid: "emulator-5554" },
+    });
+    const first = await openWebDriverSession({ provider: server, capabilities: {} });
+
+    await expect(openWebDriverSession({ provider: server, capabilities: {} })).rejects.toThrow(
+      `Another session is open on the Test cloud (${first.id}), and a session without \`appium:udid\` may take its device. Pass \`appium:udid\` to pick another device.`
+    );
+    await expect(
+      openWebDriverSession({ provider: server, capabilities: { "appium:udid": "emulator-5554" } })
+    ).rejects.toThrow(`emulator-5554 already has a session: ${first.id}`);
+    await expect(
+      openWebDriverSession({ provider: server, capabilities: { "appium:udid": "emulator-5556" } })
+    ).resolves.toMatchObject({ id: expect.any(String) });
+    await expect(
+      openWebDriverSession({ provider: provider(), capabilities: {} })
+    ).resolves.toMatchObject({ id: expect.any(String) });
+  });
+
   it("ends the session the hub opened for a cancelled call", async () => {
     const controller = new AbortController();
     wire.newSession.mockImplementation(async () => {
