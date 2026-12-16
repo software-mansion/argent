@@ -19,6 +19,8 @@ const DEFAULT_IDLE_TIMEOUT_S = 90;
 const DEFAULT_NEW_COMMAND_TIMEOUT_S = 60;
 /** Sauce Labs ends a virtual-device session after `maxDuration` (default 1800 s); this is its maximum. */
 const VIRTUAL_MAX_DURATION_S = 10_800;
+/** Sauce Labs queues a real-device session for up to 30 minutes; Argent waits longer, so Sauce answers first. */
+const QUEUE_TIMEOUT_S = 35 * 60;
 const UPLOAD_TIMEOUT_MS = 30 * 60_000;
 const JOB_LOOKUP_TIMEOUT_MS = 10_000;
 
@@ -165,6 +167,11 @@ export const sauceLabsProvider: WebDriverProvider = {
   },
   uploadApp: uploadToAppStorage,
   appFileTypes: [".apk", ".aab", ".ipa", ".zip"],
+  appFileHint:
+    "For iOS, use a `.zip` of a simulator `.app` on simulators and an `.ipa` built for real " +
+    "iPhones on real devices.",
+  isAppRefused: (message) => /Failed to Download Mobile Application/i.test(message),
+  newSessionTimeoutSeconds: QUEUE_TIMEOUT_S,
   idleTimeoutSeconds(capabilities: Capabilities) {
     return Math.min(
       positiveNumber(sauceOptions(capabilities).idleTimeout, DEFAULT_IDLE_TIMEOUT_S),
