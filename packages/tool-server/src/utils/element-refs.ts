@@ -124,8 +124,8 @@ function rowNodes(
   return nodes.filter(onRow).filter((o) => ownOf.get(o) !== ownOf.get(n));
 }
 
-// A text field's own text and the controls it draws, such as a Clear button
-// that shows once it holds text.
+// Whether `n` is part of `field`: its text, or a control it draws, such as a
+// Clear button that shows once it holds text.
 function isWithin(n: DescribeNode, field: DescribeNode): boolean {
   const x = n.frame.x + n.frame.width / 2;
   const y = n.frame.y + n.frame.height / 2;
@@ -177,8 +177,8 @@ function identities(
     const own = ownOf.get(n)!;
     const onRow = rowNodes(n, nodes, ownOf);
     const row = JSON.stringify([own, textsOf(onRow)]);
-    const fields = onRow.filter(isTextInput);
-    const rowLabels = textsOf(onRow.filter((o) => !fields.some((f) => isWithin(o, f))));
+    const rowFields = onRow.filter(isTextInput);
+    const rowLabels = textsOf(onRow.filter((o) => !rowFields.some((f) => isWithin(o, f))));
     return { n, row, rowLabels, identity: ownCounts.get(own)! > 1 ? row : own };
   });
   const counts = countBy(withRows, ({ identity }) => identity);
