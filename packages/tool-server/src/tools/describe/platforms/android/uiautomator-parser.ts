@@ -264,6 +264,7 @@ interface UiNode {
   identifier?: string;
   value?: string;
   hint?: string;
+  hintDrawn?: boolean;
   clickable: boolean;
   longClickable: boolean;
   scrollable: boolean;
@@ -425,9 +426,10 @@ function drawnTexts(parsed: ParsedXmlNode): string[] {
  * A text field's placeholder: its hint, else the first text a Compose field
  * draws inside it, its label, which stays while its own text changes.
  */
-function fieldHint(parsed: ParsedXmlNode): string {
+function fieldHint(parsed: ParsedXmlNode): { hint: string; drawn: boolean } {
   const hint = (parsed.attrs.hint ?? "").trim();
-  return hint || (drawnTexts(parsed).find((t) => t.trim()) ?? "").trim();
+  if (hint) return { hint, drawn: false };
+  return { hint: (drawnTexts(parsed).find((t) => t.trim()) ?? "").trim(), drawn: true };
 }
 
 /**
@@ -710,8 +712,9 @@ function computeNodeOutput(
     : deriveUiAutomatorRole(cls);
   const node = makeUiNode(attrs, role, bounds, label, keptChildren);
   if (isUiAutomatorTextInputClass(cls)) {
-    const hint = fieldHint(parsed);
+    const { hint, drawn } = fieldHint(parsed);
     if (hint) node.hint = hint;
+    if (hint && drawn) node.hintDrawn = true;
   }
   if (hiddenInScroll > 0) node.scrollHidden = hiddenInScroll;
   // Chromium sets a web node's bounds in parent in CSS pixels, not screen ones.
@@ -787,6 +790,7 @@ function finalizeUiNode(
   if (n.identifier) out.identifier = n.identifier;
   if (n.value) out.value = n.value;
   if (n.hint) out.hint = n.hint;
+  if (n.hintDrawn) out.hintDrawn = true;
   if (n.clickable) out.clickable = true;
   if (n.longClickable) out.longClickable = true;
   if (n.scrollable) out.scrollable = true;
