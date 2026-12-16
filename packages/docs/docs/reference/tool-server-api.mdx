@@ -21,6 +21,7 @@ The tool-server is the HTTP server that runs the Argent tools. The `argent` CLI,
 | `GET /artifacts/<id>` | Download an artifact of a tool result (for example, a screenshot or a `.trace` bundle)                                                                  |
 | `GET /artifacts`      | List the artifacts. Only with the `artifacts-list-endpoint` [feature flag](/docs/reference/configuration#available-flags)                               |
 | `GET /device-usage`   | List the [devices that tool calls use](#get-device-usage)                                                                                               |
+| `GET /health`         | Check that the tool-server answers, and read [its version](#get-health)                                                                                 |
 
 ## Authentication
 
@@ -491,6 +492,14 @@ Current Argent clients send `x-argent-client-telemetry: off` with each `POST /to
 | `busy`       | `true` while a tool call uses the device                                                                                                       |
 
 A device is in the list under the same rules as `inUse` in `list-devices`. See [Devices and apps](/docs/reference/tools#devices-and-apps). The route does not check if the device runs. The Argent SDK reads this route from each tool-server. See [Device usage](/docs/reference/node-client#device-usage).
+
+## `GET /health`
+
+`GET /health` answers when the tool-server runs, with the version of Argent that it runs. Like `GET /device-usage`, the request is not activity, so a program that reads it at an interval does not keep the tool-server running. The request needs the token of the tool-server, like the other routes.
+
+```json
+{ "status": "ok", "version": "0.38.0" }
+```
 
 ## Archive formats
 

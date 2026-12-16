@@ -813,6 +813,11 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
     res.json({ devices: deviceUsage(registry.getSnapshot().services) });
   });
 
+  // Not activity either, for the same reason.
+  app.get("/health", (_req: Request, res: Response) => {
+    res.json({ status: "ok", version: getUpdateState().currentVersion });
+  });
+
   // The client tars a file or dir and streams it here before the tool call.
   // express.json() ignores the body (a compressed tar), so we pipe it to disk.
   app.post("/upload", (req: Request, res: Response) => {
