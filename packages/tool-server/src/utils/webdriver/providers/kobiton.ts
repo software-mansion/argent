@@ -3,7 +3,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { getKobitonCapabilities, getKobitonCredentials } from "@argent/configuration-core";
 import { FAILURE_CODES, FailureError } from "@argent/registry";
 import type { WebDriverHubError, WebDriverProvider } from "../provider";
-import { uploadFile, type UploadResponse } from "../upload-body";
+import { UploadAuthRejectedError, uploadFile, type UploadResponse } from "../upload-body";
 import { basicAuth, type Capabilities, type WebDriverHub } from "../wire";
 
 const HUB_PATH = "/wd/hub";
@@ -69,6 +69,9 @@ async function send(url: string, init: RequestInit, label: string): Promise<Resp
   }
   if (!response.ok) {
     const text = await response.text().catch(() => "");
+    if (response.status === 401 || response.status === 403) {
+      throw new UploadAuthRejectedError(response.status, text);
+    }
     throw new UploadFailure(
       `${label} answered ${response.status}: ${text.slice(0, 200)}`,
       response.status >= 500
@@ -221,6 +224,8 @@ export const kobitonProvider: WebDriverProvider = {
   },
   appCapabilities: [KOBITON_APP],
   appFileTypes: [".apk", ".aab", ".ipa", ".zip"],
+  appFileHint:
+    "Kobiton installs an `.ipa` or a `.zip` of an `.app` built for real iPhones (not a simulator build).",
   prepareCapabilities(capabilities: Capabilities) {
     const os = String(capabilities.platformName).toLowerCase();
     const { [APPIUM_APP]: app, ...rest } = capabilities;

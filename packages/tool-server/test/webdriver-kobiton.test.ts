@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { kobitonProvider } from "../src/utils/webdriver/providers/kobiton";
+import { UploadAuthRejectedError } from "../src/utils/webdriver/upload-body";
 
 vi.mock("node:timers/promises", () => ({ setTimeout: () => Promise.resolve() }));
 
@@ -114,9 +115,11 @@ describe("Kobiton app upload", () => {
     expect(polls).toHaveLength(3);
   });
 
-  it("fails at once when Kobiton refuses the status request", async () => {
+  it("reports refused credentials at once when Kobiton refuses the status request", async () => {
     const polls = stubKobiton([() => json({ message: "Forbidden" }, 403)]);
-    await expect(kobitonProvider.uploadApp!(HUB, app)).rejects.toThrow(/answered 403/);
+    await expect(kobitonProvider.uploadApp!(HUB, app)).rejects.toBeInstanceOf(
+      UploadAuthRejectedError
+    );
     expect(polls).toHaveLength(1);
   });
 });
