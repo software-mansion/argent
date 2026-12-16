@@ -1,7 +1,7 @@
 import { z } from "zod";
 import type { Registry, ToolDefinition } from "@argent/registry";
 import { dispatchByPlatform, type PlatformImpl } from "../../utils/cross-platform-tool";
-import type { LogLine } from "../../blueprints/device-log-capture";
+import { redactLogLine, type LogLine } from "../../blueprints/device-log-capture";
 import { appSecretRedactor } from "../../utils/app-secrets";
 import { deviceLogsCapability, grepPattern, runningCapture, udidSchemaText } from "./capture";
 
@@ -50,24 +50,33 @@ function matcher(grep: string | undefined): (line: LogLine) => boolean {
   return (line) => pattern.test(line.text);
 }
 
-function takeWithinBudget(lines: LogLine[], limit: number): LogLine[] {
+type Show = (line: LogLine) => LogLine;
+
+function takeWithinBudget(lines: LogLine[], limit: number, show: Show): LogLine[] {
   const taken: LogLine[] = [];
   let chars = 0;
   for (const line of lines) {
     if (taken.length === limit) break;
-    chars += line.text.length;
+    const shown = show(line);
+    chars += shown.text.length;
     if (taken.length > 0 && chars > MAX_RESPONSE_CHARS) break;
-    taken.push(line);
+    taken.push(shown);
   }
   return taken;
 }
 
-function page(matching: LogLine[], since: number | undefined, limit: number, end: number) {
+function page(
+  matching: LogLine[],
+  since: number | undefined,
+  limit: number,
+  end: number,
+  show: Show
+) {
   if (since === undefined) {
-    const newest = takeWithinBudget([...matching].reverse(), limit).reverse();
+    const newest = takeWithinBudget([...matching].reverse(), limit, show).reverse();
     return { lines: newest, cursor: end };
   }
-  const oldest = takeWithinBudget(matching, limit);
+  const oldest = takeWithinBudget(matching, limit, show);
   const more = oldest.length < matching.length;
   return { lines: oldest, cursor: more ? oldest.at(-1)!.cursor + 1 : end };
 }
@@ -79,11 +88,15 @@ export function createDeviceLogsTool(registry: Registry): ToolDefinition<Params,
       const end = capture.cursor();
       const { lines, dropped } = capture.linesSince(params.since ?? 0);
       const redact = appSecretRedactor(options);
-      const matching = lines
-        .map((line) => ({ ...line, text: redact(line.text) }))
-        .filter(matcher(params.grep));
+      const redacted = (line: LogLine) => ({ ...line, text: redactLogLine(redact, line.text) });
+      let matching = lines;
+      let show = redacted;
+      if (params.grep !== undefined) {
+        matching = lines.map(redacted).filter(matcher(params.grep));
+        show = (line) => line;
+      }
       const limit = params.limit ?? DEFAULT_LIMIT;
-      const { lines: taken, cursor } = page(matching, params.since, limit, end);
+      const { lines: taken, cursor } = page(matching, params.since, limit, end, show);
       const result: Result = { lines: taken.map((line) => line.text), cursor };
       if (taken.length < matching.length) result.omitted = matching.length - taken.length;
       if (params.since !== undefined && dropped > 0) result.dropped = dropped;

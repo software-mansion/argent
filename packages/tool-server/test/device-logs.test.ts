@@ -198,6 +198,51 @@ describe("device-logs tools", () => {
     );
   });
 
+  it("redacts the start of a secret that `log stream` cut, and leaves the line's time and IDs as logged", async () => {
+    const { start, read } = tools();
+    const ctx = {
+      clientSecrets: new Map([
+        ["PW", "Hunter2-log"],
+        ["CODE", "2026"],
+        ["PID", "9017"],
+        ["TAG", "Probe"],
+      ]),
+    } as never;
+    const iosHeader = "2026-12-16 13:30:35.771 Df {{secret:TAG}}[9017:2026] ";
+    const logcatHeader = "12-16 13:30:35.771  9017  9017 I {{secret:TAG}}   : ";
+
+    await startWithHeader(start);
+    processes[0]!.print(
+      "2026-12-16 13:30:35.771 Df Probe[9017:2026] (Foundation) zzz pw=Hunt<…>",
+      "12-16 13:30:35.771  9017  9017 I Probe   : code 2026 pid 9017"
+    );
+    await flush();
+
+    const ios = `${iosHeader}(Foundation) zzz pw={{secret:PW}}<…>`;
+    const logcat = `${logcatHeader}code {{secret:CODE}} pid {{secret:PID}}`;
+    await expect(
+      read.execute({}, { udid: UDID, since: 0, grep: "^2026-12-16 .*pw=" }, ctx)
+    ).resolves.toEqual({ lines: [ios], cursor: 2 });
+    await expect(read.execute({}, { udid: UDID, since: 0 }, ctx)).resolves.toEqual({
+      lines: [ios, logcat],
+      cursor: 2,
+    });
+  });
+
+  it("counts the read's character budget on the redacted lines", async () => {
+    const { start, read } = tools();
+    const ctx = { clientSecrets: new Map([["CODE", "2026"]]) } as never;
+
+    await startWithHeader(start);
+    processes[0]!.print(...Array.from({ length: 200 }, () => "2026 ".repeat(50)));
+    await flush();
+
+    const { lines, omitted } = await read.execute({}, { udid: UDID, since: 0 }, ctx);
+    expect(lines.join("").length).toBeLessThanOrEqual(50_000);
+    expect(lines[0]).toMatch(/^\{\{secret:CODE\}\} /);
+    expect(omitted).toBeGreaterThan(0);
+  });
+
   it("keeps a line by the start `grep` only where the placeholder matches", async () => {
     const { start, read } = tools();
     noteTypedSecrets(UDID, [{ name: "LOG_PW", value: "Hunter2-log" }]);

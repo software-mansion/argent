@@ -370,7 +370,7 @@ Argent keeps the newest 20,000 lines. Without `since`, a read returns the newest
 - `dropped`: The number of lines after `since` that left the buffer before the read.
 - `stopped`: The reason that the capture process ended.
 
-Each value of a [secret](/docs/reference/configuration#secrets) shows as its `{{secret:NAME}}` placeholder in the returned lines, and the `grep` of `device-logs-start` and `device-logs` matches the placeholder; see [Secrets in tool results](/docs/reference/configuration#secrets-in-tool-results).
+Each value of a [secret](/docs/reference/configuration#secrets) shows as its `{{secret:NAME}}` placeholder in the returned lines, while each line's time, level, and IDs stay as logged. The `grep` of `device-logs-start` and `device-logs` matches the placeholder; see [Secrets in tool results](/docs/reference/configuration#secrets-in-tool-results).
 
 A second `device-logs-start` with the same `grep` keeps the capture and its lines. A different `grep` starts a new capture. A new capture on the device continues the count, so a `cursor` from the earlier capture still works.
 
