@@ -15,6 +15,7 @@
 | Pinch / rotate gesture      | `gesture-pinch` / `gesture-rotate`       | Two-finger gestures                                                        |
 | Hardware key / rotate       | `button` / `rotate`                      | Home, back, power, volume, appSwitch, actionButton; orientation changes    |
 | Shake device                | `shake`                                  | Shake handlers (sim/emu only), Undo-typing prompt, RN dev menu             |
+| Face ID / Touch ID / finger | `biometrics`                             | iOS: `enroll` first. Then `match`/`fail` while the prompt shows            |
 | Incoming call / SMS         | `telephony`                              | Android emulator only; `call`, then `accept`/`hangup` with same number     |
 | Fold device                 | `fold`                                   | Foldables only (`references/foldables.md`)                                 |
 | Type text / press named key | `keyboard`                               | Every platform; text or one key per call                                   |

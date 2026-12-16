@@ -32,6 +32,7 @@ Run `argent tools` to list them from the terminal, `argent tools describe <name>
 | `rotate`                     | Set the device orientation: portrait, either landscape, or upside down                                                                                                                                                                  |
 | `fold`                       | Fold or unfold a foldable iOS simulator or Android emulator to a posture or a hinge angle                                                                                                                                               |
 | `shake`                      | Shake the device                                                                                                                                                                                                                        |
+| `biometrics`                 | Simulate Face ID, Touch ID, or a fingerprint: enroll, then present a matching or a different face or finger                                                                                                                             |
 | `telephony`                  | Ring an Android emulator with an incoming phone call, or send it an SMS                                                                                                                                                                 |
 | `network-conditions`         | Add latency, limit the download and upload speed, or set the network offline                                                                                                                                                            |
 | `button`                     | Press a hardware button: home, back, power, volume, app switch, action button                                                                                                                                                           |
@@ -384,6 +385,28 @@ A second `device-logs-start` with the same `grep` keeps the capture and its line
 The result gives `action` and `phoneNumber`. Use a call to test how the app handles an interruption. Use an SMS to test how the app reads a verification code.
 
 An SMS `message` can span several lines, for example a verification code with the app hash on its own line. The emulator drops most emoji, such as 😀, so the tool refuses a `message` that holds one. A `message` can have up to about 4,000 bytes. `hangup` does not check that a call from `phoneNumber` exists, so it also succeeds for a mistyped number.
+
+### Biometrics
+
+`biometrics` simulates Face ID, Touch ID, and fingerprint input on an iOS simulator or an Android emulator. Physical devices and TVs are unsupported. Send `match` or `fail` while the app shows its biometric prompt.
+
+| `action`   | iOS simulator                                 | Android emulator                                                  |
+| ---------- | --------------------------------------------- | ----------------------------------------------------------------- |
+| `enroll`   | Turns on Face ID or Touch ID enrollment       | Unsupported. The error gives the steps to enroll                  |
+| `unenroll` | Turns off the enrollment                      | Unsupported. The error gives the steps to remove the fingerprints |
+| `match`    | Presents an enrolled face or finger           | Touches the finger `fingerId`. The default is 1                   |
+| `fail`     | Presents a face or finger that does not match | Touches the finger `fingerId`. The default is 2                   |
+
+On iOS, the result gives `enrolled`, the enrollment state after the call. Argent sends both the Face ID event and the Touch ID event. The simulator uses the event for its hardware. Argent refuses `match` and `fail` when nothing is enrolled. A reboot of the simulator turns enrollment off, so call `enroll` again after a reboot.
+
+On Android, the result gives `fingerId`. To enroll a fingerprint on the emulator:
+
+1. Set a screen lock: `adb shell locksettings set-pin 1111`.
+2. Open the fingerprint setup: `adb shell am start -a android.settings.FINGERPRINT_ENROLL`.
+3. Enter the PIN from step 1, then tap **More**, then **I agree**.
+4. Call `biometrics` with `match` each time the setup asks for a touch. The setup enrolls finger 1.
+
+`fail` touches finger 2, which is not enrolled. If you enroll more fingers, pass a `fingerId` that is not enrolled. To remove the fingerprints, clear the screen lock with `adb shell locksettings clear --old 1111`, or remove them in Settings.
 
 ### Device claims
 
