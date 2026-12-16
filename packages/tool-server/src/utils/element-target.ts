@@ -250,7 +250,7 @@ function unionOf(frames: readonly DescribeFrame[]): DescribeFrame {
 /**
  * The keys of an iOS number or phone pad, which draws no letter rows, so
  * describe keeps its keys: one per digit, each with the digit first in its
- * label, and the system's `delete` key, across most of the screen's width.
+ * label, and the system's delete key, across most of the screen's width.
  */
 function numberPadKeys(nodes: readonly DescribeNode[]): DescribeNode[] {
   const lower = nodes.filter((n) => isKeyRole(n) && n.frame.y >= 0.5);
@@ -261,7 +261,7 @@ function numberPadKeys(nodes: readonly DescribeNode[]): DescribeNode[] {
       digits.set(digit, n);
     }
   }
-  const remove = lower.find((n) => n.identifier?.toLowerCase() === "delete");
+  const remove = lower.find((n) => (n.identifier ?? n.label)?.toLowerCase() === "delete");
   if (digits.size < DIGITS.length || !remove) return [];
   const keys = [...digits.values(), remove];
   return unionOf(keys.map((k) => k.frame)).width >= 0.6 ? keys : [];
