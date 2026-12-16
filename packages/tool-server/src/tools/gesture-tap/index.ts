@@ -176,6 +176,10 @@ const zodSchema = z
   })
   .superRefine((params, ctx) => {
     if (params.ref !== undefined || params.selector !== undefined) return;
+    if (params.x === undefined && params.y === undefined) {
+      ctx.addIssue({ code: "custom", message: "Pass exactly one of: x and y, ref, or selector." });
+      return;
+    }
     for (const axis of ["x", "y"] as const) {
       if (params[axis] === undefined) {
         ctx.addIssue({ code: "invalid_type", expected: "number", path: [axis], input: undefined });
