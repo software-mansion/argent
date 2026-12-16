@@ -95,12 +95,7 @@ function asPlainObject(raw: unknown): Record<string, unknown> | undefined {
 }
 
 /** Sauce Labs data centers, the default first. */
-export const SAUCE_LABS_REGIONS = [
-  "us-west-1",
-  "eu-central-1",
-  "us-east-4",
-  "asia-south-2",
-] as const;
+export const SAUCE_LABS_REGIONS = ["us-west-1", "eu-central-1", "us-east-4"] as const;
 
 export type SauceLabsRegion = (typeof SAUCE_LABS_REGIONS)[number];
 

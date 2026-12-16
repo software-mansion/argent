@@ -25,7 +25,7 @@ export SAUCE_USERNAME="<user name>"
 export SAUCE_ACCESS_KEY="<access key>"
 ```
 
-Argent uses the `us-west-1` data center. To use a different one, set `sauceLabs.region` to `eu-central-1`, `us-east-4`, or `asia-south-2`. Emulators and simulators are only in `us-west-1` and `eu-central-1`. When `sauceLabs.region` in a configuration file names no data center, `boot-device` fails and `list-devices` shows a note.
+Argent uses the `us-west-1` data center. To use a different one, set `sauceLabs.region` to `eu-central-1` or `us-east-4`. Emulators and simulators are only in `us-west-1` and `eu-central-1`. When `sauceLabs.region` in a configuration file names no data center, `boot-device` fails and `list-devices` shows a note.
 
 ```bash
 argent config set sauceLabs.region eu-central-1
@@ -62,7 +62,7 @@ The agent uses the same tools as on an [Appium server](/docs/integrations/appium
 
 To give a session more time without commands, set `idleTimeout` in `sauce:options` for emulators and simulators (up to 1000 seconds), or `appium:newCommandTimeout` for real devices (up to 90 seconds).
 
-Sauce Labs ends an emulator or simulator session after `maxDuration` in `sauce:options`. Argent asks for the maximum, 3 hours (10800 seconds). When a session ends, Argent opens a new one on the next command and tells the agent that the app restarted.
+Sauce Labs ends an emulator or simulator session after `maxDuration` in `sauce:options`. When `appium:deviceName` contains `Emulator` or `Simulator`, Argent asks for the maximum, 3 hours (10800 seconds). For a simulator with a different name, such as `iPad Retina`, set `maxDuration` yourself. When a session ends, Argent opens a new one on the next command and tells the agent that the app restarted.
 
 ## Release the device
 
