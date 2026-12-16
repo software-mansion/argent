@@ -49,6 +49,7 @@ import {
 import {
   __resetActiveScreenRecordingsForTesting,
   getActiveScreenRecordings,
+  getScreenRecordingsOf,
 } from "../src/utils/screen-recording-reminder";
 import { __resetReapedSessionsForTesting } from "../src/utils/reaped-sessions";
 import { redirectTmpdir } from "./helpers/tmpdir-env";
@@ -170,6 +171,7 @@ async function startAndSettle(
     watermark?: boolean;
     trimStatic?: boolean;
     pointer?: PointerControl;
+    session?: string;
   } = {}
 ): Promise<Awaited<ReturnType<typeof startCapture>>> {
   const promise = startCapture(api, {
@@ -180,6 +182,7 @@ async function startAndSettle(
     // wall-clock path; trim-specific tests opt in explicitly.
     trimStatic: params.trimStatic ?? false,
     pointer: params.pointer,
+    session: params.session,
   });
   // Mark it handled: a start that rejects while the timers below are being
   // advanced would otherwise surface as an unhandled rejection, even though
@@ -257,6 +260,20 @@ describe("screen-recording session blueprint", () => {
     } catch (err) {
       expect(getFailureSignal(err)?.error_code).toBe(FAILURE_CODES.SCREEN_RECORDING_WRONG_PLATFORM);
     }
+  });
+
+  it("keeps the recording's reminder for the session that started it", async () => {
+    const instance = await screenRecordingSessionBlueprint.factory({}, iosDevice, {
+      device: iosDevice,
+    } as never);
+    fakeStream();
+    fakeChild().exitOnStdinEnd();
+    await startAndSettle(instance.api, { session: "agent-a" });
+
+    expect(getScreenRecordingsOf("agent-a")).toHaveLength(1);
+    expect(getScreenRecordingsOf("agent-b")).toHaveLength(0);
+    expect(getScreenRecordingsOf(undefined)).toHaveLength(0);
+    await instance.dispose();
   });
 
   it("dispose stops the pump, closes the stream and finalizes via stdin EOF", async () => {

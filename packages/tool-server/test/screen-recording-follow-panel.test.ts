@@ -46,7 +46,10 @@ import { startCapture, stopCapture, type PanelFollow } from "../src/tools/screen
 import type { LivePanel } from "../src/utils/foldable";
 import { openMjpegStream } from "../src/tools/screen-recording/mjpeg-stream";
 import { buildWatermarkGraph, letterboxFilter } from "../src/tools/screen-recording/watermark";
-import { __resetActiveScreenRecordingsForTesting } from "../src/utils/screen-recording-reminder";
+import {
+  __resetActiveScreenRecordingsForTesting,
+  getScreenRecordingsOf,
+} from "../src/utils/screen-recording-reminder";
 import { __resetReapedSessionsForTesting } from "../src/utils/reaped-sessions";
 import { redirectTmpdir } from "./helpers/tmpdir-env";
 
@@ -313,12 +316,14 @@ describe("a recording of a foldable follows the live panel", () => {
     const tool = createScreenRecordingStartTool(registry);
     const start = tool.execute(
       { session: api },
-      { udid: DUO, showTouches: false, trimStatic: false, timeLimitSeconds: 60 }
+      { udid: DUO, showTouches: false, trimStatic: false, timeLimitSeconds: 60 },
+      { session: "agent-a" } as never
     );
     start.catch(() => {});
     await vi.advanceTimersByTimeAsync(READY_GRACE_MS);
     const started = await start;
     expect(started.status).toBe("recording");
+    expect(getScreenRecordingsOf("agent-a")).toHaveLength(1);
     expect(started.warning).toContain("could not be resolved (nothing answered)");
     expect(started.warning).toContain("the recording started on screen 1 (cover panel, 1398x2034)");
     expect(api.panelReadFailures).toBe(1);

@@ -129,6 +129,7 @@ Returns \`{ outputFile }\` on the tool-server host. Fails if target is unavailab
           watermark,
           trimStatic: params.trimStatic ?? true,
           showTouches,
+          session: ctx?.session,
         });
       }
 
@@ -139,6 +140,7 @@ Returns \`{ outputFile }\` on the tool-server host. Fails if target is unavailab
           watermark,
           trimStatic: params.trimStatic ?? true,
           showTouches,
+          session: ctx?.session,
         });
       }
 
@@ -148,6 +150,7 @@ Returns \`{ outputFile }\` on the tool-server host. Fails if target is unavailab
           watermark,
           trimStatic: params.trimStatic ?? true,
           showTouches: params.showTouches,
+          session: ctx?.session,
         });
       }
 
@@ -211,6 +214,7 @@ Returns \`{ outputFile }\` on the tool-server host. Fails if target is unavailab
         trimStatic: params.trimStatic ?? true,
         pointer,
         followPanel,
+        session: ctx?.session,
       });
       return warning !== undefined ? { ...started, warning } : started;
     },

@@ -245,6 +245,7 @@ interface MacosRecordingParams {
   watermark: boolean;
   trimStatic: boolean;
   showTouches: boolean;
+  session?: string;
 }
 
 /** Has the app record over `connection` and write the video to `appFile`. */
@@ -613,7 +614,12 @@ export async function startMacosCapture(
   const macos = recordAcrossRelaunches(api, app, params, bound, appFile, outputFile);
   api.macos = macos;
   api.startPending = false;
-  registerActiveScreenRecording(api.deviceId, api.wallClockStartMs, params.timeLimitSeconds);
+  registerActiveScreenRecording(
+    api.deviceId,
+    api.wallClockStartMs,
+    params.timeLimitSeconds,
+    params.session
+  );
   // This recording's own stop will succeed, so an earlier teardown breadcrumb
   // would never be consumed.
   takeReapedSession("screen-recording", api.deviceId);
