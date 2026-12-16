@@ -35,7 +35,9 @@ import {
   type CloudAndroidConfig,
 } from "./config";
 import * as realCli from "./cli";
-import { ArgentCloudCliError, type CliLease } from "./cli";
+import { ArgentCloudCliError, type CliLease, type UrlInstall } from "./cli";
+
+export type { UrlInstall };
 
 /**
  * Argent Cloud Android emulators leased by this tool-server, through the
@@ -160,6 +162,8 @@ export interface CloudAndroidCli {
   releaseAll: typeof realCli.releaseAll;
   androidConfigs: typeof realCli.androidConfigs;
   fold: typeof realCli.fold;
+  installTakesUrl: typeof realCli.installTakesUrl;
+  installUrl: typeof realCli.installUrl;
 }
 
 function adbKeyPath(): string {
@@ -208,6 +212,8 @@ const defaultCli: CloudAndroidCli = {
   releaseAll: realCli.releaseAll,
   androidConfigs: realCli.androidConfigs,
   fold: realCli.fold,
+  installTakesUrl: realCli.installTakesUrl,
+  installUrl: realCli.installUrl,
 };
 
 let adb: CloudAndroidAdb = defaultAdb;
@@ -1200,6 +1206,39 @@ export function foldCloudAndroid(
     timeoutMs: options.timeoutMs,
     signal: options.signal,
   });
+}
+
+/**
+ * Installs on a held cloud Android emulator from an `https://` URL the
+ * instance fetches itself, through the Argent Cloud client.
+ */
+export function cloudAndroidUrlInstaller(
+  serial: string,
+  expectedLeaseId: string
+): {
+  /** Whether the bundled client knows the URL form of `install`. */
+  supported(signal?: AbortSignal): Promise<boolean>;
+  install(url: string, options?: { sha256?: string; signal?: AbortSignal }): Promise<UrlInstall>;
+} {
+  const held = (): Lease => {
+    const lease = leases.get(serial);
+    if (!lease || lease.ended || lease.leaseId !== expectedLeaseId) {
+      const reason = endedCloudAndroidReason(serial);
+      throw new Error(
+        reason
+          ? `${serial} is no longer the same Argent Cloud Android lease: ${reason}`
+          : `${serial} is no longer an active Argent Cloud Android lease held by this tool server`
+      );
+    }
+    return lease;
+  };
+  return {
+    supported: async (signal) => cli.installTakesUrl(held().config, { signal }),
+    install: async (url, options = {}) => {
+      const lease = held();
+      return cli.installUrl(lease.config, lease.leaseId, url, options);
+    },
+  };
 }
 
 /**
