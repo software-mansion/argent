@@ -392,7 +392,8 @@ describe("e2e-check", () => {
       "half-tap",
       "steps:\n  - tool: gesture-tap\n    args: { x: 0.5 }\n" +
         "  - tool: gesture-tap\n    args: { selector: { text: Save } }\n" +
-        "  - tool: gesture-tap\n    args: {}\n"
+        "  - tool: gesture-tap\n    args: {}\n" +
+        "  - tool: gesture-tap\n    args: { x: 0.5, y: 0.5, selector: { text: Save } }\n"
     );
 
     expect((await check("half-tap")).problems).toEqual([
@@ -404,6 +405,12 @@ describe("e2e-check", () => {
       },
       {
         at: [{ step: 3 }],
+        message: expect.stringContaining(
+          'Invalid params for tool "gesture-tap": Pass exactly one of: x and y, ref, or selector.'
+        ),
+      },
+      {
+        at: [{ step: 4 }],
         message: expect.stringContaining(
           'Invalid params for tool "gesture-tap": Pass exactly one of: x and y, ref, or selector.'
         ),
