@@ -203,6 +203,26 @@ describe("element refs", () => {
     expect(locateElementRef(DEVICE, "e2", filled, "android-devtools").label).toBe("Notes");
   });
 
+  it("gives no Compose field the ref of another field whose drawn label it took with focus", () => {
+    const phone = (text: string, label: string, top: number, focused: boolean) =>
+      `<node class="android.widget.EditText" text="${text}" focused="${focused}" clickable="true" bounds="[100,${top}][900,${top + 100}]"><node class="android.widget.TextView" text="${label}" bounds="[120,${top}][400,${top + 40}]"/></node>`;
+    const dump = (...fields: string[]) =>
+      parseUiAutomatorDump(`<hierarchy>${fields.join("")}</hierarchy>`, 1000, 2000);
+    describeText(
+      dump(phone("+1", "Phone (Mobile)", 600, false), phone("+1", "Phone", 800, true)),
+      "android-devtools"
+    );
+    const moved = layoutNodes(
+      layoutDescribeTree(
+        dump(phone("2125551111", "Phone", 600, true), phone("+1", "Phone (Home)", 800, false)),
+        { source: "android-devtools" }
+      )
+    );
+    expect(failureCode(() => locateElementRef(DEVICE, "e2", moved, "android-devtools"))).toBe(
+      FAILURE_CODES.ELEMENT_REF_STALE
+    );
+  });
+
   it("keeps a lone Android field's ref when the placeholder it draws goes", () => {
     const message = (text: string, inside: string) =>
       `<hierarchy><node class="android.widget.EditText" text="${text}" clickable="true" bounds="[100,1800][900,1900]">${inside}</node></hierarchy>`;

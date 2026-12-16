@@ -28,6 +28,9 @@ export interface DescribeNode {
   // (Android). Not the same thing as the result-level `hint` on
   // DescribeTreeData, which is a note about the read.
   hint?: string;
+  // `hint` is text an Android Compose field draws inside itself, such as its
+  // label, which can change with focus.
+  hintDrawn?: boolean;
   identifier?: string;
   value?: string;
   // Descendant text hoisted onto container leaves by the flow adapters'

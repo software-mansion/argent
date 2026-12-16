@@ -25,6 +25,7 @@ import { harmonyConnectKey } from "./device-info";
 import { isActionable, locateElementRef } from "./element-refs";
 import { coversOf, uncoveredPoint } from "./uncovered-point";
 import {
+  allNodes,
   countedMatches,
   coverName,
   findAll,
@@ -119,19 +120,36 @@ function takesTap(n: DescribeNode): boolean {
   return isActionable({ ...n, focused: false });
 }
 
-// A match that takes no action can be the label inside a control of the same
-// label, such as a switch row's text; the control is the one meant.
+function centerOf(n: DescribeNode): { x: number; y: number } {
+  return { x: n.frame.x + n.frame.width / 2, y: n.frame.y + n.frame.height / 2 };
+}
+
+function holds(outer: DescribeNode, inner: DescribeNode): boolean {
+  const { x, y } = centerOf(inner);
+  return outer !== inner && frameContains(outer.frame, x, y);
+}
+
+// A card that holds buttons of its own is not the control its text names.
+function holdsOtherControl(root: DescribeNode, holder: DescribeNode): boolean {
+  return allNodes(root).some((n) => holds(holder, n) && takesTap(n) && isVisible(n));
+}
+
+// A match that takes no action can be text inside a control the selector also
+// matches, such as a switch row's label or a button's icon; the control is the
+// one meant.
 function actionableHolder(
   root: DescribeNode,
   selector: Selector,
   inner: DescribeNode
 ): DescribeNode | undefined {
-  const cx = inner.frame.x + inner.frame.width / 2;
-  const cy = inner.frame.y + inner.frame.height / 2;
   return findAll(root, selector)
-    .filter((n) => n.label === inner.label && takesTap(n) && isVisible(n))
-    .filter((n) => frameContains(n.frame, cx, cy))
+    .filter((n) => holds(n, inner) && takesTap(n) && isVisible(n))
+    .filter((n) => n.label === inner.label || !holdsOtherControl(root, n))
     .sort((a, b) => frameArea(a.frame) - frameArea(b.frame))[0];
+}
+
+function controlOf(root: DescribeNode, selector: Selector, n: DescribeNode): DescribeNode {
+  return isActionable(n) ? n : (actionableHolder(root, selector, n) ?? n);
 }
 
 // A control's text often shows again in a title or a label beside it; the
@@ -145,7 +163,9 @@ function findBySelector(root: DescribeNode, selector: Selector): DescribeNode {
       `No visible element matches the selector ${named}.`
     );
   }
-  const matches = countedMatches(root, selector, pick);
+  const matches = [
+    ...new Set(countedMatches(root, selector, pick).map((n) => controlOf(root, selector, n))),
+  ];
   const actionable = matches.filter(isActionable);
   const candidates = actionable.length > 0 ? actionable : matches;
   if (candidates.length > 1) {
@@ -154,8 +174,7 @@ function findBySelector(root: DescribeNode, selector: Selector): DescribeNode {
       `${candidates.length} visible elements match the selector ${named}. Narrow it, or call describe and use a ref.`
     );
   }
-  const found = candidates[0] ?? pick;
-  return isActionable(found) ? found : (actionableHolder(root, selector, found) ?? found);
+  return candidates[0] ?? controlOf(root, selector, pick);
 }
 
 function keyboardFrame(items: readonly LayoutItem[]): DescribeFrame | undefined {
