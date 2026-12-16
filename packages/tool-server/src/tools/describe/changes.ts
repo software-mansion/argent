@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import type { DescribeFrame, DescribeNode, DescribeSource } from "./contract";
-import { escapeForLine, fmtFrame } from "./format-tree";
+import { escapeForLine, fmtFrame, type PrintedNode } from "./format-tree";
 import { labelIsText } from "../../utils/element-refs";
 
 /**
@@ -10,8 +10,8 @@ import { labelIsText } from "../../utils/element-refs";
  * also by its label, unless the label is a text field's text. A
  * moved element is not a change, so a scroll shows only the rows that came in
  * and went out, and a count of the moved ones. Other differences the tree
- * prints (flags, hints, tap points, the keyboard) get one line that sends the
- * caller to describe. A caller with a session gets the changes since its own
+ * prints (flags, hints, tap points, nesting, the keyboard) get one line that
+ * sends the caller to describe. A caller with a session gets the changes since its own
  * last describe of the device.
  */
 interface ElementState {
@@ -28,6 +28,8 @@ interface ElementState {
   state: string;
   /** What the tree prints of it that its change line does not show. */
   details: string;
+  /** Its tree line, for a `+` line. */
+  line?: string;
 }
 
 const MAX_CHANGE_LINES = 12;
@@ -53,19 +55,6 @@ function stateOf(n: DescribeNode): string {
   return [value, flags.length > 0 ? `[${flags.join(",")}]` : ""].filter(Boolean).join(" ");
 }
 
-function detailsOf(n: DescribeNode): string {
-  return JSON.stringify([
-    n.hint && n.hint !== n.label ? n.hint : "",
-    Boolean(n.clickable),
-    Boolean(n.longClickable),
-    Boolean(n.scrollable),
-    Boolean(n.checkable),
-    Boolean(n.password),
-    n.scrollHidden ?? 0,
-    n.tapPoint ? [n.tapPoint.x, n.tapPoint.y] : null,
-  ]);
-}
-
 function quoted(text: string | undefined): string {
   return text ? ` "${escapeForLine(text)}"` : "";
 }
@@ -73,6 +62,7 @@ function quoted(text: string | undefined): string {
 function elementState(
   n: DescribeNode,
   ref: string | undefined,
+  printed: PrintedNode | undefined,
   uniqueId: boolean,
   source: DescribeSource
 ): ElementState {
@@ -88,7 +78,8 @@ function elementState(
     uniqueId,
     appId: !n.identifier?.startsWith("android:"),
     state: stateOf(n),
-    details: detailsOf(n),
+    details: printed?.untracked ?? "",
+    line: printed?.line,
   };
 }
 
@@ -96,17 +87,13 @@ function roleAndId(n: DescribeNode): string | undefined {
   return n.identifier ? JSON.stringify([n.role, n.identifier]) : undefined;
 }
 
-function elementStates(
-  nodes: readonly DescribeNode[],
-  refs: ReadonlyMap<DescribeNode, string> | undefined,
-  source: DescribeSource
-): ElementState[] {
+function elementStates({ nodes, refs, printed, source }: ScreenRead): ElementState[] {
   const idCounts = new Map<string, number>();
   for (const id of nodes.map(roleAndId)) {
     if (id) idCounts.set(id, (idCounts.get(id) ?? 0) + 1);
   }
   const hasUniqueId = (n: DescribeNode) => idCounts.get(roleAndId(n) ?? "") === 1;
-  return nodes.map((n) => elementState(n, refs?.get(n), hasUniqueId(n), source));
+  return nodes.map((n) => elementState(n, refs?.get(n), printed?.get(n), hasUniqueId(n), source));
 }
 
 function withState(e: ElementState): string {
@@ -115,6 +102,11 @@ function withState(e: ElementState): string {
 }
 
 /** A gone element's ref no longer names anything, so its line leaves it out. */
+function addedLine(e: ElementState): string {
+  if (!e.line) return `+ ${withState(e)}`;
+  return e.ref ? `+ [${e.ref}] ${e.line}` : `+ ${e.line}`;
+}
+
 function goneLine(e: ElementState): string {
   const was = e.ref ? ` (was [${e.ref}])` : "";
   return `- ${withState({ ...e, ref: undefined })}${was}`;
@@ -212,7 +204,7 @@ function diffLines(before: readonly ElementState[], after: readonly ElementState
   for (const e of after) {
     const p = previous.get(e);
     if (!p) {
-      lines.added.push(`+ ${withState(e)}`);
+      lines.added.push(addedLine(e));
       continue;
     }
     const line = changeLine(p, e);
@@ -287,6 +279,8 @@ export interface ScreenRead {
   deviceId: string;
   nodes: readonly DescribeNode[];
   refs?: ReadonlyMap<DescribeNode, string>;
+  /** How the tree prints each node. */
+  printed?: ReadonlyMap<DescribeNode, PrintedNode>;
   source: DescribeSource;
   session?: string;
   /** The tree text, which the fingerprint identifies. */
@@ -308,7 +302,7 @@ function screenOf(read: ScreenRead): string {
  */
 export function recordScreenChanges(read: ScreenRead): ScreenChanges | undefined {
   const now: Baseline = {
-    states: elementStates(read.nodes, read.refs, read.source),
+    states: elementStates(read),
     fingerprint: describeFingerprint(read.description),
     screen: screenOf(read),
   };

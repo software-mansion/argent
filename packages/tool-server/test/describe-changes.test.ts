@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import type { DescribeNode, DescribeSource } from "../src/tools/describe/contract";
+import { printedNode } from "../src/tools/describe/format-tree";
 import {
   describeFingerprint,
   recordScreenChanges as record,
@@ -302,19 +303,34 @@ describe("describe changes", () => {
   });
 
   it("sends the caller to describe for a difference its lines do not show", () => {
+    const printed = (...nodes: DescribeNode[]) =>
+      new Map(
+        nodes.map((node) => [node, printedNode({ node, depth: 0, fullFrame: false }, "ax-service")])
+      );
+    const read = { deviceId: "d", source: "ax-service" as const, description: "" };
     const field = el("AXTextField", "Search", 0.1);
     const go = el("AXButton", "Continue", 0.8, { hint: "Opens the next step" });
-    const read = { deviceId: "d", source: "ax-service" as const, description: "" };
-    record({ ...read, nodes: [field, go] });
+    record({ ...read, nodes: [field, go], printed: printed(field, go) });
 
     const keyboard = { x: 0, y: 0.67, width: 1, height: 0.25 };
     const focused = el("AXTextField", "Search", 0.1, { focused: true });
-    expect(record({ ...read, nodes: [focused, go], keyboard })?.lines).toEqual([
+    expect(
+      record({ ...read, nodes: [focused, go], printed: printed(focused, go), keyboard })?.lines
+    ).toEqual([
       '~ AXTextField "Search" [focused] (was no value or state)',
       "… other details changed; call describe for them",
     ]);
-    const hintless = el("AXButton", "Continue", 0.8);
-    expect(record({ ...read, nodes: [focused, hintless], keyboard })?.lines).toEqual([
+    const nudged = el("AXButton", "Continue", 0.81, { hint: "Opens the next step" });
+    const hint = el("AXButton", "Error", 0.3);
+    expect(
+      record({
+        ...read,
+        nodes: [focused, hint, nudged],
+        printed: printed(focused, hint, nudged),
+        keyboard,
+      })?.lines
+    ).toEqual([
+      '+ AXButton "Error" @(0.5,0.325)',
       "… other details changed; call describe for them",
     ]);
   });

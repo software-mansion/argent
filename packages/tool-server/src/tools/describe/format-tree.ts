@@ -832,6 +832,33 @@ export function layoutDescribeTree(root: DescribeNode, opts: LayoutDescribeOptio
     : layoutNested(root, contentRoles, opts.source, raw);
 }
 
+export interface PrintedNode {
+  /** Its line without the indent and the ref. */
+  line: string;
+  /** Its line without the ref, the label, the value, and the states a change line shows. */
+  untracked: string;
+}
+
+export function printedNode(
+  item: Extract<LayoutItem, { node: DescribeNode }>,
+  source: DescribeSource
+): PrintedNode {
+  const { node, depth, fullFrame } = item;
+  const shown = {
+    ...node,
+    label: undefined,
+    value: undefined,
+    checked: undefined,
+    selected: undefined,
+    focused: undefined,
+    disabled: undefined,
+  };
+  return {
+    line: formatLine(node, 0, source, fullFrame, undefined),
+    untracked: formatLine(shown, depth, source, fullFrame, undefined),
+  };
+}
+
 function formatItem(item: LayoutItem, opts: FormatDescribeOptions): string {
   if ("keyboard" in item) {
     return `  [software keyboard visible ${fmtFrame(item.keyboard)} — use \`keyboard\` tool]`;

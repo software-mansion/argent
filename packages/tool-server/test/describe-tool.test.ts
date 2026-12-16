@@ -212,7 +212,9 @@ describe("describe tool", () => {
     await tool.execute({}, { udid }, { artifacts: new ArtifactStore(), reuseSettledTree: true });
     const result = await tool.execute({}, { udid, changes: true });
 
-    expect(result.changes).toEqual([expect.stringMatching(/^\+ \[e\d+\] AXButton "Call mom"$/)]);
+    expect(result.changes).toEqual([
+      expect.stringMatching(/^\+ \[e\d+\] AXButton "Call mom" @\(0.5,0.225\)$/),
+    ]);
   });
 
   it("names the describe a session's read after an action compares against", async () => {
@@ -238,7 +240,9 @@ describe("describe tool", () => {
     response.elements = [button("Add", 0.1), button("Call mom", 0.2)];
     const read = await tool.execute({}, { udid, changes: true }, afterAction);
 
-    expect(read.changes).toEqual([expect.stringMatching(/^\+ \[e\d+\] AXButton "Call mom"$/)]);
+    expect(read.changes).toEqual([
+      expect.stringMatching(/^\+ \[e\d+\] AXButton "Call mom" @\(0.5,0.225\)$/),
+    ]);
     expect(read.changesSince).toBe(describeFingerprint(first.description));
     const agentCall = await tool.execute(
       {},

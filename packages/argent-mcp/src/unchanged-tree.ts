@@ -6,9 +6,9 @@
  * replaced by a note. A changed tree is replaced by the element changes
  * `describe` reports, when they compare against the tree sent last, or else by
  * a `-` / `+` line diff. Each shortened tree gets its own id and names the id
- * it changes, so an agent that lacks that id knows to call `describe`. This process cannot tell which agent on the
- * connection received a tree (a parent and its subagents share one), nor
- * whether a client still holds an old result.
+ * it changes, so an agent that lacks that id knows to call `describe`. This
+ * process cannot tell which agent on the connection received a tree (a parent
+ * and its subagents share one), nor whether a client still holds an old result.
  */
 
 import { randomInt } from "node:crypto";

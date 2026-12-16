@@ -6,7 +6,7 @@ import type {
   ToolCapability,
   ToolDefinition,
 } from "@argent/registry";
-import type { DescribeResult, DescribeTreeData } from "./contract";
+import type { DescribeNode, DescribeResult, DescribeSource, DescribeTreeData } from "./contract";
 import { dispatchByPlatform } from "../../utils/cross-platform-tool";
 import { describeAndroid, androidRequires } from "./platforms/android";
 import { iosRequires, describeIos, withBootCaveatOncePerDevice } from "./platforms/ios";
@@ -20,7 +20,14 @@ import { chromiumCdpRef, type ChromiumCdpApi } from "../../blueprints/chromium-c
 import { resolveDevice, harmonyConnectKey } from "../../utils/device-info";
 import { isTvOsSimulator } from "../../utils/ios-devices";
 import { isAndroidTv } from "../../utils/adb";
-import { formatDescribeTree, layoutDescribeTree, layoutNodes } from "./format-tree";
+import {
+  formatDescribeTree,
+  layoutDescribeTree,
+  layoutNodes,
+  printedNode,
+  type LayoutItem,
+  type PrintedNode,
+} from "./format-tree";
 import { assignElementRefs } from "../../utils/element-refs";
 import { recordScreenChanges } from "./changes";
 import { consumeSettledTree } from "../../utils/settled-tree-cache";
@@ -31,6 +38,14 @@ import { consumeSettledTree } from "../../utils/settled-tree-cache";
 // The read an MCP server or `argent run` makes after an action leaves the base
 // of `changes` alone, unless it asks for them, so a later describe with
 // `changes` compares against the describe the agent read.
+function printedNodes(
+  items: readonly LayoutItem[],
+  source: DescribeSource
+): Map<DescribeNode, PrintedNode> {
+  const nodeItems = items.filter((item) => "node" in item);
+  return new Map(nodeItems.map((item) => [item.node, printedNode(item, source)]));
+}
+
 function withDescription(
   deviceId: string,
   data: DescribeTreeData,
@@ -53,6 +68,7 @@ function withDescription(
           deviceId,
           nodes: layoutNodes(items),
           refs,
+          printed: printedNodes(items, data.source),
           source: data.source,
           session: options?.session,
           description,
@@ -237,7 +253,7 @@ const zodSchema = z.object({
     .boolean()
     .optional()
     .describe(
-      "Also return `changes`: what appeared (+), went (-), or changed value, state, or label (~) since the last describe of this device, in your session if you have one (not raw; the read after an action counts over MCP and with `argent run --diff`), at most 12 lines, then a line for moved elements or other differences. Absent without an earlier describe."
+      "Also return `changes`: what appeared (+), went (-), or changed value, state, or label (~) since your last describe of this device (not raw), at most 12 lines, then a line for moved elements or other differences. Absent without an earlier describe."
     ),
 });
 

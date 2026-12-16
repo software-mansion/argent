@@ -48,7 +48,7 @@ const zodSchema = z.object({
   text: z
     .string()
     .describe(
-      'The text the focused field must hold afterwards; "" clears it. Supports `{{secret:<NAME>}}` placeholders like `keyboard`.'
+      'The text the focused field must hold afterwards; "" clears it. For a `{{secret:<NAME>}}`, use `keyboard` in a `run-sequence` that also submits.'
     ),
   ...elementTargetFields,
 });

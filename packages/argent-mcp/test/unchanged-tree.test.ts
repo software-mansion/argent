@@ -119,6 +119,10 @@ describe("createTreeMemory", () => {
       "leave moved elements out",
       ['+ AXButton "A"', "… 3 elements moved; call describe for their places"],
     ],
+    [
+      "leave other details out",
+      ['~ AXButton "A" [focused]', "… other details changed; call describe for them"],
+    ],
     ["are missing", undefined],
     ["are empty", []],
   ])("sends a line diff when describe's changes %s", (_case, changes) => {
@@ -429,7 +433,7 @@ describe("formatTreeDiff", () => {
       shortBefore,
       ...Array.from(
         { length: 12 },
-        (_, i) => `Row ${i + 3}:\n  Featured Episode ${i + 3}, Season 1\n  Trending Now ${i + 3}`
+        (_, i) => `Row ${i + 3}:\n  Featured Episode ${i + 3} — Season 1\n  Trending Now ${i + 3}`
       ),
     ].join("\n");
     const longAfter = longBefore

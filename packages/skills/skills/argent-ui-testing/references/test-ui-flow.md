@@ -25,7 +25,7 @@ For implementation tasks that modify visible UI, this workflow also serves as a 
 ```
 1. describe → login screen
 2. fill { ref: <email field ref>, text: "user@example.com" }
-3. gesture-tap password field (from the tree)
+3. gesture-tap { ref: <password field ref> }
 4. run-sequence: keyboard { text: "{{secret:APP_PASSWORD}}" }, gesture-tap Login button
 5. await-ui-element → home screen appeared
 ```
