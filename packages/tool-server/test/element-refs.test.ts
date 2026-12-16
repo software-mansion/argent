@@ -223,6 +223,193 @@ describe("element refs", () => {
     );
   });
 
+  describe("Compose fields whose drawn labels move with focus", () => {
+    const field = (text: string, label: string, top: number, focused = false, id = "") =>
+      `<node class="android.widget.EditText" text="${text}" resource-id="${id}" focused="${focused}" clickable="true" bounds="[100,${top}][900,${top + 80}]"><node class="android.widget.TextView" text="${label}" bounds="[120,${top}][400,${top + 30}]"/></node>`;
+    const read = (...fields: string[]) =>
+      layoutNodes(
+        layoutDescribeTree(
+          parseUiAutomatorDump(`<hierarchy>${fields.join("")}</hierarchy>`, 1000, 2000),
+          { source: "android-devtools" }
+        )
+      );
+    const locate = (ref: string, nodes: DescribeNode[]) =>
+      locateElementRef(DEVICE, ref, nodes, "android-devtools");
+
+    it("gives no field the ref of the field it took a label from when focus moves onto that field", () => {
+      assignElementRefs(
+        DEVICE,
+        read(
+          field("", "Name", 100),
+          field("(212) 555-3333", "Phone", 200, true),
+          field("Work", "Label", 300),
+          field("+1", "Phone (Work)", 400)
+        ),
+        "android-devtools"
+      );
+      const secondFocused = read(
+        field("", "Name", 100),
+        field("(212) 555-3333", "Phone (Work)", 200),
+        field("+1", "Phone", 300, true),
+        field("Work", "Label", 400)
+      );
+      expect(failureCode(() => locate("e4", secondFocused))).toBe(FAILURE_CODES.ELEMENT_REF_STALE);
+    });
+
+    it("gives no field the ref of the field it took a label from when the form also scrolls", () => {
+      assignElementRefs(
+        DEVICE,
+        read(
+          field("Acme", "Company", 100),
+          field("2125551111", "Phone", 200, true),
+          field("Work", "Label", 300),
+          field("+1", "Phone (Work)", 400)
+        ),
+        "android-devtools"
+      );
+      const secondFocused = read(
+        field("2125551111", "Phone (Work)", 100),
+        field("+1", "Phone", 200, true),
+        field("Work", "Label", 300),
+        field("", "Notes", 400)
+      );
+      expect(failureCode(() => locate("e4", secondFocused))).toBe(FAILURE_CODES.ELEMENT_REF_STALE);
+    });
+
+    it("gives no focused field the ref of another that took focus and scrolled to the top", () => {
+      assignElementRefs(
+        DEVICE,
+        read(
+          field("Acme", "Company", 100),
+          field("2125551111", "Phone", 200, true),
+          field("Mobile", "Label", 300),
+          field("+1", "Phone (Home)", 400),
+          field("", "Notes", 500)
+        ),
+        "android-devtools"
+      );
+      const homeFocused = read(field("+1", "Phone", 100, true), field("Home", "Label", 200));
+      expect(failureCode(() => locate("e2", homeFocused))).toBe(FAILURE_CODES.ELEMENT_REF_STALE);
+      expect(failureCode(() => locate("e3", homeFocused))).toBe(FAILURE_CODES.ELEMENT_REF_STALE);
+    });
+
+    it("gives no focused field the ref of the next one that took focus as the form scrolled", () => {
+      assignElementRefs(
+        DEVICE,
+        read(
+          field("2125551111", "Phone", 100, true),
+          field("+1", "Phone (Work)", 200),
+          field("+1", "Phone (Home)", 300)
+        ),
+        "android-devtools"
+      );
+      const workFocused = read(
+        field("2125552222", "Phone", 100, true),
+        field("+1", "Phone (Home)", 200),
+        field("", "Email", 300)
+      );
+      expect(failureCode(() => locate("e1", workFocused))).toBe(FAILURE_CODES.ELEMENT_REF_STALE);
+    });
+
+    it("gives no Label dropdown the ref of the one that was under another focused field", () => {
+      assignElementRefs(
+        DEVICE,
+        read(
+          field("+1", "Phone (Mobile)", 100),
+          field("+1", "Phone", 200, true),
+          field("Home", "Label", 300)
+        ),
+        "android-devtools"
+      );
+      const mobileFocused = read(
+        field("2125551111", "Phone", 100, true),
+        field("Mobile", "Label", 200),
+        field("+1", "Phone (Home)", 300)
+      );
+      expect(failureCode(() => locate("e3", mobileFocused))).toBe(FAILURE_CODES.ELEMENT_REF_STALE);
+    });
+
+    it("gives no Label dropdown the ref of another when focus moves between fields of another kind", () => {
+      assignElementRefs(
+        DEVICE,
+        read(
+          field("2125551111", "Phone", 100, true, "phone"),
+          field("Mobile", "Label", 200),
+          field("+1", "Phone (Work)", 300, false, "phone")
+        ),
+        "android-devtools"
+      );
+      const secondFocused = read(
+        field("2125551111", "Phone (Mobile)", 100, false, "phone"),
+        field("+1", "Phone", 200, true, "phone"),
+        field("Work", "Label", 300)
+      );
+      expect(failureCode(() => locate("e2", secondFocused))).toBe(FAILURE_CODES.ELEMENT_REF_STALE);
+    });
+
+    it("keeps a field's ref when a Label dropdown opens under a newly focused field above it", () => {
+      assignElementRefs(
+        DEVICE,
+        read(
+          field("", "First name", 100),
+          field("", "Company", 200),
+          field("+1", "Phone (Mobile)", 300),
+          field("", "Notes", 400)
+        ),
+        "android-devtools"
+      );
+      const phoneFocused = read(
+        field("", "First name", 100),
+        field("Acme", "Company", 200),
+        field("2125551234", "Phone", 300, true),
+        field("Mobile", "Label", 400),
+        field("", "Notes", 500)
+      );
+      expect(locate("e4", phoneFocused).hint).toBe("Notes");
+    });
+
+    it("keeps the refs of fields around a field that takes focus from the one above it", () => {
+      assignElementRefs(
+        DEVICE,
+        read(
+          field("", "First name", 100),
+          field("Acme", "Company", 200, true),
+          field("+1", "Phone (Mobile)", 300),
+          field("", "Notes", 400)
+        ),
+        "android-devtools"
+      );
+      const phoneFocused = read(
+        field("", "First name", 100),
+        field("Acme", "Company", 200),
+        field("2125551234", "Phone", 300, true),
+        field("Mobile", "Label", 400),
+        field("", "Notes", 500)
+      );
+      expect(locate("e1", phoneFocused).hint).toBe("First name");
+      expect(locate("e4", phoneFocused).hint).toBe("Notes");
+    });
+
+    it("keeps the refs of fields whose places stay while focus moves among the others", () => {
+      assignElementRefs(
+        DEVICE,
+        read(
+          field("", "Company", 100),
+          field("+1", "Phone (Mobile)", 200),
+          field("", "Notes", 300)
+        ),
+        "android-devtools"
+      );
+      const phoneFocused = read(
+        field("Acme", "Company", 100),
+        field("2125551234", "Phone", 200, true),
+        field("", "Notes", 300)
+      );
+      expect(locate("e1", phoneFocused).hint).toBe("Company");
+      expect(locate("e3", phoneFocused).hint).toBe("Notes");
+    });
+  });
+
   it("keeps an unfocused Compose field's ref while another field scrolls out", () => {
     const field = (label: string, top: number, focused = false) =>
       `<node class="android.widget.EditText" text="" focused="${focused}" clickable="true" bounds="[100,${top}][900,${top + 100}]"><node class="android.widget.TextView" text="${label}" bounds="[120,${top}][400,${top + 40}]"/></node>`;
