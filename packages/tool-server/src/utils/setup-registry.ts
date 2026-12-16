@@ -75,6 +75,7 @@ import { createDeviceLogsStopTool } from "../tools/device-logs/device-logs-stop"
 import { deviceLogCaptureBlueprint } from "../blueprints/device-log-capture";
 import { createDescribeTool } from "../tools/describe";
 import { createUiTreeTool } from "../tools/ui-tree";
+import { createAlertTool } from "../tools/alert";
 import { createForegroundAppTool } from "../tools/foreground-app";
 import { createFillTool } from "../tools/fill";
 import { createAwaitUiElementTool } from "../tools/await-ui-element";
@@ -236,6 +237,7 @@ export function createRegistry(): Registry {
   registry.registerTool(createAwaitNetworkRequestTool(registry));
   registry.registerTool(createDescribeTool(registry));
   registry.registerTool(createUiTreeTool(registry));
+  registry.registerTool(createAlertTool(registry));
   registry.registerTool(createForegroundAppTool(registry));
   registry.registerTool(createFillTool(registry));
   registry.registerTool(createAwaitUiElementTool(registry));
