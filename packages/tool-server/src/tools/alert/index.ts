@@ -131,7 +131,7 @@ export function createAlertTool(registry: Registry): ToolDefinition<Params, Resu
   return {
     id: "alert",
     description: `Read or answer the dialog on screen: a permission prompt, a system alert, or an app alert.
-Use instead of describe + gesture-tap when a dialog blocks the app.
+Use when a dialog blocks the app, instead of describe + gesture-tap.
 Returns { present, title, message, buttons, source, pressed, closed }. closed: false means the same dialog still showed after the tap; check it with get before pressing again. accept, dismiss, and press fail when no dialog shows; accept and dismiss fail with the button list when no button matches.`,
     zodSchema,
     searchHint: "alert dialog permission prompt allow deny dismiss accept popup system",
