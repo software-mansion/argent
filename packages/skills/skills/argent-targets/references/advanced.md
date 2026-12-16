@@ -19,7 +19,7 @@
 | Face ID / Touch ID / finger | `biometrics`                             | iOS: `enroll` first. Then `match`/`fail` while the prompt shows            |
 | Incoming call / SMS         | `telephony`                              | Android emulator only; `call`, then `accept`/`hangup` with same number     |
 | Fold device                 | `fold`                                   | Foldables only (`references/foldables.md`)                                 |
-| Set a field's text          | `fill`                                   | One call with the field's `ref`; not TV, Vega, or Mac apps                 |
+| Set a field's text          | `fill`                                   | One call with the field's `ref`; iOS, Android, and Chromium, not TV        |
 | Type text / press named key | `keyboard`                               | Every platform; text or one key per call                                   |
 | Paste text                  | `paste`                                  | Only where a user would paste; sim/emu, Mac app                            |
 | Read / set clipboard        | `clipboard`                              | Check a copy button; read on iOS sim/iPhone, set on sim/iPhone/emu         |
@@ -61,8 +61,8 @@ Fill a form with one `fill` call per field, by `ref`, then tap submit. Use `awai
 ## Text Entry, Paste & Secrets
 
 - Tap the field first; typing or pasting with no focused field is a silent no-op.
-- `paste` is **not** a faster `keyboard`. Keep `keyboard` as the default; use `paste` only where a real user would paste (OTP/2FA codes, long links/tokens, or testing paste handling). Platform text limitations alone are not a reason to switch to `paste`.
-- **Credentials:** pass `{{secret:<NAME>}}` placeholders in `text` (`keyboard`, `paste`, `run-sequence` keyboard steps, e2e `type` steps), never plaintext, and never ask the user for the value. Do **not** `describe` or `screenshot` a non-secure field you just filled with a secret: submit or navigate away first, then verify the resulting screen.
+- `paste` is **not** a faster `keyboard`. Keep `fill` or `keyboard` as the default; use `paste` only where a real user would paste (OTP/2FA codes, long links/tokens, or testing paste handling). Platform text limitations alone are not a reason to switch to `paste`.
+- **Credentials:** pass `{{secret:<NAME>}}` placeholders in `text` (`fill`, `keyboard`, `paste`, `run-sequence` keyboard steps, e2e `type` steps), never plaintext, and never ask the user for the value. Do **not** `describe` or `screenshot` a non-secure field you just filled with a secret: submit or navigate away first, then verify the resulting screen.
 
 ## Screenshots & Android Notes
 

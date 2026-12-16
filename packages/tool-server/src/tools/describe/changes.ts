@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { DescribeFrame, DescribeNode, DescribeSource } from "./contract";
 import { escapeForLine } from "./format-tree";
 import { labelIsText } from "../../utils/element-refs";
@@ -29,7 +30,12 @@ const MAX_CHANGE_LINES = 12;
 const SAME_PLACE = 0.02;
 const MAX_BASELINES = 64;
 
-const lastSeen = new Map<string, ElementState[]>();
+interface Baseline {
+  states: ElementState[];
+  fingerprint: string;
+}
+
+const lastSeen = new Map<string, Baseline>();
 
 function stateOf(n: DescribeNode): string {
   const flags = [
@@ -108,7 +114,7 @@ function changeLine(previous: ElementState, e: ElementState): string | undefined
   if (previous.state !== e.state && (previous.state || was.length === 0)) {
     was.push(previous.state || "no value or state");
   }
-  if (previous.ref && e.ref && previous.ref !== e.ref) was.push(`[${previous.ref}]`);
+  if (previous.ref && previous.ref !== e.ref) was.push(`[${previous.ref}]`);
   return was.length > 0 ? `~ ${withState(e)} (was ${was.join(" ")})` : undefined;
 }
 
@@ -121,6 +127,14 @@ interface ChangeLines {
 
 function samePlace(a: DescribeFrame, b: DescribeFrame): boolean {
   return Math.abs(a.x - b.x) <= SAME_PLACE && Math.abs(a.y - b.y) <= SAME_PLACE;
+}
+
+function sameBounds(a: DescribeFrame, b: DescribeFrame): boolean {
+  return (
+    samePlace(a, b) &&
+    Math.abs(a.width - b.width) <= SAME_PLACE &&
+    Math.abs(a.height - b.height) <= SAME_PLACE
+  );
 }
 
 // Elements pair by ref first, whatever their keys: a key takes the label once
@@ -174,10 +188,13 @@ function diffLines(before: readonly ElementState[], after: readonly ElementState
   const lines: ChangeLines = { added: [], changed: [], removed: [], moved: 0 };
   for (const e of after) {
     const p = previous.get(e);
-    const line = p && changeLine(p, e);
-    if (!p) lines.added.push(`+ ${withState(e)}`);
-    else if (line) lines.changed.push(line);
-    else if (!samePlace(p.frame, e.frame)) lines.moved++;
+    if (!p) {
+      lines.added.push(`+ ${withState(e)}`);
+      continue;
+    }
+    const line = changeLine(p, e);
+    if (line) lines.changed.push(line);
+    if (!sameBounds(p.frame, e.frame)) lines.moved++;
   }
   for (const e of [...unpaired.values()].flat()) lines.removed.push(goneLine(e));
   return lines;
@@ -218,10 +235,24 @@ function changeText(lines: ChangeLines): string[] {
   return [...capped(lines), ...movedLine(lines.moved)];
 }
 
-function remember(key: string, states: ElementState[]): void {
+function remember(key: string, baseline: Baseline): void {
   lastSeen.delete(key);
-  lastSeen.set(key, states);
+  lastSeen.set(key, baseline);
   if (lastSeen.size > MAX_BASELINES) lastSeen.delete(lastSeen.keys().next().value!);
+}
+
+/**
+ * Identifies a describe's text. Same as `describeFingerprint` in
+ * @argent/tools-client, which an MCP server compares with `since`.
+ */
+export function describeFingerprint(description: string): string {
+  return createHash("sha256").update(description).digest("base64url").slice(0, 12);
+}
+
+export interface ScreenChanges {
+  lines: string[];
+  /** The fingerprint of the describe the lines compare against. */
+  since: string;
 }
 
 /**
@@ -234,14 +265,20 @@ export function recordScreenChanges(
   nodes: readonly DescribeNode[],
   refs: ReadonlyMap<DescribeNode, string> | undefined,
   source: DescribeSource,
-  session?: string
-): string[] | undefined {
-  const now = elementStates(nodes, refs, source);
+  session?: string,
+  description = ""
+): ScreenChanges | undefined {
+  const now = {
+    states: elementStates(nodes, refs, source),
+    fingerprint: describeFingerprint(description),
+  };
   const sessionKey = session === undefined ? undefined : JSON.stringify([deviceId, session]);
   const before = lastSeen.get(sessionKey ?? deviceId);
   remember(deviceId, now);
   if (sessionKey !== undefined) remember(sessionKey, now);
-  return before && changeText(diffLines(before, now));
+  return (
+    before && { lines: changeText(diffLines(before.states, now.states)), since: before.fingerprint }
+  );
 }
 
 /** Test helper: forgets every device's last describe. */

@@ -119,6 +119,8 @@ export {
   getAutoScreenshotDelayMs,
   describedTree,
   describedChanges,
+  describedRead,
+  type DescribedRead,
   awaitScreenSettled,
   captureSettledScreen,
   withDeadline,

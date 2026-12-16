@@ -22,7 +22,7 @@ import {
   isVisualActionTool,
   evaluateAdaptiveScreenshot,
   describedTree,
-  describedChanges,
+  describedRead,
   awaitScreenSettled,
   captureSettledScreen,
   AUTO_DESCRIBE_HEADER,
@@ -290,7 +290,7 @@ export async function startMcpServer(options: StartMcpServerOptions): Promise<vo
       const shown =
         tree === undefined
           ? undefined
-          : trees.afterAction(udid, tree, toolName, describedChanges(d.result));
+          : trees.afterAction(udid, tree, toolName, describedRead(d.result));
       onOutcome?.({
         describeResult: d.result,
         treeText: tree,
@@ -464,7 +464,7 @@ export async function startMcpServer(options: StartMcpServerOptions): Promise<vo
         const tree = describedTree(result);
         if (tree !== undefined) {
           treeUdid = udid;
-          const id = trees.sent(udid, tree, "describe");
+          const id = trees.sent(udid, tree, "describe", describedRead(result).fingerprint);
           content = [...content, { type: "text" as const, text: treeIdLine(id) }];
         }
       }

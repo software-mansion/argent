@@ -1,6 +1,12 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import type { DescribeNode } from "../src/tools/describe/contract";
-import { recordScreenChanges, resetScreenChanges } from "../src/tools/describe/changes";
+import {
+  describeFingerprint,
+  recordScreenChanges as record,
+  resetScreenChanges,
+} from "../src/tools/describe/changes";
+
+const recordScreenChanges = (...args: Parameters<typeof record>) => record(...args)?.lines;
 
 function el(role: string, label: string, y: number, extra: Partial<DescribeNode> = {}) {
   return { role, label, frame: { x: 0, y, width: 1, height: 0.05 }, children: [], ...extra };
@@ -86,7 +92,10 @@ describe("describe changes", () => {
       });
     recordScreenChanges("d", [log("deleted=", 0.423)], undefined, "ax-service");
     const lines = recordScreenChanges("d", [log("deleted=Item 2", 0.36)], undefined, "ax-service");
-    expect(lines).toEqual(['~ AXStaticText "deleted=Item 2" id="log" (was "deleted=")']);
+    expect(lines).toEqual([
+      '~ AXStaticText "deleted=Item 2" id="log" (was "deleted=")',
+      "… 1 element moved; call describe for its place",
+    ]);
   });
 
   it("does not pair two texts that each are the only one with an Android framework id", () => {
@@ -239,6 +248,48 @@ describe("describe changes", () => {
       `+ [e64] Switch "Wi-Fi scanning" id="${id}"`,
       `~ [e58] Switch "Use Wi-Fi" id="${id}" (was [checked])`,
     ]);
+  });
+
+  it("counts an element that changed and moved, or grew, as moved", () => {
+    recordScreenChanges(
+      "d",
+      [
+        el("AXStaticText", "Total", 0.5, { identifier: "total", value: "1" }),
+        el("AXTextArea", "Notes", 0.7),
+      ],
+      undefined,
+      "ax-service"
+    );
+    const notes = el("AXTextArea", "Notes", 0.7, { value: "hi" });
+    notes.frame.height = 0.3;
+    const lines = recordScreenChanges(
+      "d",
+      [el("AXStaticText", "Total", 0.6, { identifier: "total", value: "2" }), notes],
+      undefined,
+      "ax-service"
+    );
+    expect(lines).toEqual([
+      '~ AXStaticText "Total" id="total" value="2" (was value="1")',
+      '~ AXTextArea "Notes" value="hi" (was no value or state)',
+      "… 2 elements moved; call describe for their places",
+    ]);
+  });
+
+  it("names the ref an element lost", () => {
+    const go = el("AXButton", "Continue", 0.4);
+    recordScreenChanges("d", [go], new Map([[go, "e1"]]), "ax-service");
+    const off = el("AXButton", "Continue", 0.4, { value: "off" });
+    expect(recordScreenChanges("d", [off], undefined, "ax-service")).toEqual([
+      '~ AXButton "Continue" value="off" (was no value or state [e1])',
+    ]);
+  });
+
+  it("names the describe its changes compare against", () => {
+    const a = el("AXButton", "A", 0.1);
+    expect(record("d", [a], undefined, "ax-service", "s", "tree one")).toBeUndefined();
+    expect(record("d", [a], undefined, "ax-service", "s", "tree two")?.since).toBe(
+      describeFingerprint("tree one")
+    );
   });
 
   it("keeps removals in view when it caps a large change", () => {

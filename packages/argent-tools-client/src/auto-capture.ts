@@ -4,6 +4,7 @@
  * element tree. Each has its own tool list and opt-out flag.
  */
 
+import { createHash } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import { isFlagEnabled, type FlagsPathOptions } from "@argent/configuration-core";
 import { OPAQUE_VISUAL_ROLES } from "@argent/registry";
@@ -704,6 +705,30 @@ export function describedTree(result: unknown): string | undefined {
 export function describedChanges(result: unknown): string[] | undefined {
   const changes = (result as { changes?: unknown } | null | undefined)?.changes;
   return Array.isArray(changes) ? changes.map(String) : undefined;
+}
+
+/** Identifies a describe's text. Same as `describeFingerprint` in the tool-server. */
+function describeFingerprint(description: string): string {
+  return createHash("sha256").update(description).digest("base64url").slice(0, 12);
+}
+
+export interface DescribedRead {
+  /** The fingerprint of this describe's text. */
+  fingerprint?: string;
+  changes?: string[];
+  /** The fingerprint of the describe `changes` compare against. */
+  changesSince?: string;
+}
+
+/** What an MCP server needs from a `describe` result to tell what changed. */
+export function describedRead(result: unknown): DescribedRead {
+  const { description, changesSince } =
+    (result as { description?: unknown; changesSince?: unknown } | null | undefined) ?? {};
+  return {
+    fingerprint: typeof description === "string" ? describeFingerprint(description) : undefined,
+    changes: describedChanges(result),
+    changesSince: typeof changesSince === "string" ? changesSince : undefined,
+  };
 }
 
 export type CaptureToolCall = (

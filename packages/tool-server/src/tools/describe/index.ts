@@ -45,16 +45,22 @@ function withDescription(
     raw || data.source === "vega-automation"
       ? undefined
       : assignElementRefs(deviceId, layoutNodes(items), data.source);
+  const description = formatDescribeTree(data.tree, { ...opts, refs }, items);
   const changes =
     raw || automatic
       ? undefined
-      : recordScreenChanges(deviceId, layoutNodes(items), refs, data.source, options?.session);
-  const withChanges = params.changes === true && changes !== undefined ? { changes } : {};
-  const out: DescribeResult = {
-    description: formatDescribeTree(data.tree, { ...opts, refs }, items),
-    source: data.source,
-    ...withChanges,
-  };
+      : recordScreenChanges(
+          deviceId,
+          layoutNodes(items),
+          refs,
+          data.source,
+          options?.session,
+          description
+        );
+  const since = options?.reuseSettledTree === true ? { changesSince: changes?.since } : {};
+  const withChanges =
+    params.changes === true && changes !== undefined ? { changes: changes.lines, ...since } : {};
+  const out: DescribeResult = { description, source: data.source, ...withChanges };
   if (data.bundleId) out.bundleId = data.bundleId;
   if (data.should_restart) out.should_restart = data.should_restart;
   if (data.hint) out.hint = data.hint;
@@ -229,7 +235,7 @@ const zodSchema = z.object({
     .boolean()
     .optional()
     .describe(
-      "Also return `changes`: what appeared (+), went (-), or changed value, state, or label (~) since your last describe of this device (not raw; the read after an action counts over MCP and with `argent run --diff`), at most 12 lines. Absent without an earlier describe."
+      "Also return `changes`: what appeared (+), went (-), or changed value, state, or label (~) since your last describe of this device (not raw; the read after an action counts over MCP and with `argent run --diff`), at most 12 lines and a count of moved elements. Absent without an earlier describe."
     ),
 });
 

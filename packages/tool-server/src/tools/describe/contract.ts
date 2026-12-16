@@ -323,6 +323,8 @@ export function asUiOrientation(v: unknown): UiOrientation | undefined {
 export interface DescribeResult {
   description: string;
   changes?: string[];
+  /** On a read after an action: the fingerprint of the describe `changes` compare against. */
+  changesSince?: string;
   source: DescribeSource;
   bundleId?: string;
   should_restart?: boolean;

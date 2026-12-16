@@ -56,12 +56,12 @@ When `argent link` or `ARGENT_TOOLS_URL` names a remote tool-server, the client 
 
 The module also exports these members:
 
-| Export             | Description                                                                                                                                                                                                                                                         |
-| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `getDeviceUsage()` | Returns the devices that the tool-servers of the Argent home use: `id`, `lastUsedAt`, and `busy`. Import it from `@swmansion/argent/client`, like `createArgentClient`. See [Device usage](#device-usage)                                                           |
-| `listFlags()`      | Returns the feature flags, like `argent flags`: `name`, `description`, and `enabled`. Import it from `@swmansion/argent/client`, like `createArgentClient`                                                                                                          |
-| `ArgentToolError`  | The error of a rejected or failed call: `message`, `code?`, `kind?`, and `issues?`                                                                                                                                                                                  |
-| Types              | `ArgentClient`, `ArgentToolName`, `ArgentToolArgs`, `ArgentToolResult`, `ArgentTool`, `CallToolOptions`, `ArgentFlag`, `DeviceUsage`, the result types of the SDK-only tools, `UiTree`, `UiTreeNode`, and `ForegroundApp`, and the `fill` result type, `FillResult` |
+| Export             | Description                                                                                                                                                                                                                                 |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `getDeviceUsage()` | Returns the devices that the tool-servers of the Argent home use: `id`, `lastUsedAt`, and `busy`. Import it from `@swmansion/argent/client`, like `createArgentClient`. See [Device usage](#device-usage)                                   |
+| `listFlags()`      | Returns the feature flags, like `argent flags`: `name`, `description`, and `enabled`. Import it from `@swmansion/argent/client`, like `createArgentClient`                                                                                  |
+| `ArgentToolError`  | The error of a rejected or failed call: `message`, `code?`, `kind?`, and `issues?`                                                                                                                                                          |
+| Types              | `ArgentClient`, `ArgentToolName`, `ArgentToolArgs`, `ArgentToolResult`, `ArgentTool`, `CallToolOptions`, `ArgentFlag`, `DeviceUsage`, `FillResult`, and the result types of the SDK-only tools: `UiTree`, `UiTreeNode`, and `ForegroundApp` |
 
 ### Call results
 

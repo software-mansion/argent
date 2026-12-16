@@ -245,8 +245,8 @@ Returns { typed, keys, cleared?, verified?, warning?, reactivated? }. Fails if a
         try {
           return await dispatch(services, callParams, options);
         } catch (err) {
-          // `clear: true` reuses the hidden `fill` clearing primitives; avoid telling an
-          // MCP agent to retry a tool name (`fill`) that is not in its catalog.
+          // `clear: true` reuses `fill`'s clearing primitives; the error names the
+          // tool the agent called.
           if (
             callParams.clear &&
             err instanceof Error &&

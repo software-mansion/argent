@@ -18,7 +18,11 @@ import { runInNewContext } from "node:vm";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import type { ToolsServerPaths } from "@argent/tools-client";
-import { AUTO_DESCRIBE_HEADER, getAutoScreenshotDelayMs } from "@argent/tools-client";
+import {
+  AUTO_DESCRIBE_HEADER,
+  describedRead,
+  getAutoScreenshotDelayMs,
+} from "@argent/tools-client";
 import { treeChangesHeader, treeDiffHeader, unchangedTreeNote } from "../src/unchanged-tree.js";
 import { screenshotIdLine, unchangedScreenshotNote } from "../src/unchanged-screenshot.js";
 import {
@@ -941,6 +945,7 @@ describe("startMcpServer screen capture after an interaction", () => {
   let describeHint: string | undefined;
   let describeText: string;
   let describeChanges: string[] | undefined;
+  let lastDescribed: string | undefined;
   let waitResult: Record<string, unknown>;
   let waitFailure: string | undefined;
   // A hanging route never answers, as a read of a frozen device's tree.
@@ -971,17 +976,25 @@ describe("startMcpServer screen capture after an interaction", () => {
     describeHint = undefined;
     describeText = "button Done (0.1,0.2,0.3,0.1)";
     describeChanges = undefined;
+    lastDescribed = undefined;
     waitResult = { success: true, elapsed: 120 };
     waitFailure = undefined;
     idleHangs = false;
     describeHangs = false;
     shotAsArtifact = false;
     screenshotPng = PNG;
-    const describeRoute = slow("describe", (res) =>
+    const describeRoute = slow("describe", (res) => {
+      const since = lastDescribed && describedRead({ description: lastDescribed }).fingerprint;
+      lastDescribed = describeText;
       send(res, 200, {
-        data: { description: describeText, hint: describeHint, changes: describeChanges },
-      })
-    );
+        data: {
+          description: describeText,
+          hint: describeHint,
+          changes: describeChanges,
+          changesSince: describeChanges && since,
+        },
+      });
+    });
     stub = await startStub({
       routes: {
         "/tools/gesture-tap": (res) => send(res, 200, { data: { tapped: true } }),

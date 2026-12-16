@@ -4,8 +4,8 @@
  * tree the agent read last (a wait, a toggle, typing into a field), and every
  * full copy stays in context for the rest of the session. An identical tree is
  * replaced by a note. A changed tree is replaced by the element changes
- * `describe` reports since this session's last read of the device, or, when
- * those are missing or incomplete, by a `-` / `+` line diff. Each shortened
+ * `describe` reports, when they compare against the tree sent last, or else by
+ * a `-` / `+` line diff. Each shortened
  * tree gets its own id and names the id it changes, so an agent that lacks that
  * id knows to call `describe`. This process cannot tell which agent on the
  * connection received a tree (a parent and its subagents share one), nor
@@ -13,7 +13,11 @@
  */
 
 import { randomInt } from "node:crypto";
-import { isEffectivelyUnchangedTree, normalizeToolName } from "@argent/tools-client";
+import {
+  isEffectivelyUnchangedTree,
+  normalizeToolName,
+  type DescribedRead,
+} from "@argent/tools-client";
 
 /**
  * Short results (unchanged notes or diffs) sent in a row for one full tree
@@ -62,6 +66,8 @@ interface SentTree {
   sentAt: number;
   /** Short results (notes, changes, or diffs) sent since the last full tree. */
   shortResults: number;
+  /** The fingerprint of the describe that gave the tree. */
+  fingerprint?: string;
 }
 
 interface AfterAction {
@@ -82,17 +88,12 @@ export interface TreeMemory {
    * Records a full tree the agent received another way: its own `describe`
    * call. Returns the id to send with it.
    */
-  sent(udid: string, tree: string, toolName: string): string;
+  sent(udid: string, tree: string, toolName: string, fingerprint?: string): string;
   /**
    * What to append after an action: the full tree, `changes` from `describe`,
    * a diff, or a note.
    */
-  afterAction(
-    udid: string,
-    tree: string,
-    toolName: string,
-    changes?: readonly string[]
-  ): AfterAction;
+  afterAction(udid: string, tree: string, toolName: string, read?: DescribedRead): AfterAction;
   /** Drops the tree of a device: the result that carried it did not reach the agent. */
   forget(udid: string): void;
 }
@@ -294,8 +295,14 @@ function fitsRatio(text: string, tree: string): boolean {
   return text.length <= Math.floor(tree.length * MAX_DIFF_RATIO);
 }
 
-function usableChanges(changes: readonly string[] | undefined, tree: string): string | null {
+function usableChanges(
+  last: SentTree,
+  read: DescribedRead | undefined,
+  tree: string
+): string | null {
+  const changes = read?.changes;
   if (!changes || changes.length === 0) return null;
+  if (read?.changesSince === undefined || read.changesSince !== last.fingerprint) return null;
   if (changes.some((line) => line.startsWith(INCOMPLETE_CHANGES_PREFIX))) return null;
   const text = changes.join("\n");
   return fitsRatio(text, tree) ? text : null;
@@ -320,7 +327,7 @@ export function createTreeMemory(
   let count = 0;
   const nextId = () => `${tag}-${++count}`;
 
-  const sent = (udid: string, tree: string, toolName: string): string => {
+  const sent = (udid: string, tree: string, toolName: string, fingerprint?: string): string => {
     const id = nextId();
     lastSent.set(udid, {
       id,
@@ -328,6 +335,7 @@ export function createTreeMemory(
       tool: normalizeToolName(toolName),
       sentAt: now(),
       shortResults: 0,
+      fingerprint,
     });
     return id;
   };
@@ -342,9 +350,9 @@ export function createTreeMemory(
     last: SentTree,
     tree: string,
     toolName: string,
-    changes: readonly string[] | undefined
+    read: DescribedRead | undefined
   ): { text: string; mode: TreeRenderMode } | null => {
-    const changeText = usableChanges(changes, tree);
+    const changeText = usableChanges(last, read, tree);
     const diff = changeText === null ? formatTreeDiff(last.tree, tree) : null;
     if (changeText === null && diff === null) return null;
     const id = nextId();
@@ -356,12 +364,13 @@ export function createTreeMemory(
     last.tree = tree;
     last.tool = normalizeToolName(toolName);
     last.shortResults += 1;
+    last.fingerprint = read?.fingerprint;
     return { text, mode: changeText !== null ? "changes" : "diff" };
   };
 
   return {
     sent,
-    afterAction(udid, tree, toolName, changes) {
+    afterAction(udid, tree, toolName, read) {
       const last = lastSent.get(udid);
       const identical =
         last !== undefined && stripTrailingNewline(last.tree) === stripTrailingNewline(tree);
@@ -378,13 +387,13 @@ export function createTreeMemory(
             note: true,
           };
         }
-        const short = shortened(last, tree, toolName, changes);
+        const short = shortened(last, tree, toolName, read);
         if (short !== null) {
           return { ...short, identical, unchangedFromPrevious, note: false };
         }
       }
 
-      const id = sent(udid, tree, toolName);
+      const id = sent(udid, tree, toolName, read?.fingerprint);
       return {
         text: `${treeIdLine(id)}\n${tree}`,
         mode: "full",

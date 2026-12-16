@@ -32,6 +32,13 @@ function memoryWithClock() {
 
 const full = (id: string, tree: string) => `${treeIdLine(id)}\n${tree}`;
 
+/** A describe read whose fingerprint is its tree, with changes against `since`. */
+const read = (tree: string, changes?: string[], since?: string) => ({
+  fingerprint: tree,
+  changes,
+  changesSince: since,
+});
+
 describe("createTreeMemory", () => {
   it("sends the first tree of a device in full, under its id", () => {
     const { trees } = memoryWithClock();
@@ -63,11 +70,13 @@ describe("createTreeMemory", () => {
 
   it("sends describe's changes under a new id that names the tree they change", () => {
     const { trees } = memoryWithClock();
-    trees.afterAction("u", LONG_TREE, "gesture-tap");
+    trees.afterAction("u", LONG_TREE, "gesture-tap", read(LONG_TREE));
     const toggled = LONG_TREE.replace('"Row 2"', '"Row 2" value="on"');
     const changes = ['~ [e3] AXButton "Row 2" value="on" (was no value or state)'];
 
-    expect(trees.afterAction("u", toggled, "gesture-tap", changes)).toEqual({
+    expect(
+      trees.afterAction("u", toggled, "gesture-tap", read(toggled, changes, LONG_TREE))
+    ).toEqual({
       mode: "changes",
       identical: false,
       unchangedFromPrevious: false,
@@ -81,13 +90,21 @@ describe("createTreeMemory", () => {
 
   it("chains changes, so turning a switch back off is a change too", () => {
     const { trees } = memoryWithClock();
-    trees.afterAction("u", LONG_TREE, "describe");
+    trees.afterAction("u", LONG_TREE, "describe", read(LONG_TREE));
     const toggled = LONG_TREE.replace('"Row 2"', '"Row 2" value="on"');
 
-    trees.afterAction("u", toggled, "gesture-tap", ['~ AXButton "Row 2" value="on"']);
-    const back = trees.afterAction("u", LONG_TREE, "gesture-tap", [
-      '~ AXButton "Row 2" (was value="on")',
-    ]);
+    trees.afterAction(
+      "u",
+      toggled,
+      "gesture-tap",
+      read(toggled, ['~ AXButton "Row 2" value="on"'], LONG_TREE)
+    );
+    const back = trees.afterAction(
+      "u",
+      LONG_TREE,
+      "gesture-tap",
+      read(LONG_TREE, ['~ AXButton "Row 2" (was value="on")'], toggled)
+    );
 
     expect(back.mode).toBe("changes");
     expect(back.identical).toBe(false);
@@ -106,10 +123,12 @@ describe("createTreeMemory", () => {
     ["are empty", []],
   ])("sends a line diff when describe's changes %s", (_case, changes) => {
     const { trees } = memoryWithClock();
-    trees.afterAction("u", LONG_TREE, "gesture-tap");
+    trees.afterAction("u", LONG_TREE, "gesture-tap", read(LONG_TREE));
     const toggled = LONG_TREE.replace('"Row 2"', '"Row 2" value="on"');
 
-    expect(trees.afterAction("u", toggled, "gesture-tap", changes)).toEqual({
+    expect(
+      trees.afterAction("u", toggled, "gesture-tap", read(toggled, changes, LONG_TREE))
+    ).toEqual({
       mode: "diff",
       identical: false,
       unchangedFromPrevious: false,
@@ -124,36 +143,73 @@ describe("createTreeMemory", () => {
     });
   });
 
-  it("sends the full tree when the changes are nearly as long as it", () => {
+  it("sends a line diff when describe's changes compare against another tree", () => {
     const { trees } = memoryWithClock();
-    trees.afterAction("u", TREE_A, "gesture-tap");
+    trees.afterAction("u", LONG_TREE, "gesture-tap", read(LONG_TREE));
+    const toggled = LONG_TREE.replace('"Row 2"', '"Row 2" value="on"');
+
+    const result = trees.afterAction(
+      "u",
+      toggled,
+      "gesture-tap",
+      read(toggled, ['~ AXButton "Row 2" value="on"'], "a read this memory did not send")
+    );
+    expect(result.mode).toBe("diff");
+    expect(result.text).toContain('+   AXButton "Row 2" value="on"');
+  });
+
+  it("sends changes against a tree from the agent's own describe", () => {
+    const { trees } = memoryWithClock();
+    expect(trees.sent("u", LONG_TREE, "describe", LONG_TREE)).toBe("t-1");
+    const toggled = LONG_TREE.replace('"Row 2"', '"Row 2" value="on"');
 
     expect(
-      trees.afterAction("u", TREE_B, "gesture-tap", ['+ button "Save"', '- button "Done"']).text
+      trees.afterAction("u", toggled, "gesture-tap", read(toggled, ["~ Row 2"], LONG_TREE)).text
+    ).toBe(`${treeChangesHeader("t-2", "t-1")}\n~ Row 2`);
+  });
+
+  it("sends the full tree when the changes are nearly as long as it", () => {
+    const { trees } = memoryWithClock();
+    trees.afterAction("u", TREE_A, "gesture-tap", read(TREE_A));
+
+    expect(
+      trees.afterAction(
+        "u",
+        TREE_B,
+        "gesture-tap",
+        read(TREE_B, ['+ button "Save"', '- button "Done"'], TREE_A)
+      ).text
     ).toBe(full("t-2", TREE_B));
   });
 
   it("reports unchangedFromPrevious when an action right after changes produces the same tree", () => {
     const { trees } = memoryWithClock();
-    trees.afterAction("u", LONG_TREE, "describe");
+    trees.afterAction("u", LONG_TREE, "describe", read(LONG_TREE));
 
     const edited = LONG_TREE.replace('"Row 2"', '"Row 2" value="on"');
-    const step1 = trees.afterAction("u", edited, "gesture-tap", ['~ AXButton "Row 2" value="on"']);
+    const step1 = trees.afterAction(
+      "u",
+      edited,
+      "gesture-tap",
+      read(edited, ['~ AXButton "Row 2" value="on"'], LONG_TREE)
+    );
     expect(step1.unchangedFromPrevious).toBe(false);
 
-    const step2 = trees.afterAction("u", edited, "gesture-tap", []);
+    const step2 = trees.afterAction("u", edited, "gesture-tap", read(edited, [], edited));
     expect(step2.mode).toBe("unchanged");
     expect(step2.unchangedFromPrevious).toBe(true);
   });
 
   it("counts changes, diffs, and unchanged notes together toward the consecutive cap", () => {
     const { trees } = memoryWithClock();
-    trees.afterAction("u", LONG_TREE, "gesture-tap");
+    trees.afterAction("u", LONG_TREE, "gesture-tap", read(LONG_TREE));
     const edited1 = LONG_TREE.replace('"Row 2"', '"Row 2" value="on"');
     const edited2 = edited1.replace('"Row 5"', '"Row 5" value="on"');
 
     expect(trees.afterAction("u", LONG_TREE, "await-ui-element").mode).toBe("unchanged");
-    expect(trees.afterAction("u", edited1, "gesture-tap", ["~ Row 2"]).mode).toBe("changes");
+    expect(
+      trees.afterAction("u", edited1, "gesture-tap", read(edited1, ["~ Row 2"], LONG_TREE)).mode
+    ).toBe("changes");
     expect(trees.afterAction("u", edited2, "gesture-tap").mode).toBe("diff");
     // Fourth non-full result in a row refreshes the full tree under a new id.
     const refreshed = trees.afterAction("u", edited2, "gesture-tap");
