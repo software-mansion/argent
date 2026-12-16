@@ -53,6 +53,7 @@ import { createRotateTool } from "../tools/rotate";
 import { shakeTool } from "../tools/shake";
 import { telephonyTool } from "../tools/telephony";
 import { biometricsTool } from "../tools/biometrics";
+import { clearAppDataTool } from "../tools/clear-app-data";
 import { networkConditionsTool } from "../tools/network-conditions";
 import { foldTool } from "../tools/fold";
 import { createTvRemoteTool } from "../tools/tv-remote";
@@ -213,6 +214,7 @@ export function createRegistry(): Registry {
   registry.registerTool(shakeTool);
   registry.registerTool(telephonyTool);
   registry.registerTool(biometricsTool);
+  registry.registerTool(clearAppDataTool);
   registry.registerTool(networkConditionsTool);
   registry.registerTool(foldTool);
   registry.registerTool(createTvRemoteTool(registry));
