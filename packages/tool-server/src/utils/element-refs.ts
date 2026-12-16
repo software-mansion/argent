@@ -26,7 +26,7 @@ interface ElementRefEntry {
 
 /**
  * A text field's role and identifier, how many fields share them,
- * its place among them, and its hint.
+ * its place among them, its hint, and whether it has focus.
  */
 interface FieldKind {
   kind: string;
@@ -34,6 +34,7 @@ interface FieldKind {
   order: number;
   hint: string;
   hintDrawn: boolean;
+  focused: boolean;
 }
 
 interface DeviceRefs {
@@ -159,6 +160,7 @@ function identities(
           order: orderOf(n),
           hint: n.hint ?? "",
           hintDrawn: Boolean(n.hintDrawn),
+          focused: Boolean(n.focused),
         }
       : undefined;
   return new Map(
@@ -176,9 +178,11 @@ function isOnlyField(a: FieldKind | undefined, b: FieldKind | undefined): boolea
 }
 
 // A label a field draws can pass from one field to another as focus moves, so
-// a match on it holds only for the field in the same place among the same fields.
+// a match on it that a focused field takes part in holds only for the field in
+// the same place among the same fields.
 function isSameDrawnField(a: FieldKind | undefined, b: FieldKind | undefined): boolean {
-  if (!a?.hintDrawn && !b?.hintDrawn) return true;
+  const drawn = Boolean(a?.hintDrawn || b?.hintDrawn);
+  if (!drawn || !(a?.focused || b?.focused)) return true;
   return a?.count === b?.count && a?.order === b?.order;
 }
 

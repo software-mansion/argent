@@ -124,14 +124,23 @@ function centerOf(n: DescribeNode): { x: number; y: number } {
   return { x: n.frame.x + n.frame.width / 2, y: n.frame.y + n.frame.height / 2 };
 }
 
-function holds(outer: DescribeNode, inner: DescribeNode): boolean {
+function centerIn(outer: DescribeNode, inner: DescribeNode): boolean {
   const { x, y } = centerOf(inner);
   return outer !== inner && frameContains(outer.frame, x, y);
 }
 
 // A card that holds buttons of its own is not the control its text names.
 function holdsOtherControl(root: DescribeNode, holder: DescribeNode): boolean {
-  return allNodes(root).some((n) => holds(holder, n) && takesTap(n) && isVisible(n));
+  return allNodes(root).some((n) => centerIn(holder, n) && takesTap(n) && isVisible(n));
+}
+
+// A switch row's label toggles nothing, whatever else the label holds.
+function namesHolder(root: DescribeNode, holder: DescribeNode, inner: DescribeNode): boolean {
+  return (
+    holder.label === inner.label ||
+    isWideSwitchWithoutTapPoint(holder) ||
+    !holdsOtherControl(root, holder)
+  );
 }
 
 // A match that takes no action can be text inside a control the selector also
@@ -143,8 +152,8 @@ function actionableHolder(
   inner: DescribeNode
 ): DescribeNode | undefined {
   return findAll(root, selector)
-    .filter((n) => holds(n, inner) && takesTap(n) && isVisible(n))
-    .filter((n) => n.label === inner.label || !holdsOtherControl(root, n))
+    .filter((n) => centerIn(n, inner) && takesTap(n) && isVisible(n))
+    .filter((n) => namesHolder(root, n, inner))
     .sort((a, b) => frameArea(a.frame) - frameArea(b.frame))[0];
 }
 
@@ -174,7 +183,7 @@ function findBySelector(root: DescribeNode, selector: Selector): DescribeNode {
       `${candidates.length} visible elements match the selector ${named}. Narrow it, or call describe and use a ref.`
     );
   }
-  return candidates[0] ?? controlOf(root, selector, pick);
+  return candidates[0]!;
 }
 
 function keyboardFrame(items: readonly LayoutItem[]): DescribeFrame | undefined {
