@@ -15,14 +15,16 @@ sidebar_custom_props:
 
 - A Genymotion SaaS account and an API token. To create a token, open [cloud.geny.io](https://cloud.geny.io), select **API**, and then select **Create**.
 - The Android SDK platform tools (`adb`) on the computer of the tool-server.
-- The gmsaas CLI, version 1.14.1 or newer, with the path of the Android SDK:
+- The gmsaas CLI, version 1.14.1 or newer, with the path of the Android SDK. Install it with [pipx](https://pipx.pypa.io) (`brew install pipx` on macOS, `sudo apt install pipx` on Ubuntu):
 
 ```sh
-pip3 install gmsaas
+pipx install gmsaas
 gmsaas config set android-sdk-path ~/Library/Android/sdk
 ```
 
 The example shows the default path of the Android SDK on macOS. On another system, use the path of your Android SDK.
+
+The bin folder of pipx (`~/.local/bin` by default) must be on the `PATH` of the shell or editor that starts the tool-server. `pipx ensurepath` adds it for your shell.
 
 If you saved a token with `gmsaas auth token`, gmsaas uses that token instead of the token that Argent gives it. To remove it, run `gmsaas auth reset`.
 

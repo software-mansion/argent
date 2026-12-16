@@ -15,7 +15,7 @@ const CHECK_TIMEOUT_MS = 20_000;
 const MIN_VERSION = [1, 14, 1];
 
 const GMSAAS_INSTALL_HINT =
-  "Install gmsaas 1.14.1 or newer (`pip3 install --upgrade gmsaas`) and point it at the Android SDK " +
+  "Install gmsaas 1.14.1 or newer (`pipx install gmsaas`, or `pipx upgrade gmsaas`) and point it at the Android SDK " +
   "(`gmsaas config set android-sdk-path <sdk path>`), then call boot-device again.";
 
 const CACHED_TOKEN_HINT =
