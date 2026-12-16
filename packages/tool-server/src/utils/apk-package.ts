@@ -69,33 +69,53 @@ export async function readZipEntry(zipPath: string, entryName: string): Promise<
   }
 }
 
-const ANDROID_ABIS = ["arm64-v8a", "armeabi-v7a", "armeabi", "x86_64", "x86", "riscv64"];
+/** `android:debuggable`, for a manifest whose attribute names were stripped. */
+const DEBUGGABLE_RESOURCE_ID = 0x0101000f;
+/** What the package manager takes for a native library's file name. */
+const SAFE_FILE_NAME = /^[A-Za-z0-9+,\-.=_]+$/;
+/** `lib/` + an ABI of two characters + `/lib` + one character + `.so`. */
+const MIN_LIBRARY_PATH_LENGTH = 14;
 
 /**
- * The ABIs an APK has native code for, in the order above; empty for an app
- * with none, which runs on any device. Like the package manager, this counts
- * `lib/<abi>/lib*.so` and nothing else.
+ * The ABI directories an APK has native code in, sorted; empty for an app
+ * with none, which runs on any device. This counts what the package manager
+ * counts before it compares ABIs (`ValidLibraryPathLastSlash` in AOSP's
+ * `ApkParsing.cpp`): a file directly in `lib/<abi>/`, named `lib*.so` unless
+ * the app is debuggable, where any file counts (`wrap.sh`, `gdbserver`). The
+ * directory name is not checked against known ABIs: a library for one no
+ * device runs still makes the install fail with INSTALL_FAILED_NO_MATCHING_ABIS.
  */
 export async function readApkNativeAbis(apkPath: string): Promise<string[]> {
   const found = new Set<string>();
+  const names: string[] = [];
   const file = await open(apkPath, "r");
   try {
-    for await (const { name } of zipDirectory(file)) {
-      const match = /^lib\/([^/]+)\/lib[^/]*\.so$/.exec(name);
-      if (match) found.add(match[1]!);
-    }
+    for await (const { name } of zipDirectory(file)) names.push(name);
   } finally {
     await file.close();
   }
-  return ANDROID_ABIS.filter((abi) => found.has(abi));
+  // An unreadable manifest counts as a release build, as a missing attribute does.
+  const debuggable = await readZipEntry(apkPath, "AndroidManifest.xml")
+    .then(parseManifestDebuggable)
+    .catch(() => false);
+  for (const name of names) {
+    if (name.length < MIN_LIBRARY_PATH_LENGTH) continue;
+    const match = /^lib\/([^/]+)\/([^/]+)$/.exec(name);
+    if (!match || !SAFE_FILE_NAME.test(match[2]!)) continue;
+    if (!debuggable && !(match[2]!.startsWith("lib") && match[2]!.endsWith(".so"))) continue;
+    found.add(match[1]!);
+  }
+  return [...found].sort();
 }
 
 const RES_STRING_POOL_TYPE = 0x0001;
+const RES_XML_RESOURCE_MAP_TYPE = 0x0180;
 const RES_XML_START_ELEMENT_TYPE = 0x0102;
 const RES_XML_END_ELEMENT_TYPE = 0x0103;
 const UTF8_FLAG = 1 << 8;
 const NO_STRING = 0xffffffff;
 const TYPE_STRING = 0x03;
+const TYPE_INT_BOOLEAN = 0x12;
 
 interface XmlElement {
   kind: "start" | "end";
@@ -156,6 +176,48 @@ export function parseManifestPackage(xml: Buffer): string {
     break;
   }
   throw new Error("no package attribute in AndroidManifest.xml");
+}
+
+/**
+ * `android:debuggable` of the `<application>` element of a binary
+ * AndroidManifest.xml. The attribute is found by its resource id, as the
+ * platform finds it, or by its name when the file has no resource map.
+ */
+function parseManifestDebuggable(xml: Buffer): boolean {
+  let strings: string[] = [];
+  let resourceIds: number[] = [];
+  for (let p = xml.readUInt16LE(2); p + 8 <= xml.length;) {
+    const type = xml.readUInt16LE(p);
+    const chunkSize = xml.readUInt32LE(p + 4);
+    if (chunkSize < 8) break;
+    const ext = p + xml.readUInt16LE(p + 2);
+    if (type === RES_STRING_POOL_TYPE) {
+      strings = readStringPool(xml, p);
+    } else if (type === RES_XML_RESOURCE_MAP_TYPE) {
+      resourceIds = [];
+      for (let q = ext; q + 4 <= p + chunkSize; q += 4) resourceIds.push(xml.readUInt32LE(q));
+    } else if (
+      type === RES_XML_START_ELEMENT_TYPE &&
+      strings[xml.readUInt32LE(ext + 4)] === "application"
+    ) {
+      const attrStart = ext + xml.readUInt16LE(ext + 8);
+      const attrSize = xml.readUInt16LE(ext + 10);
+      const attrCount = xml.readUInt16LE(ext + 12);
+      for (let i = 0; i < attrCount; i++) {
+        const attr = attrStart + i * attrSize;
+        const nameIndex = xml.readUInt32LE(attr + 4);
+        const isDebuggable =
+          resourceIds.length > 0
+            ? resourceIds[nameIndex] === DEBUGGABLE_RESOURCE_ID
+            : strings[nameIndex] === "debuggable";
+        if (!isDebuggable) continue;
+        return xml[attr + 15] === TYPE_INT_BOOLEAN && xml.readUInt32LE(attr + 16) !== 0;
+      }
+      return false;
+    }
+    p += chunkSize;
+  }
+  return false;
 }
 
 const MAIN_ACTION = "android.intent.action.MAIN";
