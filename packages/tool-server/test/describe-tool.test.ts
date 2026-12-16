@@ -192,6 +192,28 @@ describe("describe tool", () => {
     }
   );
 
+  it("compares changes with the describe the agent read, not the read after an action", async () => {
+    const button = (label: string, y: number) => ({
+      label,
+      frame: { x: 0.1, y, width: 0.8, height: 0.05 },
+      traits: ["button"],
+    });
+    const response: AXDescribeResponse = {
+      alertVisible: false,
+      screenFrame: { width: 440, height: 956 },
+      elements: [button("Add", 0.1)],
+    };
+    const tool = createDescribeTool(makeMockRegistry({ axService: makeAXServiceApi(response) }));
+    const udid = "CCCCCCCC-AAAA-AAAA-AAAA-AAAAAAAAAAAA";
+
+    await tool.execute({}, { udid });
+    response.elements = [button("Add", 0.1), button("Call mom", 0.2)];
+    await tool.execute({}, { udid }, { reuseSettledTree: true });
+    const result = await tool.execute({}, { udid, changes: true });
+
+    expect(result.changes).toEqual([expect.stringMatching(/^\+ \[e\d+\] AXButton "Call mom"$/)]);
+  });
+
   it("returns dialog elements when alertVisible is true", async () => {
     const axApi = makeAXServiceApi({
       alertVisible: true,

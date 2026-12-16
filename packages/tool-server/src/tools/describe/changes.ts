@@ -112,34 +112,46 @@ function samePlace(a: DescribeFrame, b: DescribeFrame): boolean {
   return Math.abs(a.x - b.x) <= SAME_PLACE && Math.abs(a.y - b.y) <= SAME_PLACE;
 }
 
-// Elements of one key pair by ref, then unchanged, then by a label the key
-// leaves out, then in the same place, so a scrolled form pairs each field with
-// itself. An element whose key holds its label or a unique identifier pairs
-// last as the only one of the key left on both sides.
+// Elements pair by ref first, whatever their keys: a key takes the label once
+// a second element with the same role and identifier comes. Elements of one
+// key then pair unchanged, then by a label the key leaves out, then in the
+// same place, so a scrolled form pairs each field with itself. An element
+// whose key holds its label or a unique identifier pairs last as the only one
+// of the key left on both sides.
 function pairUp(
   before: readonly ElementState[],
   after: readonly ElementState[]
 ): { previous: Map<ElementState, ElementState>; unpaired: Map<string, ElementState[]> } {
   const unpaired = byKey(before);
   const previous = new Map<ElementState, ElementState>();
-  const take = (e: ElementState, matches: (p: ElementState) => boolean) => {
-    const group = unpaired.get(e.key) ?? [];
-    const i = group.findIndex(matches);
-    if (i >= 0) previous.set(e, group.splice(i, 1)[0]!);
+  const take = (
+    e: ElementState,
+    groups: Iterable<ElementState[]>,
+    matches: (p: ElementState) => boolean
+  ) => {
+    for (const group of groups) {
+      const i = group.findIndex(matches);
+      if (i < 0) continue;
+      previous.set(e, group.splice(i, 1)[0]!);
+      return;
+    }
   };
+  for (const e of after) {
+    if (e.ref !== undefined) take(e, unpaired.values(), (p) => p.ref === e.ref);
+  }
   const rules: ((p: ElementState, e: ElementState) => boolean)[] = [
-    (p, e) => e.ref !== undefined && p.ref === e.ref,
     (p, e) => p.label === e.label && p.state === e.state,
     (p, e) => e.label !== undefined && p.label === e.label,
     (p, e) => samePlace(p.frame, e.frame),
   ];
+  const sameKey = (e: ElementState) => [unpaired.get(e.key) ?? []];
   for (const rule of rules) {
-    for (const e of after) if (!previous.has(e)) take(e, (p) => rule(p, e));
+    for (const e of after) if (!previous.has(e)) take(e, sameKey(e), (p) => rule(p, e));
   }
   for (const [key, left] of byKey(after.filter((e) => !previous.has(e)))) {
     const onlyOneEachSide = left.length === 1 && unpaired.get(key)?.length === 1;
     const sameElement = left[0]!.label === undefined || (left[0]!.uniqueId && left[0]!.appId);
-    if (onlyOneEachSide && sameElement) take(left[0]!, () => true);
+    if (onlyOneEachSide && sameElement) take(left[0]!, sameKey(left[0]!), () => true);
   }
   return { previous, unpaired };
 }
