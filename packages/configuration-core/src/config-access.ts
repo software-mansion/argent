@@ -316,7 +316,7 @@ const KOBITON_DEFAULT_PORTAL = "https://api.kobiton.com";
 
 /**
  * Kobiton credentials from `KOBITON_USER` and `KOBITON_API_KEY`, with the host from
- * `KOBITON_PORTAL` (custom domain or standalone install), or null when either is unset.
+ * `KOBITON_PORTAL` (a standalone installation), or null when either is unset.
  */
 export function getKobitonCredentials(): { user: string; apiKey: string; portal: string } | null {
   const user = process.env.KOBITON_USER?.trim();
