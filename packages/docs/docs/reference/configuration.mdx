@@ -44,13 +44,13 @@ argent config get ios.additionalDeviceSets
 | `ios.additionalDeviceSets` | project, global | union            | Additional CoreSimulator device-set directories. Argent lists the simulators in these sets next to the default set. An array of paths                                                                                                                         |
 | `android.sdkRoot`          | project, global | project wins     | The Android SDK root that Argent uses instead of `ANDROID_HOME`, in the tool-server and in the simulator-server. Absolute or `~/`-prefixed. `adb` on `PATH` still wins                                                                                        |
 | `android.adbServerPort`    | project, global | project wins     | The adb server port that Argent uses instead of `5037`, from 1 to 65535. The tool-server reads it only when it starts. Restart the tool-server with `argent server stop` after a change. `ANDROID_ADB_SERVER_PORT` or `ADB_SERVER_SOCKET` still wins          |
-| `e2e.baselinesDirectory`   | project         | One scope        | The directory, relative to the project root, that holds the snapshot baselines of the e2e tests. Default `__baselines__/<test>/` beside each e2e test. See [Snapshots](/docs/reference/e2e-yaml#snapshots)                                                    |
+| `e2e.baselinesDirectory`   | project         | One scope        | The directory, relative to the project root, that holds the snapshot baselines of the E2E tests. Default `__baselines__/<test>/` beside each E2E test. See [Snapshots](/docs/reference/e2e-yaml#snapshots)                                                    |
 | `appium.url`               | project, global | project wins     | The URL of an Appium server, with its base path. `boot-device` opens sessions on this server. See [Appium](/docs/integrations/appium). `ARGENT_APPIUM_URL` wins                                                                                               |
 | `appium.capabilities`      | project, global | project wins     | The Appium capabilities that every session on the server gets, as a JSON object. The `capabilities` parameter of `boot-device` replaces a capability with the same name, also inside a `<vendor>:options` object                                              |
 | `kobiton.capabilities`     | project, global | project wins     | The capabilities that every Kobiton session gets, as a JSON object. The `capabilities` parameter of `boot-device` replaces a capability with the same name. See [Kobiton](/docs/integrations/kobiton)                                                         |
 | `recordings.directory`     | project, global | project wins     | The directory where Argent saves a finished screen recording. Default `.argent/recordings` under the project root                                                                                                                                             |
-| `scripts.maxTimeoutMs`     | global          | One scope        | The largest time limit, in milliseconds, that an e2e `script` step can ask for. Default `300000`, which is five minutes. Argent refuses a value below `100`                                                                                                   |
-| `scripts.heapLimitMb`      | global          | One scope        | The heap limit, in MiB, that Argent gives to each e2e `script` process. Default `512`. Argent refuses a value below `32`                                                                                                                                      |
+| `scripts.maxTimeoutMs`     | global          | One scope        | The largest time limit, in milliseconds, that an E2E `script` step can ask for. Default `300000`, which is five minutes. Argent refuses a value below `100`                                                                                                   |
+| `scripts.heapLimitMb`      | global          | One scope        | The heap limit, in MiB, that Argent gives to each E2E `script` process. Default `512`. Argent refuses a value below `32`                                                                                                                                      |
 
 Argent offers and installs only the versions that the minimum release age setting of your package manager allows.
 
@@ -60,7 +60,7 @@ A path value is absolute, starts with `~`, or is relative. For `ios.additionalDe
 
 Argent also adds the device set of Radon IDE, `~/Library/Caches/com.swmansion.radon-ide/Devices/iOS`, when that directory exists. You do not have to configure it. Thus `list-devices` shows a simulator that Radon IDE started, and `boot-device` reuses it instead of starting a second simulator.
 
-The value of `e2e.baselinesDirectory` is relative to the project root. The directory must be in the Git repository of the project, also through symbolic links. When there is no Git repository, the directory must be in the project. Otherwise, an e2e test with the setting fails before the first step.
+The value of `e2e.baselinesDirectory` is relative to the project root. The directory must be in the Git repository of the project, also through symbolic links. When there is no Git repository, the directory must be in the project. Otherwise, an E2E test with the setting fails before the first step.
 
 Argent resolves `recordings.directory` on the client host, the machine that receives the mp4. A relative value always resolves against the project root, or the home directory when there is no project, regardless of which file set the value.
 
@@ -176,7 +176,7 @@ Argent can remove a flag from the recognized set. `argent flags` shows a flag th
 
 ## Secrets
 
-An e2e step or a `keyboard` call can type a credential without the credential in the file or in the agent context. The step contains a placeholder:
+An E2E step or a `keyboard` call can type a credential without the credential in the file or in the agent context. The step contains a placeholder:
 
 ```yaml
 - type: { into: { id: password }, text: "{{secret:APP_PASSWORD}}" }
@@ -206,13 +206,13 @@ File changes apply to the next call. Export an environment variable before you r
 
 If you see `Unknown secret`, check the sources listed in the error. Run `argent secrets` from the directory where you start the command or the MCP server. It lists names and sources without printing values.
 
-Argent sends values only for placeholders in the call, including e2e vars, fragments, and nested tests. A call can carry about 11 KiB of secret values. If a local call exceeds the limit, split the values across calls where possible.
+Argent sends values only for placeholders in the call, including E2E vars, fragments, and nested tests. A call can carry about 11 KiB of secret values. If a local call exceeds the limit, split the values across calls where possible.
 
 Older clients and direct API calls without [the secrets header](/docs/reference/tool-server-api#the-x-argent-client-secrets-header) use the tool-server’s sources. E2E scripts and vars use the call’s `project_root` to find project secrets in this case. Other placeholders use the tool-server’s working directory.
 
 A name that no source defines fails the step at run time. Argent redacts each resolved value in the reports and logs. Thus do not use a placeholder for content that a report must show.
 
-A text field that is not secure shows the typed value on the screen. A tool that reads the screen (such as `describe`) returns the value. For the text that a failed check of an e2e test quotes from the screen, see [Typed secrets in a report](/docs/reference/e2e-yaml#typed-secrets-in-a-report).
+A text field that is not secure shows the typed value on the screen. A tool that reads the screen (such as `describe`) returns the value. For the text that a failed check of an E2E test quotes from the screen, see [Typed secrets in a report](/docs/reference/e2e-yaml#typed-secrets-in-a-report).
 
 ### Secrets file for one run
 
@@ -329,7 +329,7 @@ On macOS and Linux, Argent checks the owner and the permissions of the directory
 - Argent checks before it sends a call to the tool-server of the `argent link` file, and before `argent link`, `argent enable`, `argent disable`, and `argent providers publish` write to the directory. [`getDeviceUsage()`](/docs/reference/node-client#device-usage) also does the check. A flag command with `--scope project` skips the check.
 - Argent does not check the folders above the directory. Do not use a shared folder such as `/tmp/argent` for the directory or for a folder above it. Use `mktemp -d` or a directory in your home folder.
 
-Project-scope files in `<project-root>/.argent/` and screen recordings do not move. Neither does the library that Argent loads into a Mac app, in `~/Library/Caches/com.swmansion.argent/macos-lib/`, because the app may not read a home in a privacy-protected folder such as `~/Documents`. The app's socket goes to a private directory per home in the macOS user cache directory (`getconf DARWIN_USER_CACHE_DIR`). A telemetry opt-out or an `autoUpdate.enabled` opt-out in `~/.argent/config.json` also applies when `ARGENT_HOME_DIR` is set.
+Project-scope files in `<project-root>/.argent/` and screen recordings do not move. Neither does the library that Argent loads into a Mac app, in `~/Library/Caches/com.swmansion.argent/macos-lib/`, because the app may not read a home in a privacy-protected folder such as `~/Documents`. The app's socket goes to a private directory per home in the macOS user cache directory (`getconf DARWIN_USER_CACHE_DIR`). The [device claims](/docs/reference/tools#device-claims) of all homes share one folder outside the home, so that two homes do not use one device at the same time. A telemetry opt-out or an `autoUpdate.enabled` opt-out in `~/.argent/config.json` also applies when `ARGENT_HOME_DIR` is set.
 
 These stay shared between homes:
 
@@ -394,7 +394,7 @@ A Simulator.app older than the installed CoreSimulator crashes at launch. For ex
 | `ARGENT_MCP_LOG`                          | `<argent-home>/mcp-calls.log` | Path of the log of tool calls that the MCP server writes. Only the user can read the log. At 10 MiB, the MCP server moves the log to `<log>.1` and starts a new log                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | `ARGENT_AUTO_SCREENSHOT_DELAY_MS`         | per tool, `1400` otherwise    | Longest wait, in milliseconds, for the screen to settle before an interaction tool’s automatic screenshot and element tree. If the tool-server cannot check the screen, the MCP server and `argent run` with `--capture` or `--out` wait this full time. The variable raises the per-tool default but cannot lower it. See the `disable-auto-screenshot` and `disable-auto-describe` flags                                                                                                                                                                                                              |
 | `ARGENT_TOOL_SERVER_SHUTDOWN_ON_MCP_EXIT` | unset                         | Set `1` to stop the tool-server when the editor closes the MCP server. A tool-server that `ARGENT_TOOLS_URL` or `argent link` names keeps running                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
-| `ARGENT_E2E_FILES_LOG`                    | unset                         | Set `1` to make the MCP server and the CLI print one stderr line for each `run:` fragment, nested e2e test, snapshot baseline, and `tool:` file argument that they send over a link, before the call. This includes the files of a step that the agent records. The MCP server or the CLI also prints one line for each baseline that it writes after the call. Each line holds the path and the result: `inline` or `upload` with the size in bytes, `listed`, `missing`, `written`, or `refused` with the reason. It never holds the content. `ARGENT_FLOW_FILES_LOG` is the old name and still works |
+| `ARGENT_E2E_FILES_LOG`                    | unset                         | Set `1` to make the MCP server and the CLI print one stderr line for each `run:` fragment, nested E2E test, snapshot baseline, and `tool:` file argument that they send over a link, before the call. This includes the files of a step that the agent records. The MCP server or the CLI also prints one line for each baseline that it writes after the call. Each line holds the path and the result: `inline` or `upload` with the size in bytes, `listed`, `missing`, `written`, or `refused` with the reason. It never holds the content. `ARGENT_FLOW_FILES_LOG` is the old name and still works |
 
 ### Telemetry
 

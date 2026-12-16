@@ -74,6 +74,12 @@ describe("DeviceClaims", () => {
     expect(await claims.ownerOf(SIM, undefined)).toBe("another session");
   });
 
+  it("admits one of two sessions that claim a free device at once", async () => {
+    const claims = new DeviceClaims(1_000, Date.now, noBoot);
+    const both = await Promise.all([claims.claim("a", [SIM]), claims.claim("b", [SIM])]);
+    expect(both.filter((claim) => claim.ok)).toHaveLength(1);
+  });
+
   it("claims nothing when one of several devices is held by another session", async () => {
     const claims = new DeviceClaims(1_000, Date.now, noBoot);
     await claims.claim("a", [SIM]);
@@ -349,6 +355,13 @@ describe("claimTargets", () => {
 });
 
 describe("claimPickedDevice", () => {
+  it("counts a call without a session on the device it picked until the call ends", async () => {
+    const done = await claimPickedDevice(undefined, SIM);
+    expect(deviceClaims.holdOf(SIM)).toEqual({ until: "call" });
+    done();
+    expect(deviceClaims.holdOf(SIM)).toBeUndefined();
+  });
+
   it("claims a device a tool picked, refuses another session's, and skips a caller without one", async () => {
     const done = await claimPickedDevice("a", SIM);
     try {

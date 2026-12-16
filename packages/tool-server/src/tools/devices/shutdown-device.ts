@@ -116,7 +116,13 @@ export function createShutdownDeviceTool(
     Record<string, never>,
     Params,
     ShutdownDeviceResult
-  >({ toolId: "shutdown-device", capability, ios: iosImpl, android: androidImpl });
+  >({
+    toolId: "shutdown-device",
+    capability,
+    armsSimulator: false,
+    ios: iosImpl,
+    android: androidImpl,
+  });
 
   return {
     id: "shutdown-device",
