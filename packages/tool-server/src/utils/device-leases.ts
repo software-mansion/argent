@@ -362,18 +362,15 @@ export class DeviceLeases {
     if (state === undefined) {
       const hold = this.holder.holdOf(device);
       if (hold) return send({ held: true, hold });
-      if (!this.dropped.delete(device)) return send(FREE);
-      this.release(device);
-      return this.answerTake(request, send);
+      return this.handOver(request, send);
     }
     if (state.kind === "pending") {
-      if (!this.yieldsTo(request, state)) {
-        return send({ held: true, hold: this.holder.holdOf(device) ?? { until: "call" } });
+      const hold = this.holder.holdOf(device);
+      if (hold?.until === "call" || !this.yieldsTo(request, state)) {
+        return send({ held: true, hold: hold ?? { until: "call" } });
       }
       state.yielded = true;
-      if (!this.dropped.delete(device)) return send(FREE);
-      this.release(device);
-      return this.answerTake(request, send);
+      return this.handOver(request, send);
     }
     if (state.kind === "held") {
       const hold =
@@ -388,6 +385,14 @@ export class DeviceLeases {
     }
     send({ releasing: true });
     await state.done;
+    return this.answerTake(request, send);
+  }
+
+  /** Answers free once the services of `device` here stopped. */
+  private handOver(request: Take, send: (answer: Answer) => void): Promise<void> | void {
+    const { device } = request;
+    if (!this.dropped.delete(device)) return send(FREE);
+    this.release(device);
     return this.answerTake(request, send);
   }
 

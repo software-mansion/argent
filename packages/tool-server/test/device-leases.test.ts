@@ -3,6 +3,7 @@ import * as fs from "node:fs";
 import * as net from "node:net";
 import * as os from "node:os";
 import * as path from "node:path";
+import * as readline from "node:readline";
 import { afterEach, describe, expect, it } from "vitest";
 import { DeviceClaims } from "../src/utils/device-claims";
 
@@ -66,12 +67,19 @@ async function deadEntry(dir: string, pid: number | "self"): Promise<string> {
   return file;
 }
 
-/** Sends a take as another tool-server does, and waits for the answer. */
-async function sendTake(entry: string, take: { device: string; sentAt: number }): Promise<void> {
+/** Sends a take as another tool-server with the lowest nonce does, and reads the first answer. */
+async function sendTake(
+  entry: string,
+  take: { device: string; sentAt?: number; live?: boolean }
+): Promise<unknown> {
   const socket = net.connect(entry);
-  socket.write(`${JSON.stringify({ v: 1, op: "take", nonce: "0", live: false, ...take })}\n`);
-  await new Promise((resolve) => socket.once("data", resolve));
+  socket.write(
+    `${JSON.stringify({ v: 1, op: "take", nonce: "0", live: false, sentAt: Date.now(), ...take })}\n`
+  );
+  const lines = readline.createInterface({ input: socket });
+  const answer = await new Promise<string>((resolve) => lines.once("line", resolve));
   socket.destroy();
+  return JSON.parse(answer);
 }
 
 describe("device claims across tool-servers", () => {
@@ -180,6 +188,26 @@ describe("device claims across tool-servers", () => {
     endCall();
     expect(await claimAndEnd(b, "b")).toBe(true);
     expect(a.freed).toEqual([EMU, EMU]);
+  });
+
+  it("refuses a take it would yield to while a call without a session runs on the device", async () => {
+    const dir = leaseDir();
+    const a = server(dir);
+    const silent = net.createServer(() => {});
+    await new Promise<void>((resolve) => silent.listen(path.join(dir, "1-ffffffff.sock"), resolve));
+    try {
+      const taken = a.claims.claim("a", [EMU]);
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      const endCall = await a.claims.callWithoutSession([EMU]);
+      const entry = fs.readdirSync(dir).find((name) => name.startsWith(`${process.pid}-`))!;
+      const answer = await sendTake(path.join(dir, entry), { device: EMU, live: true });
+      expect(answer).toEqual({ held: true, hold: { until: "call" } });
+      expect(a.freed).toEqual([]);
+      endCall();
+      await taken;
+    } finally {
+      silent.close();
+    }
   });
 
   it("keeps a device for its earlier holder when both take it at once", async () => {
