@@ -473,6 +473,8 @@ export const awsDeviceFarmProvider: WebDriverProvider = {
       : IDLE_TIMEOUT_S;
   },
   appFileTypes: Object.keys(APP_TYPES),
+  appFileHint:
+    "AWS Device Farm runs real iPhones: pass an `.ipa` built for real iPhones (not a simulator build).",
   isAppRefused(message: string) {
     return APP_REFUSED.test(message);
   },
