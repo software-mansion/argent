@@ -280,7 +280,7 @@ describe("device-logs tools", () => {
     let started = false;
     const starting = start.execute({}, { udid: serial }).then((result) => {
       started = true;
-      return result as { cursor: number };
+      return result;
     });
     await vi.waitFor(() => expect(processes.length).toBe(1));
     const shellCommand = vi.mocked(adbShell).mock.calls[0]![1];
@@ -306,6 +306,67 @@ describe("device-logs tools", () => {
       cursor: 2,
     });
     expect(cursor).toBe(1);
+  });
+
+  it("starts on the anchor line of toolbox `log`, which ends the message with a space", async () => {
+    const { start } = tools();
+    const serial = `emulator-${5500 + deviceNumber}`;
+
+    const starting = start.execute({}, { udid: serial });
+    await vi.waitFor(() => expect(processes.length).toBe(1));
+    const marker = vi.mocked(adbShell).mock.calls[0]![1].split("log -t argent ")[1];
+    processes[0]!.print(`12-15 18:03:54.860  9020  9020 I argent  : ${marker} `);
+
+    await expect(starting).resolves.toEqual({ cursor: 0 });
+  });
+
+  it("starts without the anchor line when the device does not show it, and keeps logcat's lines", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const { start, read } = tools();
+      const serial = `emulator-${5500 + deviceNumber}`;
+
+      let started = false;
+      const starting = start.execute({}, { udid: serial }).then((result) => {
+        started = true;
+        return result;
+      });
+      await vi.waitFor(() => expect(processes.length).toBe(1));
+      processes[0]!.print("12-15 18:03:54.858  9017  9017 W App: careful");
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(started).toBe(false);
+
+      await vi.advanceTimersByTimeAsync(1_000);
+      await expect(starting).resolves.toEqual({ cursor: 1 });
+      processes[0]!.print("12-15 18:03:57.900  9017  9017 E App: failed");
+      await vi.advanceTimersByTimeAsync(10);
+      await expect(read.execute({}, { udid: serial, since: 0 })).resolves.toEqual({
+        lines: [
+          "12-15 18:03:54.858  9017  9017 W App: careful",
+          "12-15 18:03:57.900  9017  9017 E App: failed",
+        ],
+        cursor: 2,
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("fails an iOS start whose `log stream` prints no header within 30 s", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const { start } = tools();
+
+      const starting = start.execute({}, { udid: UDID });
+      const failed = expect(starting).rejects.toThrow(/printed nothing within 30000 ms/);
+      await vi.waitFor(() => expect(processes.length).toBe(1));
+      await vi.advanceTimersByTimeAsync(30_000);
+
+      await failed;
+      expect(processes[0]!.kill).toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("fails the start when logcat exits at once", async () => {

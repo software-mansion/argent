@@ -19,6 +19,9 @@ const MAX_BUFFERED_LINES = 20_000;
 
 const START_TIMEOUT_MS = 30_000;
 
+/** How long an Android start waits for its anchor line before it starts without it. */
+const ANCHOR_TIMEOUT_MS = 3_000;
+
 const LOGCAT_DIVIDER = /^-{9} beginning of /;
 
 const LOG_STREAM_HEADER = /^Timestamp\s+Ty\s/;
@@ -119,15 +122,21 @@ export class LogBuffer {
 interface LogCommand {
   command: string;
   args: string[];
-  /** The first line the stream prints, which marks it as attached and is left out of the capture. */
+  /** The line that shows the stream is attached. The capture leaves it out. */
   isStartLine: (text: string) => boolean;
+  /** How long the start waits for that line. */
+  startTimeoutMs: number;
+  /** Whether the start fails when that line does not arrive in time, or starts without it. */
+  requiresStartLine: boolean;
 }
 
 /**
  * Starts logcat at the device's own clock, after logging a line of our own.
- * logd anchors a `-T` reader on the first buffered line after that time; with
- * none, it skips new lines for seconds. That line is the anchor, and its
- * arrival shows the stream is live.
+ * logd anchors a `-T` reader on the first buffered line at or after that time;
+ * with none, it skips new lines for seconds. Our line is that anchor, and its
+ * arrival shows the stream is live. A device that filters the line out (a
+ * `log.tag` property or `ANDROID_LOG_TAGS` above info) still gets a capture,
+ * started without it.
  */
 async function androidLogCommand(device: DeviceInfo): Promise<LogCommand> {
   const adb = await resolveAndroidBinary("adb");
@@ -139,7 +148,10 @@ async function androidLogCommand(device: DeviceInfo): Promise<LogCommand> {
   return {
     command: adb,
     args: adbArgv(["-s", device.id, "logcat", "-v", "threadtime", "-T", logcatStartTime(clock)]),
-    isStartLine: (text) => text.endsWith(marker),
+    // Toolbox `log` (Android 7 and older) ends the message with a space.
+    isStartLine: (text) => text.includes(marker),
+    startTimeoutMs: ANCHOR_TIMEOUT_MS,
+    requiresStartLine: false,
   };
 }
 
@@ -159,17 +171,24 @@ async function logCommand(device: DeviceInfo): Promise<LogCommand> {
     "--style",
     "compact",
   ]);
-  return { command: "xcrun", args, isStartLine: (text) => LOG_STREAM_HEADER.test(text) };
+  return {
+    command: "xcrun",
+    args,
+    isStartLine: (text) => LOG_STREAM_HEADER.test(text),
+    startTimeoutMs: START_TIMEOUT_MS,
+    requiresStartLine: true,
+  };
 }
 
 /**
- * Resolves on the stream's start line; rejects when the process ends, fails
- * to spawn, or prints no start line.
+ * Resolves on the stream's start line, or after `startTimeoutMs` when that
+ * line is optional; rejects when the process ends, fails to spawn, or prints
+ * no required start line.
  */
 function waitForStart(
   child: ChildProcess,
   lines: readline.Interface,
-  isStartLine: (text: string) => boolean
+  { isStartLine, startTimeoutMs, requiresStartLine }: LogCommand
 ): Promise<void> {
   return new Promise((resolve, reject) => {
     const onLine = (text: string) => {
@@ -180,8 +199,13 @@ function waitForStart(
     const onError = (err: Error) =>
       finish(new Error(`the log process failed to start: ${err.message}`));
     const timer = setTimeout(
-      () => finish(new Error(`the log process printed nothing within ${START_TIMEOUT_MS} ms`)),
-      START_TIMEOUT_MS
+      () =>
+        finish(
+          requiresStartLine
+            ? new Error(`the log process printed nothing within ${startTimeoutMs} ms`)
+            : undefined
+        ),
+      startTimeoutMs
     );
     const finish = (err?: Error) => {
       clearTimeout(timer);
@@ -217,10 +241,10 @@ export const deviceLogCaptureBlueprint: ServiceBlueprint<DeviceLogCaptureApi, st
         return false;
       }
     };
-    const { command, args, isStartLine } = await logCommand(device);
+    const log = await logCommand(device);
     if (signal?.aborted) throw new Error("The log capture was stopped while it started.");
 
-    const child: ChildProcess = spawn(command, args, {
+    const child: ChildProcess = spawn(log.command, log.args, {
       stdio: ["ignore", "pipe", "pipe"],
       windowsHide: true,
     });
@@ -230,7 +254,7 @@ export const deviceLogCaptureBlueprint: ServiceBlueprint<DeviceLogCaptureApi, st
     let stderr = "";
     const lines = readline.createInterface({ input: child.stdout! });
     lines.on("line", (text: string) => {
-      if (!text || LOGCAT_DIVIDER.test(text) || isStartLine(text)) return;
+      if (!text || LOGCAT_DIVIDER.test(text) || log.isStartLine(text)) return;
       if (keeps(text)) buffer.append(text);
     });
     child.stderr!.on("data", (chunk: Buffer) => {
@@ -252,7 +276,7 @@ export const deviceLogCaptureBlueprint: ServiceBlueprint<DeviceLogCaptureApi, st
     signal?.addEventListener("abort", onAbort, { once: true });
 
     try {
-      await waitForStart(child, lines, isStartLine);
+      await waitForStart(child, lines, log);
     } catch (err) {
       stop();
       const output = stderr.trim();
