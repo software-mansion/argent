@@ -67,7 +67,7 @@ export function isActionable(n: DescribeNode): boolean {
   );
 }
 
-function isTextInput(n: Pick<DescribeNode, "role" | "password">): boolean {
+export function isTextInput(n: Pick<DescribeNode, "role" | "password">): boolean {
   return Boolean(n.password) || TEXT_INPUT_ROLE.test(n.role);
 }
 

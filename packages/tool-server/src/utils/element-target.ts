@@ -5,6 +5,7 @@ import type { ChromiumCdpApi } from "../blueprints/chromium-cdp";
 import {
   type DescribeFrame,
   type DescribeNode,
+  type DescribeSource,
   type DescribeTreeData,
 } from "../tools/describe/contract";
 import {
@@ -22,8 +23,14 @@ import { describeHarmony } from "../tools/describe/platforms/harmony";
 import { describeMacos } from "../tools/describe/platforms/macos";
 import { InvalidToolInputError } from "./capability";
 import { harmonyConnectKey } from "./device-info";
-import { isActionable, locateElementRef } from "./element-refs";
-import { coversOf, uncoveredPoint } from "./uncovered-point";
+import { isActionable, isTextInput, locateElementRef } from "./element-refs";
+import {
+  androidTapPoint,
+  ownCovers,
+  readAndroidStacking,
+  uncoveredPoint,
+  type AndroidStacking,
+} from "./uncovered-point";
 import {
   allNodes,
   countedMatches,
@@ -170,10 +177,24 @@ function controlOf(root: DescribeNode, selector: Selector, n: DescribeNode): Des
   return isActionable(n) ? n : (actionableHolder(root, selector, n) ?? n);
 }
 
+// The text a field holds is no name of it: after typing "Paris", `{ text: Paris }`
+// means a result that shows it.
+function markTypedValues(root: DescribeNode): void {
+  for (const n of allNodes(root)) {
+    if (isTextInput(n) && n.value !== undefined && !n.password) n.typedValue = true;
+  }
+}
+
+function controlsOf(root: DescribeNode, selector: Selector, nodes: DescribeNode[]) {
+  return [...new Set(nodes.map((n) => controlOf(root, selector, n)))].filter(isActionable);
+}
+
 // A control's text often shows again in a title or a label beside it; the
-// control is the one meant.
+// control is the one meant, also when its label says more, such as a tab
+// button "Search, tab, 2 of 3" beside the heading "Search".
 function findBySelector(root: DescribeNode, selector: Selector): DescribeNode {
   const named = JSON.stringify(selector);
+  markTypedValues(root);
   const pick = selectorToNode(root, selector);
   if (!pick) {
     throw targetError(
@@ -181,11 +202,11 @@ function findBySelector(root: DescribeNode, selector: Selector): DescribeNode {
       `No visible element matches the selector ${named}.`
     );
   }
-  const matches = [
-    ...new Set(countedMatches(root, selector, pick).map((n) => controlOf(root, selector, n))),
-  ];
-  const actionable = matches.filter(isActionable);
-  const candidates = actionable.length > 0 ? actionable : matches;
+  const counted = countedMatches(root, selector, pick);
+  const exactControls = controlsOf(root, selector, counted);
+  const others = findAll(root, selector).filter((n) => isVisible(n) && !centerIn(n, pick));
+  const controls = exactControls.length > 0 ? exactControls : controlsOf(root, selector, others);
+  const candidates = controls.length > 0 ? controls : [...new Set(counted)];
   if (candidates.length > 1) {
     throw targetError(
       "ELEMENT_SELECTOR_AMBIGUOUS",
@@ -195,23 +216,78 @@ function findBySelector(root: DescribeNode, selector: Selector): DescribeNode {
   return candidates[0]!;
 }
 
-function keyboardFrame(items: readonly LayoutItem[]): DescribeFrame | undefined {
-  for (const item of items) if ("keyboard" in item) return item.keyboard;
-  return undefined;
+const DIGITS = "0123456789";
+
+function isKeyRole(n: DescribeNode): boolean {
+  return n.role === "AXButton" || n.role === "AXGroup" || n.role === "AXKey";
+}
+
+function unionOf(frames: readonly DescribeFrame[]): DescribeFrame {
+  const x = Math.min(...frames.map((f) => f.x));
+  const y = Math.min(...frames.map((f) => f.y));
+  const right = Math.max(...frames.map((f) => f.x + f.width));
+  const bottom = Math.max(...frames.map((f) => f.y + f.height));
+  return { x, y, width: right - x, height: bottom - y };
+}
+
+/**
+ * The keys of an iOS number or phone pad, which draws no letter rows, so
+ * describe keeps its keys: one per digit, each with the digit first in its
+ * label, and the system's `delete` key, across most of the screen's width.
+ */
+function numberPadKeys(nodes: readonly DescribeNode[]): DescribeNode[] {
+  const lower = nodes.filter((n) => isKeyRole(n) && n.frame.y >= 0.5);
+  const digits = new Map<string, DescribeNode>();
+  for (const n of lower) {
+    const digit = n.label?.trim()[0];
+    if (digit && DIGITS.includes(digit) && !n.identifier && !digits.has(digit)) {
+      digits.set(digit, n);
+    }
+  }
+  const remove = lower.find((n) => n.identifier?.toLowerCase() === "delete");
+  if (digits.size < DIGITS.length || !remove) return [];
+  const keys = [...digits.values(), remove];
+  return unionOf(keys.map((k) => k.frame)).width >= 0.6 ? keys : [];
+}
+
+interface Keyboard {
+  frame: DescribeFrame;
+  /** The keys a tap by ref or selector may press. */
+  keys: DescribeNode[];
+}
+
+function isLetterKey(n: DescribeNode, keyboard: DescribeFrame): boolean {
+  const { x, y } = centerOf(n);
+  return isKeyRole(n) && !n.identifier && n.label?.length === 1 && frameContains(keyboard, x, y);
+}
+
+// An app button can carry a key's identifier, such as `continue`. The tree
+// lists the keyboard's keys after the app's elements, and its action keys
+// after its letter keys.
+function keyboardOf(root: DescribeNode, items: readonly LayoutItem[]): Keyboard | undefined {
+  const summary = items.find((item) => "keyboard" in item);
+  if (summary && "keyboard" in summary) {
+    const order = allNodes(root);
+    const firstLetter = order.findIndex((n) => isLetterKey(n, summary.keyboard));
+    const keys = order
+      .slice(firstLetter + 1)
+      .filter((n) => isKeyboardActionKey(n) && n.frame.width <= 0.6);
+    return { frame: summary.keyboard, keys: firstLetter >= 0 ? keys : [] };
+  }
+  const pad = numberPadKeys(layoutNodes(items));
+  return pad.length > 0 ? { frame: unionOf(pad.map((k) => k.frame)), keys: pad } : undefined;
 }
 
 function assertAboveKeyboard(
+  root: DescribeNode,
   node: DescribeNode,
   point: TapPoint,
   items: readonly LayoutItem[],
   target: ElementTarget
 ): void {
-  const keyboard = keyboardFrame(items);
-  if (!keyboard || isKeyboardActionKey(node) || !frameContains(keyboard, point.x, point.y)) return;
-  throw targetError(
-    "ELEMENT_UNDER_KEYBOARD",
-    `The software keyboard covers ${targetLabel(target)}. Dismiss the keyboard or scroll the element into view first.`
-  );
+  const keyboard = keyboardOf(root, items);
+  if (!keyboard || keyboard.keys.includes(node)) return;
+  if (frameContains(keyboard.frame, point.x, point.y)) throw keyboardError(target);
 }
 
 type TapPoint = { x: number; y: number };
@@ -220,16 +296,28 @@ function clamp01(n: number): number {
   return Math.min(1, Math.max(0, n));
 }
 
-function tapPointOf(node: DescribeNode, data: DescribeTreeData, target: ElementTarget): TapPoint {
+function keyboardError(target: ElementTarget): InvalidToolInputError {
+  return targetError(
+    "ELEMENT_UNDER_KEYBOARD",
+    `The software keyboard covers ${targetLabel(target)}. Dismiss the keyboard or scroll the element into view first.`
+  );
+}
+
+function coveredError(cover: string, target: ElementTarget): InvalidToolInputError {
+  return targetError(
+    "ELEMENT_COVERED",
+    `${cover} covers ${targetLabel(target)}. Scroll it into view or close what covers it first.`
+  );
+}
+
+function tapPointOf(node: DescribeNode, target: ElementTarget): TapPoint {
   if (node.tapPoint) return { x: clamp01(node.tapPoint.x), y: clamp01(node.tapPoint.y) };
-  const covers = coversOf(data.tree, node, data.source);
-  const point = uncoveredPoint(node.frame, covers);
-  if (!point) {
-    throw targetError(
-      "ELEMENT_COVERED",
-      `${coverName(covers[0]!)} covers ${targetLabel(target)}. Scroll it into view or close what covers it first.`
-    );
-  }
+  const covers = ownCovers(node);
+  const point = uncoveredPoint(
+    node.frame,
+    covers.map((c) => c.frame)
+  );
+  if (!point) throw coveredError(coverName(covers[0]!), target);
   return { x: clamp01(point.x), y: clamp01(point.y) };
 }
 
@@ -243,9 +331,30 @@ function findTarget(
     ? locateElementRef(deviceId, target.ref, layoutNodes(items), data.source)
     : findBySelector(data.tree, target.selector!);
   const node = switchInside(found) ?? found;
-  const point = tapPointOf(node, data, target);
-  assertAboveKeyboard(node, point, items, target);
+  const point = tapPointOf(node, target);
+  assertAboveKeyboard(data.tree, node, point, items, target);
   return { node, point };
+}
+
+const ANDROID_VIEW_SOURCES: ReadonlySet<DescribeSource> = new Set([
+  "uiautomator",
+  "android-devtools",
+]);
+
+// What takes the tap on Android, as e2e steps judge it: windows, the order
+// views are drawn in, and the keyboard.
+function androidPoint(
+  hit: AndroidStacking,
+  node: DescribeNode,
+  point: TapPoint,
+  target: ElementTarget
+): TapPoint {
+  if (node.tapPoint) return point;
+  const own = ownCovers(node).map((c) => c.frame);
+  const reached = androidTapPoint(hit, node, point, own);
+  if ("point" in reached) return { x: clamp01(reached.point.x), y: clamp01(reached.point.y) };
+  if ("keyboard" in reached.cover) throw keyboardError(target);
+  throw coveredError(reached.cover.name, target);
 }
 
 // The middle of a wide switch row can be its label, which toggles nothing. An
@@ -273,5 +382,7 @@ export async function resolveTargetPoint(
   const data = await readDescribeTree(registry, device, services);
   const { node, point } = findTarget(device.id, data, target);
   assertTapPointToggles(node, target);
-  return point;
+  if (!ANDROID_VIEW_SOURCES.has(data.source)) return point;
+  const hit = await readAndroidStacking(registry, device);
+  return hit ? androidPoint(hit, node, point, target) : point;
 }
