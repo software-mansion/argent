@@ -183,6 +183,8 @@ interface Device {
   restarts: Record<string, unknown>[];
   /** The args of each `keyboard` call. */
   keyboard: Record<string, unknown>[];
+  /** The args of each `open-url` call. */
+  opens: Record<string, unknown>[];
 }
 
 function device(
@@ -199,6 +201,7 @@ function device(
     native: [],
     restarts: [],
     keyboard: [],
+    opens: [],
     registry: undefined as unknown as Registry,
   };
   let tapped = false;
@@ -260,6 +263,7 @@ function device(
       if (id === "restart-app") d.restarts.push(args);
       if (id === "gesture-tap") tapped = true;
       if (id === "keyboard") d.keyboard.push(args);
+      if (id === "open-url") d.opens.push(args);
       if ((id === "restart-app" || id === "launch-app") && typeof args.bundleId === "string") {
         foreground = args.bundleId;
         launchedAt = Date.now();
@@ -543,6 +547,27 @@ describe("a file run by another", () => {
     expect(result.steps[0]!.reason).toBe(
       "new.yaml uses `scroll-to.from`, so it needs `version: 3` at the top of the e2e test that runs it"
     );
+  });
+
+  // The test that runs picks the runner, and only the version 3 runner sends
+  // the link to the launched app.
+  it("sends a fragment's `tool: open-url` link to the launched app only under a version 3 test", async () => {
+    const openUrl: Step = { kind: "tool", name: "open-url", args: { url: "acme://orders/7" } };
+    await writeFlow("old", 2, [openUrl]);
+    await writeFlow("new", 3, [openUrl]);
+    await writeFlow("flow", 3, [{ kind: "launch", app: APP }, runStep("old")]);
+    await writeFlow("old-flow", 2, [{ kind: "launch", app: APP }, runStep("new")]);
+    const current = device();
+    const old = device();
+
+    expect(statuses(await run(current, LOCAL))).toEqual(["launch:pass", "run:pass", "tool:pass"]);
+    expect(statuses(await run(old, LOCAL, "old-flow"))).toEqual([
+      "launch:pass",
+      "run:pass",
+      "tool:pass",
+    ]);
+    expect(current.opens).toEqual([expect.objectContaining({ bundleId: APP })]);
+    expect(old.opens).toEqual([expect.not.objectContaining({ bundleId: expect.anything() })]);
   });
 
   it("an e2e test that `tool: e2e-execute` runs uses its own version", async () => {
