@@ -214,7 +214,7 @@ export class DeviceClaims {
   ): ClaimResult {
     if (!result.ok || !signal?.aborted) return result;
     result.done(false);
-    for (const device of devices) this.release(session, device);
+    for (const device of devices) this.release(session, device, { keepHeld: true });
     signal.throwIfAborted();
     return result;
   }
@@ -473,7 +473,7 @@ export function deviceInUseMessage(device: string, session?: string): string {
   const refusal = deviceClaims.refusal(device, session);
   if (refusal === "held") {
     return (
-      `Device ${device} is held by another Argent session until it calls release-device or leaves the device idle for ${HELD_IDLE_MINUTES} min. ` +
+      `Device ${device} is held by another Argent session until that session calls release-device or leaves the device idle for ${HELD_IDLE_MINUTES} min. ` +
       `Pick another device from list-devices or ask the user.`
     );
   }

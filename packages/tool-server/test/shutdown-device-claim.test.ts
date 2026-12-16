@@ -23,7 +23,9 @@ vi.mock("node:child_process", async (importOriginal) => ({
 async function shutDown(session: string) {
   const registry = { invokeTool: vi.fn(async () => ({})) } as unknown as Registry;
   const tool = createShutdownDeviceTool(registry);
-  return tool.execute({}, { udid: SIM }, { session } as never);
+  const call = await deviceClaims.claim(session, [SIM]);
+  await tool.execute({}, { udid: SIM }, { session } as never);
+  if (call.ok) call.done(true);
 }
 
 async function claim(session: string) {
