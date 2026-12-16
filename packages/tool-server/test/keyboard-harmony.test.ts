@@ -143,6 +143,7 @@ describe("keyboard on HarmonyOS", () => {
   });
 
   it("no-ops on an empty request (neither key nor text), with zero device traffic", async () => {
+    // Reached past the schema by `{{secret:NAME}}` with an empty value.
     const result = await harmonyImpl.handler({}, { udid: HARMONY.id }, HARMONY);
 
     expect(result).toEqual({ typed: "", keys: 0 });

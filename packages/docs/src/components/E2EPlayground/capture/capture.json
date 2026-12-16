@@ -1,0 +1,786 @@
+{
+  "e2eTest": "team-favorite",
+  "ok": true,
+  "durationMs": 13612,
+  "argent": "0.38.0",
+  "device": "iPhone 17 Pro",
+  "runtime": "iOS 26.4",
+  "screenSize": {
+    "width": 1206,
+    "height": 2622
+  },
+  "yaml": "steps:\n  - launch: com.swmansion.argentdocs.team\n  - await: { visible: { text: Team } }\n  - type: { into: { id: search-field }, text: Grace }\n  - assert: { visible: { text: Grace Hopper } }\n  - tap: { text: Grace Hopper }\n  - tap: { text: Add to favorites }\n  - assert: { text: { in: { id: favorite-status }, equals: In favorites } }\n  - snapshot: grace-hopper-favorite\n",
+  "steps": [
+    {
+      "line": "- launch: com.swmansion.argentdocs.team",
+      "kind": "launch",
+      "status": "pass",
+      "durationMs": 2473,
+      "screen": "step-1.jpg",
+      "screenWhen": "after",
+      "elements": [
+        {
+          "role": "AXAdjustable",
+          "label": "Vertical scroll bar, 1 page",
+          "value": "0%",
+          "frame": [0.918, 0.133, 0.075, 0.796]
+        },
+        {
+          "role": "AXHeading",
+          "label": "Team",
+          "frame": [0.04, 0.137, 0.211, 0.047]
+        },
+        {
+          "role": "AXTextField",
+          "value": "Search",
+          "id": "search-field",
+          "frame": [0.05, 0.201, 0.9, 0.041]
+        },
+        {
+          "role": "AXImage",
+          "label": "Search",
+          "id": "magnifyingglass",
+          "frame": [0.08, 0.211, 0.051, 0.021]
+        },
+        {
+          "role": "AXButton",
+          "label": "Ada Lovelace, Mathematician",
+          "frame": [0.05, 0.252, 0.9, 0.079]
+        },
+        {
+          "role": "AXStaticText",
+          "label": "Ada Lovelace",
+          "frame": [0.189, 0.27, 0.252, 0.023]
+        },
+        {
+          "role": "AXImage",
+          "label": "account",
+          "id": "person.crop.circle",
+          "frame": [0.087, 0.277, 0.065, 0.029]
+        },
+        {
+          "role": "AXButton",
+          "label": "chevron",
+          "frame": [0.875, 0.283, 0.026, 0.016]
+        },
+        {
+          "role": "AXStaticText",
+          "label": "Mathematician",
+          "frame": [0.189, 0.293, 0.252, 0.021]
+        },
+        {
+          "role": "AXButton",
+          "label": "Alan Turing, Computer scientist",
+          "frame": [0.05, 0.331, 0.9, 0.079]
+        },
+        {
+          "role": "AXStaticText",
+          "label": "Alan Turing",
+          "frame": [0.189, 0.349, 0.214, 0.023]
+        },
+        {
+          "role": "AXImage",
+          "label": "account",
+          "id": "person.crop.circle",
+          "frame": [0.087, 0.356, 0.065, 0.029]
+        },
+        {
+          "role": "AXButton",
+          "label": "chevron",
+          "frame": [0.875, 0.363, 0.026, 0.016]
+        },
+        {
+          "role": "AXStaticText",
+          "label": "Computer scientist",
+          "frame": [0.189, 0.372, 0.324, 0.021]
+        },
+        {
+          "role": "AXButton",
+          "label": "Grace Hopper, Computer scientist",
+          "frame": [0.05, 0.41, 0.9, 0.079]
+        },
+        {
+          "role": "AXStaticText",
+          "label": "Grace Hopper",
+          "frame": [0.189, 0.428, 0.267, 0.023]
+        },
+        {
+          "role": "AXImage",
+          "label": "account",
+          "id": "person.crop.circle",
+          "frame": [0.087, 0.436, 0.065, 0.029]
+        },
+        {
+          "role": "AXButton",
+          "label": "chevron",
+          "frame": [0.875, 0.442, 0.026, 0.016]
+        },
+        {
+          "role": "AXStaticText",
+          "label": "Computer scientist",
+          "frame": [0.189, 0.452, 0.324, 0.021]
+        },
+        {
+          "role": "AXButton",
+          "label": "Katherine Johnson, Mathematician",
+          "frame": [0.05, 0.49, 0.9, 0.079]
+        },
+        {
+          "role": "AXStaticText",
+          "label": "Katherine Johnson",
+          "frame": [0.189, 0.508, 0.355, 0.023]
+        },
+        {
+          "role": "AXImage",
+          "label": "account",
+          "id": "person.crop.circle",
+          "frame": [0.087, 0.515, 0.065, 0.029]
+        },
+        {
+          "role": "AXButton",
+          "label": "chevron",
+          "frame": [0.875, 0.521, 0.026, 0.016]
+        },
+        {
+          "role": "AXStaticText",
+          "label": "Mathematician",
+          "frame": [0.189, 0.531, 0.252, 0.021]
+        },
+        {
+          "role": "AXButton",
+          "label": "Margaret Hamilton, Software engineer",
+          "frame": [0.05, 0.569, 0.9, 0.079]
+        },
+        {
+          "role": "AXStaticText",
+          "label": "Margaret Hamilton",
+          "frame": [0.189, 0.587, 0.352, 0.023]
+        },
+        {
+          "role": "AXImage",
+          "label": "account",
+          "id": "person.crop.circle",
+          "frame": [0.087, 0.594, 0.065, 0.029]
+        },
+        {
+          "role": "AXButton",
+          "label": "chevron",
+          "frame": [0.875, 0.601, 0.026, 0.016]
+        },
+        {
+          "role": "AXStaticText",
+          "label": "Software engineer",
+          "frame": [0.189, 0.61, 0.313, 0.021]
+        },
+        {
+          "role": "AXAdjustable",
+          "label": "Horizontal scroll bar, 1 page",
+          "value": "0%",
+          "frame": [0.154, 0.962, 0.692, 0.034]
+        }
+      ]
+    },
+    {
+      "line": "- await: { visible: { text: Team } }",
+      "kind": "await",
+      "status": "pass",
+      "target": "visible \"Team\"",
+      "durationMs": 14,
+      "screen": "step-2.jpg",
+      "screenWhen": "after",
+      "elements": [
+        {
+          "role": "AXAdjustable",
+          "label": "Vertical scroll bar, 1 page",
+          "value": "0%",
+          "frame": [0.918, 0.133, 0.075, 0.796]
+        },
+        {
+          "role": "AXHeading",
+          "label": "Team",
+          "frame": [0.04, 0.137, 0.211, 0.047]
+        },
+        {
+          "role": "AXTextField",
+          "value": "Search",
+          "id": "search-field",
+          "frame": [0.05, 0.201, 0.9, 0.041]
+        },
+        {
+          "role": "AXImage",
+          "label": "Search",
+          "id": "magnifyingglass",
+          "frame": [0.08, 0.211, 0.051, 0.021]
+        },
+        {
+          "role": "AXButton",
+          "label": "Ada Lovelace, Mathematician",
+          "frame": [0.05, 0.252, 0.9, 0.079]
+        },
+        {
+          "role": "AXStaticText",
+          "label": "Ada Lovelace",
+          "frame": [0.189, 0.27, 0.252, 0.023]
+        },
+        {
+          "role": "AXImage",
+          "label": "account",
+          "id": "person.crop.circle",
+          "frame": [0.087, 0.277, 0.065, 0.029]
+        },
+        {
+          "role": "AXButton",
+          "label": "chevron",
+          "frame": [0.875, 0.283, 0.026, 0.016]
+        },
+        {
+          "role": "AXStaticText",
+          "label": "Mathematician",
+          "frame": [0.189, 0.293, 0.252, 0.021]
+        },
+        {
+          "role": "AXButton",
+          "label": "Alan Turing, Computer scientist",
+          "frame": [0.05, 0.331, 0.9, 0.079]
+        },
+        {
+          "role": "AXStaticText",
+          "label": "Alan Turing",
+          "frame": [0.189, 0.349, 0.214, 0.023]
+        },
+        {
+          "role": "AXImage",
+          "label": "account",
+          "id": "person.crop.circle",
+          "frame": [0.087, 0.356, 0.065, 0.029]
+        },
+        {
+          "role": "AXButton",
+          "label": "chevron",
+          "frame": [0.875, 0.363, 0.026, 0.016]
+        },
+        {
+          "role": "AXStaticText",
+          "label": "Computer scientist",
+          "frame": [0.189, 0.372, 0.324, 0.021]
+        },
+        {
+          "role": "AXButton",
+          "label": "Grace Hopper, Computer scientist",
+          "frame": [0.05, 0.41, 0.9, 0.079]
+        },
+        {
+          "role": "AXStaticText",
+          "label": "Grace Hopper",
+          "frame": [0.189, 0.428, 0.267, 0.023]
+        },
+        {
+          "role": "AXImage",
+          "label": "account",
+          "id": "person.crop.circle",
+          "frame": [0.087, 0.436, 0.065, 0.029]
+        },
+        {
+          "role": "AXButton",
+          "label": "chevron",
+          "frame": [0.875, 0.442, 0.026, 0.016]
+        },
+        {
+          "role": "AXStaticText",
+          "label": "Computer scientist",
+          "frame": [0.189, 0.452, 0.324, 0.021]
+        },
+        {
+          "role": "AXButton",
+          "label": "Katherine Johnson, Mathematician",
+          "frame": [0.05, 0.49, 0.9, 0.079]
+        },
+        {
+          "role": "AXStaticText",
+          "label": "Katherine Johnson",
+          "frame": [0.189, 0.508, 0.355, 0.023]
+        },
+        {
+          "role": "AXImage",
+          "label": "account",
+          "id": "person.crop.circle",
+          "frame": [0.087, 0.515, 0.065, 0.029]
+        },
+        {
+          "role": "AXButton",
+          "label": "chevron",
+          "frame": [0.875, 0.521, 0.026, 0.016]
+        },
+        {
+          "role": "AXStaticText",
+          "label": "Mathematician",
+          "frame": [0.189, 0.531, 0.252, 0.021]
+        },
+        {
+          "role": "AXButton",
+          "label": "Margaret Hamilton, Software engineer",
+          "frame": [0.05, 0.569, 0.9, 0.079]
+        },
+        {
+          "role": "AXStaticText",
+          "label": "Margaret Hamilton",
+          "frame": [0.189, 0.587, 0.352, 0.023]
+        },
+        {
+          "role": "AXImage",
+          "label": "account",
+          "id": "person.crop.circle",
+          "frame": [0.087, 0.594, 0.065, 0.029]
+        },
+        {
+          "role": "AXButton",
+          "label": "chevron",
+          "frame": [0.875, 0.601, 0.026, 0.016]
+        },
+        {
+          "role": "AXStaticText",
+          "label": "Software engineer",
+          "frame": [0.189, 0.61, 0.313, 0.021]
+        },
+        {
+          "role": "AXAdjustable",
+          "label": "Horizontal scroll bar, 1 page",
+          "value": "0%",
+          "frame": [0.154, 0.962, 0.692, 0.034]
+        }
+      ]
+    },
+    {
+      "line": "- type: { into: { id: search-field }, text: Grace }",
+      "kind": "type",
+      "status": "pass",
+      "target": "into id=search-field ← \"Grace\"",
+      "durationMs": 1264,
+      "screen": "step-2.jpg",
+      "screenWhen": "before",
+      "elements": [
+        {
+          "role": "AXAdjustable",
+          "label": "Vertical scroll bar, 1 page",
+          "value": "0%",
+          "frame": [0.918, 0.133, 0.075, 0.796]
+        },
+        {
+          "role": "AXHeading",
+          "label": "Team",
+          "frame": [0.04, 0.137, 0.211, 0.047]
+        },
+        {
+          "role": "AXTextField",
+          "value": "Search",
+          "id": "search-field",
+          "frame": [0.05, 0.201, 0.9, 0.041]
+        },
+        {
+          "role": "AXImage",
+          "label": "Search",
+          "id": "magnifyingglass",
+          "frame": [0.08, 0.211, 0.051, 0.021]
+        },
+        {
+          "role": "AXButton",
+          "label": "Ada Lovelace, Mathematician",
+          "frame": [0.05, 0.252, 0.9, 0.079]
+        },
+        {
+          "role": "AXStaticText",
+          "label": "Ada Lovelace",
+          "frame": [0.189, 0.27, 0.252, 0.023]
+        },
+        {
+          "role": "AXImage",
+          "label": "account",
+          "id": "person.crop.circle",
+          "frame": [0.087, 0.277, 0.065, 0.029]
+        },
+        {
+          "role": "AXButton",
+          "label": "chevron",
+          "frame": [0.875, 0.283, 0.026, 0.016]
+        },
+        {
+          "role": "AXStaticText",
+          "label": "Mathematician",
+          "frame": [0.189, 0.293, 0.252, 0.021]
+        },
+        {
+          "role": "AXButton",
+          "label": "Alan Turing, Computer scientist",
+          "frame": [0.05, 0.331, 0.9, 0.079]
+        },
+        {
+          "role": "AXStaticText",
+          "label": "Alan Turing",
+          "frame": [0.189, 0.349, 0.214, 0.023]
+        },
+        {
+          "role": "AXImage",
+          "label": "account",
+          "id": "person.crop.circle",
+          "frame": [0.087, 0.356, 0.065, 0.029]
+        },
+        {
+          "role": "AXButton",
+          "label": "chevron",
+          "frame": [0.875, 0.363, 0.026, 0.016]
+        },
+        {
+          "role": "AXStaticText",
+          "label": "Computer scientist",
+          "frame": [0.189, 0.372, 0.324, 0.021]
+        },
+        {
+          "role": "AXButton",
+          "label": "Grace Hopper, Computer scientist",
+          "frame": [0.05, 0.41, 0.9, 0.079]
+        },
+        {
+          "role": "AXStaticText",
+          "label": "Grace Hopper",
+          "frame": [0.189, 0.428, 0.267, 0.023]
+        },
+        {
+          "role": "AXImage",
+          "label": "account",
+          "id": "person.crop.circle",
+          "frame": [0.087, 0.436, 0.065, 0.029]
+        },
+        {
+          "role": "AXButton",
+          "label": "chevron",
+          "frame": [0.875, 0.442, 0.026, 0.016]
+        },
+        {
+          "role": "AXStaticText",
+          "label": "Computer scientist",
+          "frame": [0.189, 0.452, 0.324, 0.021]
+        },
+        {
+          "role": "AXButton",
+          "label": "Katherine Johnson, Mathematician",
+          "frame": [0.05, 0.49, 0.9, 0.079]
+        },
+        {
+          "role": "AXStaticText",
+          "label": "Katherine Johnson",
+          "frame": [0.189, 0.508, 0.355, 0.023]
+        },
+        {
+          "role": "AXImage",
+          "label": "account",
+          "id": "person.crop.circle",
+          "frame": [0.087, 0.515, 0.065, 0.029]
+        },
+        {
+          "role": "AXButton",
+          "label": "chevron",
+          "frame": [0.875, 0.521, 0.026, 0.016]
+        },
+        {
+          "role": "AXStaticText",
+          "label": "Mathematician",
+          "frame": [0.189, 0.531, 0.252, 0.021]
+        },
+        {
+          "role": "AXButton",
+          "label": "Margaret Hamilton, Software engineer",
+          "frame": [0.05, 0.569, 0.9, 0.079]
+        },
+        {
+          "role": "AXStaticText",
+          "label": "Margaret Hamilton",
+          "frame": [0.189, 0.587, 0.352, 0.023]
+        },
+        {
+          "role": "AXImage",
+          "label": "account",
+          "id": "person.crop.circle",
+          "frame": [0.087, 0.594, 0.065, 0.029]
+        },
+        {
+          "role": "AXButton",
+          "label": "chevron",
+          "frame": [0.875, 0.601, 0.026, 0.016]
+        },
+        {
+          "role": "AXStaticText",
+          "label": "Software engineer",
+          "frame": [0.189, 0.61, 0.313, 0.021]
+        },
+        {
+          "role": "AXAdjustable",
+          "label": "Horizontal scroll bar, 1 page",
+          "value": "0%",
+          "frame": [0.154, 0.962, 0.692, 0.034]
+        }
+      ]
+    },
+    {
+      "line": "- assert: { visible: { text: Grace Hopper } }",
+      "kind": "assert",
+      "status": "pass",
+      "target": "visible \"Grace Hopper\"",
+      "durationMs": 13,
+      "screen": "step-4.jpg",
+      "screenWhen": "after",
+      "elements": [
+        {
+          "role": "AXAdjustable",
+          "label": "Vertical scroll bar, 1 page",
+          "value": "0%",
+          "frame": [0.918, 0.133, 0.075, 0.796]
+        },
+        {
+          "role": "AXHeading",
+          "label": "Team",
+          "frame": [0.04, 0.137, 0.211, 0.047]
+        },
+        {
+          "role": "AXTextField",
+          "value": "Grace",
+          "id": "search-field",
+          "frame": [0.05, 0.201, 0.9, 0.041]
+        },
+        {
+          "role": "AXImage",
+          "label": "Search",
+          "id": "magnifyingglass",
+          "frame": [0.08, 0.211, 0.051, 0.021]
+        },
+        {
+          "role": "AXButton",
+          "label": "Grace Hopper, Computer scientist",
+          "frame": [0.05, 0.252, 0.9, 0.079]
+        },
+        {
+          "role": "AXStaticText",
+          "label": "Grace Hopper",
+          "frame": [0.189, 0.27, 0.267, 0.023]
+        },
+        {
+          "role": "AXImage",
+          "label": "account",
+          "id": "person.crop.circle",
+          "frame": [0.087, 0.277, 0.065, 0.029]
+        },
+        {
+          "role": "AXButton",
+          "label": "chevron",
+          "frame": [0.875, 0.283, 0.026, 0.016]
+        },
+        {
+          "role": "AXStaticText",
+          "label": "Computer scientist",
+          "frame": [0.189, 0.293, 0.324, 0.021]
+        },
+        {
+          "role": "AXAdjustable",
+          "label": "Horizontal scroll bar, 1 page",
+          "value": "0%",
+          "frame": [0.154, 0.962, 0.692, 0.034]
+        }
+      ]
+    },
+    {
+      "line": "- tap: { text: Grace Hopper }",
+      "kind": "tap",
+      "status": "pass",
+      "target": "\"Grace Hopper\"",
+      "durationMs": 331,
+      "screen": "step-4.jpg",
+      "screenWhen": "before",
+      "elements": [
+        {
+          "role": "AXAdjustable",
+          "label": "Vertical scroll bar, 1 page",
+          "value": "0%",
+          "frame": [0.918, 0.133, 0.075, 0.796]
+        },
+        {
+          "role": "AXHeading",
+          "label": "Team",
+          "frame": [0.04, 0.137, 0.211, 0.047]
+        },
+        {
+          "role": "AXTextField",
+          "value": "Grace",
+          "id": "search-field",
+          "frame": [0.05, 0.201, 0.9, 0.041]
+        },
+        {
+          "role": "AXImage",
+          "label": "Search",
+          "id": "magnifyingglass",
+          "frame": [0.08, 0.211, 0.051, 0.021]
+        },
+        {
+          "role": "AXButton",
+          "label": "Grace Hopper, Computer scientist",
+          "frame": [0.05, 0.252, 0.9, 0.079]
+        },
+        {
+          "role": "AXStaticText",
+          "label": "Grace Hopper",
+          "frame": [0.189, 0.27, 0.267, 0.023]
+        },
+        {
+          "role": "AXImage",
+          "label": "account",
+          "id": "person.crop.circle",
+          "frame": [0.087, 0.277, 0.065, 0.029]
+        },
+        {
+          "role": "AXButton",
+          "label": "chevron",
+          "frame": [0.875, 0.283, 0.026, 0.016]
+        },
+        {
+          "role": "AXStaticText",
+          "label": "Computer scientist",
+          "frame": [0.189, 0.293, 0.324, 0.021]
+        },
+        {
+          "role": "AXAdjustable",
+          "label": "Horizontal scroll bar, 1 page",
+          "value": "0%",
+          "frame": [0.154, 0.962, 0.692, 0.034]
+        }
+      ]
+    },
+    {
+      "line": "- tap: { text: Add to favorites }",
+      "kind": "tap",
+      "status": "pass",
+      "target": "\"Add to favorites\"",
+      "durationMs": 314,
+      "screen": "step-5.jpg",
+      "screenWhen": "before",
+      "elements": [
+        {
+          "role": "AXButton",
+          "label": "Team",
+          "id": "BackButton",
+          "frame": [0.04, 0.071, 0.109, 0.05]
+        },
+        {
+          "role": "AXHeading",
+          "label": "Grace Hopper",
+          "frame": [0.04, 0.137, 0.547, 0.047]
+        },
+        {
+          "role": "AXStaticText",
+          "label": "Computer scientist",
+          "frame": [0.04, 0.211, 0.413, 0.027]
+        },
+        {
+          "role": "AXStaticText",
+          "label": "Not in favorites",
+          "id": "favorite-status",
+          "frame": [0.04, 0.256, 0.286, 0.023]
+        },
+        {
+          "role": "AXButton",
+          "label": "Add to favorites",
+          "frame": [0.04, 0.298, 0.448, 0.039]
+        },
+        {
+          "role": "AXStaticText",
+          "label": "Add to favorites",
+          "frame": [0.159, 0.306, 0.299, 0.023]
+        }
+      ]
+    },
+    {
+      "line": "- assert: { text: { in: { id: favorite-status }, equals: In favorites } }",
+      "kind": "assert",
+      "status": "pass",
+      "target": "id=favorite-status equals \"In favorites\"",
+      "durationMs": 6,
+      "screen": "step-7.jpg",
+      "screenWhen": "after",
+      "elements": [
+        {
+          "role": "AXButton",
+          "label": "Team",
+          "id": "BackButton",
+          "frame": [0.04, 0.071, 0.109, 0.05]
+        },
+        {
+          "role": "AXHeading",
+          "label": "Grace Hopper",
+          "frame": [0.04, 0.137, 0.547, 0.047]
+        },
+        {
+          "role": "AXStaticText",
+          "label": "Computer scientist",
+          "frame": [0.04, 0.211, 0.413, 0.027]
+        },
+        {
+          "role": "AXStaticText",
+          "label": "In favorites",
+          "id": "favorite-status",
+          "frame": [0.04, 0.256, 0.207, 0.023]
+        },
+        {
+          "role": "AXButton",
+          "label": "Remove from favorites",
+          "frame": [0.04, 0.298, 0.574, 0.039]
+        },
+        {
+          "role": "AXStaticText",
+          "label": "Remove from favorites",
+          "frame": [0.159, 0.306, 0.425, 0.023]
+        }
+      ]
+    },
+    {
+      "line": "- snapshot: grace-hopper-favorite",
+      "kind": "snapshot",
+      "status": "pass",
+      "target": "\"grace-hopper-favorite\"",
+      "reason": "diff 0.00% ≤ 0.5% (grace-hopper-favorite__ios-1206x2622.png)",
+      "durationMs": 352,
+      "screen": "step-8.jpg",
+      "screenWhen": "after",
+      "elements": [
+        {
+          "role": "AXButton",
+          "label": "Team",
+          "id": "BackButton",
+          "frame": [0.04, 0.071, 0.109, 0.05]
+        },
+        {
+          "role": "AXHeading",
+          "label": "Grace Hopper",
+          "frame": [0.04, 0.137, 0.547, 0.047]
+        },
+        {
+          "role": "AXStaticText",
+          "label": "Computer scientist",
+          "frame": [0.04, 0.211, 0.413, 0.027]
+        },
+        {
+          "role": "AXStaticText",
+          "label": "In favorites",
+          "id": "favorite-status",
+          "frame": [0.04, 0.256, 0.207, 0.023]
+        },
+        {
+          "role": "AXButton",
+          "label": "Remove from favorites",
+          "frame": [0.04, 0.298, 0.574, 0.039]
+        },
+        {
+          "role": "AXStaticText",
+          "label": "Remove from favorites",
+          "frame": [0.159, 0.306, 0.425, 0.023]
+        }
+      ]
+    }
+  ]
+}

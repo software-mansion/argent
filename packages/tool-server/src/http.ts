@@ -60,6 +60,7 @@ import {
   assertSupported,
   InvalidToolInputError,
   isFlagOffered,
+  isToolExposed,
   NotImplementedOnPlatformError,
   UnsupportedOperationError,
 } from "./utils/capability";
@@ -97,6 +98,7 @@ import {
 } from "./chromium-server/http-api";
 import { resolveDevice as resolveDeviceForWs } from "./utils/device-info";
 import { RESULT_NOTE_KEY } from "./tools/screenshot/dropped-geometry";
+import { deviceUsage } from "./tools/simulator/device-services";
 import { renderFlagGated } from "./utils/flag-gated-text";
 import { directCallFailure } from "./utils/tool-result-verdict";
 import { ARGENT_HOME_HEADER, argentHomeId, isLocalConnection } from "./utils/argent-home-id";
@@ -134,20 +136,6 @@ function constantTimeEqual(a: string, b: string): boolean {
 function extractBearerToken(authHeader: string | undefined): string | null {
   if (!authHeader || !authHeader.startsWith(BEARER_PREFIX)) return null;
   return authHeader.slice(BEARER_PREFIX.length).trim() || null;
-}
-
-// Re-evaluated per request (each call re-reads `~/.argent/flags.json` and the
-// project override), so `argent enable/disable <flag>` takes effect without
-// restarting the long-lived tool-server. `hideWhen` hides a tool against live
-// server state even when its flag is on — `await_user_selection` vanishes during
-// an `argent lens` CLI session.
-function isToolExposed(
-  def: { featureFlag?: string; hideWhen?: () => boolean } | undefined
-): boolean {
-  if (!def) return false;
-  if (def.featureFlag && !isFlagOffered(def.featureFlag)) return false;
-  if (def.hideWhen?.()) return false;
-  return true;
 }
 
 function findDependencyMissing(err: unknown): DependencyMissingError | null {
@@ -817,6 +805,16 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
     });
   });
 
+  // Not activity, so a program that polls it keeps no tool-server alive.
+  app.get("/device-usage", (_req: Request, res: Response) => {
+    res.json({ devices: deviceUsage(registry.getSnapshot().services) });
+  });
+
+  // Not activity either, for the same reason.
+  app.get("/health", (_req: Request, res: Response) => {
+    res.json({ status: "ok", version: getUpdateState().currentVersion });
+  });
+
   // The client tars a file or dir and streams it here before the tool call.
   // express.json() ignores the body (a compressed tar), so we pipe it to disk.
   app.post("/upload", (req: Request, res: Response) => {
@@ -1156,7 +1154,7 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
       // tool spelling it `devices`, declares no capability.
       const deviceArg = extractDeviceArg(parsedData);
       const toolId = def.id ?? name;
-      const cloudTargets = cloudCallTargets(toolId, parsedData);
+      const cloudTargets = cloudCallTargets(parsedData);
       // Another tool-server's leased emulator (another credential's, or the
       // shared server asked about one) is not a device here.
       if (cloudTargets.some(isForeignCloudAndroidSerial)) {

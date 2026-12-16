@@ -5,9 +5,12 @@ import * as path from "node:path";
 import { execFileSync } from "node:child_process";
 import { FAILURE_CODES, getFailureSignal } from "@argent/registry";
 import { flowStartRecordingTool } from "../../src/tools/flows/flow-start-recording";
-import { flowInsertEchoTool } from "../../src/tools/flows/flow-insert-echo";
+import { createFlowInsertEchoTool } from "../../src/tools/flows/flow-insert-echo";
 import { flowFinishRecordingTool } from "../../src/tools/flows/flow-finish-recording";
 import { __resetRecordingsForTesting, parseFlow } from "../../src/tools/flows/flow-utils";
+
+// The registry runs only the guard check of a `when` tag.
+const flowInsertEchoTool = createFlowInsertEchoTool({} as never);
 
 /**
  * Starting a recording under the name of a finished test used to truncate that
@@ -15,12 +18,14 @@ import { __resetRecordingsForTesting, parseFlow } from "../../src/tools/flows/fl
  * without any sign of it.
  */
 
+const DEVICE = "00000000-0000-0000-0000-0000000000ab";
+
 let root: string;
 
 const flowPath = (name: string): string => path.join(root, ".argent", "e2e", `${name}.yaml`);
 
 const start = (name: string, extra: { overwrite?: boolean } = {}) =>
-  flowStartRecordingTool.execute({}, { name, project_root: root, ...extra });
+  flowStartRecordingTool.execute({}, { udid: DEVICE, name, project_root: root, ...extra });
 
 async function recordSavedTest(name: string, messages: string[]): Promise<void> {
   await start(name);

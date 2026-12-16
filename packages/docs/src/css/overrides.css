@@ -107,6 +107,20 @@ button[class*="DocSearch-Button"] {
   word-break: normal;
 }
 
+/* A group inside a sidebar category reads as a row, with its pages indented under it. */
+.theme-doc-sidebar-item-category-level-2 > .menu__list-item-collapsible > .menu__link {
+  margin: 0;
+  font-family: inherit;
+  font-size: 16px;
+  font-weight: 500;
+  text-decoration: none;
+}
+
+.theme-doc-sidebar-item-category-level-2 > .menu__list {
+  margin-bottom: 4px;
+  padding-left: 24px;
+}
+
 /* On narrow screens, tab labels wrap to a second row instead of hiding off screen. */
 .markdown .tabs {
   flex-wrap: wrap;
@@ -129,6 +143,24 @@ details .tabs__item:hover {
 details .tabs__item--active {
   opacity: 1;
   border-bottom-color: var(--swm-details-color) !important;
+}
+
+/* Touch screens keep :hover on the last tapped element, so the hover pill would outlast the tap. */
+@media (hover: none) {
+  .tabs__item:hover {
+    background-color: transparent;
+  }
+
+  details .tabs__item:not(.tabs__item--active):hover {
+    opacity: 0.7;
+  }
+}
+
+/* The logo image holds the wordmark too, so on phones it shrinks instead of filling the navbar. */
+@media (max-width: 996px) {
+  :root {
+    --swm-logo-height: 24px;
+  }
 }
 
 /*
@@ -274,6 +306,38 @@ table tr:nth-child(2n) td code {
 
 table tr:nth-child(2n + 1) td code {
   background-color: var(--swm-off-background);
+}
+
+/* Tables in admonitions take their stripes, borders, and code chips from the admonition color. */
+.theme-admonition {
+  --ifm-table-head-background: color-mix(in srgb, currentColor 8%, transparent);
+  --ifm-table-stripe-background: color-mix(in srgb, currentColor 5%, transparent);
+  --ifm-table-border-color: color-mix(in srgb, currentColor 20%, transparent);
+}
+
+.theme-admonition.alert--secondary {
+  --admonition-code-background: var(--swm-background-quote-secondary);
+}
+
+.theme-admonition.alert--success {
+  --admonition-code-background: var(--swm-background-quote-green);
+}
+
+.theme-admonition.alert--danger,
+.theme-admonition.alert--warning {
+  --admonition-code-background: var(--swm-background-quote-red);
+}
+
+.theme-admonition.alert--info {
+  --admonition-code-background: var(--swm-background-quote-blue);
+}
+
+.theme-admonition.alert--caution {
+  --admonition-code-background: var(--swm-background-quote-yellow);
+}
+
+.theme-admonition table tr :is(th, td) code {
+  background-color: var(--admonition-code-background, var(--swm-off-background));
 }
 
 /*
@@ -432,6 +496,11 @@ table tr:nth-child(2n + 1) td code {
 .product-switcher .product-switcher__menu > ul a:hover {
   color: var(--swm-dropdown-versions-item-hover);
   background-color: var(--swm-off-background);
+}
+
+:root[data-theme="dark"] .product-switcher__menu > ul a:not([aria-current]):hover {
+  color: var(--swm-dropdown-versions-item);
+  background-color: var(--swm-light-off-navy);
 }
 
 .product-switcher .product-switcher__menu > ul a[aria-current] {

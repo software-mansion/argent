@@ -905,8 +905,10 @@ describe("await-ui-element tool", () => {
     return {
       refreshViewport: async () => ({ width: 1024, height: 768 }),
       cdp: {
-        send: async (method: string) => {
-          if (method !== "Runtime.evaluate") return {};
+        // A walk is an evaluate by value; the compile step before it gets no function
+        // here, so each read sends one.
+        send: async (method: string, params: { returnByValue?: boolean }) => {
+          if (method !== "Runtime.evaluate" || !params.returnByValue) return {};
           if (reads++ > 0) throw new Error("renderer detached");
           return { result: { value: JSON.stringify({ tree, truncated: false }) } };
         },
@@ -1475,6 +1477,41 @@ describe("await-ui-element tool", () => {
         }).success
       ).toBe(true);
     });
+
+    it("accepts textMatch contains with another condition, which is what the check does", () => {
+      expect(
+        schema.safeParse({
+          condition: "visible",
+          udid: IOS_UDID,
+          selector: { text: "Sam Tester" },
+          textMatch: "contains",
+        }).success
+      ).toBe(true);
+    });
+
+    it.each(["visible", "exists", "hidden"])(
+      "refuses textMatch equals with condition %s, where a selector's text is a substring",
+      (condition) => {
+        const result = schema.safeParse({
+          condition,
+          udid: IOS_UDID,
+          selector: { text: "Sam Tester" },
+          textMatch: "equals",
+        });
+
+        expect(result.success).toBe(false);
+        if (!result.success) {
+          expect(result.error.issues).toContainEqual(
+            expect.objectContaining({
+              path: ["textMatch"],
+              message: expect.stringMatching(
+                /applies only to condition `text`.*a selector that names one element, such as its identifier.*or drop textMatch/
+              ),
+            })
+          );
+        }
+      }
+    );
 
     it.each([
       { text: "Order" },

@@ -10,7 +10,7 @@ import { AWAIT_UI_ELEMENT_TOOL_ID, isUnmetWaitResult, type UnmetWaitCause } from
  * it off the note of a result without the field; the other wait tools always
  * carry `cause`.
  */
-export function unmetWaitCause(tool: string, result: unknown): UnmetWaitCause {
+function unmetWaitCause(tool: string, result: unknown): UnmetWaitCause {
   if (tool === AWAIT_UI_ELEMENT_TOOL_ID) return unmetUiWaitCause(result);
   const carried = (result as { cause?: unknown } | null)?.cause;
   return carried === "unreadable" || carried === "cancelled" ? carried : "unmet";
@@ -66,8 +66,8 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 /**
  * A recording tool that recorded nothing: an `e2e-add-script` whose script did
- * not pass, or an `e2e-add-step` that answered with guidance (only an appended
- * step carries `recorded`).
+ * not pass, or an `e2e-add-step` whose step was not saved (only a saved step
+ * carries `recorded`).
  */
 function unrecordedStepVerdict(
   tool: string,

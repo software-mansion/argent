@@ -10,15 +10,20 @@ import { isFlagOffered } from "../../src/utils/capability";
 import { createRegistry } from "../../src/utils/setup-registry";
 import { flowStartRecordingTool } from "../../src/tools/flows/flow-start-recording";
 import { createFlowAddStepTool } from "../../src/tools/flows/flow-add-step";
-import { flowInsertEchoTool } from "../../src/tools/flows/flow-insert-echo";
-import { flowAddScriptTool } from "../../src/tools/flows/flow-add-script";
+import { createFlowInsertEchoTool } from "../../src/tools/flows/flow-insert-echo";
+import { createFlowAddScriptTool } from "../../src/tools/flows/flow-add-script";
 import { flowFinishRecordingTool } from "../../src/tools/flows/flow-finish-recording";
 import { flowReadPrerequisiteTool } from "../../src/tools/flows/flow-read-prerequisite";
 import { createRunFlowTool, type FlowRunResult } from "../../src/tools/flows/flow-run";
 import { parseFlow } from "../../src/tools/flows/flow-utils";
 import { RECORDING_TOOL_IDS } from "../../src/tools/flows/flow-add-step";
 
+// The registry runs only the guard check of a `when` tag.
+const flowAddScriptTool = createFlowAddScriptTool({} as never);
+const flowInsertEchoTool = createFlowInsertEchoTool({} as never);
+
 const ALIASES = Object.entries(TOOL_ID_ALIASES);
+const DEVICE = "00000000-0000-0000-0000-0000000000ab";
 
 /** A registry with the seven e2e tools, as setup-registry registers them. */
 function e2eRegistry(): Registry {
@@ -201,7 +206,11 @@ describe("recording across the old and new tool ids", () => {
     it(`starts with ${start} and finishes with ${finish}`, async () => {
       const registry = e2eRegistry();
 
-      await registry.invokeTool(start!, { ...key(), executionPrerequisite: "on the form" });
+      await registry.invokeTool(start!, {
+        ...key(),
+        udid: DEVICE,
+        executionPrerequisite: "on the form",
+      });
       await registry.invokeTool(echo!, { ...key(), message: "hello" });
       const finished = (await registry.invokeTool(finish!, key())) as { steps: number };
 
@@ -247,9 +256,8 @@ describe("a nested run named by either id", () => {
     expect(nested[1]).toEqual(nested[0]);
   });
 
-  it("is recorded under the e2e-execute id when the call used flow-execute", async () => {
-    // A flow in another project is no sibling of the recording, so the
-    // recorder keeps the call as a raw `tool:` step.
+  it("runs a step line that names flow-execute, and records it as written", async () => {
+    // A flow in another project, so the step names it by its project_root.
     const other = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "e2e-aliases-other-")));
     try {
       await fs.mkdir(path.join(other, ".argent", "flows"), { recursive: true });
@@ -259,24 +267,30 @@ describe("a nested run named by either id", () => {
       );
       const registry = e2eRegistry();
       await registry.invokeTool("e2e-start-recording", {
+        udid: DEVICE,
         name: "wrapper",
         project_root: tmpDir,
         executionPrerequisite: "anywhere",
       });
 
-      await registry.invokeTool("e2e-add-step", {
+      const result = (await registry.invokeTool("e2e-add-step", {
         name: "wrapper",
         project_root: tmpDir,
-        command: "flow-execute",
-        args: JSON.stringify({ name: "elsewhere", project_root: other }),
-      });
+        udid: DEVICE,
+        step: `{ tool: flow-execute, args: { name: elsewhere, project_root: ${JSON.stringify(other)}, device: ${DEVICE} } }`,
+      })) as { recorded?: string; toolResult?: FlowRunResult };
       await registry.invokeTool("e2e-finish-recording", { name: "wrapper", project_root: tmpDir });
 
       const yaml = await fs.readFile(path.join(tmpDir, ".argent", "e2e", "wrapper.yaml"), "utf8");
+      expect(result.recorded).toBeDefined();
+      expect(runShape(result.toolResult!)).toMatchObject({ ok: true, flow: "elsewhere" });
       expect(parseFlow(yaml).steps).toEqual([
-        { kind: "tool", name: "e2e-execute", args: { name: "elsewhere", project_root: other } },
+        {
+          kind: "tool",
+          name: "flow-execute",
+          args: { name: "elsewhere", project_root: other, device: DEVICE },
+        },
       ]);
-      expect(yaml).not.toContain("flow-execute");
     } finally {
       await fs.rm(other, { recursive: true, force: true });
     }

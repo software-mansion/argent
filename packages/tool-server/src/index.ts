@@ -40,6 +40,7 @@ import { pauseJsCapturesOf } from "./blueprints/network-inspector";
 import { withCaptureSweep } from "./tools/network/network-capture";
 import { renderFlagGated } from "./utils/flag-gated-text";
 import { settleAgentReaps } from "./utils/android-agent-reap";
+import { releaseAllRecordingDevices } from "./tools/flows/recording-device";
 
 const PROCESS_TIMEOUT_MS = 5_000;
 /**
@@ -53,6 +54,9 @@ const EXIT_CAPTURE_WAIT_MS = 2_000;
 // after dispose (#1161). The exit waits for that, but stays inside the 6 s a
 // `server stop` gives before SIGKILL.
 const EXIT_AGENT_REAP_WAIT_MS = 3_000;
+// Status bars that live recordings pinned are restored concurrently with the
+// teardown above, within the same 6 s.
+const EXIT_RECORDING_RELEASE_WAIT_MS = 3_000;
 const DEFAULT_PORT = "3001";
 const DEFAULT_HOST = "127.0.0.1";
 const DEFAULT_IDLE_TIMEOUT_MINUTES = "0";
@@ -329,6 +333,11 @@ export function start(): void {
     // process groups, so only this abort reaps them if the exit is cut short.
     stopWatcher();
     const cloudReleased = releaseCloudAndroidLeases().catch(() => {});
+    // A live recording pinned its device's status bar; a restore never throws.
+    const recordingsReleased = Promise.race([
+      releaseAllRecordingDevices(),
+      new Promise<void>((resolve) => setTimeout(resolve, EXIT_RECORDING_RELEASE_WAIT_MS).unref()),
+    ]);
 
     eventLog?.info({
       type: "tool_server.stopping",
@@ -379,6 +388,7 @@ export function start(): void {
       }
     });
     await cloudReleased;
+    await recordingsReleased;
     await settleAgentReaps(EXIT_AGENT_REAP_WAIT_MS);
 
     try {

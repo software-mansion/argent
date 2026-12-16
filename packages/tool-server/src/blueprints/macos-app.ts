@@ -276,8 +276,11 @@ export interface MacosRelaunchObserver {
   afterLaunch(connection: MacosAppConnection): Promise<void>;
 }
 
-/** The protocol this tool-server speaks. The library raises it only for changes an older tool-server cannot read. */
-const MACOS_LIBRARY_PROTOCOL = 1;
+/**
+ * The protocol this tool-server speaks. The library raises it only for changes an older tool-server cannot read,
+ * and together with this one when a newer tool-server needs what an older library lacks: 2 answers `covers`.
+ */
+const MACOS_LIBRARY_PROTOCOL = 2;
 
 const DEFAULT_CALL_TIMEOUT_MS = 10_000;
 const HELPER_TIMEOUT_MS = 10_000;

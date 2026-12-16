@@ -73,15 +73,23 @@ describe("the flow-key resolution sequencer", () => {
     expect(order).toEqual(["first", "second", "third"]);
   });
 
+  /** The `realpath` calls of one resolution of `alpha`, made alone. */
+  async function oneResolution(): Promise<number> {
+    const before = realpathCalls;
+    await withFlowFileLock(root, "alpha", async () => {});
+    return realpathCalls - before;
+  }
+
   it("shares one resolution between callers spelling the path the same way", async () => {
+    const one = await oneResolution();
     const before = realpathCalls;
     await Promise.all([
       withFlowFileLock(root, "alpha", async () => {}),
       withFlowFileLock(root, "alpha", async () => {}),
       withFlowFileLock(root, "alpha", async () => {}),
     ]);
-    // One resolution — a dir + a file realpath — not three.
-    expect(realpathCalls - before).toBe(2);
+    // One resolution, not three.
+    expect(realpathCalls - before).toBe(one);
   });
 
   it("drops the entry once it settles, so a repointed link is seen next time", async () => {
@@ -97,11 +105,12 @@ describe("the flow-key resolution sequencer", () => {
     // Keyed by the SPELLED path, so two flows never collapse onto one
     // resolution — which would hand one file's key to the other's lock.
     await realFs.writeFile(path.join(root, ".argent", "flows", "beta.yaml"), "steps: []\n", "utf8");
+    const one = await oneResolution();
     const before = realpathCalls;
     await Promise.all([
       withFlowFileLock(root, "alpha", async () => {}),
       withFlowFileLock(root, "beta", async () => {}),
     ]);
-    expect(realpathCalls - before).toBe(4);
+    expect(realpathCalls - before).toBe(2 * one);
   });
 });

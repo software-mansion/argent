@@ -16,6 +16,7 @@ import { helperManifest } from "@argent/native-devtools-android";
 import { adbForward, runAdb } from "../utils/adb";
 import { resolveAndroidBinary } from "../utils/android-binary";
 import { ensureAndroidDevtoolsInstalled } from "../utils/android-helper-install";
+import { apksimDevtoolsInstance, isApksim, isApksimDeviceChanged } from "../utils/apksim";
 import {
   connectAndroidDevtoolsClient,
   type AndroidDevtoolsClient,
@@ -49,6 +50,13 @@ export interface GetHierarchyOptions {
    * can serve stale text. Defaults to the cheaper cached read.
    */
   clearCache?: boolean;
+  /**
+   * Also write the data that tells what gets a tap: each window's touch area
+   * (`window-region`, API 30+), each view's `drawing-order`, and the `size` of
+   * a view with empty bounds (helper 0.6.0; an older helper ignores it). Only
+   * the e2e runner's read asks for it.
+   */
+  hitData?: boolean;
 }
 
 interface HierarchyResult {
@@ -402,6 +410,8 @@ export const androidDevtoolsBlueprint: ServiceBlueprint<AndroidDevtoolsApi, Devi
     return `${ANDROID_DEVTOOLS_NAMESPACE}:${device.id}`;
   },
 
+  recoverable: isApksimDeviceChanged,
+
   async factory(_deps, _payload, options) {
     const opts = options as unknown as AndroidDevtoolsFactoryOptions | undefined;
     if (!opts?.device) {
@@ -442,6 +452,7 @@ export const androidDevtoolsBlueprint: ServiceBlueprint<AndroidDevtoolsApi, Devi
     }
 
     const serial = device.id;
+    if (await isApksim(serial)) return apksimDevtoolsInstance(serial);
     const events = new TypedEventEmitter<ServiceEvents>();
 
     const spawned = await spawnHelperWithRepair(serial);
@@ -714,6 +725,7 @@ export const androidDevtoolsBlueprint: ServiceBlueprint<AndroidDevtoolsApi, Devi
           maxDepth: getOpts.maxDepth ?? 128,
           maxNodes: getOpts.maxNodes ?? 5000,
           clearCache: getOpts.clearCache ?? false,
+          hitData: getOpts.hitData ?? false,
         });
       },
       getScreenSize() {

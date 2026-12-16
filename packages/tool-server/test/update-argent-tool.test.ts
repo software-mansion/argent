@@ -228,7 +228,7 @@ describe("update-argent tool", () => {
     expect(mockSpawn).not.toHaveBeenCalled();
 
     screen.registerActiveScreenRecording("device", Date.now(), 60);
-    flows.clearRecordingSession(await flows.requireRecordingSession(tmpDir, "checkout"));
+    await flows.clearRecordingSession(await flows.requireRecordingSession(tmpDir, "checkout"));
     screen.markScreenRecordingFinalized("device", "time limit reached");
     vi.advanceTimersByTime(TEN_MINUTES_MS);
     expect(mockSpawn).not.toHaveBeenCalled();

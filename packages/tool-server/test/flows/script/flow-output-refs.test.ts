@@ -5,10 +5,13 @@ import * as path from "node:path";
 import type { Registry } from "@argent/registry";
 import { createRunFlowTool, type FlowRunResult } from "../../../src/tools/flows/flow-run";
 import { flowStartRecordingTool } from "../../../src/tools/flows/flow-start-recording";
-import { flowAddScriptTool } from "../../../src/tools/flows/flow-add-script";
+import { createFlowAddScriptTool } from "../../../src/tools/flows/flow-add-script";
 import { createFlowAddStepTool } from "../../../src/tools/flows/flow-add-step";
 import { flowSetVarsTool } from "../../../src/tools/flows/flow-set-vars";
 import { __resetRecordingsForTesting, parseFlow } from "../../../src/tools/flows/flow-utils";
+
+// The registry runs only the guard check of a `when` tag.
+const flowAddScriptTool = createFlowAddScriptTool({} as never);
 
 /**
  * `{{output:...}}` references through a real run: what a script leaves in
@@ -65,6 +68,16 @@ const probe = (value: string) => `tool: probe-tool\n    args: { v: ${JSON.string
 
 function probed(): unknown[] {
   return toolCalls("probe-tool").map((args) => (args as { v: unknown }).v);
+}
+
+const DEVICE = "00000000-0000-0000-0000-0000000000ab";
+
+/** Record `step` as a step line of the "rec" e2e test. */
+function addStep(step: string, reg: Registry = registry) {
+  return createFlowAddStepTool(reg).execute(
+    {},
+    { name: "rec", project_root: root, udid: DEVICE, step }
+  );
 }
 
 function toolCalls(id: string): unknown[] {
@@ -280,10 +293,10 @@ describe("vars", () => {
     await expect(
       flowStartRecordingTool.execute(
         {},
-        { name: "rec", project_root: root, vars: { USER_ID: "{{output:user.id}}" } }
+        { udid: DEVICE, name: "rec", project_root: root, vars: { USER_ID: "{{output:user.id}}" } }
       )
     ).rejects.toThrow(refused);
-    await flowStartRecordingTool.execute({}, { name: "rec", project_root: root });
+    await flowStartRecordingTool.execute({}, { udid: DEVICE, name: "rec", project_root: root });
     await expect(
       flowSetVarsTool.execute(
         {},
@@ -411,7 +424,7 @@ describe("recording with output", () => {
   it("hands a recorded script what the earlier ones returned, and keeps the reference", async () => {
     await write("scripts/seed.mjs", "output.user = { id: 7 };");
     await write("scripts/use.mjs", "console.log(output.user.id, process.env.UID);");
-    await flowStartRecordingTool.execute({}, { name: "rec", project_root: root });
+    await flowStartRecordingTool.execute({}, { udid: DEVICE, name: "rec", project_root: root });
     const add = (scriptPath: string, env?: Record<string, string>) =>
       flowAddScriptTool.execute(
         {},
@@ -430,30 +443,10 @@ describe("recording with output", () => {
   it("shares the document with a test it records as a run: step", async () => {
     await write("scripts/seed.mjs", "output.user = { id: 7 };");
     await write(".argent/e2e/seed.yaml", "steps:\n  - script: { path: ../../scripts/seed.mjs }\n");
-    const nested = {
-      ...registry,
-      invokeTool: vi.fn(async (id: string, args: unknown, options?: unknown) =>
-        id === "e2e-execute"
-          ? createRunFlowTool(nested).execute({}, args as never, options as never)
-          : invokeTool(id, args)
-      ),
-    } as unknown as Registry;
-    const addStep = createFlowAddStepTool(nested);
-    await flowStartRecordingTool.execute({}, { name: "rec", project_root: root });
+    await flowStartRecordingTool.execute({}, { udid: DEVICE, name: "rec", project_root: root });
 
-    const ran = await addStep.execute(
-      {},
-      {
-        name: "rec",
-        project_root: root,
-        command: "e2e-execute",
-        args: JSON.stringify({ name: "seed", project_root: root }),
-      }
-    );
-    await addStep.execute(
-      {},
-      { name: "rec", project_root: root, command: "probe-tool", args: '{"v":"{{output:user.id}}"}' }
-    );
+    const ran = await addStep("run: seed.yaml");
+    await addStep('{ tool: probe-tool, args: { v: "{{output:user.id}}" } }');
 
     expect(ran.recorded).toBe("1. run: seed.yaml");
     expect(probed()).toEqual([7]);
@@ -480,19 +473,14 @@ describe("recording with output", () => {
             : invokeTool(id, args)
         ),
       } as unknown as Registry;
-      await flowStartRecordingTool.execute({}, { name: "rec", project_root: root });
+      await flowStartRecordingTool.execute({}, { udid: DEVICE, name: "rec", project_root: root });
       await flowAddScriptTool.execute(
         {},
         { name: "rec", project_root: root, path: "../../scripts/seed.mjs" }
       );
-      const added = await createFlowAddStepTool(nested).execute(
-        {},
-        {
-          name: "rec",
-          project_root: root,
-          command: "e2e-execute",
-          args: JSON.stringify({ name: "peek", project_root: other }),
-        }
+      const added = await addStep(
+        `{ tool: e2e-execute, args: { name: peek, project_root: ${JSON.stringify(other)} } }`,
+        nested
       );
 
       expect(added.recorded).toMatch(/^2\. tool: e2e-execute/);
@@ -502,124 +490,23 @@ describe("recording with output", () => {
     }
   });
 
-  it("warns in the reply about a wait that never held, as without a reference", async () => {
-    const waits = {
-      ...registry,
-      invokeTool: vi.fn(async () => ({ success: false, elapsed: 1500, cause: "unmet" })),
-    } as unknown as Registry;
-    await write("scripts/seed.mjs", "output.name = 'Ann';");
-    await flowStartRecordingTool.execute({}, { name: "rec", project_root: root });
-    await flowAddScriptTool.execute(
-      {},
-      { name: "rec", project_root: root, path: "../../scripts/seed.mjs" }
-    );
-    const add = (text: string) =>
-      createFlowAddStepTool(waits).execute(
-        {},
-        {
-          name: "rec",
-          project_root: root,
-          command: "await-ui-element",
-          args: JSON.stringify({ condition: "visible", selector: { text } }),
-        }
-      );
-
-    const literal = await add("Ann");
-    const referenced = await add("{{output:name}}");
-
-    expect(literal.message).toContain(" — ");
-    expect(referenced.message).toBe(literal.message);
-  });
-
-  it("keeps a nested run's document out of the recording when its step fails to append", async () => {
+  it("keeps a run: step's document out of the recording when the step fails to append", async () => {
     await write("scripts/seed.mjs", "output.user = { id: 7 };");
     await write(".argent/e2e/seed.yaml", "steps:\n  - script: { path: ../../scripts/seed.mjs }\n");
-    const nested = {
-      ...registry,
-      invokeTool: vi.fn(async (id: string, args: unknown, options?: unknown) =>
-        id === "e2e-execute"
-          ? createRunFlowTool(nested).execute({}, args as never, options as never)
-          : invokeTool(id, args)
-      ),
-    } as unknown as Registry;
-    const addStep = createFlowAddStepTool(nested);
-    await flowStartRecordingTool.execute({}, { name: "rec", project_root: root });
+    await flowStartRecordingTool.execute({}, { udid: DEVICE, name: "rec", project_root: root });
     const file = path.join(root, ".argent/e2e/rec.yaml");
     const recording = await fs.readFile(file, "utf8");
 
     await fs.writeFile(file, "steps: [", "utf8");
-    await expect(
-      addStep.execute(
-        {},
-        {
-          name: "rec",
-          project_root: root,
-          command: "e2e-execute",
-          args: JSON.stringify({ name: "seed", project_root: root }),
-        }
-      )
-    ).rejects.toThrow();
+    await expect(addStep("run: seed.yaml")).rejects.toThrow(
+      "The step ran and passed, but it was not recorded."
+    );
     await fs.writeFile(file, recording, "utf8");
 
-    await expect(
-      addStep.execute(
-        {},
-        {
-          name: "rec",
-          project_root: root,
-          command: "probe-tool",
-          args: '{"v":"{{output:user.id}}"}',
-        }
-      )
-    ).rejects.toThrow("Nothing ran and no step was recorded");
-  });
+    const used = await addStep('{ tool: probe-tool, args: { v: "{{output:user.id}}" } }');
 
-  it("records a file-panel stub's panel kind when the action is a reference", async () => {
-    const panels = {
-      ...registry,
-      invokeTool: vi.fn(async () => ({ panelKind: "save" })),
-    } as unknown as Registry;
-    await write("scripts/seed.mjs", "output.action = 'stub';");
-    await flowStartRecordingTool.execute({}, { name: "rec", project_root: root });
-    await flowAddScriptTool.execute(
-      {},
-      { name: "rec", project_root: root, path: "../../scripts/seed.mjs" }
-    );
-    await createFlowAddStepTool(panels).execute(
-      {},
-      {
-        name: "rec",
-        project_root: root,
-        command: "file-panel",
-        args: '{"action":"{{output:action}}","paths":["/tmp/new.txt"]}',
-      }
-    );
-
-    const recorded = parseFlow(await fs.readFile(path.join(root, ".argent/e2e/rec.yaml"), "utf8"));
-    expect(recorded.steps[1]).toMatchObject({
-      args: { action: "{{output:action}}", panelKind: "save" },
-    });
-  });
-
-  it("records a file-panel stub's panel kind with a reference too", async () => {
-    const panels = {
-      ...registry,
-      invokeTool: vi.fn(async () => ({ panelKind: "save" })),
-    } as unknown as Registry;
-    await flowStartRecordingTool.execute({}, { name: "rec", project_root: root });
-    await createFlowAddStepTool(panels).execute(
-      {},
-      {
-        name: "rec",
-        project_root: root,
-        command: "file-panel",
-        args: '{"action":"stub","paths":["{{output:file ?? /tmp/new.txt}}"]}',
-      }
-    );
-
-    const recorded = parseFlow(await fs.readFile(path.join(root, ".argent/e2e/rec.yaml"), "utf8"));
-    expect(recorded.steps[0]).toMatchObject({
-      args: { action: "stub", paths: ["{{output:file ?? /tmp/new.txt}}"], panelKind: "save" },
-    });
+    expect(used).not.toHaveProperty("recorded");
+    expect(used.message).toMatch(/^Not recorded: .*output:user\.id/);
+    expect(probed()).toEqual([]);
   });
 });

@@ -190,7 +190,10 @@ const zodSchema = z.object({
     .enum(screenEdges)
     .optional()
     .describe("Starting screen edge for a single-finger system gesture (local iOS simulator)."),
-  events: z.array(eventSchema).describe("Ordered touch events."),
+  events: z
+    .array(eventSchema)
+    .min(1, "Pass at least one event. To keep a held finger down, send a Move at its point.")
+    .describe("Ordered touch events."),
   interpolate: z
     .number()
     .optional()

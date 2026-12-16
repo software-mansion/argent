@@ -135,14 +135,14 @@ describe("regex text selectors: parse/serialize", () => {
           },
         ],
       })
-    ).toThrow(/both `text` and `textMatches` are set.*only one `text` constraint/i);
+    ).toThrow(/`text` and `textMatches` are set.*only one `text` constraint/i);
 
     expect(() =>
       serializeFlow({
         executionPrerequisite: "",
         steps: [{ kind: "tap", selector: { text: "Order", textMatches: "#\\d+" } }],
       })
-    ).toThrow(/both `text` and `textMatches` are set.*only one `text` constraint/i);
+    ).toThrow(/`text` and `textMatches` are set.*only one `text` constraint/i);
   });
 
   it("rejects loose selector shapes that bare-string YAML cannot preserve", () => {
@@ -218,27 +218,30 @@ describe("regex text selectors: parse/serialize", () => {
   it("rejects unknown and extra matcher keys specifically", () => {
     expect(() =>
       parseFlow("steps:\n  - assert: { visible: { text: { contains: 'a' } } }\n")
-    ).toThrow(/text matcher has unknown key `contains` — allowed keys: matches/i);
+    ).toThrow(
+      /text matcher has unknown key `contains` — allowed keys: equals, matches\. .*substring \(text: Follow\).*text: \{ equals: Follow \}/i
+    );
     expect(() =>
       parseFlow("steps:\n  - assert: { visible: { text: { matches: 'a', equals: 'b' } } }\n")
-    ).toThrow(/text matcher has unknown key `equals` — allowed keys: matches/i);
+    ).toThrow(/a text matcher takes exactly one key\. .*text: \{ equals: Follow \}/i);
   });
 
-  it("keeps the exact-shape diagnostic for empty maps and wrong matcher shapes", () => {
+  it("refuses an empty text map and a text list", () => {
     expect(() => parseFlow("steps:\n  - assert: { visible: { text: {} } }\n")).toThrow(
-      /text matcher takes exactly \{ matches/i
+      /text matcher takes exactly one key/i
     );
     expect(() => parseFlow("steps:\n  - assert: { visible: { text: [matches] } }\n")).toThrow(
-      /text matcher takes exactly \{ matches/i
+      /text takes no list/i
     );
   });
 
   it("rejects an empty or non-string pattern", () => {
     expect(() => parseFlow("steps:\n  - assert: { visible: { text: { matches: '' } } }\n")).toThrow(
-      /non-empty `matches` pattern/i
+      /non-empty `matches`/i
     );
+    // A number is no empty value: the author has to quote it.
     expect(() => parseFlow("steps:\n  - assert: { visible: { text: { matches: 3 } } }\n")).toThrow(
-      /non-empty `matches` pattern/i
+      /`matches` takes a string; quote a number/
     );
   });
 
@@ -397,5 +400,120 @@ describe("regex text selectors: action ranking", () => {
     // The empty label must not give the smaller mixed-field node an exact tie.
     expect(tap!.args.x).toBeCloseTo(0.5, 5);
     expect(tap!.args.y).toBeCloseTo(0.425, 5);
+  });
+});
+
+describe("selector states: matching", () => {
+  const row = (y: number, extra: Partial<DescribeNode>) =>
+    n({ frame: { x: 0.1, y, width: 0.8, height: 0.05 }, ...extra });
+  // An Android Settings row: a title, then a switch with no label of its own.
+  const airplaneTitle = row(0.1, { role: "StaticText", label: "Airplane mode" });
+  const airplaneSwitch = (on: boolean) =>
+    row(0.2, {
+      role: "Switch",
+      identifier: "android:id/switchWidget",
+      checkable: true,
+      ...(on ? { checked: true } : {}),
+    });
+  const wifiTitle = row(0.3, { role: "StaticText", label: "Wi-Fi" });
+  const wifiSwitch = row(0.4, {
+    role: "Switch",
+    identifier: "android:id/switchWidget",
+    checkable: true,
+    checked: true,
+  });
+
+  async function verdict(selector: FlowSelector, condition: "visible" | "hidden" = "visible") {
+    await writeFlow("state", {
+      executionPrerequisite: "",
+      steps: [{ kind: "assert", condition, selector }],
+    });
+    return run("state");
+  }
+
+  it("ties a state to its row through `next`", async () => {
+    const off = { role: "Switch", checked: false, next: { text: "Airplane mode" } };
+    const on = { ...off, checked: true };
+    currentTree = () => screen([airplaneTitle, airplaneSwitch(false), wifiTitle, wifiSwitch]);
+    expect((await verdict(off)).ok).toBe(true);
+    // Wi-Fi's switch is on, but it is not the one next to "Airplane mode".
+    expect((await verdict(on)).ok).toBe(false);
+    currentTree = () => screen([airplaneTitle, airplaneSwitch(true), wifiTitle, wifiSwitch]);
+    expect((await verdict(on)).ok).toBe(true);
+    expect((await verdict(off)).ok).toBe(false);
+  });
+
+  it("keeps the state when a bare-string scope expands to its id and text tries", async () => {
+    const on = { role: "Switch", checked: true, next: { text: "Airplane mode", loose: true } };
+    currentTree = () => screen([airplaneTitle, airplaneSwitch(false)]);
+    expect((await verdict(on)).ok).toBe(false);
+    currentTree = () => screen([airplaneTitle, airplaneSwitch(true)]);
+    expect((await verdict(on)).ok).toBe(true);
+  });
+
+  it("does not match `checked: false` on an element with no on/off state", async () => {
+    currentTree = () => screen([airplaneTitle, airplaneSwitch(false)]);
+    expect((await verdict({ text: "Airplane mode", checked: false })).ok).toBe(false);
+    // An iOS switch that is off: `checked: false`, no `checkable`.
+    currentTree = () =>
+      screen([row(0.1, { role: "AXSwitch", label: "Bold Text", value: "0", checked: false })]);
+    expect((await verdict({ text: "Bold Text", checked: false })).ok).toBe(true);
+    expect((await verdict({ text: "Bold Text", checked: true })).ok).toBe(false);
+  });
+
+  it("matches `selected: false` and `disabled: false` on an element that has neither", async () => {
+    currentTree = () =>
+      screen([
+        row(0.1, { role: "tab", identifier: "tab-home", selected: true }),
+        row(0.2, { role: "tab", identifier: "tab-news" }),
+        row(0.3, { role: "button", identifier: "btn-dis", disabled: true }),
+      ]);
+    expect((await verdict({ identifier: "tab-home", selected: true })).ok).toBe(true);
+    expect((await verdict({ identifier: "tab-news", selected: false })).ok).toBe(true);
+    expect((await verdict({ identifier: "tab-news", selected: true })).ok).toBe(false);
+    expect((await verdict({ identifier: "btn-dis", disabled: true })).ok).toBe(true);
+    expect((await verdict({ identifier: "tab-news", disabled: false })).ok).toBe(true);
+    expect((await verdict({ identifier: "btn-dis", disabled: false })).ok).toBe(false);
+  });
+
+  it("applies a state inside `within` and `after` scopes, and with `any: true`", async () => {
+    const panel = (id: string, y: number, selected: boolean) =>
+      n({
+        role: "tabpanel",
+        identifier: id,
+        frame: { x: 0, y, width: 1, height: 0.2 },
+        ...(selected ? { selected: true } : {}),
+      });
+    const inside = (y: number, text: string) =>
+      n({ role: "StaticText", label: text, frame: { x: 0.1, y, width: 0.3, height: 0.05 } });
+    currentTree = () =>
+      screen([
+        panel("a", 0, false),
+        inside(0.05, "Row A"),
+        panel("b", 0.5, true),
+        inside(0.55, "Row B"),
+      ]);
+    expect((await verdict({ text: "Row", within: { role: "tabpanel", selected: true } })).ok).toBe(
+      true
+    );
+    expect(
+      (await verdict({ text: "Row A", within: { role: "tabpanel", selected: true } })).ok
+    ).toBe(false);
+    // Airplane mode's row first, its switch off; Wi-Fi's below it, on.
+    currentTree = () => screen([airplaneTitle, airplaneSwitch(false), wifiTitle, wifiSwitch]);
+    expect((await verdict({ any: true, checked: true, after: { text: "Wi-Fi" } })).ok).toBe(true);
+    expect((await verdict({ any: true, checked: false, after: { text: "Wi-Fi" } })).ok).toBe(false);
+    expect(
+      (await verdict({ any: true, checked: false, after: { text: "Airplane mode" } })).ok
+    ).toBe(true);
+  });
+
+  it("passes `hidden` with a state when the element is in the other state", async () => {
+    currentTree = () => screen([airplaneTitle, airplaneSwitch(false)]);
+    const result = await verdict(
+      { role: "Switch", checked: true, next: { text: "Airplane mode" } },
+      "hidden"
+    );
+    expect(result.ok).toBe(true);
   });
 });

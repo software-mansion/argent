@@ -16,20 +16,19 @@ export const VEGA_DISCOVERY_LIST_TIMEOUT_MS = 6_000;
 export const VEGA_DISCOVERY_INFO_TIMEOUT_MS = 4_000;
 
 /**
- * A Vega (Fire TV) device as surfaced to `list-devices`. A VVD is listed whether or
- * not it is running: `state` is `"running"`/`"stopped"` for a VVD, `"device"` for a
- * physical Fire TV.
+ * A Vega Virtual Device as surfaced to `list-devices`, whether or not it is running.
+ * Physical Fire TVs are not listed: every Vega tool drives the running VVD.
  *
  * `serial` is the runtime host id (`amazon-…`) an agent passes as `udid` to drive a
- * *running* device; `null` for a stopped VVD. `vvdImage` is the SDK image name to
- * pass to `boot-device` — set for VVDs, `null` for physical.
+ * *running* VVD; `null` for a stopped one. `vvdImage` is the SDK image name to pass
+ * to `boot-device`.
  */
 export interface VegaDevice {
   platform: "vega";
   serial: string | null;
   vvdImage: string | null;
-  kind: "vvd" | "device";
-  state: string;
+  kind: "vvd";
+  state: "running" | "stopped";
   product: string | null;
   profile: string | null;
   buildDescription: string | null;
@@ -104,13 +103,6 @@ async function readVegaInfo(): Promise<VegaInfo | null> {
   }
 }
 
-function classifyKind(type: string, info: VegaInfo | null): "vvd" | "device" {
-  if (/virtual/i.test(type)) return "vvd";
-  if (info?.simulated === true) return "vvd";
-  if (info?.product && info.product.startsWith("vvrp")) return "vvd";
-  return "device";
-}
-
 /** Discover Vega devices for `list-devices`. Returns [] when the Vega CLI is absent. */
 export async function listVegaDevices(): Promise<VegaDevice[]> {
   if (!(await resolveVegaBinary())) return [];
@@ -139,12 +131,15 @@ export async function listVegaDevices(): Promise<VegaDevice[]> {
   // otherwise the running VVD is mis-reported as gone, re-listed as a phantom stopped
   // image, and its adb shadow rows surface as bare Android devices. Skipped on a
   // `device list` timeout so a wedged agent doesn't pay for a second hanging call; the
-  // `rows.length === 1` branch needs no such guard, as rows stay empty on a timeout.
+  // `vvdRows.length === 1` branch needs no such guard, as rows stay empty on a timeout.
+  // Rows of other types (a physical Fire TV) are dropped first: `device info` reads
+  // the VVD, so it cannot describe them.
+  let vvdRows = rows.filter((row) => /virtual/i.test(row.type));
   let info: VegaInfo | null = null;
-  if (!listTimedOut && rows.length === 0 && (await listRunningVvdConsolePorts()).size >= 1) {
+  if (!listTimedOut && vvdRows.length === 0 && (await listRunningVvdConsolePorts()).size >= 1) {
     info = await readVegaInfo();
-    if (info?.hostname) rows = [{ serial: info.hostname, type: "VirtualDevice" }];
-  } else if (rows.length === 1) {
+    if (info?.hostname) vvdRows = [{ serial: info.hostname, type: "VirtualDevice" }];
+  } else if (vvdRows.length === 1) {
     info = await readVegaInfo();
   }
 
@@ -166,24 +161,19 @@ export async function listVegaDevices(): Promise<VegaDevice[]> {
     return null;
   };
 
-  const connected: VegaDevice[] = rows.map((row): VegaDevice => {
-    const kind = classifyKind(row.type, info);
-    return {
-      platform: "vega",
-      serial: row.serial,
-      vvdImage: kind === "vvd" ? resolveVvdImageName(info?.profile ?? null) : null,
-      kind,
-      state: kind === "vvd" ? "running" : "device",
-      product: info?.product ?? null,
-      profile: info?.profile ?? null,
-      buildDescription: info?.buildDescription ?? null,
-      simulated: info?.simulated ?? kind === "vvd",
-    };
-  });
+  const connected: VegaDevice[] = vvdRows.map((row): VegaDevice => ({
+    platform: "vega",
+    serial: row.serial,
+    vvdImage: resolveVvdImageName(info?.profile ?? null),
+    kind: "vvd",
+    state: "running",
+    product: info?.product ?? null,
+    profile: info?.profile ?? null,
+    buildDescription: info?.buildDescription ?? null,
+    simulated: info?.simulated ?? true,
+  }));
 
-  const connectedImages = new Set(
-    connected.filter((d) => d.kind === "vvd" && d.vvdImage).map((d) => d.vvdImage)
-  );
+  const connectedImages = new Set(connected.filter((d) => d.vvdImage).map((d) => d.vvdImage));
   const stopped: VegaDevice[] = installedImages
     .filter((img) => !connectedImages.has(img.name))
     .map((img): VegaDevice => ({
@@ -218,9 +208,7 @@ export async function resolveRunningVvdSerial(): Promise<string> {
   // Enforced after a miss only: sleep + retry while time remains. The first attempt
   // always runs and none starts past the deadline, so the loop header needs no check.
   for (let attempt = 0; attempt < 5; attempt++) {
-    const vvd = (await listVegaDevices()).find(
-      (d) => d.kind === "vvd" && d.state === "running" && d.serial
-    );
+    const vvd = (await listVegaDevices()).find((d) => d.state === "running" && d.serial);
     if (vvd?.serial) return vvd.serial;
     if (Date.now() >= deadline) break;
     await new Promise((r) => setTimeout(r, 1_000));

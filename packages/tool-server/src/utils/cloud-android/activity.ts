@@ -1,23 +1,14 @@
 import { canonicalDeviceId } from "../debugger/device-alias";
 import { noteCloudAndroidCall } from "./leases";
 
-/** Include every explicit target, including the tool arguments a recorder step wraps. */
-export function cloudCallTargets(tool: string, args: unknown): string[] {
+/** Include every explicit target. */
+export function cloudCallTargets(args: unknown): string[] {
   if (!args || typeof args !== "object") return [];
-  const { udid, device_id, device, devices, args: nested } = args as Record<string, unknown>;
+  const { udid, device_id, device, devices } = args as Record<string, unknown>;
   const debuggerDevice = typeof device_id === "string" ? canonicalDeviceId(device_id) : undefined;
   const targets = [udid, debuggerDevice, device, ...(Array.isArray(devices) ? devices : [])].filter(
     (id): id is string => typeof id === "string"
   );
-  if (tool === "e2e-add-step") {
-    try {
-      targets.push(
-        ...cloudCallTargets("", typeof nested === "string" ? JSON.parse(nested) : nested)
-      );
-    } catch {
-      /* The recorder reports malformed step arguments. */
-    }
-  }
   return [...new Set(targets)];
 }
 

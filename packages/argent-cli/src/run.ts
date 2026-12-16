@@ -101,7 +101,7 @@ async function readStdin(): Promise<string> {
 function printToolHelp(meta: ToolMeta): void {
   const description = meta.description?.trim() ?? "";
   const schema = meta.inputSchema as JsonSchema | undefined;
-  // A tool with its own `args` field (e.g. flow-add-step) shows `--args` as a per-field
+  // A tool with its own `args` field shows `--args` as a per-field
   // flag in the schema block, so the whole-payload escape hatch no longer applies.
   const hasOwnArgsField = schema?.properties?.args !== undefined;
   const isImageTool = meta.outputHint === "image";
@@ -112,7 +112,9 @@ function printToolHelp(meta: ToolMeta): void {
   console.log(formatSchemaUsage(withoutGlobalFlags(schema)));
   console.log("\nGlobal flags:");
   if (!hasOwnArgsField) {
-    console.log("  --args <json>          Pass the entire payload as JSON (overrides flags)");
+    console.log(
+      "  --args <json>          Pass the entire payload as JSON (flags override its fields)"
+    );
     console.log("  --args -               Read the entire payload as JSON from stdin");
   }
   console.log("  --<field>-json <json>  Pass a single field as JSON (objects/nested arrays)");

@@ -133,6 +133,16 @@ describe("argent run input validation", () => {
     expect(toolsClientMock.callTool).toHaveBeenCalledTimes(1);
   });
 
+  it("lets a flag override the same field in --args", async () => {
+    await invoke(["gesture-tap", "--args", '{"udid":"X","x":0.5,"y":0.5}', "--x", "0.9"]);
+
+    expect(toolsClientMock.callTool).toHaveBeenCalledWith("gesture-tap", {
+      udid: "X",
+      x: 0.9,
+      y: 0.5,
+    });
+  });
+
   it("reports only the fields still missing after --args is merged", async () => {
     await expect(invoke(["gesture-tap", "--args", '{"x":0.5}'])).rejects.toThrow("process.exit:2");
     expect(stderr()).toContain("missing required flags --udid, --y");

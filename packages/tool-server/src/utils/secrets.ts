@@ -134,7 +134,7 @@ function unknownCallerSecret(
  * ones still can (`postgres://` from a database URL) and are redacted anyway:
  * a marker where no secret was printed costs less than a leaked fragment.
  */
-const MIN_FRAGMENT = 6;
+export const MIN_FRAGMENT = 6;
 
 /**
  * Replace each secret in `text` with `{{secret:NAME}}`: the whole value, and

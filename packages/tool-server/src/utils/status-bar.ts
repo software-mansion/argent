@@ -4,6 +4,7 @@ import type { DeviceInfo } from "@argent/registry";
 import { adbShell } from "./adb";
 import { isIosPhysicalDevice } from "./device-info";
 import { simctlArgsForUdid } from "./ios-device-sets";
+import { getSimulatorRuntimeKind } from "./ios-devices";
 import { isRemoteTvOsSimulator, simctlStatusBar } from "./sim-remote";
 
 const execFileAsync = promisify(execFile);
@@ -11,6 +12,9 @@ const execFileAsync = promisify(execFile);
 /** Pins the status bar to fixed values so its clock / battery / signal never drive a screenshot diff. */
 
 const DEMO_BROADCAST = "am broadcast -a com.android.systemui.demo";
+
+const IOS_PINNED_TIME = "9:37";
+const IOS_PINNED_TIME_LINE = /^Time: 0?9:37$/;
 
 /**
  * The overridden values, shared by the local and remote iOS arms. A remote
@@ -23,7 +27,7 @@ const DEMO_BROADCAST = "am broadcast -a com.android.systemui.demo";
 const IOS_STATUS_BAR_OVERRIDE = [
   "override",
   "--time",
-  "9:37",
+  IOS_PINNED_TIME,
   "--batteryState",
   "charged",
   "--batteryLevel",
@@ -56,11 +60,34 @@ function isRemoteTvOs(device: DeviceInfo): Promise<boolean> {
 }
 
 /**
+ * Whether the simulator already has a status bar override that Argent did not
+ * set, such as `--time 9:41` for screenshots. `simctl` can list an override but
+ * prints enum fields as numbers, so it cannot be restored after a `clear`. One
+ * with Argent's time is a pin a crashed run left behind. A failed `list` counts
+ * as an override, so a bar Argent cannot read is left alone.
+ */
+async function hasUserIosOverride(device: DeviceInfo): Promise<boolean> {
+  let stdout: string;
+  try {
+    ({ stdout } = await execFileAsync(
+      "xcrun",
+      await simctlArgsForUdid(device.id, ["status_bar", device.id, "list"])
+    ));
+  } catch {
+    return true;
+  }
+  const lines = stdout.split("\n").map((line) => line.trim());
+  const overrides = lines.slice(lines.findIndex((line) => /^=+$/.test(line)) + 1).filter(Boolean);
+  return overrides.length > 0 && !overrides.some((line) => IOS_PINNED_TIME_LINE.test(line));
+}
+
+/**
  * Returns whether the caller must schedule a run-end {@link restoreStatusBar}:
  * true when the override applied, and also when a partial override could not be
  * undone here, so the teardown restore gets another chance.
  *
  * A run cancelled before this is reached pins nothing, so it owes no restore.
+ * A local simulator with the user's own override keeps it and is not pinned.
  */
 export async function pinStatusBar(device: DeviceInfo, signal?: AbortSignal): Promise<boolean> {
   if (signal?.aborted) return false;
@@ -70,6 +97,7 @@ export async function pinStatusBar(device: DeviceInfo, signal?: AbortSignal): Pr
   if (isIosPhysicalDevice(device)) return false;
   try {
     if (device.platform === "ios") {
+      if (await hasUserIosOverride(device)) return false;
       await execFileAsync(
         "xcrun",
         await simctlArgsForUdid(device.id, ["status_bar", device.id, ...IOS_STATUS_BAR_OVERRIDE])
@@ -116,6 +144,41 @@ export async function pinStatusBar(device: DeviceInfo, signal?: AbortSignal): Pr
     // the undo failed, report `true` so the caller's run-end restore retries.
     return (device.platform === "android" || device.platform === "ios-remote") && !restored;
   }
+}
+
+/**
+ * Whether {@link pinStatusBar} has a status bar to pin on `device`, so a
+ * `false` from it was a failure, not a device without one: an iOS simulator or
+ * a remote one other than tvOS, or an Android device. Never throws: a runtime
+ * that cannot be read counts as one with a status bar, so the pin is tried
+ * again.
+ */
+export async function hasStatusBar(device: DeviceInfo): Promise<boolean> {
+  if (isIosPhysicalDevice(device)) return false;
+  try {
+    switch (device.platform) {
+      case "ios":
+        return (await getSimulatorRuntimeKind(device.id)) !== "tv";
+      case "ios-remote":
+        return !(await isRemoteTvOs(device));
+      case "android":
+        return true;
+      default:
+        return false;
+    }
+  } catch {
+    return true;
+  }
+}
+
+/**
+ * Whether {@link pinStatusBar} leaves `device` unpinned to keep an override the
+ * user set, so a `false` from it was no failure.
+ */
+export async function keepsUserStatusBar(device: DeviceInfo): Promise<boolean> {
+  return (
+    device.platform === "ios" && !isIosPhysicalDevice(device) && (await hasUserIosOverride(device))
+  );
 }
 
 /** Clears any override. Never throws; false means it may still be applied. */

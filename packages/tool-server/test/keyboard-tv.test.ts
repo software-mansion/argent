@@ -101,6 +101,7 @@ describe("typeTv — the TV keyboard backend", () => {
   });
 
   it("no-ops on an empty request without resolving the service", async () => {
+    // Reached past the schema by `{{secret:NAME}}` with an empty value.
     const result = await typeTv(registry, ANDROID_TV, { udid: ANDROID_TV.id });
 
     expect(result).toEqual({ typed: "", keys: 0 });
