@@ -53,11 +53,13 @@ const FIRST_FRAME_POLL_MS = 250;
 
 /**
  * The input surface `sendCommand` re-encodes onto when a device has no local
- * WebSocket, which today means only ios-remote's MoQ session. Every send is
+ * WebSocket: ios-remote's MoQ session or apksim's control socket. Every send is
  * awaitable so a transport that can fail says so; the `| void` half keeps one
  * that cannot from having to be async.
  */
 export interface SimulatorServerTransport {
+  /** Set for a device on this machine: its failures already name their remedy. */
+  local?: boolean;
   touch(opts: {
     type: TouchActionName;
     x: number;
@@ -330,8 +332,8 @@ function getOrCreateConnection(api: SimulatorServerApi): Connection {
 /**
  * Send a JSON command to the simulator-server and resolve once it has been
  * acknowledged. Call sites always speak the WebSocket command shape
- * (`{cmd: "touch", ...}`); with `api.transport` set it is re-encoded onto MoQ
- * instead.
+ * (`{cmd: "touch", ...}`); with `api.transport` set it is re-encoded onto the
+ * transport instead.
  *
  * Rejects — rather than reporting a phantom success — when the server answers
  * `status: "error"`, when the socket fails or closes with the command in
@@ -390,7 +392,7 @@ async function sendCommandUnlocked(
     forgetUiOrientation(api.deviceId);
   }
   const { cmd: native, warning: turnWarning } = await withNativeTouchSpace(api, cmd);
-  // MoQ carries no screen: a remote simulator is driven on its main screen.
+  // A transport carries no screen: the device is driven on its main screen.
   if (api.transport) {
     await sendViaTransport(api.transport, native, cmdName);
     return turnWarning !== undefined ? { warning: turnWarning } : {};
@@ -828,9 +830,9 @@ const SENSITIVE_TEXT_REFUSED = "refused to set sensitive text";
 export async function setSimulatorClipboardText(
   api: SimulatorServerApi,
   text: string,
-  options: { sensitive?: boolean; signal?: AbortSignal } = {}
+  options: { sensitive?: boolean; signal?: AbortSignal; toolLabel?: string } = {}
 ): Promise<"set" | "refused"> {
-  const { sensitive = false, signal } = options;
+  const { sensitive = false, signal, toolLabel = "Paste" } = options;
   if (api.external) assertAllowedSimServerEndpoint("/api/clipboard/text");
 
   let res: Response;
@@ -842,7 +844,7 @@ export async function setSimulatorClipboardText(
       signal,
     });
   } catch (err) {
-    throw toSimulatorNetworkError("Paste", err, api.apiUrl);
+    throw toSimulatorNetworkError(toolLabel, err, api.apiUrl);
   }
   if (res.status === 404) {
     /**
@@ -855,7 +857,7 @@ export async function setSimulatorClipboardText(
       : "Update argent so its bundled simulator-server includes clipboard support, " +
         "or type the text with the keyboard tool instead.";
     throw new FailureError(
-      "Paste failed: this simulator-server build has no clipboard endpoint. " + fix,
+      `${toolLabel} failed: this simulator-server build has no clipboard endpoint. ${fix}`,
       {
         error_code: FAILURE_CODES.PASTE_CLIPBOARD_UNSUPPORTED,
         failure_stage: "simulator_clipboard_endpoint_missing",
@@ -870,7 +872,7 @@ export async function setSimulatorClipboardText(
   if (sensitive && body?.error?.includes(SENSITIVE_TEXT_REFUSED)) return "refused";
   if (!res.ok || body?.status !== "ok") {
     throw new FailureError(
-      `Paste failed: could not set the device clipboard (${body?.error ?? `HTTP ${res.status}`}).`,
+      `${toolLabel} failed: could not set the device clipboard (${body?.error ?? `HTTP ${res.status}`}).`,
       {
         error_code: FAILURE_CODES.PASTE_CLIPBOARD_SET_FAILED,
         failure_stage: "simulator_clipboard_set",
@@ -965,7 +967,7 @@ export function tvDefaultScale(width: number, height: number): number {
 
 /**
  * Take a screenshot over the simulator-server HTTP API, or through
- * `api.transport` when set (MoQ for ios-remote); the `{ url, path }` shape is
+ * `api.transport` when set (ios-remote's MoQ, apksim's control socket); the `{ url, path }` shape is
  * the same either way.
  */
 export async function httpScreenshot(
@@ -1074,6 +1076,7 @@ async function sendViaTransport(
   try {
     await sent;
   } catch (cause) {
+    if (transport.local) throw cause;
     throw remoteTransportError(cmdName, cause);
   }
 }
@@ -1106,7 +1109,9 @@ function routeViaTransport(
     case "key":
       return transport.pressKey(cmd.direction as KeyActionName, cmd.code as number);
     default:
-      throw new Error(`MoQ transport does not implement sendCommand cmd '${String(cmd.cmd)}'`);
+      throw new Error(
+        `This device's transport does not implement sendCommand cmd '${String(cmd.cmd)}'`
+      );
   }
 }
 
