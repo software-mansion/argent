@@ -127,6 +127,7 @@ export function deriveUiAutomatorRole(className: string): string {
   if (lower.includes("checkbox")) return "CheckBox";
   if (lower.includes("button")) return "Button";
   if (lower.includes("edittext") || lower.includes("textinput")) return "TextField";
+  if (lower.endsWith("autocompletetextview")) return "TextField";
   if (lower.includes("textview") || lower === "text") return "StaticText";
   if (lower.includes("image")) return "Image";
   if (lower.includes("switch")) return "Switch";

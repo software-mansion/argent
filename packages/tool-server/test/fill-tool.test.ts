@@ -390,6 +390,56 @@ describe("fill: ref or selector", () => {
     ).resolves.toEqual({ verified: true });
   });
 
+  it("fills a Compose field whose drawn label changed as focus moved it", async () => {
+    const phone = (text: string, hint: string, y: number, focused = false): DescribeNode => ({
+      ...field(text, y, focused),
+      hint,
+      hintDrawn: true,
+    });
+    assignElementRefs(
+      ANDROID,
+      show(
+        phone("2125551111", "Phone", 0.2, true),
+        phone("Mobile", "Label", 0.3),
+        phone("+1", "Phone (Home)", 0.4)
+      ),
+      "uiautomator"
+    );
+    const helper = helperAnswers({ focused: true, performed: true, verified: true });
+    const registry = targetRegistry({ helper }, () =>
+      show(phone("2125551111", "Phone (Mobile)", 0.2), phone("+1", "Phone", 0.32, true))
+    );
+    await expect(
+      createFillTool(registry).execute({}, { udid: ANDROID, text: "2125552222", ref: "e3" })
+    ).resolves.toEqual({ verified: true });
+  });
+
+  it("refuses a disabled field before any tap", async () => {
+    show(field("Name", 0.1, true), { ...field("Promo code", 0.5), disabled: true });
+    const helper = helperAnswers();
+    const registry = targetRegistry({ helper });
+    const err = await createFillTool(registry)
+      .execute({}, { udid: ANDROID, text: "SAVE10", selector: { text: "Promo code" } })
+      .catch((e: unknown) => e);
+    expect(getFailureSignal(err)?.error_code).toBe(FAILURE_CODES.FILL_TARGET_NOT_TEXT_FIELD);
+    expect(registry.invokeTool).not.toHaveBeenCalled();
+  });
+
+  it("refuses to type when the tap gave no field on the screen focus", async () => {
+    assignElementRefs(
+      ANDROID,
+      show(field("Ann", 0.1, true), field("Promo code", 0.5)),
+      "uiautomator"
+    );
+    const helper = helperAnswers({ focused: true, performed: true, verified: true });
+    const registry = targetRegistry({ helper }, () => show(field("Promo code", 0.3)));
+    const err = await createFillTool(registry)
+      .execute({}, { udid: ANDROID, text: "SAVE10", ref: "e2" })
+      .catch((e: unknown) => e);
+    expect(getFailureSignal(err)?.error_code).toBe(FAILURE_CODES.FILL_TARGET_NOT_FOCUSED);
+    expect(helper.setText).not.toHaveBeenCalled();
+  });
+
   it("fills when focus moved to the target and the form scrolled", async () => {
     assignElementRefs(
       ANDROID,
