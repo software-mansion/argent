@@ -495,13 +495,14 @@ export const URL_NOT_ACCEPTED_STAGES: ReadonlySet<string> = new Set([
 
 /**
  * The app a `tool: open-url` step that names no `bundleId` sends its link to:
- * the launch pin, for a custom scheme, on an iOS or tvOS simulator, a physical
- * iPhone, or Android. The link then goes as `launch` with `url` sends it,
- * minus the restart: no system prompt, and the running app receives it. An
- * `http(s)` link is left to the system's routing, as a link a user opens. So
- * is, on iOS, a scheme of Apple's own apps (Mail, Phone, Messages, FaceTime,
- * Maps): a physical iPhone cannot check that the pinned app takes it, and
- * would start that app with the link. Exported for tests.
+ * the launch pin, for a custom scheme, on an iOS or tvOS simulator or Android,
+ * where `open-url` checks that the app takes the link (see
+ * {@link URL_NOT_ACCEPTED_STAGES}). There the app gets no system prompt and
+ * keeps running. An `http(s)` link is left to the system's routing, as a link
+ * a user opens. So is, on iOS, a scheme of Apple's own apps (Mail, Phone,
+ * Messages, FaceTime, Maps). A physical iPhone cannot check the scheme, and
+ * would start the pinned app with any link, so the step runs there as written.
+ * Exported for tests.
  */
 export function pinnedUrlReceiver(
   toolName: string,
@@ -510,7 +511,8 @@ export function pinnedUrlReceiver(
   pinned: string | undefined
 ): string | undefined {
   if (!pinned || toolName !== "open-url" || args.bundleId !== undefined) return undefined;
-  if (device?.platform !== "ios" && device?.platform !== "android") return undefined;
+  const iosSimulator = device?.platform === "ios" && device.kind === "simulator";
+  if (!iosSimulator && device?.platform !== "android") return undefined;
   const scheme = typeof args.url === "string" ? urlScheme(args.url) : undefined;
   if (!scheme || isWebScheme(scheme)) return undefined;
   if (device.platform === "ios" && isIosSystemScheme(scheme)) return undefined;

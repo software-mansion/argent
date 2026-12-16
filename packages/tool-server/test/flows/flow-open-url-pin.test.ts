@@ -9,8 +9,9 @@ import { InvalidToolInputError } from "../../src/utils/capability";
 
 // A `tool: open-url` step that names no `bundleId` sends a custom-scheme link
 // to the app `launch` pinned, as `launch` with `url` would minus the restart.
-// An `http(s)` link, a step that names its own app, a run with no pin, and a
-// link the pinned app turns out not to accept run as written. The pin holds.
+// An `http(s)` link, a step that names its own app, a run with no pin, a
+// physical iPhone, and a link the pinned app turns out not to accept run as
+// written. The pin holds.
 
 let treeTargets: Array<FlowTreeTarget | undefined>;
 vi.mock("../../src/tools/flows/flow-ios-tree", async (importOriginal) => ({
@@ -21,6 +22,10 @@ vi.mock("../../src/tools/flows/flow-ios-tree", async (importOriginal) => ({
       return { tree: screen(), source: "ax-service" };
     }
   ),
+  queryIosDeviceFlowTree: vi.fn(async (): Promise<DescribeTreeData> => ({
+    tree: screen(),
+    source: "native-devtools",
+  })),
   readIosSimulatorUiTree: vi.fn(async () => ({
     schemaVersion: 1,
     source: "ax-service",
@@ -51,6 +56,7 @@ useAutoAdvancingClock();
 
 const IOS = "00000000-0000-0000-0000-0000000000ab";
 const ANDROID = "emulator-5554";
+const PHONE = "00008120-000A44443333801E";
 const APP = "com.acme.app";
 let tmpDir: string;
 
@@ -363,6 +369,28 @@ describe("tool: open-url after a launch", () => {
   });
 });
 
+describe("tool: open-url on a physical iPhone", () => {
+  // As on the phone: devicectl starts the named app with any link it is
+  // given, and refuses a custom scheme that names no app.
+  beforeEach(() => {
+    writtenRefusal = new InvalidToolInputError(
+      "devicectl cannot resolve which app handles this URL scheme on a physical device. " +
+        "Pass bundleId naming the app that receives the URL, or use launch-app to open the app directly."
+    );
+  });
+
+  it.each([["shortcuts://run-shortcut?name=x"], ["App-prefs:General"], ["other-app://oauth"]])(
+    "runs %s as written, so a scheme the app may not own fails with the advice to pass bundleId",
+    async (url) => {
+      const r = await run(openStep(url), PHONE);
+
+      expect(statuses(r)).toEqual(["launch:pass", "tool:error", "assert:skip"]);
+      expect(r.steps[1]!.reason).toMatch(/Pass bundleId/);
+      expect(opens).toEqual([expect.not.objectContaining({ bundleId: expect.anything() })]);
+    }
+  );
+});
+
 describe("a run aborted while a step's tool still runs", () => {
   it.each([
     ["a tool: open-url step routed to the pinned app", "open-url", openStep("acme://home")],
@@ -499,7 +527,6 @@ describe("the app a tool: open-url step sends its link to", () => {
 
   it.each([
     ["an iOS simulator", device("ios", "simulator")],
-    ["a physical iPhone", device("ios", "device")],
     ["Android", device("android", "emulator")],
   ])("is the pinned app on %s", (_n, d) => {
     expect(pinnedUrlReceiver("open-url", args, d, APP)).toBe(APP);
@@ -507,7 +534,7 @@ describe("the app a tool: open-url step sends its link to", () => {
 
   it.each([
     ["mailto", device("ios", "simulator")],
-    ["tel", device("ios", "device")],
+    ["tel", device("ios", "simulator")],
   ])("leaves the Apple app scheme %s to the system on iOS", (scheme, d) => {
     expect(pinnedUrlReceiver("open-url", { url: `${scheme}:x` }, d, APP)).toBeUndefined();
   });
@@ -519,6 +546,7 @@ describe("the app a tool: open-url step sends its link to", () => {
   });
 
   it.each([
+    ["a physical iPhone", device("ios", "device")],
     ["an Argent Cloud simulator", device("ios-remote", "simulator")],
     ["HarmonyOS", device("harmony", "device")],
     ["a Mac app", device("macos", "app")],
