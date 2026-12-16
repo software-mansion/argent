@@ -87,12 +87,7 @@ export const browserStackProvider: WebDriverProvider = {
     return getBrowserStackCapabilities() ?? {};
   },
   prepareCapabilities(capabilities: Capabilities) {
-    const options = {
-      ...vendorOptions(getBrowserStackCapabilities()),
-      ...vendorOptions(capabilities),
-    };
-    if (Object.keys(options).length === 0) return capabilities;
-    return { ...capabilities, [VENDOR_OPTIONS]: options };
+    return capabilities;
   },
   async uploadApp(hub: WebDriverHub, localPath: string, signal?: AbortSignal) {
     let response: Response;
