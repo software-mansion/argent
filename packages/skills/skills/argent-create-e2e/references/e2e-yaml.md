@@ -1,343 +1,161 @@
-# E2E YAML
+# e2e YAML
 
-Read this reference when polishing, composing, or manually reviewing an e2e test.
+- [File shape and launch](#file-shape-and-launch)
+- [Selectors](#selectors)
+- [Directives](#directives)
+  - [Gesture targets](#gesture-targets)
+  - [Replace text in a field](#replace-text-in-a-field)
+- [Checks and waits](#checks-and-waits)
+- [Conditional steps](#conditional-steps)
+- [Cleanup and composition](#cleanup-and-composition)
+- [Vars](#vars)
 
-- [E2E YAML](#e2e-yaml)
-  - [File shape and test type](#file-shape-and-test-type)
-  - [Selectors](#selectors)
-    - [The runner tree is not the discovery tree](#the-runner-tree-is-not-the-discovery-tree)
-    - [Relational scopes](#relational-scopes)
-  - [Directives](#directives)
-    - [`swipe`](#swipe)
-  - [Verification conditions](#verification-conditions)
-  - [Prove a navigation: identity, then readiness](#prove-a-navigation-identity-then-readiness)
-    - [`idle` readiness](#idle-readiness)
-  - [Optional divergences](#optional-divergences)
-  - [Composition and platform limits](#composition-and-platform-limits)
-  - [Local scripts](#local-scripts)
-  - [Snapshots and CLI runs](#snapshots-and-cli-runs)
-    - [Suites](#suites)
-  - [YAML safety](#yaml-safety)
+## File shape and launch
 
-## File shape and test type
+`e2e-start-recording` creates `version: 3` and `steps: []`. Optional `requires: { platform: [ios, android], runtimeKind: mobile }` filters targets by both fields.
+
+For a standalone test, record a leading `launch:`. Startup `system-settings`, echoes, scripts, output assertions, and platform or output guards containing only allowed setup can precede it. For a fragment, pass `executionPrerequisite` at recording start. Omit it if a leading `run:` chain launches the app.
 
 ```yaml
-steps:
-  - launch: com.example.app
-  - await: { visible: { id: home-screen } }
-  - await: { idle: true }
+- launch: com.example.notes
+- launch: { native: com.example.notes, chromium: ../../app }
+- launch: { ios: { app: com.example.notes, args: ["--demo"] }, android: com.example.notes }
+- launch: { chromium: { path: ../../app, args: ["--enable-feature-flag"] } }
 ```
 
-A standalone e2e test starts with `launch:`, optionally preceded by `echo`, `script`, output assertions, or `system-settings`. A `when` block with a platform or output guard can also precede launch if all its nested steps qualify. Omit `executionPrerequisite` and put the named start state in a leading echo.
+Platform keys (`ios`, `android`, `chromium`, `vega`, `macos`) override `native`. Remote iOS simulators use `ios`. For a non-launcher Android activity, use `tool: restart-app` with `activity` in a fragment.
 
-A leading `run:` does not classify the outer test as standalone, but the runner still follows the chain to the launch it reaches, and on Chromium that launch boots the app before step 1. A test whose `run:` chain reaches a launch is refused an `executionPrerequisite` too: parse accepts the file, then the run rejects it. The one exception is a run pinned to a Chromium instance you brought to the required state yourself (`--device chromium-cdp-<port>`), where that leading launch only attaches.
+Chromium and Electron recordings attach to the booted window. Save its path and arguments for replay. Relative paths resolve from the YAML directory. On replay, a leading launch attaches to an explicit device or boots from the saved path. Later launches can start a fresh window. Keep app window dimensions consistent for snapshots.
 
-A fragment reaches no leading launch, by its own step or through a `run:` chain, and can declare:
-
-```yaml
-executionPrerequisite: User is signed in and viewing Settings
-steps: []
-```
-
-The recorder also writes `version: 2`, the file format version. Keep it. A file without it is version 1, and a version newer than the installed Argent reads is refused. Do not change the version of an existing file: on an iOS simulator with a landscape UI, version 1 coordinates use the portrait axes of the screen and version 2 coordinates the UI as the user sees it, and Argent runs each as it was recorded.
-
-E2E tests never store a device id. The runner binds the device. `launch:` restarts the process but does not clear app, account, or backend data.
-
-The one exception is a device _scope_ rather than a target: `stop-all-simulator-servers`' `devices` list **is** kept in the YAML, because without it the step means the machine-wide sweep and would tear down devices other agents are mid-session on. Replay rebinds a recorded scope only when you pass `device` explicitly: an auto-detected device would retarget the teardown at a device the test never named. So the recorded ids are what run when you replay without `device`; on another host they reap nothing and come back in `unmatched`, so re-record the cleanup test there or pass `device`. A step that recorded no scope is narrowed onto the run's device **only when the run resolved one**. A cleanup test whose only step is that teardown needs no device, so with none or several booted it resolves none, replays as the machine-wide sweep, and still reports a pass. Record the scope, or pass `device` at replay, whenever the sweep must stay confined.
-
-A top-level `requires:` block limits the targets a test runs on: `platform` (`ios`, `android`, `chromium`, `vega`, or a list; `ios` covers a remote simulator) and `runtimeKind` (`tv` or `mobile`). Add it for a platform-specific or TV-specific scenario. A directory run skips a test whose target does not match; a `run:` fragment that does not match fails its step.
+- Vega uses `tool: tv-remote` and `tool: keyboard` instead of touch directives. Check focus or navigation after input.
+- Select a connected physical iPhone explicitly on replay.
+- For native Mac apps, see [Mac e2e](macos-e2e.md). For HarmonyOS, check [supported steps](harmonyos-e2e.md) before recording.
 
 ## Selectors
 
-Use values that meet the [stable-selector definition](../SKILL.md#stable-selectors). Always write explicit maps:
+Prefer explicit maps. All fields must match. A bare string (`tap: Save`) tries ID first, then text. `id` matches exactly. Plain `text` and `role` match substrings. All three ignore case. IDs and text collapse whitespace. Android IDs can omit the resource prefix.
 
 ```yaml
-{ id: save-button }
-{ text: Save }
-{ role: button }
-{ id: settings-row, text: Notifications }
+- tap: { id: save-button }
+- tap: { text: { equals: Follow } }
+- tap: { text: { matches: '^Order #\d+$' } }
+- tap: { text: Delete, within: { id: profile-card } }
+- tap: { id: row-delete, within: { id: task-row, has: { text: Fix login } } }
+- assert: { visible: { role: Button, after: { text: Danger zone }, disabled: true } }
+- tap: { role: Switch, next: { text: Wi-Fi }, checked: false }
+- assert: { visible: { id: home-tab, selected: true } }
+- assert: { exists: { any: true, next: { id: heading } } }
 ```
 
-All provided fields must match. `id` is exact and case-insensitive. `text` and `role` are case-insensitive substrings. An unqualified Android id also matches its qualified resource id. `identifier` is accepted as an alias, but `id` is canonical. Never author a bare string. It is loose shorthand that tries id before text.
+`equals` matches the whole label or value, ignores case, and accepts vars. `Follow` excludes `Following`. A `matches` regex preserves case and whitespace and rejects vars.
 
-Use single quotes for anchored, case-sensitive regexes:
+`within` finds a control inside a frame. `has` finds a frame containing a match. `after` matches followers in reading order. `next` picks the nearest matching follower, possibly in a later row. Use `within` to require the same row. Nest up to six scope keys per selector. Pair `any: true` with `within`, `after`, or `next`. Put `checked`, `selected`, or `disabled` inside the selector with a target. `checked: false` requires an explicitly unchecked control.
+
+Narrow ambiguous actions when recording. Replay ranks matches and can choose a different control. `visible` and `exists` accept any qualifying match. `hidden` requires no visible match. A `text` check reads the first visible match in reading order.
+
+The runner tree can include controls missing from `describe`. A covered control can satisfy `exists` and `hidden` together. On a cut tree, prove navigation with a visible destination control. Reduce what's on screen and repeat absence checks on a complete tree. Prefer IDs or full labels for targets and scopes.
+
+Actions prefer app controls over matching keyboard keys and iOS simulator banners. Target a key by ID or a banner by text unique to it.
+
+Use `await:` for [typed text](#replace-text-in-a-field) or app validation. `await:`, `assert:`, and `when:` see banners but ignore on-screen keys. To wait for a key itself, use its identifier from `describe` in a recorded step.
 
 ```yaml
-{ text: { matches: '^Order #\d+$' } }
+- tool: await-ui-element
+  args: { condition: visible, selector: { identifier: Done } }
 ```
-
-### The runner tree is not the discovery tree
-
-YAML selectors and live discovery use different screen projections:
-
-| Platform | Runner tree                                               | `describe` / `await-ui-element` | Important difference                                   |
-| -------- | --------------------------------------------------------- | ------------------------------- | ------------------------------------------------------ |
-| iOS sim  | projected UIView hierarchy                                | accessibility tree              | `native-full-hierarchy` is raw; nodes and roles differ |
-| Android  | full accessibility hierarchy                              | trimmed interactables           | Discovery can omit testID containers or merge nodes    |
-| Chromium | filtered DOM nodes with id, label, value, click, or focus | shorter DOM walk                | Projections and node limits differ (12,000 vs. 5,000)  |
-| Vega     | toolkit page source                                       | same source                     | Same elements, different shape                         |
-
-On an iOS simulator, Android, and Chromium, an id absent from `describe` can still resolve in an e2e test. Verify it in a scratch fragment. Chromium exposes password fields to the runner as `[password]`; select them by id or role.
-
-For the recorder's cross-tree warning on a recorded wait, see [Live waits and checks](live-authoring.md#live-waits-and-checks). On Vega both read the same source, so a mismatch usually means the screen changed or a `text` check selected a different element.
-
-**On an iOS simulator, a `launch:` step also decides which app the runner reads.** A successful `launch:` pins later runner-tree reads to that app, so a read probes only that app instead of fanning out over every connected one to find the frontmost. A pinned read still refuses, naming the reason, when the app has no foreground presence left, when it stops answering after an earlier read got through, when its devtools connection dropped, or when the pinned id is a `com.apple.*` system app.
-
-Any raw `tool:` step ends the pin, because its effect on the screen is opaque to the runner, and reads auto-detect the frontmost app again until the next `launch:` re-pins. A tool that cannot change the foreground app leaves the launched id as an unpinned fallback, which takes the read only when auto-detection times out and the launched app vouches for itself with a probe of its own. `launch-app`, `restart-app`, `reinstall-app`, `open-url`, and `button` drop even that; `launch-app` and `restart-app` replace it with the app they just started, still unpinned. Nested `run:` fragments inherit both the pin and its clearing.
-
-So on an iOS simulator, recording and replay can read different apps, not only different projections: recording has no run state and always auto-detects the frontmost connected app, while a replay read between a `launch:` and the next raw `tool:` step reads the launched app.
-
-**On an iOS simulator, never copy a `role` from `describe` into a YAML selector.** The runner derives iOS roles from the UIView class name and `describe` from accessibility traits, so a React Native `Pressable` (class `RCTView`) is `AXGroup` to the runner and `AXButton` to `describe`. Select on `id`/`text`, or confirm the role against the runner's own tree.
-
-When several nodes match, the directive decides:
-
-- **Actions** (`tap`, `long-press`, `type`, `scroll-to`, `pinch`, `rotate`) take the most specific visible match: exact text/id beats substring, then the smallest frame, then reading order.
-- **Conditions** (`await`, `assert`) do not rank. `exists`/`visible` hold if any match qualifies and `hidden` only if none does; `text` reads the first visible match in reading order.
-
-A container that aggregates a child's text therefore splits them: `tap` hits the leaf while `text.in` reads the container, so `equals` fails against correct UI. Use an `id` or a [relational scope](#relational-scopes) when an action and a check must agree, and a stricter selector when ranking can still choose the wrong element.
-
-### Relational scopes
-
-YAML selectors support frame-based `within`, `after`, and `next` in every selector slot. Live `await-ui-element` does not support them.
-
-```yaml
-- tap: { text: Delete, within: { id: profile-card } } # inside a container
-- assert: { visible: { role: Button, after: { text: Danger zone } } } # any follower
-- tap: { role: Switch, next: { text: Wi-Fi } } # nearest matching follower
-```
-
-`within` means visual frame containment, not source-tree ancestry. Overflowing children and anchored popovers can fall outside it. `after` and `next` use top-to-bottom, left-to-right reading order as the user sees the UI. This is also true on a landscape UI, for example a rotated iPhone or an unfolded foldable. A target cannot satisfy its own `within`, `after`, or `next` anchor. The synthetic root never counts.
-
-`next` finds the nearest matching follower and skips non-matches. It can therefore reach the next row when the intended row lacks a control. Prefer a stable row container with `within`, or assert the row-local control first.
-
-Scopes can combine and nest, with at most six scope keys. Use strict selectors for anchors. Scope through a trusted container when a missing control must fail instead of reaching another row.
 
 ## Directives
 
-Directives stop the test on failure and skip later steps. The available directives are `launch`, `tap`, `long-press`, `swipe`, `type`, `scroll-to`, `pinch`, `rotate`, `fold`, `system-settings`, `await`, `assert`, `wait`, `snapshot`, `run`, `script`, `when`, `echo`, and `tool`.
+Send one entry as a YAML string in `e2e-add-step.step`. The leading dash is optional. Quote text containing `:` or `#` and numbers or booleans intended as text. Times are in milliseconds.
 
-`fold` folds or unfolds a foldable iOS simulator or Android emulator. Write a posture (`fold: closed`, `fold: half-open`, `fold: open`) or an angle from 0 to 180 (`fold: 120`). The step waits until the device accepts input again. A recorded `fold` tool call becomes a `fold:` step. After a `fold` step:
+| Directive                 | Example                                                                          | Use                                                                                |
+| ------------------------- | -------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------- |
+| `launch`                  | `launch: com.example.notes`                                                      | [Start the app](#file-shape-and-launch)                                            |
+| `tap`                     | `tap: { on: { id: row }, times: 2 }`                                             | Double-tap or double-click. Use `on` with options.                                 |
+| `long-press`              | `long-press: { on: { id: note }, duration: 700 }`                                | Hold up to 10000 ms                                                                |
+| `swipe`                   | `swipe: { from: { id: note }, direction: left }`                                 | Finger travel. See [variants](#gesture-targets).                                   |
+| `type`                    | `type: { into: { id: query }, text: Notes, clear: true, submit: false }`         | Taps, types, presses Enter unless `submit: false`. `clear: true` replaces old text |
+| `scroll-to`               | `scroll-to: { target: { id: advanced }, within: { id: list }, direction: down }` | Reveal a target. Optional `from` sets the swipe start.                             |
+| `pinch`                   | `pinch: { on: { id: map }, scale: 1.5 }`                                         | Above 1 zooms in                                                                   |
+| `rotate`                  | `rotate: { on: { id: canvas }, by: 90 }`                                         | Two-finger gesture, positive degrees clockwise                                     |
+| `fold`                    | `fold: half-open` or `fold: 120`                                                 | Foldable simulator or emulator. Recheck frames.                                    |
+| `system-settings`         | `system-settings: { appearance: dark }`                                          | [Restore in cleanup](#cleanup-and-composition)                                     |
+| `await`, `assert`, `wait` | [Checks and waits](#checks-and-waits)                                            | Poll, check now, or pause                                                          |
+| `snapshot`                | `snapshot: settings`                                                             | [Visual checks](visual-checks.md)                                                  |
+| `run`                     | `run: login.yaml`                                                                | [Run inline](#cleanup-and-composition)                                             |
+| `script`                  | `script: { path: ../../scripts/seed.mjs }`                                       | [Local scripts](local-scripts.md)                                                  |
+| `when`                    | [Conditional steps](#conditional-steps)                                          | Guard a block                                                                      |
+| `echo`                    | `echo: Open Settings`                                                            | Label a report step                                                                |
+| `tool`                    | `{ tool: tv-remote, args: { button: down, repeat: 3 } }`                         | Put `args` beside the tool name. Omit `udid`.                                      |
 
-- The coordinates change with the panel. Selectors resolve against a new tree.
-- A `snapshot` baseline is valid only for the posture that made it.
-- iOS: unfolded, the UI is landscape. `swipe` and `scroll-to` directions, the reading order and coordinates stay as the user sees the UI, the space of `describe` frames and screenshots.
-- iOS: a fold between two angles that are not `closed` or `open` can keep the current panel. The step passes, and the report names the panel. To change panels, fold to `closed` or `open`.
+### Gesture targets
 
-`system-settings` takes the tool's `settings` map, for example `system-settings: { appearance: dark }`. Put it before `launch:` so the app starts with the requested settings. If a running app needs a change to `language` or `region`, relaunch it. Use a platform guard for platform-specific keys when both targets support the tool. A guard for `ios` also matches physical iPhones and remote simulators, which cannot run `system-settings`. See [how to record cleanup](live-authoring.md#record-cleanup-after-the-main-steps).
-
-Use the launch map for cross-platform tests. A bare launch applies everywhere and becomes an app path on Chromium. The map takes `native:`, `ios:`, `android:`, `vega:`, `macos:`, and `chromium:`. `native:` is one id shared by iOS, Android, Vega, and macOS, and a per-platform key overrides it for that platform. `macos:` takes a Mac app's bundle id. `chromium:` accepts a relative or absolute app path. `ios:` and `macos:` also accept `{ app, args }`; Argent passes `args` to the app at launch. A launch that declares no id for the run's platform is an error, not a cue to switch platforms. A run on a remote simulator uses the `ios:` id, or the `native:` id when the map has no `ios:` key, so no test needs a key for a remote run. On an iOS simulator, a successful launch also pins later tree reads to that app until the next raw `tool:` step, so read [The runner tree is not the discovery tree](#the-runner-tree-is-not-the-discovery-tree) when a read describes the wrong screen.
+`tap`, `long-press`, and `type` don't scroll. `scroll-to` does nothing if the target is already visible and uncovered. Use a selector or normalized point (0 to 1) for `tap`, `long-press`, `from`, and `to`. Mac-only click options appear in [Mac e2e](macos-e2e.md#pointer-actions).
 
 ```yaml
-- launch: { native: com.acme.app, chromium: ../../app }
-- launch: { ios: com.acme.app, android: com.acme.app.android, chromium: ../../app }
+- tap: { x: 0.25, y: 0.6 }
+- swipe: left
+- swipe: { by: { y: -0.4 }, duration: 600 }
+- swipe: { from: { id: handle }, to: { id: drop-zone }, momentum: false }
+- scroll-to: { target: { id: end }, from: { x: 0.5, y: 0.75 } }
 ```
 
-An Android app that needs a non-launcher activity has no `launch:` form. Record `restart-app` with `activity` and keep the test as a fragment.
+Specify exactly one of `direction`, `by` (signed screen fractions), or `to`. `momentum: false` suppresses the fling. `swipe` takes 150 to 10000 ms and settles the UI around the gesture. Use `tool: gesture-swipe` for shorter touch gestures or to bypass settling. On Chromium and Mac, swipes drag and two-finger gestures fail. Verify the resulting state, especially if a point gesture warns that the tree was unavailable.
 
-In a `scroll-to` map, put the selector under `target:`. The map supports `up`, `down`, `left`, and `right` directions. The default is `down`; set it explicitly to reach a target above the viewport or along a horizontal carousel. If the target is already visible, the step is a safe no-op. `tap`, `type`, and `long-press` do not auto-scroll. Add `scroll-to` when the target can be off-screen. Use `within` for a nested scroller.
+### Replace text in a field
 
-### `swipe`
+`clear: true` empties the `into` field after focusing it, then types. The step fails without clearing if another field keeps focus (not checked on a physical iPhone).
 
-`swipe` is one semantic finger flick where the gesture itself is the action: dismiss a card, page a carousel, open a drawer, pull-to-refresh: `- swipe: left`, `- swipe: { from: Card, direction: left }`, `- swipe: { by: { y: -0.4 } }`.
+```yaml
+- type: { into: { id: search }, text: Notes, clear: true, submit: false }
+- await: { text: { in: { id: search }, equals: Notes } }
+```
 
-**Never use `swipe` to scroll.** Whenever the goal is "bring X on screen so the next step can act on it", write `scroll-to: <X>` instead: it is goal-seeking (stops exactly when the target appears), momentum-free, and a no-op if the target is already visible.
+Avoid fixed backspace counts. If `clear` fails, check that `into` names the editable field itself. On a physical iPhone, `clear` deletes at most 100 characters before the caret without verification. Verify the value after typing. Check the displayed text including any label, or use app validation for secure fields.
 
-**`direction` is the finger's travel** (the Maestro convention): `swipe: left` flings content leftward and reveals what is to the right, the opposite sense of `scroll-to`'s content direction. Declare exactly one travel:
-
-- `direction` - Maestro-compatible screen geometry, with edge-gesture-safe start and end points.
-- `by: { x?, y? }` - signed 0-1 screen fractions, one axis or both for a diagonal.
-- `to: <target>` - an explicit endpoint, selector or point.
-
-`from` anchors the start on a selector or `{ x, y }` point. Without it the start is the direction preset, or screen centre for `to` and `by`.
-
-All three must clear a 0.03 minimum travel on the combined start-to-end vector; shorter reads as a tap and will be rejected/fail.
-
-Anchoring decides how a travel that does not fit is resolved:
-
-- `direction` keeps the preset magnitude from where the finger lands (0.8 of the width for `left`/`right`, 0.7 of the height for `down`, 0.4 for `up`), clamped at the screen edge. It fails only when the clamp leaves it under 0.03, so a drawer handle or bottom sheet near the edge still swipes.
-- `by` delivers its exact delta or nothing. With `from`, a delta that runs off-screen fails.
-
-Only the direction presets carry OS-edge margins. A resolved `from` point is used verbatim, so use `from` for app-level gestures only and write system-edge gestures such as system back as raw `tool: gesture-swipe` steps.
-
-`momentum: false` removes the fling, so the swipe lands where the finger stops. The default `momentum: true` is a natural flick that flings on. `duration` (ms) is the travel time: default 300, minimum 150. A shorter gesture gives the content too few frames to track the travel, so it overshoots and may fling backwards. Every `swipe` then waits for the tree to settle, best effort, so its momentum does not swallow the next step's touch.
-
-On Chromium a swipe is a mouse drag (`gesture-drag`), so a `from` on an `<img>`, an `<a href>` or a `draggable="true"` node starts the browser's native drag-and-drop: the page gets `pointerdown` then `pointercancel` and sees no travel. On Vega, `swipe` fails upfront like the other touch directives.
-
-`type` presses Enter in a second `keyboard` call unless `submit: false`. A polished focus tap plus one text-only `keyboard` call usually needs `submit: false`. Store external values as `{{secret:NAME}}`; the runner resolves them from the same sources as the `keyboard` tool. The runner redacts every resolved value, so do not use a placeholder for content a report must show.
-
-A **selector-less gesture** (a coordinate `tap`/`long-press`/`swipe`, or a `pinch`/`rotate` with no `on:`) resolves no frame, so a tree source it cannot read does not fail it. It settles best effort, dispatches anyway, and the step **passes carrying a warning** that quotes the source's own error. That green says the gesture was sent, not that it landed: one aimed at a moving element can miss it entirely. Restore the tree source, usually by relaunching the app so the instrumentation loads. Accept the warning only where the app serves no tree at all, and put an explicit `wait:` before a gesture that follows a transition: after the first such gesture, later ones skip the settle window until a tree read succeeds again or the app relaunches.
-
-## Verification conditions
+## Checks and waits
 
 ```yaml
 - await: { visible: { id: settings-screen } }
 - await: { hidden: { id: loading-spinner }, timeout: 15000 }
 - assert: { exists: { id: notifications-toggle } }
 - assert: { text: { in: { id: preference-status }, equals: Enabled } }
-- assert: { text: { in: { id: result-count }, matches: '^\d+ results$' } }
-```
-
-`text.in` locates one element. It compares that element's rendered and descendant text with exactly one comparator:
-
-- `contains`: case-insensitive substring.
-- `equals`: case-insensitive full match.
-- `matches`: case-sensitive JavaScript regex.
-
-Use `equals` or an anchored regex when boundaries matter. For example, `contains: "Taps: 3"` also matches `Taps: 30`.
-
-Use `await` for an outcome that can take time. Its default is 7500 ms. Add a larger timeout only after the default expires. Use `assert` for settled state. It has a fixed 1000 ms grace and rejects `timeout`.
-
-A negative condition proves only that the current tree has no visible match. It also passes before the element appears, for a typo, or on the wrong screen. First prove the containing screen and the same stable selector as `visible`. Then perform the removing action and check `hidden`. Prefer an additional positive replacement or empty state.
-
-## Prove a navigation: identity, then readiness
-
-Every screen change needs both checks:
-
-```yaml
-- await: { visible: { id: profile-screen } } # identity
-- await: { idle: true } # readiness
-```
-
-The identity selector must exist only on the destination. A dropped tap can leave the source screen idle. A destination element can enter the tree before its animation finishes. Therefore neither check replaces the other.
-
-### `idle` readiness
-
-`idle` waits until the screen has content and stops changing in both the UI tree and pixels.
-
-```yaml
+- await: { text: { in: { id: summary }, contains: Notes } }
+- assert: { text: { in: { id: count }, matches: '^\d+ results$' } }
 - await: { idle: true, stableFor: 400, timeout: 9000 }
+- wait: 1000
 ```
 
-`stableFor` (default 250) is how long stillness must hold. `timeout` (default 7500) is the budget for the whole wait, and parse rejects one that cannot contain a settle. A settle spans three reads across two 200ms polls. The floor is the longer of `stableFor` and the 400ms a settle spans, plus the 200ms of budget the closing round needs to start. The hold runs during those polls rather than after them, so only the longer of the two counts: the default 250ms hold needs 600ms and an 800ms hold needs 1000ms. Stillness is measured across intervals, so `stableFor: 0` means the first two agreeing intervals, not the first read. `idle` has no assert form and no `when:` form.
+`await` defaults to 7500 ms. `assert` has a 1000 ms grace period and rejects `timeout`. An iOS simulator can wait longer for the Argent library. Choose one text comparator. `contains` and `equals` ignore case. `matches` is case-sensitive. Anchor a regex for a full match.
 
-It **never fails a run.** Every outcome short of a clean settle passes with a warning, because readiness is not an acceptance criterion. Read that warning rather than stepping over it:
+`idle` waits for the tree and pixels to stabilize for 250 ms by default. A warning can mean stillness was unconfirmed. An unreadable tree can fail the step. Prove screen identity and data readiness separately.
 
-- **the screen never held still**: it spent the timeout and was still moving on the last interval. A video, shimmer, carousel, or live text stays healthy while moving, and a load that never finished looks identical.
-- **a small part of it was still changing**: a spinner, caret, or progress dot moved through the hold. Too small to count as the screen moving, so the settle completed anyway.
-- **the screen was still for the last Nms**: the wait ran out mid-hold, so no settle was confirmed. It names the term that was short: a second agreeing interval, or the rest of `stableFor`. Raise this step's `timeout:`, because the wait was too short rather than the screen too busy.
-- **the tree stayed empty**: the screen rendered no accessible content: a canvas or video surface, or a screen that never arrived.
-- **settled on the UI tree alone**: no screenshot pair could be read, so presentation-layer animation was never waited out. Inspect the capture path rather than the app's rendering.
-- **too few reads**: a settle needs three reads across two intervals and this step got fewer, so it ended with no evidence either way.
+## Conditional steps
 
-Only a tree source this step could not read stops the run, as an errored step: one still failing when the wait ends, one that wedges after answering, one that answers with an empty tree it flags as degraded (an unattached Vega toolkit, an AX service asking to be relaunched), or one that never answers (raise `timeout` before suspecting the app). The run is then not ok and every later step is skipped. A single failed read is not that: the hold restarts from the next good read. The same outage stops no [selector-less gesture](#directives), which needs no frame and passes with its own warning instead.
-
-`idle` proves readiness only and never identifies the screen, so it cannot serve as acceptance evidence or replace the identity gate. Gate the next action on a stable element. Add `idle` during polish after each screen change, not after every step.
-
-## Optional divergences
-
-Use `when:` only for optional setup or an interstitial that reconverges:
+Record each child with the `when` parameter, for example `{"step":"tap: { id: dismiss-intro }","when":"visible: { id: dismiss-intro }"}` alongside the recording identifiers. In the file, `steps` sits beside `when`.
 
 ```yaml
-- when: { visible: { text: Got it } }
+- when: { visible: { id: dismiss-intro } }
   steps:
-    - tap: { text: Got it }
+    - tap: { id: dismiss-intro }
+- await: { visible: { id: home-screen } }
 ```
 
-Use a UI condition (`exists`, `visible`, `hidden`, or `text`), an [output check](#pass-values-between-steps), or a platform guard (`{ platform: ios|android|chromium|vega|macos }`). A run on a remote simulator matches `ios`. UI guards use the short assert grace and reject `timeout`. There is no `else` or per-step `optional`. Put separate behavioral paths in separate tests. Never place a required acceptance check inside `when:`.
+- A guard checks one UI condition (assertion grace, no `timeout`), platform, or [output value](local-scripts.md). A false guard skips its block on replay. There's no `else`. An unreadable guard fails the step. A failed child leaves earlier actions in effect.
+- Consecutive equal guards join the last block without rechecking. The recorder compares parsed conditions. Use distinct guards for independent optional actions. Restore the guarded state before opening a block or the recorder skips the step without saving it. A whole `when` block in `step` also requires a true guard.
+- Nest outermost first with `"when": ["platform: ios", "visible: { text: Allow }"]`. Only new guards are checked. Shorten the list to leave inner blocks or omit `when` to exit all.
+- A guard for another platform saves steps without running them. Check `e2e-finish-recording.notRun` and replay on that platform before reporting success.
 
-## Shutdown
+## Cleanup and composition
 
-Put cleanup in `shutdown:` so it runs after `steps` pass or fail. A cancellation skips any remaining cleanup. A run refused before its first step skips shutdown entirely. Independent shutdown entries continue after a failure. Group dependent steps in one `when:` block so the chain stops at its first failure.
+Cleanup steps execute during recording. `system-settings` supports local iOS simulators and Android emulators or devices, excluding TVs. Preserve `toolResult.restore` and review `toolResult.notes`. Use the restore map in a shutdown step. If you abandon the recording, restore the settings directly. Read settings with a direct `system-settings` call.
 
-If setup can stop before writing an output, guard the cleanup with `when: { output: user.id, exists: true }` or supply a fallback the cleanup handles. A `run:` fragment queues its shutdown for the end of the run, most recently loaded first. If the fragment runs more than once, collect IDs in an output list and use `pop()` in its shutdown script. A separate `tool: e2e-execute` run performs its own cleanup.
+`run:` runs another YAML file inline and shares vars and output. Resolve relative paths from the containing YAML. A bare name can also resolve in the project's other e2e directory. A separate `tool: e2e-execute` run has its own execution and cleanup. Use a [suite](suites.md) for separate tests with ordered dependencies.
 
-Inspect `shutdownFailed` and the steps marked `shutdown: true` before rerunning. See [Shutdown](https://docs.swmansion.com/argent/docs/reference/e2e-yaml/#shutdown).
+Locally, fragment cleanup recorded in the main list is typically deferred until the first shutdown action or finish. Over a link, it runs before the recorder call returns, so later recording steps cannot depend on state that cleanup undoes. Check the call's cleanup report. During replay, independent shutdown entries run even if an earlier cleanup entry fails. Cancellation can skip remaining cleanup. Inspect `shutdownFailed`.
 
-## Composition and platform limits
+Over a link, use a current CLI or MCP adapter for file-backed `run:` and `snapshot:` steps. Prefer regular files under `project_root`. The actual destination of a symlink must be in an allowed location and have a supported extension. For declared `tool:` file arguments, use absolute paths to PNG, YAML, or supported audio files such as WAV and MP3.
 
-A `run:` target is a YAML path resolved against the directory of the test file containing the step, so `../shared/login.yaml` reaches a sibling directory rather than the project root. The `.yaml` suffix is optional: `run: login` and `run: login.yaml` both name `login.yaml` beside the test. A bare name that is missing beside a test in `.argent/e2e/` is also looked up in `.argent/flows/`, and the reverse. The recorder writes a nested test that is only in the other directory by its path, for example `run: ../flows/login.yaml`.
+## Vars
 
-`run:` steps and `tool: e2e-execute` steps make one chain of tests. A step that closes a cycle in that chain, such as a test that runs itself through `tool: e2e-execute`, fails with a reason that contains `cyclic e2e test reference:`. A step that makes the chain longer than 20 tests fails with a reason that contains `max run depth exceeded`.
-
-- iOS and Android can run fragments or standalone tests inline. A nested standalone launch restarts its app.
-- Chromium boots one instance per launch **step**, not one per run. The leading launch (the test's own, or the one its leading `run:` chain reaches) boots before step 1, unless you pinned the run with an explicit `device`, where it only attaches. Every later launch boots a fresh instance, moves the run onto it, and tears down the instance the run already owned for that app path. Nesting a Chromium standalone test with its own launch is therefore the supported way to give a sub-scenario its own restart. Chromium rejects `pinch` and `rotate`. Use the app's own zoom or rotate controls.
-- Vega uses `tool: tv-remote` and raw `tool: keyboard`. The touch directives (`tap`, `long-press`, `swipe`, `type`, `scroll-to`, `pinch`, `rotate`) are unsupported. Gate focus and navigation results with `await`.
-- HarmonyOS: read `references/harmonyos.md` of `argent-targets` before writing a test for it.
-
-## Local scripts
-
-```yaml
-- script: { path: ../../scripts/seed-order.mjs }
-- script: { path: ../../scripts/seed-order.mjs, timeout: 60000 }
-- script: { path: ../../scripts/seed-order.mjs, env: { API_TOKEN: "{{var:API_TOKEN}}" } }
-```
-
-Use the map form shown above. A bare `script: scripts/seed.mjs` is invalid.
-
-`path` is relative to the test file that contains the step. Use an `.mjs` or `.js` file, or an `.mts` or `.ts` file for TypeScript, and match the file name's letter case. `timeout` is in milliseconds, as in `e2e-add-script`.
-
-Scripts get ordinary [vars](#vars) through `process.env`. Use step `env` to pass a secret var explicitly or override a value for one script. To let `--var` override an `env` entry, use `"{{var:NAME}}"` as its value.
-
-Quote numbers and booleans in `env`, for example `PORT: "8080"`. If a secret is missing, check the sources listed in the error. For a local call, check where the `argent` command or the MCP server started. See [Secret lookup](https://docs.swmansion.com/argent/docs/reference/configuration/#secrets) for setup and [Script environment](https://docs.swmansion.com/argent/docs/reference/e2e-yaml/#script-environment) for excluded host names and redaction limits.
-
-`.mjs` and `.mts` are always ES modules. `.js` and `.ts` take their module type from the project's `package.json` `type` field; with no `type`, Node reads a file with `import`, `export` or top-level `await` as an ES module, and each other file as CommonJS. So prefer `.mjs` or `.mts` for a new script and use `.js` or `.ts` for a script the project already has. `.cjs` and `.cts` are invalid: under `"type": "module"`, use `import` in the script, not `require`.
-
-Node runs `.mts` and `.ts` by removing the types, and it does not read `tsconfig.json`. In an `.mts` or `.ts` script:
-
-- Use no `enum`, runtime `namespace`, parameter property or `paths` alias.
-- Write the extension in each relative import (`./helpers.mts`), and import shared code only from `.mts` or `.mjs` files.
-- Import a type with `import type`.
-
-If the reason says that the Node.js of the tool-server cannot run TypeScript, use `.mjs` or `.js` files.
-
-A script reads the run's device from three environment variables: `ARGENT_DEVICE_ID` (the `list-devices` id), `ARGENT_DEVICE_PLATFORM` (for example `ios`, `ios-remote`, `android`, `chromium`) and `ARGENT_DEVICE_KIND` (`simulator`, `emulator`, `device`, `vvd`, `app` or `catalyst`). A run without a device leaves all three unset. A name set in an `env` layer wins over the device value. An `ext:` id (device provider) or an `ios-remote` id is not one that `xcrun simctl` or `adb` accepts. A HarmonyOS id is `harmony-<connectKey>`; strip `harmony-` before `hdc -t`. A simulator from `ios.additionalDeviceSets` (for example Radon IDE) needs `xcrun simctl --set <dir>`. When the test runs on a device, pass that device's id as `udid` to `e2e-add-script`, so the recorded run gets the same values as a replay; omit it for a test of script steps alone. The id is not written to the test file.
-
-Over a link (`argent link` or `ARGENT_TOOLS_URL`, also to 127.0.0.1), `e2e-add-script` refuses the call, and a replay rejects a test with a `script:` step. Record and replay a test with a script without a link.
-
-### Vars
-
-Define test inputs under `vars:`. Override defaults with `--var NAME=value` or `e2e-execute.vars`. Use `run:` to inherit the caller's vars. For a separate `tool: e2e-execute` run, pass any overrides explicitly.
-
-```yaml
-vars:
-  USER_NAME: alice
-  PASSWORD: "{{secret:ALICE_PASSWORD}}"
-steps:
-  - type: { into: { id: user }, text: "{{var:USER_NAME}}" }
-  - type: { into: { id: password }, text: "{{var:PASSWORD}}" }
-```
-
-Use quoted var references in the same fields as output references. For an unset var, supply a value or add a fallback such as `"{{var:USER_NAME ?? guest}}"`.
-
-Use secret placeholders for credentials, including values passed with `--var`. Pass secret vars in typed text, tool arguments, or explicit script `env` entries. Use ordinary vars in selectors and checks. See [Vars in the YAML reference](https://docs.swmansion.com/argent/docs/reference/e2e-yaml/#vars) for validation and precedence rules.
-
-### Pass values between steps
-
-Save JSON data to the global `output`, for example `output.user = { id: "user-7" }`. Record scripts one at a time so each starts with the previous output. Inspect `e2e-add-script.outputJson` before writing a reference. A `run:` fragment shares output. For a separate `tool: e2e-execute` run, pass inputs through `vars`.
-
-Quote references in YAML, such as `"{{output:user.id}}"`. Use dotted keys and indexes (`items.0.id`). If a script may be skipped, guard the use with an output check or provide a literal fallback, such as `"{{output:user.id ?? guest}}"`. For a required check, use `assert: { output: user.id, exists: true }`.
-
-Use references in selectors, typed text, equality or contains checks, tool arguments, and script-step environment values. A whole-value tool argument keeps its JSON type. Return a string when the tool expects text. Keep secret placeholders in the YAML. See [Script output](https://docs.swmansion.com/argent/docs/reference/e2e-yaml/#script-output) for supported fields and fallback syntax.
-
-## Snapshots and CLI runs
-
-`argent e2e run <name> [--device <id>] [--platform ios|android|chromium|vega|macos|ios-remote] [--update-baselines] [--var NAME=value] [--secrets-file <path>] [--output <dir>] [--json]` runs without an LLM and exits non-zero on failure.
-
-A screenshot is human evidence. A `snapshot:` is executable visual verification. A missing baseline or excessive mismatch fails. A `cropOn` size change also fails. Use snapshots for color, layout, size, spacing, typography, clipping, overflow, images, icons, or stable component appearance. Use full screen for global changes and `cropOn` for one component.
-
-Do not use a snapshot as the only proof of navigation, persistence, data, accessibility state, logs, or network behavior. Avoid unstable timestamps, live data, ads, animation, and device drift. First establish deterministic state, identity, and readiness.
-
-Baselines live beside the test, under `.argent/e2e/__baselines__/<name>/`, or under `<dir>/<test path in .argent/e2e without .yaml>/` when `.argent/config.json` sets `e2e.baselinesDirectory`. They are keyed by platform and full-capture geometry; `cropOn` also contributes its selector. A run on a remote simulator uses `ios` in the key, so it uses the same baseline as a local iOS run with the same capture geometry. Seed from a known-good state with `--update-baselines`. A test that a `tool: e2e-execute` step runs keeps its own baselines, and `--update-baselines` updates them too unless the step sets `updateBaselines` itself. A run on a remote simulator with `--update-baselines` rewrites the same baseline file that a local run uses, and its step reason says that a remote simulator wrote it. Inspect every baseline and require user review. Do not commit it yourself. Baseline creation or update is not a test pass. Never update a baseline only to make a diff pass. The default `maxMismatch` is 0.5 percent.
-
-Pin `--platform` and `--device` for iOS, Android, or Vega. For Chromium the device class is the window's own pixel size, which the app sets and no launch argument changes: pass `--platform chromium` and omit `--device` so the runner boots the declared app path instead of attaching to a running window of another size. A window sized from host or session state produces a key CI cannot reproduce, and the step fails for a missing baseline. For a Mac app, pass `--platform macos` and omit `--device`; the key holds the window size in points, so a new window size needs new baselines. The runner pins mobile status bars during visual runs. `--output <dir>` writes failed snapshots' images and failed steps' screenshots under `<dir>/<name>/` for CI artifact upload.
-
-### Suites
-
-`argent e2e run <dir> [--recursive]` runs the tests of a directory. They are independent, and their order is not guaranteed. When a test needs the state that an earlier test leaves, make the directory a suite: add `suite.config.yaml` beside the tests.
-
-```yaml
-continueOnFailure: false # optional; true runs the later tests after a failure
-tests: # optional; default is file name order
-  - add-post
-  - delete-post
-```
-
-- A failed test skips the later tests of its suite (`skipped (earlier test failed)`). A `requires:` skip is not a failure.
-- With `tests:`, a test file in the directory that the list does not name does not run, and the run warns.
-- A suite holds only the test files directly in its directory. A subdirectory is a separate suite only with its own `suite.config.yaml`.
-- Quote a test name that YAML reads as a number or boolean: `- "2024"`.
-- An invalid file skips every test of its suite and the run exits 1. A run of one test ignores the file, so a test that needs the state of an earlier test fails alone: replay the suite directory.
-
-## YAML safety
-
-Quote strings containing `#`, `:`, or quotes. Quote numbers and `true` or `false` in text slots. Use single quotes for regexes with backslashes. Parsing rejects invalid directives, selectors, regexes, `else`, unsupported options, and standalone tests that also declare `executionPrerequisite`.
+Set ordinary test inputs with `e2e-start-recording.vars` or `e2e-set-vars` before recording steps that use them. Reference them as `"{{var:NAME}}"`. Supply a value or a fallback such as `"{{var:NAME ?? guest}}"`. Override defaults with `e2e-execute.vars` or `--var NAME=value`. For credentials, use secret placeholders and keep them out of selectors, logs, and expected text.

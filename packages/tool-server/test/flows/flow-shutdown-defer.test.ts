@@ -4,11 +4,14 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { Registry } from "@argent/registry";
 import { flowStartRecordingTool } from "../../src/tools/flows/flow-start-recording";
-import { flowAddScriptTool } from "../../src/tools/flows/flow-add-script";
+import { createFlowAddScriptTool } from "../../src/tools/flows/flow-add-script";
 import { createFlowAddStepTool } from "../../src/tools/flows/flow-add-step";
 import { flowFinishRecordingTool } from "../../src/tools/flows/flow-finish-recording";
 import { __resetRecordingsForTesting, parseFlow } from "../../src/tools/flows/flow-utils";
 import { createRunFlowTool, type FlowRunResult } from "../../src/tools/flows/flow-run";
+
+// The registry runs only the guard check of a `when` tag.
+const flowAddScriptTool = createFlowAddScriptTool({} as never);
 
 /**
  * A fragment recorded as a `run:` step in `steps:` keeps its `shutdown:` for
@@ -22,6 +25,7 @@ vi.setConfig({ testTimeout: 30_000 });
 let root: string;
 let state: string;
 let log: string;
+const DEVICE = "emulator-5554";
 const e2e = (file: string) => path.join(root, ".argent", "e2e", file);
 
 function registry(): Registry {
@@ -68,8 +72,9 @@ function recorder(r: Registry, signal?: AbortSignal) {
         {
           name: "t",
           project_root: root,
-          command: "e2e-execute",
-          args: JSON.stringify({ name: flow, project_root: root }),
+          udid: DEVICE,
+          step: `run: ${flow}.yaml`,
+          tree: false,
         },
         opts
       ),
@@ -115,7 +120,7 @@ beforeEach(async () => {
     `if (readFileSync(STATE, "utf8") !== "out") throw new Error("still logged in");\n` +
       `if (output.loggedOut !== "login") throw new Error("no fragment output");`
   );
-  await flowStartRecordingTool.execute({}, { name: "t", project_root: root });
+  await flowStartRecordingTool.execute({}, { udid: DEVICE, name: "t", project_root: root });
 });
 afterEach(async () => {
   __resetRecordingsForTesting();
@@ -226,30 +231,31 @@ describe("a fragment recorded as run: in steps:", () => {
   it("runs it when a restart discards the take", async () => {
     await recorder(registry()).run("login");
 
-    const restarted = await flowStartRecordingTool.execute({}, { name: "t", project_root: root });
+    const restarted = await flowStartRecordingTool.execute(
+      {},
+      { udid: DEVICE, name: "t", project_root: root }
+    );
 
     expect(await readState()).toBe("out");
     expect(restarted.message).toContain("ran the kept shutdown: of the fragments");
   });
 
-  it("says so when the shutdown call that ran it is then refused", async () => {
+  it("runs no kept shutdown for a shutdown call that is refused", async () => {
     const r = registry();
     await recorder(r).run("login");
 
     const refused = r.invokeTool("e2e-add-step", {
       name: "t",
       project_root: root,
-      command: "await-ui-element",
-      args: JSON.stringify({
-        udid: "u",
-        condition: "visible",
-        selector: { text: "{{output:nope}}" },
-      }),
+      udid: DEVICE,
+      // A step line refuses a recording tool before anything runs.
+      step: "{ tool: e2e-add-script, args: { path: ../../scripts/need-out.mjs } }",
+      tree: false,
       shutdown: true,
     });
 
-    await expect(refused).rejects.toThrow(/ran the kept shutdown: of the fragments/);
-    expect(await readState()).toBe("out");
+    await expect(refused).rejects.toThrow(/^\[Tool:e2e-add-step\] Nothing ran: .*recording tool/);
+    expect(await readState()).toBe("in");
   });
 
   it("runs a fragment recorded while the finish runs another's shutdown", async () => {

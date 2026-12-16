@@ -50,8 +50,8 @@ export const AUTO_SCREENSHOT_DELAY_MS_BY_TOOL: Record<string, number> = {
   "gesture-tap": 1500,
   "gesture-pinch": 1500,
   "gesture-rotate": 1500,
-  // Only the settle after the last step; each step is an in-app action.
-  "run-sequence": 3000,
+  // Only the settle after the last step, which is an in-app action like a tap.
+  "run-sequence": 1500,
   "button": 1500,
   "tv-remote": 1500,
   "rotate": 1000,
@@ -183,7 +183,7 @@ const BOUNDS_TAIL_RE =
   /\((-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?),(\d+(?:\.\d+)?),(\d+(?:\.\d+)?)\)(?:\s+tap=\([^)]+\))?$/;
 const COORD_TAIL_RE = /\s+(?:@\([^)]+\)|\([^)]+\)(?:\s+tap=\([^)]+\))?)$/;
 const QUOTED_LABEL_RE = /^\S+\s+"((?:\\.|[^"\\])*)"/;
-const KEYBOARD_SUMMARY_Y_RE = /^\[software keyboard visible \(y>=(\d+(?:\.\d+)?)\)/;
+const KEYBOARD_SUMMARY_Y_RE = /^\[software keyboard visible \(-?\d+(?:\.\d+)?,(-?\d+(?:\.\d+)?),/;
 const READABLE_TEXT_RE = /^\S+\s+"| (?:value|hint|id)="/;
 // An `id="..."` names an element but says nothing about what it shows.
 const TEXT_LABEL_RE = /^\S+\s+"| (?:value|hint)="/;

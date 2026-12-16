@@ -10,18 +10,21 @@ import {
   type ToolContext,
 } from "@argent/registry";
 import { flowStartRecordingTool } from "../../../src/tools/flows/flow-start-recording";
-import { flowInsertEchoTool } from "../../../src/tools/flows/flow-insert-echo";
-import { flowAddScriptTool } from "../../../src/tools/flows/flow-add-script";
+import { createFlowInsertEchoTool } from "../../../src/tools/flows/flow-insert-echo";
+import { createFlowAddScriptTool } from "../../../src/tools/flows/flow-add-script";
 import { flowFinishRecordingTool } from "../../../src/tools/flows/flow-finish-recording";
 import { createFlowAddStepTool } from "../../../src/tools/flows/flow-add-step";
 import {
   __resetRecordingsForTesting,
   getRecordingSession,
-  holdsReference,
   parseFlow,
   type FlowStep,
 } from "../../../src/tools/flows/flow-utils";
 import { SCRIPT_STEP_LOG_LIMIT_BYTES } from "../../../src/tools/flows/script/flow-script-executor";
+
+// The registry runs only the guard check of a `when` tag.
+const flowAddScriptTool = createFlowAddScriptTool({} as never);
+const flowInsertEchoTool = createFlowInsertEchoTool({} as never);
 
 /** Real child processes, so the budgets are generous. */
 vi.setConfig({ testTimeout: 30_000 });
@@ -62,7 +65,11 @@ async function steps(name: string, projectRoot = root): Promise<FlowStep[]> {
 }
 
 async function start(name: string, projectRoot = root, ctx?: ToolContext) {
-  return flowStartRecordingTool.execute({}, { name, project_root: projectRoot }, ctx);
+  return flowStartRecordingTool.execute(
+    {},
+    { udid: "device-1", name, project_root: projectRoot },
+    ctx
+  );
 }
 
 async function addScript(
@@ -364,15 +371,6 @@ describe("recording a script step", () => {
     expect(getFailureSignal(err)?.error_code).toBe(FAILURE_CODES.FLOW_ENTRY_UNRECOGNIZED);
   });
 
-  it("is never itself the step an output-reference refusal names", async () => {
-    // What lets the message above say "not this script" without asking: the scan
-    // reads no field a `script:` step has, so a refusal on the append path can
-    // only be about a step that was already in the file.
-    expect(
-      holdsReference({ kind: "script", path: "../../scripts/{{output:user.id}}{{var:V}}.mjs" })
-    ).toBe(false);
-  });
-
   it("leaves a document inside the limit whole and unflagged", async () => {
     await write("scripts/seed.mjs", `output.blob = "y".repeat(1000);`);
     await start("small");
@@ -408,6 +406,8 @@ describe("recording a script step", () => {
     expect(await steps("timed")).toEqual([
       { kind: "script", path: "../../scripts/seed.mjs", timeout: 45000 },
     ]);
+    // One live recording per device: the next one starts after this one ends.
+    await flowFinishRecordingTool.execute({}, { name: "timed", project_root: root } as never);
 
     await start("untimed");
     await addScript("untimed", "../../scripts/seed.mjs");
@@ -427,8 +427,8 @@ describe("recording a script step", () => {
       {
         name: "mixed",
         project_root: root,
-        command: "restart-app",
-        args: JSON.stringify({ udid: "device-1", bundleId: "com.acme.notes" }),
+        udid: "device-1",
+        step: "{ tool: restart-app, args: { bundleId: com.acme.notes } }",
       }
     );
     const finished = await flowFinishRecordingTool.execute({}, {
@@ -439,12 +439,12 @@ describe("recording a script step", () => {
     expect(finished.summary).toEqual([
       "1. echo: seeding",
       "2. script: ../../scripts/seed.mjs (timeout 30000ms)",
-      "3. launch: com.acme.notes",
+      '3. tool: restart-app {"bundleId":"com.acme.notes"}',
     ]);
     expect(await steps("mixed")).toEqual([
       { kind: "echo", message: "seeding" },
       { kind: "script", path: "../../scripts/seed.mjs", timeout: 30000 },
-      { kind: "launch", app: "com.acme.notes" },
+      { kind: "tool", name: "restart-app", args: { bundleId: "com.acme.notes" } },
     ]);
   });
 
@@ -458,6 +458,7 @@ describe("recording a script step", () => {
       "shutdown",
       "timeout",
       "udid",
+      "when",
     ]);
     expect(shape.udid.isOptional()).toBe(true);
 

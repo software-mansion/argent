@@ -7,6 +7,10 @@ sidebar_custom_props:
   icon: terminal
 ---
 
+# CLI reference
+
+<CommandRunner />
+
 | Command                                 | Description                                                                                       |
 | --------------------------------------- | ------------------------------------------------------------------------------------------------- |
 | [`argent init`](#argent-init)           | Install Argent, register the MCP server, and install the skills                                   |
@@ -18,7 +22,7 @@ sidebar_custom_props:
 | [`argent mcp`](#argent-mcp)             | Start the MCP server. Editors start it                                                            |
 | [`argent tools`](#argent-tools)         | List the tools of the tool-server, or describe one tool                                           |
 | [`argent run`](#argent-run)             | Call a tool by name                                                                               |
-| [`argent e2e`](#argent-e2e)             | Run, list, or check e2e tests                                                                     |
+| [`argent e2e`](#argent-e2e)             | Run, list, or check E2E tests                                                                     |
 | `argent flow`                           | Alias for `e2e`                                                                                   |
 | [`argent server`](#argent-server)       | Start, inspect, and stop the shared tool-server: `start` / `status` / `stop` / `logs`             |
 | [`argent lens`](#argent-lens)           | Open Argent Lens bound to a new coding-agent session (macOS)                                      |
@@ -155,13 +159,13 @@ argent run describe --udid <OTHER_UDID>
 
 ## `argent e2e`
 
-`argent e2e` replays e2e tests without an agent. `argent flow` is an alias.
+`argent e2e` replays E2E tests without an agent. `argent flow` is an alias.
 
 | Subcommand                       | Description                                                                |
 | -------------------------------- | -------------------------------------------------------------------------- |
-| `run <name \| path.yaml \| dir>` | Run a saved e2e test, an e2e test file, or the e2e tests in a directory    |
-| `list [dir]`                     | List the e2e tests in `.argent/e2e` and `.argent/flows`, or in a directory |
-| `check <name \| path.yaml>`      | Check an e2e test without a device and without running a step              |
+| `run <name \| path.yaml \| dir>` | Run a saved E2E test, an E2E test file, or the E2E tests in a directory    |
+| `list [dir]`                     | List the E2E tests in `.argent/e2e` and `.argent/flows`, or in a directory |
+| `check <name \| path.yaml>`      | Check an E2E test without a device and without running a step              |
 
 The [`argent e2e` command](/docs/reference/e2e-yaml#the-argent-e2e-command) section of the E2E YAML reference lists the options of each subcommand.
 

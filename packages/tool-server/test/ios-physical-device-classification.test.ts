@@ -50,6 +50,8 @@ const PHYSICAL_IOS_PORTED_TOOLS: readonly string[] = [
   "launch-app",
   "restart-app",
   "reinstall-app",
+  "uninstall-app",
+  "clipboard",
   "screenshot",
   "describe",
   "keyboard",
@@ -68,6 +70,8 @@ const PHYSICAL_IOS_PORTED_TOOLS: readonly string[] = [
   // returns, so waits and taps see identical frames.
   "await-ui-element",
   "await-screen-idle",
+  // Prints the runner tree e2e replay reads on a phone (queryIosDeviceFlowTree).
+  "e2e-tree",
   // Outer gate only: each step still pre-flights its own capability.
   "run-sequence",
   // Live captures go through the runner's device-wide screenshot. The diff

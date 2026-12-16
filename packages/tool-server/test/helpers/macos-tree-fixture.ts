@@ -276,7 +276,7 @@ export function fakeMacosLibrary(
       throw new Error("fake library: launch");
     },
     isConnected: () => true,
-    handshake: () => ({ bundleId: MACOS_BUNDLE_ID, pid: 4242, platform: "macos", protocol: 1 }),
+    handshake: () => ({ bundleId: MACOS_BUNDLE_ID, pid: 4242, platform: "macos", protocol: 2 }),
     watchSuspensions: async () => null,
     startNetworkCapture: async () => ({ armed: true }),
     stopNetworkCapture: async () => ({ confirmed: true }),

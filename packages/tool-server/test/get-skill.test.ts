@@ -87,12 +87,12 @@ describe("get-skill tool", () => {
 
     const parentSkill = await getSkillTool.execute(
       {},
-      { name: "argent-create-e2e", reference: "../SKILL.md#stable-selectors" }
+      { name: "argent-create-e2e", reference: "../SKILL.md#verify-the-recording" }
     );
     expect("references" in parentSkill).toBe(true);
     if ("references" in parentSkill) {
       expect(parentSkill.name).toBe("argent-create-e2e");
-      expect(parentSkill.content).toContain("Stable selectors");
+      expect(parentSkill.content).toContain("Verify the recording");
     }
 
     const crossSkill = await getSkillTool.execute(

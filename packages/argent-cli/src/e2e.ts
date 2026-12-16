@@ -9,6 +9,7 @@ import {
   FAILURE_CODES,
   FLOW_NAME_PATTERN,
   SELECTABLE_PLATFORMS,
+  TOOL_FILE_EXTENSIONS,
   e2eShadowWarning,
   resolveE2eFile,
 } from "@argent/registry";
@@ -174,7 +175,9 @@ Run a YAML e2e test without an LLM in the loop. \`run\` takes any of these forms
 For a name and for a file path alike, the
 filename (minus .yaml) names the run's report and artifacts, so it must
 contain only letters, numbers, "_", or "-" — the same charset a name must
-match. A test is standalone when its first non-\`echo\`/\`script\` step is \`launch\`.
+match. A test is standalone when it starts with \`launch\`, after only \`echo\`,
+\`script\`, output \`assert\`, and \`system-settings\` steps, or a \`when\` block
+with a platform or output guard that holds only those.
 Other tests are fragments and use the device's current state. Exception: a fragment whose first step \`run:\`s a chromium standalone
 test boots that test's app before step 1 — when that launch is unambiguously
 chromium (a lone \`{ chromium: ... }\` target, --platform chromium, or a
@@ -216,8 +219,8 @@ returns:
   - the e2e test file and the run: fragments that it reaches
   - each e2e test that a tool: e2e-execute step names with name (a nested test)
   - the snapshot baselines of each run
-  - each .png or .yaml file that a tool: step takes as a file argument by an
-    absolute path
+  - each file that a tool: step takes as a file argument by an absolute path,
+    if it ends in one of ${TOOL_FILE_EXTENSIONS.join(", ")}
 The tool-server rejects the test before the first step when the test, a
 fragment or a nested test has one of these steps:
   - a script: step
@@ -226,7 +229,7 @@ fragment or a nested test has one of these steps:
   - a tool: step that records an e2e test
   - a tool: step that takes a directory, an app or an output directory
   - a tool: step whose tool builds a file path from several arguments
-  - a tool: step that names a relative path or a file other than .png or .yaml
+  - a tool: step that names a relative path or a file with another extension
 Without a link, all step kinds run.
 
 Subcommands:
@@ -1722,6 +1725,8 @@ function rejectionVerdict(code: string | undefined): string {
       return "not run (no device resolved)";
     case FAILURE_CODES.FLOW_REQUIREMENTS_UNMET:
       return "not run (requires not met)";
+    case FAILURE_CODES.FLOW_RECORDING_OPEN:
+      return "not run (recording open)";
     case FAILURE_CODES.FILE_INPUT_UPLOAD_FAILED:
       return "not run (upload failed)";
     default:

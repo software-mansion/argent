@@ -441,7 +441,7 @@ describe.skipIf(process.platform !== "darwin")("Mac app lifecycle (fake library)
       bundleId: BUNDLE_ID,
       pid: booted.pid,
       platform: "macos",
-      protocol: 1,
+      protocol: 2,
       libraryVersion: "fake",
     });
     await expect(app.call("Echo", { a: 1 })).resolves.toMatchObject({
@@ -2705,7 +2705,7 @@ describe.skipIf(process.platform !== "darwin")("Mac app lifecycle (fake library)
       /crashing on purpose/,
     ],
     ["never answers", "--mode=silent", "HANDSHAKE_TIMEOUT", /main thread/],
-    ["speaks another protocol", "--mode=bad-protocol", "HANDSHAKE_INVALID", /protocol 2/],
+    ["speaks another protocol", "--mode=bad-protocol", "HANDSHAKE_INVALID", /protocol 3/],
     ["is refused by the helper", "--helper-fails", "SPAWN_FAILED", /refused on purpose/],
   ] as const)(
     "a launch whose app %s fails with its reason and leaves no copy",
@@ -3136,6 +3136,9 @@ describe.skipIf(process.platform !== "darwin")("process checks outside a UTF-8 l
     const executable = path.join(appDir, "Żółw");
     fs.copyFileSync("/bin/sleep", executable);
     fs.chmodSync(executable, 0o755);
+    // macOS kills a copy of a system binary run outside the system volume and
+    // shows a "damaged app" dialog; an ad hoc signature makes it an ordinary binary.
+    execFileSync("codesign", ["--force", "--sign", "-", executable], { stdio: "ignore" });
     sleeper = spawn(executable, ["30"], { stdio: "ignore" });
     const pid = sleeper.pid!;
     await waitUntil(() => pidAlive(pid));

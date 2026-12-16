@@ -1,26 +1,159 @@
-.prompts {
+.gallery {
   margin: 0 0 32px;
-  padding: 8px 0;
+}
+
+.withPlayer {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 220px;
+  gap: 24px;
+  align-items: start;
+}
+
+@media (max-width: 720px) {
+  .withPlayer {
+    grid-template-columns: minmax(0, 1fr);
+    justify-items: center;
+  }
+}
+
+.prompts {
+  width: 100%;
+  margin: 0;
+  padding: 8px 8px 8px 0;
+  list-style: none;
   border-left: 3px solid var(--ifm-color-primary);
   background: var(--swm-off-background);
   border-radius: 0 var(--swm-radius-small) var(--swm-radius-small) 0;
 }
 
-.prompts ul {
+.item {
+  display: flex;
+  align-items: center;
+  gap: 4px;
   margin: 0;
-  padding: 0;
-  list-style: none;
 }
 
-.prompts li {
-  margin: 0;
-  padding: 6px 16px 6px 32px;
-  text-indent: -16px;
+.prompt {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 6px 10px 6px 16px;
   font-family: var(--swm-code-font);
   font-size: 0.9375rem;
+  line-height: 1.5;
+  text-align: left;
+  color: var(--ifm-font-color-base);
+  background: none;
+  border: none;
+  border-radius: 0 var(--swm-radius-small) var(--swm-radius-small) 0;
 }
 
-.prompts li::before {
+.text {
+  flex: 1;
+  padding-left: 16px;
+  text-indent: -16px;
+}
+
+.text::before {
   content: "> ";
   color: var(--ifm-color-primary);
+}
+
+button.prompt {
+  cursor: pointer;
+}
+
+button.prompt:hover,
+.selected button.prompt {
+  background-color: var(--swm-background);
+}
+
+.selected button.prompt {
+  font-weight: 500;
+}
+
+.play {
+  flex: none;
+  color: var(--swm-navy-light-60);
+}
+
+.selected .play,
+button.prompt:hover .play {
+  color: var(--ifm-color-primary);
+}
+
+.copy {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  color: var(--swm-navy-light-60);
+  background: none;
+  border: none;
+  border-radius: var(--swm-radius-small);
+  cursor: pointer;
+}
+
+.copy:hover {
+  color: var(--ifm-color-primary);
+  background-color: var(--swm-background);
+}
+
+.copied {
+  color: var(--ifm-color-primary);
+}
+
+.status {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+:root[data-theme="dark"] .play,
+:root[data-theme="dark"] .copy {
+  color: var(--swm-navy-dark-60);
+}
+
+:root[data-theme="dark"] .selected .play,
+:root[data-theme="dark"] button.prompt:hover .play,
+:root[data-theme="dark"] .copy:hover,
+:root[data-theme="dark"] .copied {
+  color: var(--ifm-color-primary);
+}
+
+.prompt:focus-visible,
+.copy:focus-visible {
+  outline: 2px solid var(--ifm-color-primary);
+  outline-offset: -2px;
+}
+
+.player {
+  width: 220px;
+  margin: 0;
+}
+
+.player video {
+  width: 100%;
+  height: auto;
+}
+
+.captions {
+  display: grid;
+}
+
+.caption {
+  grid-area: 1 / 1;
+  visibility: hidden;
+}
+
+.currentCaption {
+  visibility: visible;
 }

@@ -12,7 +12,7 @@
 //   --args '<json>'       (whole-payload escape hatch; merges with parsed flags)
 //   --args -              (read whole-payload JSON from stdin)
 //
-// Exception: a tool whose own schema declares an `args` property (e.g. flow-add-step)
+// Exception: a tool whose own schema declares an `args` property
 // has no whole-payload hatch — `--args <value>` is that field, coerced by its declared
 // type; use individual flags / --<field>-json instead.
 //

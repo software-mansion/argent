@@ -1,4 +1,5 @@
-import { FAILURE_CODES, FailureError } from "@argent/registry";
+import { randomUUID } from "node:crypto";
+import { FAILURE_CODES, FailureError, getFailureSignal } from "@argent/registry";
 import type { ChromiumCdpApi } from "../../../blueprints/chromium-cdp";
 import type { CDPClient } from "../../../utils/debugger/cdp-client";
 import type { DescribeNode, DescribeTreeData } from "../contract";
@@ -20,7 +21,39 @@ const DESCRIBE_FAILURE = {
  */
 export interface ChromiumWalkLimits {
   maxDepth: number;
+  /** The units the elements in the window may take. */
   maxNodes: number;
+  /**
+   * The units the fill outside the window may bring the total to; at most `maxNodes`.
+   * Default: `maxNodes`.
+   */
+  fillNodes?: number;
+  /**
+   * The runner read: give each node the runner can address `cover`, the element that a tap
+   * at the node's centre reaches when that is an unrelated element. The host names it.
+   */
+  hitTest?: boolean;
+  /**
+   * The runner read: the states as the other platforms give them. `checkable` and `checked`
+   * for a checkbox, a radio, `aria-checked`, and `aria-pressed` (none when mixed), `selected`
+   * for `aria-selected`, and `disabled` for `:disabled` or `aria-disabled`, with
+   * `ariaDisabled` when only `aria-disabled` holds (a click still reaches the control). A
+   * checkbox or a radio is named by its labels, never by its form value.
+   */
+  states?: boolean;
+  /**
+   * The runner read: the root's `scrollPosition` holds the scroll offsets, in CSS pixels, of
+   * the page and of each scroller the walk keeps, in page order. A scroller's entry starts
+   * with its frame on the screen (`x,y,w,h@left,top`).
+   */
+  scrollPositions?: boolean;
+}
+
+/** What covers a node of the runner read (`hitTest`), as the page sends it. */
+export interface ChromiumCover {
+  role: string;
+  label?: string;
+  identifier?: string;
 }
 
 const DEFAULT_WALK_LIMITS: ChromiumWalkLimits = { maxDepth: 60, maxNodes: 5000 };
@@ -34,11 +67,60 @@ function intForScript(value: number, fallback: number): number {
 // In-page script returning a JSON tree shaped like `DescribeNode`, with frames
 // normalized to fractions of window.innerWidth/innerHeight — the same contract as
 // iOS/Android, so the frame-centre tap math is shared.
-const buildDescribeDomScript = ({ maxDepth, maxNodes }: ChromiumWalkLimits) => `(() => {
+//
+// The walk does not spend the node budget in page order: on a long page that would go to
+// the elements above the window. A selection picks the elements first (every element in
+// the window, then the ones nearest to it) and the walk visits only those, in page order.
+// See "Window-first selection" below.
+export const buildDescribeDomScript = ({
+  maxDepth,
+  maxNodes,
+  fillNodes,
+  hitTest,
+  states,
+  scrollPositions,
+}: ChromiumWalkLimits) => `(() => {
   const MAX_DEPTH = ${intForScript(maxDepth, DEFAULT_WALK_LIMITS.maxDepth)};
   const MAX_NODES = ${intForScript(maxNodes, DEFAULT_WALK_LIMITS.maxNodes)};
+  // The units the fill outside the window may bring the total to.
+  const FILL_NODES = Math.min(MAX_NODES, ${intForScript(fillNodes ?? maxNodes, DEFAULT_WALK_LIMITS.maxNodes)});
+  const HIT_TEST = ${hitTest === true};
+  const STATES = ${states === true};
+  const SCROLL_POSITIONS = ${scrollPositions === true};
+  // The scroll offsets of the scrollers the walk keeps, in page order (SCROLL_POSITIONS).
+  const scrollOffsets = [];
+  // A page that replaced Map gets a linear nodeMap, too slow for a map of every element
+  // the selection queues: such a page gets the walk in page order.
+  const SELECT = typeof nodeMap().size === "number";
+  // Seeds: a grid of hit-test points, GRID_PX screen pixels apart, at most
+  // GRID_MAX_POINTS inside the window, plus edge and corner points.
+  const GRID_PX = 200;
+  const GRID_MAX_POINTS = 28;
+  const CORNER_PX = 12;
+  // A button floating 16 to 24 pixels from a corner (an action button, a chat launcher,
+  // back to top), whose parent can be anywhere.
+  const FLOAT_PX = 40;
+  // Long lists: a block parent with LAZY_MIN or more children whose LAZY_SAMPLE sampled
+  // rects follow block order gets its children in the window by binary search, and the
+  // rest read outward by index as the selection needs them.
+  const LAZY_MIN = 64;
+  const LAZY_SAMPLE = 16;
+  // The children with a box outside the window that the search looks past at each end
+  // of a long list in the window.
+  const LAZY_OUT = 64;
+  const BLOCK_DISPLAYS = /^(block|flow-root|list-item|inline-block|table|inline-table|table-row-group|table-header-group|table-footer-group)$/;
+  // The selection left out elements outside the window only.
+  let cutOutsideWindow = false;
   let nodeBudget = MAX_NODES;
+  // The node budget ran out: the walk stops there.
   let truncated = false;
+  // An element the walk would emit was past MAX_DEPTH: the walk left it out
+  // and went on with its siblings.
+  let depthCut = false;
+  // Cut points so far: a depth cut, the element where the node budget ran out,
+  // and each element the walk skipped after that. A node is marked
+  // \`cutInside\` when its text lost something to a cut (see \`walk\`).
+  let cutCount = 0;
   const w = window.innerWidth;
   const h = window.innerHeight;
   if (!w || !h) return JSON.stringify({ tree: null, error: "viewport is zero" });
@@ -102,9 +184,11 @@ const buildDescribeDomScript = ({ maxDepth, maxNodes }: ChromiumWalkLimits) => `
   const getOffsetLeft = protoGetter(HTMLElement.prototype, "offsetLeft");
   const getOffsetTop = protoGetter(HTMLElement.prototype, "offsetTop");
   const getOffsetParent = protoGetter(HTMLElement.prototype, "offsetParent");
+  const getLabels = protoGetter(HTMLInputElement.prototype, "labels");
   const getAttr = Element.prototype.getAttribute;
   const hasAttr = Element.prototype.hasAttribute;
   const getBCR = Element.prototype.getBoundingClientRect;
+  const getClientRects = Element.prototype.getClientRects;
   const matchesSel = Element.prototype.matches;
   // Document's named getter is [LegacyOverrideBuiltIns] (like a form's): a
   // <form name="activeElement"> shadows document.activeElement, so both focus
@@ -112,6 +196,7 @@ const buildDescribeDomScript = ({ maxDepth, maxNodes }: ChromiumWalkLimits) => `
   const getOwnerDocument = protoGetter(Node.prototype, "ownerDocument");
   const getActiveElement = protoGetter(docProto, "activeElement");
   const getDocBody = protoGetter(docProto, "body");
+  const getScrollingElement = protoGetter(docProto, "scrollingElement");
   const getRootNode = Node.prototype.getRootNode;
   const nodeContains = Node.prototype.contains;
   const docElementsFromPoint = docProto.elementsFromPoint;
@@ -122,6 +207,15 @@ const buildDescribeDomScript = ({ maxDepth, maxNodes }: ChromiumWalkLimits) => `
     return getNodeType.call(root) === 9
       ? docElementsFromPoint.call(root, x, y)
       : root.elementsFromPoint(x, y);
+  }
+
+  function scrollOffset(el) {
+    return Math.round(getScrollLeft.call(el)) + "," + Math.round(getScrollTop.call(el));
+  }
+
+  function frameKey(f) {
+    const r = (n) => Math.round(n * 1000) / 1000;
+    return r(f.x) + "," + r(f.y) + "," + r(f.width) + "," + r(f.height);
   }
 
   function nodeRole(el) {
@@ -170,6 +264,10 @@ const buildDescribeDomScript = ({ maxDepth, maxNodes }: ChromiumWalkLimits) => `
     }
     const aria = (getAttr.call(el, "aria-label") || "").trim();
     if (aria) return aria.slice(0, NAME_MAX);
+    if (STATES && isCheckInput(el)) {
+      const t = checkInputName(el) || getAttr.call(el, "title");
+      return t ? t.slice(0, NAME_MAX) : null;
+    }
     if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
       if (el.placeholder) return el.placeholder.slice(0, NAME_MAX);
       // Chrome never names a text field by its value; describe does, so a filled one reads.
@@ -1105,6 +1203,7 @@ const buildDescribeDomScript = ({ maxDepth, maxNodes }: ChromiumWalkLimits) => `
   }
 
   function isDisabled(el) {
+    if (STATES) return matches(el, ":disabled") || getAttr.call(el, "aria-disabled") === "true";
     if (hasAttr.call(el, "disabled")) return true;
     if (getAttr.call(el, "aria-disabled") === "true") return true;
     return false;
@@ -1117,6 +1216,34 @@ const buildDescribeDomScript = ({ maxDepth, maxNodes }: ChromiumWalkLimits) => `
     const v = getAttr.call(el, "aria-checked");
     if (v === "true") return true;
     return false;
+  }
+
+  function isCheckInput(el) {
+    return el instanceof HTMLInputElement && (el.type === "checkbox" || el.type === "radio");
+  }
+
+  // The on/off state (STATES): true or false, or null for an element with none or a mixed
+  // one (an indeterminate checkbox, aria-checked or aria-pressed "mixed").
+  function toggleState(el) {
+    if (isCheckInput(el)) return el.type === "checkbox" && el.indeterminate ? null : el.checked;
+    for (const attr of ["aria-checked", "aria-pressed"]) {
+      const v = getAttr.call(el, attr);
+      if (v === "true") return true;
+      if (v === "false") return false;
+      if (v === "mixed") return null;
+    }
+    return null;
+  }
+
+  // A checkbox's or a radio's name from its <label> elements (STATES), as iOS Safari and
+  // Android Chrome name it; null with none.
+  function checkInputName(el) {
+    const parts = [];
+    for (const label of getLabels.call(el) || []) {
+      const text = labelText(label, readsAsSelf(el, label) ? el : null).trim();
+      if (text) parts.push(text);
+    }
+    return parts.length > 0 ? parts.join(" ").slice(0, NAME_MAX) : null;
   }
 
   function isPassword(el) {
@@ -1164,6 +1291,58 @@ const buildDescribeDomScript = ({ maxDepth, maxNodes }: ChromiumWalkLimits) => `
   const NO_AREA = { left: 0, top: 0, right: 0, bottom: 0 };
   // Content a box skips paints nowhere, whatever its position.
   const SKIPPED = { flow: NO_AREA, abs: NO_AREA, fixed: NO_AREA };
+
+  // What the read keeps for each element it looks at: one map to a slot number, and the
+  // slot's data in arrays: its DOMRect (read once: the selection, hidden(), boxless() and
+  // the frame read it for the same layout), its selection state, the style the selection
+  // read (for walk() to reuse), and the values of the slot maps below. Not a map for each
+  // kind of data: a map of 5000 elements holds about 115 KB to the end of a read, and all a
+  // read holds that long goes to old space, where it brings the next full GC nearer. Plain
+  // arrays, not typed ones: V8 counts a typed array's memory outside the heap toward the
+  // next full GC too. Set up with the selection; no slots without it.
+  const slotOf = SELECT ? nodeMap() : null;
+  const slotRect = [];
+  const slotSel = [];
+  const slotStyle = [];
+  function slotFor(el) {
+    let s = slotOf.get(el);
+    if (s === undefined) {
+      s = slotOf.size;
+      slotOf.set(el, s);
+      slotRect.push(null);
+      slotSel.push(0);
+      slotStyle.push(null);
+    }
+    return s;
+  }
+  function rectOf(el) {
+    if (!slotOf) return getBCR.call(el);
+    const s = slotFor(el);
+    return slotRect[s] || (slotRect[s] = getBCR.call(el));
+  }
+  // An element-keyed map on the slots: a value array by slot number, no table of its own. A
+  // plain map without the selection.
+  const UNSET = {};
+  function slotMap() {
+    if (!slotOf) return nodeMap();
+    const vals = [];
+    const at = (k) => {
+      const s = slotOf.get(k);
+      return s !== undefined && s < vals.length ? vals[s] : UNSET;
+    };
+    return {
+      has: (k) => at(k) !== UNSET,
+      get: (k) => {
+        const v = at(k);
+        return v === UNSET ? undefined : v;
+      },
+      set: (k, v) => {
+        const s = slotFor(k);
+        while (vals.length <= s) vals.push(UNSET);
+        vals[s] = v;
+      },
+    };
+  }
 
   // An element-keyed map. A page's top-level \`class Map\` shadows only the bare name,
   // but \`var Map = ...\` replaces globalThis.Map (with Immutable.Map, say, whose set
@@ -1222,10 +1401,12 @@ const buildDescribeDomScript = ({ maxDepth, maxNodes }: ChromiumWalkLimits) => `
 
   // Each walked element's scrollers, its own last when it scrolls; the elements a
   // scroller cuts are anchored once the whole tree has been walked.
-  const chains = nodeMap();
+  const chains = slotMap();
   const cuts = [];
   // Each emitted node's unclipped extent and the scrollers measured against it.
   const extents = nodeMap();
+  // Each emitted node's cut points: those that came while its walk ran.
+  const cutsIn = nodeMap();
 
   // An element's parent in the flat tree: its slot, else its parent, a shadow root's host.
   function flatParent(n) {
@@ -1530,7 +1711,7 @@ const buildDescribeDomScript = ({ maxDepth, maxNodes }: ChromiumWalkLimits) => `
   // is its own, and base its flat parent's when the caller has it. An HTML inline box
   // ignores its own, a top-layer box its ancestors'. Memoized, and climbed without
   // recursion: display: contents chains can nest thousands deep.
-  const linears = nodeMap();
+  const linears = slotMap();
   function linearTransform(el, style, base) {
     if (linears.has(el)) return linears.get(el);
     const chain = [el];
@@ -1949,7 +2130,7 @@ const buildDescribeDomScript = ({ maxDepth, maxNodes }: ChromiumWalkLimits) => `
   // frame spanning their children rather than their own 0x0 rect.
   function boxless(el, style) {
     if (style.display === "contents") return true;
-    const r = getBCR.call(el);
+    const r = rectOf(el);
     return r.width <= 0 || r.height <= 0;
   }
 
@@ -1965,7 +2146,7 @@ const buildDescribeDomScript = ({ maxDepth, maxNodes }: ChromiumWalkLimits) => `
     // inherits but a descendant can override it back to visible, so cutting the subtree
     // would drop painted content. walk() descends and suppresses only this element's own
     // paint (see \`invisibleSelf\`), pruning it only if no visible descendant survives.
-    const r = getBCR.call(el);
+    const r = rectOf(el);
     if (r.width > 0 && r.height > 0) return false;
     // Zero-area box: prune it only when it clips its overflow (a collapsed
     // overflow:hidden container hides its in-flow content). With the default
@@ -2177,13 +2358,56 @@ const buildDescribeDomScript = ({ maxDepth, maxNodes }: ChromiumWalkLimits) => `
     return { x: minX, y: minY, width: maxRight - minX, height: maxBottom - minY };
   }
 
-  function walk(el, depth, clips = NO_CLIP, unseenSlot = false, base = IDENTITY) {
-    if (truncated) return null;
-    if (depth > MAX_DEPTH) return null;
+  // Whether an element past MAX_DEPTH holds something the walk would emit: not
+  // hidden(), and an element inside it, or text, a name, a tap or an id of its own.
+  function emitsPastDepth(el, style) {
+    if (getChildrenEls.call(el).length > 0) return true;
+    const shadow = getShadowRoot.call(el);
+    if (shadow && shadow.children.length > 0) return true;
+    if (style.visibility !== "visible") return false;
+    return Boolean(
+      ownText(el, style) ||
+        accessibleName(el) ||
+        isInteractive(el) ||
+        getAttr.call(el, "id") ||
+        getAttr.call(el, "data-testid") ||
+        getAttr.call(el, "data-test-id")
+    );
+  }
+
+  function walk(el, depth, clips = NO_CLIP, unseenSlot = false, base = IDENTITY, lazyParent = false) {
+    if (truncated && !SELECT) {
+      cutCount++;
+      return null;
+    }
     if (!(el instanceof Element)) return null;
-    const style = window.getComputedStyle(el);
+    // The selection left it out (not one it skipped as hidden or past the depth cap):
+    // a cut in the window, or outside it. No style read: the walk stops here. A child of a
+    // lazily read parent that was never queued lies outside the window by block order.
+    const elSlot = SELECT ? slotOf.get(el) : undefined;
+    const selSt = elSlot === undefined ? SEL_NONE : slotSel[elSlot];
+    if (SELECT && depth <= MAX_DEPTH && selSt < SEL_ADMITTED) {
+      const d = selSt === SEL_IN ? 0 : selSt === SEL_OUT || lazyParent ? 1 : boxDist(el, 1);
+      if (d === 0) {
+        truncated = true;
+        cutCount++;
+      } else {
+        cutOutsideWindow = true;
+      }
+      return null;
+    }
+    const style = (elSlot !== undefined && slotStyle[elSlot]) || window.getComputedStyle(el);
+    if (depth > MAX_DEPTH) {
+      // A hidden or empty element there is no cut: the walk would emit nothing for it.
+      if (!hidden(el, style) && emitsPastDepth(el, style)) {
+        depthCut = true;
+        cutCount++;
+      }
+      return null;
+    }
     const t = linearTransform(el, style, base);
-    if (hidden(el, style)) {
+    // An element the selection admitted passed hidden() there.
+    if (selSt !== SEL_ADMITTED && hidden(el, style)) {
       pruned.set(el, clips);
       return null;
     }
@@ -2194,15 +2418,33 @@ const buildDescribeDomScript = ({ maxDepth, maxNodes }: ChromiumWalkLimits) => `
     // large fully-hidden subtree (a closed drawer/modal) exhaust the budget and
     // truncate genuinely visible content elsewhere in the tree. Its visible
     // descendants, if any, still consume the budget themselves.
-    if (style.visibility === "visible") {
+    if (SELECT) {
+      // Admitted (checked at the top).
+    } else if (style.visibility === "visible") {
       if (nodeBudget <= 0) {
         truncated = true;
+        cutCount++;
         return null;
       }
       nodeBudget--;
     }
+    const cutsBefore = cutCount;
+    // Whether a cut left out text this node's flow text holds: a child the cut
+    // dropped, a cut a promoted child does not account for, or a child whose own
+    // text lost some. Not a child with an id or a password: the flow flatten keeps
+    // its text off this node, so a cut inside it shortens only its own.
+    let lostText = false;
+    const took = (c, before) => {
+      const cuts = cutCount - before;
+      if (cuts === 0) return;
+      if (!c || cuts > (cutsIn.get(c) || 0)) lostText = true;
+      else if (c.cutInside && !c.identifier && !c.password) lostText = true;
+    };
 
-    if (inTopLayer(el, style)) clips = NO_CLIP;
+    const topLayer = inTopLayer(el, style);
+    if (topLayer) clips = NO_CLIP;
+    // A modal's backdrop takes the taps of the whole window.
+    if (HIT_TEST && topLayer) coversWindow = true;
     let clip = ownClip(clips, style);
     if (unseenSlot && clip && paintsOutside(el, clip)) {
       clips = NO_CLIP;
@@ -2228,19 +2470,37 @@ const buildDescribeDomScript = ({ maxDepth, maxNodes }: ChromiumWalkLimits) => `
     if (shadow) {
       for (const child of shadow.children) {
         const kidClips = legendClips.has(child) ? legendClips.get(child) : inner;
+        const before = cutCount;
         const c = walk(child, depth + 1, kidClips, false, t);
+        took(c, before);
         if (c) shadowResults.push(c);
       }
     }
 
     const childResults = [];
+    const lazyRec = SELECT ? lazyParents.get(el) : undefined;
+    const lazyEl = !!lazyRec;
+    // A lazily read parent: walk only the children the selection read (a range by index,
+    // plus out-of-order ones); the rest lie outside the window by block order.
+    let order = null;
+    if (lazyRec && (lazyRec.lo > 0 || lazyRec.hi < kids.length)) {
+      cutOutsideWindow = true;
+      order = [];
+      const extra = lazyRec.extra.filter((i) => i < lazyRec.lo || i >= lazyRec.hi).sort((x, y) => x - y);
+      let k = 0;
+      while (k < extra.length && extra[k] < lazyRec.lo) order.push(extra[k++]);
+      for (let i = lazyRec.lo; i < lazyRec.hi; i++) order.push(i);
+      while (k < extra.length) order.push(extra[k++]);
+    }
     // An element with no open shadow root may have a closed one, whose slots the walker
     // cannot see.
     const closedHost = !shadow && canHostShadow(el);
     // A closed <details> lays out only its first <summary> child.
     const closed = isHtml(el, "details") && closedDetails(el);
     const summary = closed ? Array.prototype.find.call(kids, (k) => isHtml(k, "summary")) : null;
-    for (let i = 0; i < kids.length; i++) {
+    const kidCount = order ? order.length : kids.length;
+    for (let q = 0; q < kidCount; q++) {
+      const i = order ? order[q] : q;
       const slot = getAssignedSlot.call(kids[i]);
       const unwalked = slot && !slotClips.has(slot) ? prunedSlotClips(slot) : undefined;
       // Of what a slot in a pruned element holds, only content escaping its clips paints.
@@ -2262,7 +2522,9 @@ const buildDescribeDomScript = ({ maxDepth, maxNodes }: ChromiumWalkLimits) => `
                 ? slotClips.get(slot)
                 : unwalked || inner;
       const kidBase = slot ? linears.get(slot) : t;
-      const c = walk(kids[i], depth + 1, kidClips, closedHost && !slot, kidBase);
+      const before = cutCount;
+      const c = walk(kids[i], depth + 1, kidClips, closedHost && !slot, kidBase, lazyEl);
+      took(c, before);
       if (c) childResults.push(c);
     }
     childResults.push(...shadowResults);
@@ -2276,6 +2538,11 @@ const buildDescribeDomScript = ({ maxDepth, maxNodes }: ChromiumWalkLimits) => `
     const text = invisibleSelf || closed || skipsContent(el, style) ? "" : ownText(el, style);
     const name = invisibleSelf ? null : accessibleName(el);
     const clickable = invisibleSelf ? false : isInteractive(el);
+    // A state the runner read gives (STATES): the wrapper that holds it is not pruned.
+    const stateful =
+      STATES &&
+      !invisibleSelf &&
+      (toggleState(el) !== null || getAttr.call(el, "aria-selected") === "true");
     const role = nodeRole(el);
     // getAttribute, not el.id: like .title, a named form control can clobber the .id
     // property to a DOM node, which would then break JSON.stringify of the tree.
@@ -2335,6 +2602,7 @@ const buildDescribeDomScript = ({ maxDepth, maxNodes }: ChromiumWalkLimits) => `
         !name &&
         !text &&
         !id &&
+        !stateful &&
         childResults.length === 1 &&
         (role === "div" || invisibleSelf)
       ) {
@@ -2344,10 +2612,14 @@ const buildDescribeDomScript = ({ maxDepth, maxNodes }: ChromiumWalkLimits) => `
         // (list, nav, section, listitem, ...) is kept so its role isn't lost —
         // mirroring the role === "div" gate on the boxed structural collapse
         // below.
+        if (HIT_TEST && coverSource(selfFrame, childResults, t !== base, style)) {
+          coverSources.push(el, childResults[0]);
+          coverBoxes.push(el, selfFrame);
+        }
         return childResults[0];
       }
     } else {
-      r = getBCR.call(el);
+      r = rectOf(el);
       selfFrame = normRect(visibleBox(el, style, r, clip));
     }
     if (scs && r && selfFrame.width > 0 && selfFrame.height > 0) {
@@ -2388,8 +2660,14 @@ const buildDescribeDomScript = ({ maxDepth, maxNodes }: ChromiumWalkLimits) => `
       !text &&
       !id &&
       !scrollable &&
+      !stateful &&
       role === "div"
     ) {
+      if (HIT_TEST && coverSource(selfFrame, childResults, t !== base, style)) {
+        // Its own box too: a backdrop around a dialog panel takes the taps around it.
+        coverSources.push(el, childResults[0]);
+        coverBoxes.push(el, selfFrame);
+      }
       return childResults[0];
     }
     const node = {
@@ -2397,12 +2675,24 @@ const buildDescribeDomScript = ({ maxDepth, maxNodes }: ChromiumWalkLimits) => `
       frame: selfFrame,
       children: childResults,
     };
+    // The node's text holds only what came before a cut.
+    if (lostText) node.cutInside = true;
+    if (cutCount > cutsBefore) cutsIn.set(node, cutCount - cutsBefore);
     if (scs && r) extents.set(node, { r, scs });
     if (clipBounds) {
       node.clipBounds = clipBounds;
       if (cut) cuts.push({ ...cut, node });
     }
     if (name) node.label = name;
+    else if (stateful && !text) {
+      // Named by the text inside it, as Chrome names a button or a tab from its
+      // content. The text stays on the child too, which a text check takes first.
+      const inner = labelText(el, null).replace(/\\s+/g, " ").trim();
+      if (inner) {
+        node.label = inner.slice(0, NAME_MAX);
+        node.borrowedLabel = true;
+      }
+    }
     // A form control shows its current value, not its child text; its name stays the label.
     const field = invisibleSelf ? null : formValue(el);
     const value = field !== null ? field : text;
@@ -2410,12 +2700,28 @@ const buildDescribeDomScript = ({ maxDepth, maxNodes }: ChromiumWalkLimits) => `
     if (id) node.identifier = id;
     if (clickable) node.clickable = true;
     if (isDisabled(el)) node.disabled = true;
-    if (isChecked(el)) node.checked = true;
+    if (STATES) {
+      // Disabled by aria-disabled alone. A control that matches :disabled (also one in a
+      // disabled fieldset) gets no click event; an aria-disabled one does, and the page can
+      // act on it.
+      if (node.disabled && !matches(el, ":disabled")) node.ariaDisabled = true;
+      const on = toggleState(el);
+      if (on !== null) node.checkable = true;
+      if (on === true) node.checked = true;
+      // A toggle's "0" or "1" value reads as its state (isToggleValue); on the web it is
+      // text the control shows, such as a page number, so it becomes the name.
+      if (on !== null && !node.label && (node.value === "0" || node.value === "1")) {
+        node.label = node.value;
+        delete node.value;
+      }
+      if (getAttr.call(el, "aria-selected") === "true") node.selected = true;
+    } else if (isChecked(el)) node.checked = true;
     if (isPassword(el)) node.password = true;
     if (getLocalName.call(el) === "input" && el.type === "range") node.adjustable = true;
     if (scrollable) {
       node.scrollable = true;
       if (inner.flow) node.clipFrame = normRect(inner.flow);
+      if (SCROLL_POSITIONS) scrollOffsets.push(frameKey(selfFrame) + "@" + scrollOffset(el));
     }
     // Input focus: el is its document's activeElement. Deliberately emitted to
     // EVERY describe consumer (the agent-facing tool as much as the flow type
@@ -2434,7 +2740,974 @@ const buildDescribeDomScript = ({ maxDepth, maxNodes }: ChromiumWalkLimits) => `
         }
       }
     }
+    if (HIT_TEST) {
+      // linearTransform gives a new matrix for an element's own transform, rotate or scale.
+      if (coverSource(selfFrame, childResults, t !== base, style)) coverSources.push(el, node);
+      if (!invisibleSelf && addressable(node)) hitCandidates.push(el, node);
+    }
     return node;
+  }
+
+  // ---- Window-first selection ----
+  // The walk would spend the node budget in page order, and on a long page the budget
+  // goes to the elements above the window. So the elements are picked first:
+  // 1. Seeds: hit tests on a grid over the window. Each hit and its ancestors (across
+  //    shadow hosts and slots) are in the window, whatever their own boxes say: this
+  //    finds a fixed, sticky, moved or slotted element whose parent is far away.
+  // 2. From the root, a child only after its parent (a slotted light child only after
+  //    its slot): elements in the window (distance 0: seeds, and boxes in the window)
+  //    first, in page order, then the rest nearest first, with the walk's budget rule
+  //    (one unit for each visible element that hidden() keeps). The window may take
+  //    MAX_NODES units, the fill outside it stops at FILL_NODES in all.
+  // 3. walk() visits only the picked elements and keeps page order.
+  // Each element's state (slotSel): not queued, queued in the window, queued outside
+  // it, picked, or skipped (hidden, or past the depth cap: walk() handles it as before).
+  const SEL_NONE = 0;
+  const SEL_IN = 1;
+  const SEL_OUT = 2;
+  const SEL_ADMITTED = 3;
+  const SEL_SKIPPED = 4;
+  const selOf = (el) => {
+    const s = slotOf.get(el);
+    return s === undefined ? SEL_NONE : slotSel[s];
+  };
+  // Parents whose children the selection read lazily (long lists): the children read,
+  // by index ([lo, hi), plus out-of-order ones in extra).
+  const lazyParents = nodeMap();
+  const seeds = nodeMap();
+  // The seed grid is running: each top hit marks its chain.
+  let seeding = false;
+  // Each seeded element's parent -> its seeded children (a lazily read parent queues them).
+  const seedKids = nodeMap();
+  // The distance of an element's box from the window; a box with no area takes pd, its
+  // parent's.
+  function boxDist(e, pd) {
+    const r = rectOf(e);
+    if (r.width <= 0 || r.height <= 0) return pd;
+    let dx = r.right < 0 ? -r.right : r.left > w ? r.left - w : 0;
+    let dy = r.bottom < 0 ? -r.bottom : r.top > h ? r.top - h : 0;
+    // A box above, left of or right of the window counts its scrollable overflow too
+    // (such as the rest of a page under a body of height: 100%, or a right-to-left strip
+    // scrolled to its end). Overflow runs past the bottom edge, and past the right edge
+    // or, right to left, the left one: either side counts, so that no style is read.
+    if (r.bottom < 0 || r.right < 0 || r.left > w) {
+      const sw = Math.max(r.width, getScrollWidth.call(e));
+      const left = r.right - sw;
+      const right = r.left + sw;
+      const bottom = r.top + Math.max(r.height, getScrollHeight.call(e));
+      dx = right < 0 ? -right : left > w ? left - w : 0;
+      dy = bottom < 0 ? -bottom : r.top > h ? r.top - h : 0;
+    }
+    return dx + dy;
+  }
+  function markChain(e) {
+    while (e && getNodeType.call(e) === 1 && !seeds.has(e)) {
+      seeds.set(e, true);
+      const slot = getAssignedSlot.call(e);
+      if (slot) markChain(slot);
+      let p = getParentNode.call(e);
+      if (p && getNodeType.call(p) === 11) p = p.host;
+      if (p) {
+        if (seedKids.has(p)) seedKids.get(p).push(e);
+        else seedKids.set(p, [e]);
+      }
+      e = p;
+    }
+  }
+  // Every element under the point, through open shadow roots. Collects the ones no hit
+  // marked before in \`fresh\` while it is set.
+  let fresh = null;
+  function hitAll(root, x, y) {
+    let list;
+    try {
+      list = elementsAt(root, x, y);
+    } catch (err) {
+      return;
+    }
+    for (let i = 0; i < list.length; i++) {
+      const e = list[i];
+      if (!seeds.has(e)) {
+        if (fresh) fresh.push(e);
+        markChain(e);
+      }
+      const sr = getShadowRoot.call(e);
+      if (sr && getRootNode.call(e) === root) hitAll(sr, x, y);
+    }
+  }
+  // The topmost element only, through open shadow roots; returns the deepest hit.
+  const docElementFromPoint = docProto.elementFromPoint;
+  function hitTop(root, x, y) {
+    let e;
+    try {
+      e = getNodeType.call(root) === 9 ? docElementFromPoint.call(root, x, y) : root.elementFromPoint(x, y);
+    } catch (err) {
+      return null;
+    }
+    if (!e) return null;
+    if (seeding && !seeds.has(e)) markChain(e);
+    const sr = getShadowRoot.call(e);
+    if (sr && sr !== root) return hitTop(sr, x, y) || e;
+    return e;
+  }
+  // ---- Covers (HIT_TEST, the runner read) ----
+  // The runner taps a node at its centre, where the browser sends the click to the top hit
+  // (hitTop: stacking, pointer-events, inert, a modal dialog, open shadow roots). A node the
+  // runner can address (a frame with an area, and an id, a name, text, a tap or focus) is
+  // covered when that element, in the flat tree, is not:
+  // - inside the node, or inside the control the node is part of (its nearest interactive
+  //   ancestor: an icon next to the text of a link takes the same click);
+  // - the node's ancestor (a gap in wrapped text, a child with pointer-events: none);
+  // - inside a <label> whose control is the node, or the control of a <label> the node is
+  //   in (the browser sends a label's click to its control).
+  // And no node is covered where unsure:
+  // - a node with pointer-events: none takes no tap at all (unless the whole page has it, as
+  //   a modal sets on the body);
+  // - a wrapped inline node whose centre lies between its line boxes is not at that point;
+  // - a hit that shows nothing there (paintsAt: a stretched link, a transparent file input
+  //   over its button) hides nothing.
+  //
+  // A hit test costs up to 0.2 ms on a long page (the browser looks through the siblings
+  // after the hit), and far more on a pathological one, so only a node whose centre lies
+  // where an element that paints over the flow (paintsOver) paints, and that element is not
+  // the node's ancestor (it paints below its own content), is hit tested, each point once,
+  // within HIT_POINTS and HIT_MS; the nodes past that get no cover. So a cover inside a
+  // positioned element that is no source itself, over that element's other content, is one
+  // the runner misses: a painted ::before or ::after (a later sibling's fixed ::before
+  // included) inside an app root at position: absolute. Content that overflows its box onto
+  // the next element in the flow, and grid items placed in one cell, are covers the runner
+  // does not see either.
+  // Each walked element that can be tested, and its node, in pairs.
+  const hitCandidates = [];
+  // The elements that paint over the flow and their nodes, in pairs, inner ones first.
+  const coverSources = [];
+  // The elements that paint over the flow and gave way to their only child, so the walk
+  // emits no node for them, and their normalized boxes, in pairs.
+  const coverBoxes = [];
+  // A top layer element is open: its backdrop covers the window.
+  let coversWindow = false;
+  // Whether an element is out of the flow or moved off its place in it, so it can paint
+  // over another element: positioned (relative only with an offset), sticky, translated,
+  // floated, or pulled by a negative margin. (A transform, rotate or scale the caller reads
+  // off linearTransform.) Not grid placement: pages lay out by named areas, and two items
+  // in one cell are rare. Each computed style read costs about 0.1 us, so this reads few,
+  // and only for an element on screen.
+  const OFFSETS = ["top", "right", "bottom", "left"];
+  function paintsOver(style) {
+    const p = style.position;
+    if (p === "absolute" || p === "fixed" || p === "sticky") return true;
+    if (p === "relative" && OFFSETS.some((k) => style[k] !== "auto" && style[k] !== "0px")) {
+      return true;
+    }
+    if (isSet(style.translate) || isSet(style.cssFloat)) return true;
+    const margin = style.margin;
+    return Boolean(margin) && margin.indexOf("-") >= 0;
+  }
+  // Whether a walked element that shows on screen (its frame, or a child's) paints over
+  // the flow.
+  function coverSource(frame, kids, transformed, style) {
+    let shown = frame.width > 0 && frame.height > 0;
+    for (let i = 0; !shown && i < kids.length; i++) {
+      shown = kids[i].frame.width > 0 && kids[i].frame.height > 0;
+    }
+    return shown && (transformed || paintsOver(style));
+  }
+  const HIT_POINTS = 300;
+  // A safety net for a pathological page: a time cap makes marks differ between reads
+  // under load, so the point cap is the limit a normal page meets.
+  const HIT_MS = 50;
+  const perf = globalThis.performance;
+  const now = perf && typeof perf.now === "function" ? () => perf.now() : () => Date.now();
+  // Hit tests run so far: one per point, and one per look under a clear hit (paintsAt).
+  let hitPoints = 0;
+  // Looks under a clear hit, capped apart: each reads every element at the point.
+  const STACK_WALKS = 100;
+  let stackWalks = 0;
+  // After the walk: hit test each candidate whose centre lies in the bounding box of an
+  // element that paints over the flow (its node's subtree), in tree order until the budget
+  // runs out.
+  function stampCovers() {
+    if (!hitCandidates.length) return;
+    // Each source element, and the box of its node's subtree.
+    const owners = [];
+    const boxes = [];
+    const isOwner = nodeMap();
+    if (!coversWindow) {
+      const memo = nodeMap();
+      for (let i = 0; i < coverSources.length; i += 2) {
+        const b = subtreeBox(coverSources[i + 1], memo);
+        if (!b) continue;
+        owners.push(coverSources[i]);
+        boxes.push(b);
+        isOwner.set(coverSources[i], true);
+      }
+      for (let i = 0; i < coverBoxes.length; i += 2) {
+        const f = coverBoxes[i + 1];
+        owners.push(coverBoxes[i]);
+        boxes.push({ left: f.x, top: f.y, right: f.x + f.width, bottom: f.y + f.height });
+        isOwner.set(coverBoxes[i], true);
+      }
+    }
+    const until = now() + HIT_MS;
+    for (let i = 0; i < hitCandidates.length; i += 2) {
+      const el = hitCandidates[i];
+      const f = hitCandidates[i + 1].frame;
+      const cx = f.x + f.width / 2;
+      const cy = f.y + f.height / 2;
+      // A point outside the window hits nothing.
+      if (cx < 0 || cx >= 1 || cy < 0 || cy >= 1) continue;
+      let under = coversWindow;
+      let inside = null;
+      for (let k = 0; k < boxes.length && !under; k++) {
+        const b = boxes[k];
+        if (cx < b.left || cx > b.right || cy < b.top || cy > b.bottom) continue;
+        // The source elements el is in (or is) paint below it.
+        if (!inside) {
+          inside = nodeMap();
+          for (let n = el, d = 0; n && d < 4096; n = flatParent(n), d++) {
+            if (getNodeType.call(n) !== 1) break;
+            if (isOwner.has(n)) inside.set(n, true);
+          }
+        }
+        under = !inside.has(owners[k]);
+      }
+      if (!under) continue;
+      if (hitPoints >= HIT_POINTS || now() > until) return;
+      stampCover(el, hitCandidates[i + 1]);
+    }
+  }
+  // The normalized bounding box of a node's frames and its descendants' frames, or null.
+  function subtreeBox(n, memo) {
+    if (memo.has(n)) return memo.get(n);
+    const f = n.frame;
+    let b = null;
+    if (f.width > 0 && f.height > 0) {
+      b = { left: f.x, top: f.y, right: f.x + f.width, bottom: f.y + f.height };
+    }
+    for (let k = 0; k < n.children.length; k++) {
+      const c = subtreeBox(n.children[k], memo);
+      if (!c) continue;
+      if (!b) {
+        b = { left: c.left, top: c.top, right: c.right, bottom: c.bottom };
+        continue;
+      }
+      if (c.left < b.left) b.left = c.left;
+      if (c.top < b.top) b.top = c.top;
+      if (c.right > b.right) b.right = c.right;
+      if (c.bottom > b.bottom) b.bottom = c.bottom;
+    }
+    memo.set(n, b);
+    return b;
+  }
+  const centreHits = Object.create(null);
+  const coverData = nodeMap();
+  const labelControl = protoGetter(made("http://www.w3.org/1999/xhtml", "label").prototype, "control");
+  // A node the runner emits as a leaf: an on-screen frame, and something to select it by.
+  function addressable(node) {
+    const f = node.frame;
+    if (!(f.width > 0 && f.height > 0)) return false;
+    return Boolean(
+      node.identifier ||
+        node.label ||
+        node.value ||
+        node.clickable ||
+        node.focused ||
+        node.checkable ||
+        node.selected
+    );
+  }
+  function stampCover(el, node) {
+    const f = node.frame;
+    const x = (f.x + f.width / 2) * w;
+    const y = (f.y + f.height / 2) * h;
+    const key = x + "," + y;
+    let at = centreHits[key];
+    if (at === undefined) {
+      hitPoints++;
+      at = centreHits[key] = hitTop(document, x, y);
+    }
+    if (!at || at === el) return;
+    // The control the tap acts on: el, else its nearest interactive ancestor.
+    let control = null;
+    let inert = false;
+    const chain = nodeMap();
+    for (let n = el, i = 0; n && getNodeType.call(n) === 1 && i < 4096; n = flatParent(n), i++) {
+      if (n === at) return;
+      if (isHtml(n, "label") && labelControl.call(n) === at) return;
+      if (!control && isInteractive(n)) control = n;
+      if (hasAttr.call(n, "inert")) inert = true;
+      chain.set(n, true);
+    }
+    for (let n = at, i = 0; n && getNodeType.call(n) === 1 && i < 4096; n = flatParent(n), i++) {
+      if (n === el || n === control) return;
+      if (isHtml(n, "label") && labelControl.call(n) === el) return;
+    }
+    if (!takesTaps(el) || !occupies(el, x, y) || !paintsAt(at, el, x, y, chain, inert)) return;
+    node.cover = coverOf(at);
+  }
+  // Whether el takes taps: an element with pointer-events: none (a toast) is no target a
+  // cover hides. Unless it inherits that from the body or the root, as a modal turns the
+  // whole page off under it, and it is in the page's flow: then the modal's layer covers
+  // it. A fixed, sticky or absolute one (a toast over the modal) the hit test skips, so
+  // what it reaches says nothing of what is drawn over it.
+  function takesTaps(el) {
+    let style = window.getComputedStyle(el);
+    if (style.pointerEvents !== "none") return true;
+    let positioned = false;
+    for (let n = el, i = 0; n && i < 4096; i++) {
+      if (isHtml(n, "body") || isHtml(n, "html")) return !positioned;
+      const p = style.position;
+      if (p === "fixed" || p === "sticky" || p === "absolute") positioned = true;
+      n = flatParent(n);
+      if (!n || getNodeType.call(n) !== 1) return false;
+      style = window.getComputedStyle(n);
+      if (style.pointerEvents !== "none") return false;
+    }
+    return false;
+  }
+  // Whether el is at the point: a wrapped inline element's box centre can lie in a gap
+  // between its line boxes, where whatever the tap reaches covers nothing of it.
+  function occupies(el, x, y) {
+    let rects;
+    try {
+      rects = getClientRects.call(el);
+    } catch (err) {
+      return true;
+    }
+    if (!rects || rects.length < 2) return true;
+    for (let i = 0; i < rects.length; i++) {
+      const r = rects[i];
+      if (x >= r.left && x <= r.right && y >= r.top && y <= r.bottom) return true;
+    }
+    return false;
+  }
+  // Whether something over el shows at the point. First the hit and its ancestors below the
+  // one it shares with el (chain): from that ancestor down, an element at opacity 0 hides
+  // itself and what is inside it, so only one before it paints (paintsHere), and the hit's
+  // own text counts while the hit shows. Else what lies between the hit and el: a modal's
+  // backdrop is often a sibling under a clear full-window container, the hit. Not for an
+  // inert el: the browser leaves it out of the elements at the point, so the look would go
+  // past it to what lies below it.
+  function paintsAt(at, el, x, y, chain, inert) {
+    const above = [];
+    for (let n = at, i = 0; n && !chain.has(n) && i < 4096; n = flatParent(n), i++) {
+      if (getNodeType.call(n) !== 1) break;
+      above.push(n);
+    }
+    const seen = nodeMap();
+    let invisible = false;
+    for (let i = above.length - 1; i >= 0; i--) {
+      const n = above[i];
+      seen.set(n, true);
+      const style = window.getComputedStyle(n);
+      if (style.opacity === "0") invisible = true;
+      if (!invisible && paintsHere(n, style, x, y)) return true;
+    }
+    if (!invisible && ownTextAt(at, x, y)) return true;
+    if (inert || stackWalks >= STACK_WALKS) return false;
+    stackWalks++;
+    hitPoints++;
+    let stack;
+    try {
+      stack = elementsAt(document, x, y);
+    } catch (err) {
+      return false;
+    }
+    for (let i = 0; i < stack.length && i < 4096; i++) {
+      const e = stack[i];
+      if (chain.has(e)) return false;
+      if (!seen.has(e) && showsAt(e, el, x, y, chain)) return true;
+    }
+    return false;
+  }
+  // Whether an element under the hit paints at the point: not inside el (its own content), and
+  // neither it nor an ancestor below the one it shares with el at opacity 0.
+  function showsAt(e, el, x, y, chain) {
+    for (let n = e, i = 0; n && i < 4096; n = flatParent(n), i++) {
+      if (n === el || getNodeType.call(n) !== 1) return false;
+      if (chain.has(n)) break;
+      if (window.getComputedStyle(n).opacity === "0") return false;
+    }
+    return paintsHere(e, window.getComputedStyle(e), x, y);
+  }
+  // Whether an element paints at the point: a pseudo-element of it paints a box (where, the
+  // script cannot measure), or its border box holds the point and it is replaced content, a
+  // form field, outside HTML (an SVG shape), or its box is not clear.
+  function paintsHere(e, style, x, y) {
+    if (pseudoPaints(e, style)) return true;
+    const r = getBCR.call(e);
+    if (!(x >= r.left && x <= r.right && y >= r.top && y <= r.bottom)) return false;
+    return (
+      getNamespaceURI.call(e) !== "http://www.w3.org/1999/xhtml" ||
+      REPLACED.test(getLocalName.call(e)) ||
+      isHtml(e, "select") ||
+      isHtml(e, "textarea") ||
+      !clearBox(style, r, x, y)
+    );
+  }
+  // A ::before or ::after with a box that is not clear, or a top layer element's ::backdrop
+  // (it spans the window).
+  const pseudoPainted = nodeMap();
+  function pseudoPaints(e, style) {
+    if (pseudoPainted.has(e)) return pseudoPainted.get(e);
+    let paints = false;
+    for (const pseudo of ["::before", "::after"]) {
+      const ps = window.getComputedStyle(e, pseudo);
+      if (isSet(ps.content) && ps.content !== "normal" && !clearBox(ps)) paints = true;
+    }
+    if (!paints && inTopLayer(e, style)) {
+      paints = !clearBox(window.getComputedStyle(e, "::backdrop"));
+    }
+    pseudoPainted.set(e, paints);
+    return paints;
+  }
+  // A box with no background, shadow, backdrop filter or drawn border. With the border box r,
+  // a border counts only where it holds the point (x, y): a frame paints nothing inside it.
+  function clearBox(s, r, x, y) {
+    if (!clearColor(s.backgroundColor)) return false;
+    if (isSet(s.backgroundImage) || isSet(s.boxShadow) || isSet(s.backdropFilter)) return false;
+    for (const side of ["Top", "Right", "Bottom", "Left"]) {
+      const width = parseFloat(s["border" + side + "Width"]);
+      if (!(width > 0) || /^(none|hidden)$/.test(s["border" + side + "Style"])) continue;
+      if (clearColor(s["border" + side + "Color"])) continue;
+      if (
+        !r ||
+        (side === "Top" && y <= r.top + width) ||
+        (side === "Bottom" && y >= r.bottom - width) ||
+        (side === "Left" && x <= r.left + width) ||
+        (side === "Right" && x >= r.right - width)
+      ) {
+        return false;
+      }
+    }
+    return true;
+  }
+  function clearColor(c) {
+    return !c || c === "transparent" || /^rgba\\(.*,\\s*0\\)$|\\/\\s*0\\)$/.test(c);
+  }
+  // Whether a text node of el's own is at the point.
+  function ownTextAt(el, x, y) {
+    try {
+      for (const child of getChildNodes.call(el)) {
+        if (getNodeType.call(child) !== 3 || !String(getNodeValue.call(child)).trim()) continue;
+        const range = document.createRange();
+        range.selectNodeContents(child);
+        const rects = range.getClientRects();
+        for (let i = 0; i < rects.length; i++) {
+          const r = rects[i];
+          if (x >= r.left && x <= r.right && y >= r.top && y <= r.bottom) return true;
+        }
+      }
+    } catch (err) {
+      return false;
+    }
+    return false;
+  }
+  // The cover's role, name (else its own text) and id, as the walk reads them for a node.
+  function coverOf(el) {
+    if (coverData.has(el)) return coverData.get(el);
+    const cover = { role: nodeRole(el) };
+    const label = accessibleName(el) || ownText(el, window.getComputedStyle(el)).slice(0, NAME_MAX);
+    if (label) cover.label = label;
+    const id =
+      getAttr.call(el, "id") ||
+      getAttr.call(el, "data-testid") ||
+      getAttr.call(el, "data-test-id");
+    if (id) cover.identifier = id;
+    coverData.set(el, cover);
+    return cover;
+  }
+
+  // Whether el or a composed ancestor is an overlay: fixed, sticky, transformed, or in the
+  // top layer. Under one, the topmost hit can hide elements whose ancestors lie far away.
+  const overlayMemo = nodeMap();
+  function overlayed(el) {
+    const path = [];
+    let found = null;
+    let e = el;
+    while (e && getNodeType.call(e) === 1) {
+      if (overlayMemo.has(e)) {
+        found = overlayMemo.get(e);
+        break;
+      }
+      path.push(e);
+      const st = window.getComputedStyle(e);
+      if (
+        st.position === "fixed" ||
+        st.position === "sticky" ||
+        (st.transform && st.transform !== "none") ||
+        (st.translate && st.translate !== "none") ||
+        (st.rotate && st.rotate !== "none") ||
+        (st.scale && st.scale !== "none") ||
+        inTopLayer(e, st)
+      ) {
+        found = e;
+        break;
+      }
+      const slot = getAssignedSlot.call(e);
+      let p = slot || getParentNode.call(e);
+      if (p && getNodeType.call(p) === 11) p = p.host;
+      e = p;
+    }
+    for (let i = 0; i < path.length; i++) overlayMemo.set(path[i], found);
+    return found;
+  }
+  // Each overlay hit so far -> whether its first whole-stack hit test found an
+  // out-of-flow element (fixed, absolute, sticky, transformed) that no hit had marked.
+  // Only such an overlay is hit through again: in-flow content under an overlay is in
+  // the window by its own box anyway.
+  const escalatedBy = nodeMap();
+  function hitAt(root, x, y) {
+    const deep = hitTop(root, x, y);
+    const over = deep ? overlayed(deep) : null;
+    if (!over) return;
+    if (escalatedBy.has(over)) {
+      if (escalatedBy.get(over)) hitAll(root, x, y);
+      return;
+    }
+    fresh = [];
+    hitAll(root, x, y);
+    let productive = false;
+    for (let i = 0; i < fresh.length && !productive; i++) {
+      const st = window.getComputedStyle(fresh[i]);
+      productive =
+        st.position === "fixed" ||
+        st.position === "absolute" ||
+        st.position === "sticky" ||
+        (st.transform && st.transform !== "none") ||
+        (st.translate && st.translate !== "none");
+    }
+    fresh = null;
+    escalatedBy.set(over, productive);
+  }
+  function seedGrid() {
+    // The spacing is in screen pixels, so a zoomed-out page (a desktop page on a phone)
+    // gets as many points as a page at scale 1. A large window spreads the same number
+    // of points wider.
+    const vv = window.visualViewport;
+    const scale = vv && vv.scale > 0 && vv.scale < 1 ? vv.scale : 1;
+    const step = Math.max(GRID_PX / scale, Math.sqrt((w * h) / GRID_MAX_POINTS));
+    const cols = Math.max(1, Math.ceil(w / step));
+    const rows = Math.max(1, Math.ceil(h / step));
+    for (let i = 0; i < cols; i++) {
+      for (let j = 0; j < rows; j++) hitAt(document, ((i + 0.5) * w) / cols, ((j + 0.5) * h) / rows);
+    }
+    // A row of points 1px inside the top and bottom edges and a column 1px inside the
+    // left and right ones (fixed and sticky bars).
+    for (let i = 0; i < cols; i++) {
+      hitAt(document, ((i + 0.5) * w) / cols, 1);
+      hitAt(document, ((i + 0.5) * w) / cols, h - 1);
+    }
+    for (let j = 0; j < rows; j++) {
+      hitAt(document, 1, ((j + 0.5) * h) / rows);
+      hitAt(document, w - 1, ((j + 0.5) * h) / rows);
+    }
+    // The four corners, inset (app bar buttons, the first cell of a sticky header row).
+    const c = Math.min(CORNER_PX, w / 4, h / 4);
+    hitAt(document, c, c);
+    hitAt(document, w - c, c);
+    hitAt(document, c, h - c);
+    hitAt(document, w - c, h - c);
+    const f = Math.min(FLOAT_PX, w / 4, h / 4);
+    hitAt(document, f, f);
+    hitAt(document, w - f, f);
+    hitAt(document, f, h - f);
+    hitAt(document, w - f, h - f);
+  }
+
+  function select() {
+    // In the window (distance 0): a stack, so these go in page order (the order walk()
+    // visits them: shadow children, then light children). Outside it: a binary heap by
+    // (distance, sequence), nearest first. Both are parallel arrays (element, depth,
+    // cursor; the heap also distance and sequence), not an object per entry: what a read
+    // keeps to its end goes to old space and brings the next full garbage collection
+    // nearer on a page read in a loop. A cursor is a lazily read parent's next child by
+    // index: [kids, index, step, parent distance, record], one per direction, moved on as
+    // it reads (it has one queued child at a time).
+    const sEl = [];
+    const sDepth = [];
+    const sCur = [];
+    const hDist = [];
+    const hSeq = [];
+    const hEl = [];
+    const hDepth = [];
+    const hCur = [];
+    let seq = 0;
+    let units = 0;
+    const less = (i, j) => hDist[i] < hDist[j] || (hDist[i] === hDist[j] && hSeq[i] < hSeq[j]);
+    const swap = (i, j) => {
+      let t = hDist[i];
+      hDist[i] = hDist[j];
+      hDist[j] = t;
+      t = hSeq[i];
+      hSeq[i] = hSeq[j];
+      hSeq[j] = t;
+      t = hEl[i];
+      hEl[i] = hEl[j];
+      hEl[j] = t;
+      t = hDepth[i];
+      hDepth[i] = hDepth[j];
+      hDepth[j] = t;
+      t = hCur[i];
+      hCur[i] = hCur[j];
+      hCur[j] = t;
+    };
+    const heapPush = (d, e, depth, cur) => {
+      hDist.push(d);
+      hSeq.push(seq++);
+      hEl.push(e);
+      hDepth.push(depth);
+      hCur.push(cur);
+      for (let i = hEl.length - 1; i > 0; ) {
+        const p = (i - 1) >> 1;
+        if (!less(i, p)) break;
+        swap(i, p);
+        i = p;
+      }
+    };
+    const heapPop = () => {
+      const last = hEl.length - 1;
+      if (last > 0) swap(0, last);
+      hDist.pop();
+      hSeq.pop();
+      hEl.pop();
+      hDepth.pop();
+      hCur.pop();
+      const n = hEl.length;
+      for (let i = 0; ; ) {
+        const a = 2 * i + 1;
+        const b = a + 1;
+        let m = i;
+        if (a < n && less(a, m)) m = a;
+        if (b < n && less(b, m)) m = b;
+        if (m === i) break;
+        swap(i, m);
+        i = m;
+      }
+    };
+    // Queue a batch of [element, distance, depth, cursor?] in visit order.
+    const queue = (batch) => {
+      for (let i = batch.length - 1; i >= 0; i--) {
+        const it = batch[i];
+        const s = slotFor(it[0]);
+        if (slotSel[s] < SEL_ADMITTED) slotSel[s] = it[1] === 0 ? SEL_IN : SEL_OUT;
+        if (it[1] === 0) {
+          sEl.push(it[0]);
+          sDepth.push(it[2]);
+          sCur.push(it[3] || null);
+        }
+      }
+      for (let i = 0; i < batch.length; i++) {
+        const it = batch[i];
+        if (it[1] !== 0) heapPush(it[1], it[0], it[2], it[3] || null);
+      }
+    };
+    const item = (e, pd, depth) => [e, seeds.has(e) ? 0 : boxDist(e, pd), depth];
+    // A cursor's next child, read now.
+    const advance = (cur, depth) => {
+      const kids = cur[0];
+      const step = cur[2];
+      const rec = cur[4];
+      for (let j = cur[1] + step; j >= 0 && j < kids.length; j += step) {
+        if (j < rec.lo) rec.lo = j;
+        if (j + 1 > rec.hi) rec.hi = j + 1;
+        const e = kids[j];
+        // Queued already (a seed): skip it, keep reading.
+        if (selOf(e) !== SEL_NONE) continue;
+        cur[1] = j;
+        queue([[e, seeds.has(e) ? 0 : boxDist(e, cur[3]), depth, cur]]);
+        return;
+      }
+    };
+    // Long lists. When the children follow block order (the sampled rects rise along one
+    // axis, in a block parent with no columns: flex and grid items can be reordered, and
+    // columns restart at the top), find the ones in the window by binary search and read
+    // the rest outward by index as the heap takes them. Returns false to read every child
+    // now.
+    const lazyQueue = (el, style, kids, d, depth) => {
+      const n = kids.length;
+      if (n < LAZY_MIN || !style) return false;
+      if (!BLOCK_DISPLAYS.test(style.display)) return false;
+      if (style.columnCount !== "auto" || style.columnWidth !== "auto") return false;
+      // Sample: LAZY_SAMPLE children evenly spaced, first and last included.
+      let prev = null;
+      let first = null;
+      let vertical = true;
+      let horizontal = true;
+      let zero = 0;
+      for (let k = 0; k < LAZY_SAMPLE; k++) {
+        const r = rectOf(kids[Math.round((k * (n - 1)) / (LAZY_SAMPLE - 1))]);
+        if (r.width <= 0 || r.height <= 0) {
+          zero++;
+          continue;
+        }
+        if (prev) {
+          if (r.top < prev.top) vertical = false;
+          if (r.left < prev.left || r.top !== prev.top) horizontal = false;
+        }
+        if (!first) first = r;
+        prev = r;
+      }
+      if (LAZY_SAMPLE - zero < 2) return false;
+      if (vertical && !(prev.top > first.top)) vertical = false;
+      if (horizontal && !(prev.left > first.left)) horizontal = false;
+      if (!vertical && !horizontal) return false;
+      // The start and end of child i along the axis; the window spans [0, size). A child
+      // with no box (display: none, empty) has no place: the next one with a box stands
+      // for it, however far (a collapsed group of rows), or none after it. Each rect is
+      // read once, so the probes read no more than the rows they skip.
+      const size = vertical ? h : w;
+      const start = (i) => {
+        for (let k = i; k < n; k++) {
+          const r = rectOf(kids[k]);
+          if (r.width > 0 && r.height > 0) return vertical ? r.top : r.left;
+        }
+        return Infinity;
+      };
+      const end = (i) => {
+        const r = rectOf(kids[i]);
+        return vertical ? r.bottom : r.right;
+      };
+      // The first child that starts at or past the limit.
+      const firstAt = (limit) => {
+        let lo = 0;
+        let hi = n;
+        while (lo < hi) {
+          const m = (lo + hi) >> 1;
+          if (start(m) < limit) lo = m + 1;
+          else hi = m;
+        }
+        return lo;
+      };
+      let a = firstAt(0);
+      // Children that start before the window but reach into it.
+      while (a > 0 && end(a - 1) > 0) a--;
+      let b = firstAt(size);
+      // Children with a box in the window can sit past either end of the search: a sticky
+      // header stuck in the window, a child out of its place in the flow (absolutely
+      // placed, moved by a transform) that a probe landed on. Look past each end over up to
+      // LAZY_OUT children with a box outside the window, and take the ones in the window.
+      // A child in its place next to the window ends before it, less than a window from
+      // the child after it, or starts after it, less than a window from the child before
+      // it. With none of those in LAZY_OUT children, read every child. Outside the window
+      // (d > 0), stop at the first child in its place.
+      const inWindow = (i) => {
+        const r = rectOf(kids[i]);
+        return r.bottom > 0 && r.top < h && r.right > 0 && r.left < w;
+      };
+      const boxed = (i) => {
+        const r = rectOf(kids[i]);
+        return r.width > 0 && r.height > 0;
+      };
+      let after = a < n ? start(a) : null;
+      for (let i = a - 1, out = 0, placed = false; i >= 0; i--) {
+        if (!boxed(i)) continue;
+        if (inWindow(i)) {
+          a = i;
+          after = start(i);
+          continue;
+        }
+        const e = end(i);
+        if (e <= 0 && (after === null || e > after - size)) {
+          if (d > 0) break;
+          placed = true;
+        }
+        if (++out >= LAZY_OUT) {
+          if (!placed) return false;
+          break;
+        }
+      }
+      let before = b > 0 ? Math.max(size, end(b - 1)) : null;
+      for (let i = b, out = 0, placed = false; i < n; i++) {
+        if (!boxed(i)) continue;
+        if (inWindow(i)) {
+          b = i + 1;
+          before = Math.max(before === null ? size : before, end(i));
+          continue;
+        }
+        const s = start(i);
+        if (s >= size && (before === null || s < before + size)) {
+          if (d > 0) break;
+          placed = true;
+        }
+        if (++out >= LAZY_OUT) {
+          if (!placed) return false;
+          break;
+        }
+      }
+      if (d === 0) {
+        let found = false;
+        for (let i = a; i < b && !found; i++) found = boxed(i) && inWindow(i);
+        if (!found) return false;
+      }
+      const rec = { lo: a, hi: b, extra: [] };
+      lazyParents.set(el, rec);
+      const batch = [];
+      for (let i = a; i < b; i++) batch.push(item(kids[i], d, depth + 1));
+      if (zero > 0) {
+        // A sampled child with no box (zero height, display: contents) can hold content
+        // anywhere. Read every other child's rect once: queue each one with no box (at the
+        // parent's distance), in the window, or outside it with overflow that reaches it
+        // (the sides boxDist counts overflow on).
+        for (let i = 0; i < n; i++) {
+          if (i === a) i = b;
+          if (i >= n) break;
+          const r = rectOf(kids[i]);
+          if (r.width <= 0 || r.height <= 0) {
+            rec.extra.push(i);
+            batch.push(item(kids[i], d, depth + 1));
+          } else if (
+            (r.bottom > 0 && r.top < h && r.right > 0 && r.left < w) ||
+            ((r.bottom < 0 || r.right < 0 || r.left > w) && r.top < h && boxDist(kids[i], d) === 0)
+          ) {
+            rec.extra.push(i);
+            batch.push([kids[i], 0, depth + 1]);
+          }
+        }
+      }
+      // Seeded children out of block order (positioned, moved): queue them too.
+      if (seedKids.has(el)) {
+        const sk = seedKids.get(el);
+        for (let i = 0; i < sk.length; i++) {
+          const e = sk[i];
+          if (getParentNode.call(e) !== el) continue;
+          const at = Array.prototype.indexOf.call(kids, e);
+          if (at >= 0 && (at < a || at >= b) && rec.extra.indexOf(at) < 0) {
+            rec.extra.push(at);
+            batch.push([e, 0, depth + 1]);
+          }
+        }
+      }
+      queue(batch);
+      if (a > 0) advance([kids, a, -1, d, rec], depth + 1);
+      if (b < n) advance([kids, b - 1, 1, d, rec], depth + 1);
+      return true;
+    };
+    // Light children wait for their slot: [slot, children, host distance, depth, released].
+    const pending = nodeMap();
+    const pendingList = [];
+    const release = (entry) => {
+      if (entry[4]) return;
+      entry[4] = true;
+      queue(entry[1].map((e) => item(e, entry[2], entry[3])));
+    };
+    // A slot inside an element the selection skips (hidden, past the depth cap) is never
+    // reached; walk() still walks its light children from the host, so queue them now.
+    const skipped = (el) => {
+      for (let i = 0; i < pendingList.length; i++) {
+        const entry = pendingList[i];
+        if (!entry[4] && selOf(entry[0]) !== SEL_ADMITTED && (entry[0] === el || nodeContains.call(el, entry[0]))) {
+          release(entry);
+        }
+      }
+    };
+    const releaseAll = () => {
+      let freed = false;
+      for (let i = 0; i < pendingList.length; i++) {
+        const entry = pendingList[i];
+        if (!entry[4] && selOf(entry[0]) !== SEL_ADMITTED) {
+          release(entry);
+          freed = true;
+        }
+      }
+      return freed;
+    };
+    // Take the entry being looked at off its stack or heap; read its cursor's next child.
+    const takeTop = (d, cur, depth) => {
+      if (d === 0) {
+        sEl.pop();
+        sDepth.pop();
+        sCur.pop();
+      } else heapPop();
+      if (cur) advance(cur, depth);
+    };
+    queue([[document.documentElement, 0, 0]]);
+    for (;;) {
+      let d;
+      let el;
+      let depth;
+      let cur;
+      if (sEl.length) {
+        const top = sEl.length - 1;
+        el = sEl[top];
+        depth = sDepth[top];
+        cur = sCur[top];
+        d = 0;
+      } else if (hEl.length) {
+        d = hDist[0];
+        el = hEl[0];
+        depth = hDepth[0];
+        cur = hCur[0];
+      } else {
+        // Nothing left to visit: a slot never reached frees its children.
+        if (releaseAll()) continue;
+        break;
+      }
+      const elSlot = slotFor(el);
+      if (slotSel[elSlot] >= SEL_ADMITTED) {
+        takeTop(d, cur, depth);
+        continue;
+      }
+      if (depth > MAX_DEPTH) {
+        takeTop(d, cur, depth);
+        slotSel[elSlot] = SEL_SKIPPED;
+        if (pendingList.length) skipped(el);
+        continue;
+      }
+      const style = slotStyle[elSlot] || window.getComputedStyle(el);
+      slotStyle[elSlot] = style;
+      if (hidden(el, style)) {
+        takeTop(d, cur, depth);
+        slotSel[elSlot] = SEL_SKIPPED;
+        if (pendingList.length) skipped(el);
+        continue;
+      }
+      if (style.visibility === "visible") {
+        if (units >= (d === 0 ? MAX_NODES : FILL_NODES)) break;
+        units++;
+      }
+      takeTop(d, cur, depth);
+      slotSel[elSlot] = SEL_ADMITTED;
+      const batch = [];
+      const sr = getShadowRoot.call(el);
+      if (sr) {
+        const sk = sr.children;
+        for (let i = 0; i < sk.length; i++) batch.push(item(sk[i], d, depth + 1));
+      }
+      const kids = getChildrenEls.call(el);
+      if (!sr && lazyQueue(el, style, kids, d, depth)) {
+        queue(batch);
+        continue;
+      }
+      for (let i = 0; i < kids.length; i++) {
+        const slot = sr ? getAssignedSlot.call(kids[i]) : null;
+        if (slot) {
+          let entry = pending.has(slot) ? pending.get(slot) : null;
+          if (!entry) {
+            entry = [slot, [], d, depth + 1, false];
+            pending.set(slot, entry);
+            pendingList.push(entry);
+          }
+          entry[1].push(kids[i]);
+        } else {
+          batch.push(item(kids[i], d, depth + 1));
+        }
+      }
+      if (pending.has(el)) {
+        const entry = pending.get(el);
+        if (!entry[4]) {
+          entry[4] = true;
+          for (let i = 0; i < entry[1].length; i++) batch.push(item(entry[1][i], d, entry[3]));
+        }
+      }
+      queue(batch);
+    }
+  }
+
+  if (SELECT) {
+    seeding = true;
+    seedGrid();
+    seeding = false;
+    select();
   }
 
   const root = walk(document.documentElement, 0) || {
@@ -2442,12 +3715,17 @@ const buildDescribeDomScript = ({ maxDepth, maxNodes }: ChromiumWalkLimits) => `
     frame: { x: 0, y: 0, width: 1, height: 1 },
     children: [],
   };
+  if (HIT_TEST) stampCovers();
+  if (SCROLL_POSITIONS) {
+    const page = getScrollingElement.call(document);
+    root.scrollPosition = [page ? scrollOffset(page) : "", ...scrollOffsets].join(";");
+  }
   for (const { node, r, scs, win, cutsX, cutsY } of cuts) {
     node.clipAnchors = {};
     if (cutsX.length) node.clipAnchors.x = wheelAnchor(r, scs, cutsX, win, "sx");
     if (cutsY.length) node.clipAnchors.y = wheelAnchor(r, scs, cutsY, win, "sy");
   }
-  return JSON.stringify({ tree: root, truncated });
+  return JSON.stringify({ tree: root, truncated, depthCut, cutOutsideWindow });
 })()`;
 
 // Exported for test/describe-chromium-script.test.ts, which evals it against a
@@ -2462,15 +3740,106 @@ export async function describeChromium(
   return evaluateDescribeDom(api.cdp, limits);
 }
 
+// The page script, compiled once per page. The page keeps it as a function that the
+// inspector holds by object id (out of the page's reach), and each read calls it. Sent as
+// text on each read, V8 compiles and optimizes it again, and that code goes to old space
+// with each read, which brings garbage collections nearer on pages read in a loop
+// (await-ui-element). Per CDP client, by limits: describe and the runner differ.
+const pageFunctions = new WeakMap<object, Map<string, { objectId: string; token: string }>>();
+const scripts = new Map<string, string>();
+// An object id names an object only in the CDP session that made it, and a new session
+// can give the same id to another object (a tab switch reconnects the same client, and
+// Runtime.enable binds the page's console arguments). So the function carries a random
+// token, and the call checks it before it runs anything: a stale id gets STALE back, and
+// the read compiles again. The check can throw on a page object (a revoked Proxy): that
+// is a stale id too.
+const STALE = "argent-describe-stale";
+const CALL_PAGE_FUNCTION = `function (token) {
+  try {
+    if (typeof this !== "function" || this.argentDescribe !== token) return ${JSON.stringify(STALE)};
+  } catch (e) {
+    return ${JSON.stringify(STALE)};
+  }
+  return this();
+}`;
+
+function scriptFor(limits: ChromiumWalkLimits): { key: string; script: string } {
+  const key = [
+    limits.maxDepth,
+    limits.maxNodes,
+    limits.fillNodes ?? limits.maxNodes,
+    limits.hitTest === true,
+    limits.states === true,
+    limits.scrollPositions === true,
+  ].join("/");
+  let script = scripts.get(key);
+  if (script === undefined) scripts.set(key, (script = buildDescribeDomScript(limits)));
+  return { key, script };
+}
+
+function callPageFunction(
+  cdp: Pick<CDPClient, "send">,
+  fn: { objectId: string; token: string }
+): Promise<unknown> {
+  return cdp.send("Runtime.callFunctionOn", {
+    functionDeclaration: CALL_PAGE_FUNCTION,
+    objectId: fn.objectId,
+    arguments: [{ value: fn.token }],
+    returnByValue: true,
+  });
+}
+
+const isStale = (raw: unknown) =>
+  (raw as { result?: { value?: unknown } } | undefined)?.result?.value === STALE;
+
+async function runDescribeScript(
+  cdp: Pick<CDPClient, "send">,
+  limits: ChromiumWalkLimits
+): Promise<unknown> {
+  const { key, script } = scriptFor(limits);
+  let fns = pageFunctions.get(cdp);
+  if (!fns) pageFunctions.set(cdp, (fns = new Map()));
+  const known = fns.get(key);
+  if (known) {
+    try {
+      const raw = await callPageFunction(cdp, known);
+      if (!isStale(raw)) return raw;
+    } catch (err) {
+      // The browser answered with an error: the function or its page is gone (a
+      // navigation, a reload). Compile again once. A timeout or a closed socket fails
+      // the read, so a slow page never runs the walk twice.
+      if (getFailureSignal(err)?.error_code !== FAILURE_CODES.DEBUGGER_CDP_PROTOCOL_ERROR) {
+        throw err;
+      }
+    }
+    fns.delete(key);
+  }
+  const token = randomUUID();
+  const made = (await cdp.send("Runtime.evaluate", {
+    expression: `(function () {
+  var fn = function () { return ${script}; };
+  fn.argentDescribe = ${JSON.stringify(token)};
+  return fn;
+})()`,
+  })) as { result?: { objectId?: string; type?: string } } | undefined;
+  const objectId = made?.result?.type === "function" ? made.result.objectId : undefined;
+  const byValue = () => cdp.send("Runtime.evaluate", { expression: script, returnByValue: true });
+  if (!objectId) return byValue();
+  const fn = { objectId, token };
+  const raw = await callPageFunction(cdp, fn);
+  // A function just made fails its own check only if the page broke the property read:
+  // read by value, as before compile once.
+  if (isStale(raw)) return byValue();
+  fns.set(key, fn);
+  return raw;
+}
+
 /** Walks the DOM of the page `cdp` is attached to; Android's Chrome-tab fallback shares it. */
 export async function evaluateDescribeDom(
   cdp: Pick<CDPClient, "send">,
   limits: ChromiumWalkLimits = DEFAULT_WALK_LIMITS
 ): Promise<DescribeTreeData> {
-  const raw = (await cdp.send("Runtime.evaluate", {
-    expression: buildDescribeDomScript(limits),
-    returnByValue: true,
-  })) as {
+  const raw = (await runDescribeScript(cdp, limits)) as {
     result?: { value?: string };
     exceptionDetails?: { text?: string };
   };
@@ -2487,7 +3856,13 @@ export async function evaluateDescribeDom(
       failure_stage: "chromium_describe_no_value",
     });
   }
-  let parsed: { tree?: DescribeNode | null; truncated?: boolean; error?: string };
+  let parsed: {
+    tree?: DescribeNode | null;
+    truncated?: boolean;
+    depthCut?: boolean;
+    cutOutsideWindow?: boolean;
+    error?: string;
+  };
   try {
     parsed = JSON.parse(payload);
   } catch (err) {
@@ -2510,12 +3885,21 @@ export async function evaluateDescribeDom(
     });
   }
   const data: DescribeTreeData = { tree: parsed.tree, source: "cdp-dom" };
+  // Either cut leaves elements out (`describe` sends no `truncated`).
+  if (parsed.truncated || parsed.depthCut) data.truncated = true;
+  // The hint names the node budget only: a depth cut is common on deep pages,
+  // and `describe` has no remedy for it.
   if (parsed.truncated) {
     process.stderr.write(
       `[chromium-describe] tree truncated at MAX_NODES — page exceeds the walker's budget; consider scoping the inspection.\n`
     );
     data.hint =
       "describe hit the node budget (MAX_NODES) and returned a PARTIAL tree — some on-screen content is missing. Scope the inspection to a smaller region (scroll to or focus the relevant view) and describe again.";
+  } else if (parsed.cutOutsideWindow && !parsed.depthCut) {
+    // Each element in the window is in the tree: no `truncated`. A depth cut can leave
+    // out elements in the window too, so it gets no hint, as alone.
+    data.hint =
+      "The page has more elements than describe reads at one time. This tree has all elements in the window, but not all elements outside the window. Scroll to bring more of the page into the window, then call describe again.";
   }
   return data;
 }

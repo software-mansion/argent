@@ -9,7 +9,8 @@ import { vi } from "vitest";
 // into every flow test file.
 //
 // `pinStatusBar` resolves false ("nothing pinned") so flow-run never schedules a
-// restore. Plain async functions (not vi.fn) so a test's resetAllMocks can never
+// restore, and `hasStatusBar` resolves false so a recording never tries the pin
+// again. Plain async functions (not vi.fn) so a test's resetAllMocks can never
 // strip the implementation.
 //
 // test/status-bar.test.ts deliberately tests the real module (mocking at the
@@ -17,4 +18,6 @@ import { vi } from "vitest";
 vi.mock("../../src/utils/status-bar", () => ({
   pinStatusBar: async () => false,
   restoreStatusBar: async () => true,
+  hasStatusBar: async () => false,
+  keepsUserStatusBar: async () => false,
 }));

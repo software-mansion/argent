@@ -142,7 +142,7 @@ describe("a serial another tool-server leased", () => {
         .expect(404);
       await http
         .post("/tools/e2e-add-step")
-        .send({ args: JSON.stringify({ udid: SERIAL }) })
+        .send({ udid: SERIAL, step: "tap: { id: save }" })
         .expect(404);
       expect(invokeTool).not.toHaveBeenCalled();
       await http.post("/tools/describe").send({ udid: "emulator-5554" }).expect(200);

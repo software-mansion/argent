@@ -153,8 +153,10 @@ export function isNoisyUiAutomatorClass(className: string): boolean {
 }
 
 const SYSTEM_PACKAGES = new Set([
-  // Status bar / nav bar / quick settings. Only systemui is listed on purpose:
-  // a foreground system app (settings, permission dialog) must still surface.
+  // Status bar, navigation bar, volume panel, heads-up notifications. Only
+  // systemui is listed on purpose: a foreground system app (settings,
+  // permission dialog) must still surface. A systemui window the user opened
+  // stays (see `isOpenedSystemWindow`).
   "com.android.systemui",
 ]);
 
@@ -203,7 +205,19 @@ export function isUiAutomatorScrollable(attrs: Record<string, string>, inWebView
   return SCROLL_CLASSES.has(attrs.class ?? "") || attrIsTrue(attrs, "scrollable");
 }
 
-const WEBVIEW_CLASSES = new Set(["android.webkit.WebView", "android.webkit.WebViewChromium"]);
+export const WEBVIEW_CLASSES = new Set([
+  "android.webkit.WebView",
+  "android.webkit.WebViewChromium",
+]);
+
+/**
+ * Whether a raw class is a text input: every EditText subclass, Compose fields
+ * too, reports an EditText class. `TextInputLayout`, the Material wrapper, does
+ * not match.
+ */
+export function isUiAutomatorTextInputClass(className: string): boolean {
+  return className.endsWith("EditText") || className.endsWith("AutoCompleteTextView");
+}
 
 function hasGestureFlag(attrs: Record<string, string>): boolean {
   return (
@@ -296,21 +310,35 @@ export function labelOf(attrs: Record<string, string>): string {
 }
 
 // A helper with `treeVersion` 2 writes the attribute only when it is false.
-export function visibleToUser(attrs: Record<string, string>): boolean {
+function visibleToUser(attrs: Record<string, string>): boolean {
   return attrs["visible-to-user"] !== "false";
 }
 
-function isVisibleRect(b: PixelRect | null, sw: number, sh: number): boolean {
+export function isVisibleRect(b: PixelRect | null, sw: number, sh: number): boolean {
   if (!b) return false;
   if (b.w <= 0 || b.h <= 0) return false;
   if (b.x >= sw || b.y >= sh || b.x + b.w <= 0 || b.y + b.h <= 0) return false;
   return true;
 }
 
-function isSystemChrome(attrs: Record<string, string>): boolean {
+/** Whether a node is system UI chrome, dropped with its subtree unless `includeSystem`. */
+export function isSystemChrome(attrs: Record<string, string>): boolean {
   if (SYSTEM_PACKAGES.has(attrs.package ?? "")) return true;
   const rid = attrs["resource-id"] ?? "";
   return SYSTEM_RID_PREFIXES.some((p) => rid.startsWith(p));
+}
+
+/**
+ * Whether a window root of the helper's dump is a system UI window the user
+ * opened: the notification shade, quick settings and their dialogs, the power
+ * menu, the lock screen. It is the systemui window with input focus; the
+ * status bar, the navigation bar, the volume panel and a heads-up notification
+ * never take focus. Such a window keeps all its nodes. A root with no
+ * `window-focused` (an older helper, the `uiautomator dump` fallback, the
+ * `active-window` capture) is never one, so its system UI is dropped as before.
+ */
+export function isOpenedSystemWindow(attrs: Record<string, string>): boolean {
+  return SYSTEM_PACKAGES.has(attrs.package ?? "") && attrs["window-focused"] === "true";
 }
 
 /**
@@ -359,9 +387,8 @@ export function rectFullyOutside(
  * capped, so a clickable container with no label of its own can borrow its
  * descendants' (the "row-as-tap-target" pattern).
  */
-function descendantText(parsed: ParsedXmlNode, maxChars = 120): string {
+export function descendantText(parsed: ParsedXmlNode, maxChars = 120): string {
   const parts: string[] = [];
-  const seen = new Set<string>();
   const stack: ParsedXmlNode[] = [parsed];
   while (stack.length > 0) {
     const x = stack.pop()!;
@@ -369,23 +396,33 @@ function descendantText(parsed: ParsedXmlNode, maxChars = 120): string {
     // A password field's `text` is the secret, and this walk reads the raw XML,
     // bypassing the "[password]" redaction applied to the node's own label.
     if (attrIsTrue(x.attrs, "password")) {
-      if (shown && !seen.has("[password]")) {
-        seen.add("[password]");
-        parts.push("[password]");
-      }
+      if (shown) parts.push("[password]");
       continue;
     }
-    for (const k of ["text", "content-desc"] as const) {
-      const v = shown ? (x.attrs[k] ?? "").trim() : "";
-      if (v && !seen.has(v)) {
-        seen.add(v);
-        parts.push(v);
-      }
-    }
+    if (shown) parts.push(x.attrs.text ?? "", x.attrs["content-desc"] ?? "");
     // Push in reverse so we pop in original document order.
     for (let i = x.children.length - 1; i >= 0; i--) {
       const c = x.children[i]!;
       if (c.tag === "node") stack.push(c);
+    }
+  }
+  return joinDescendantText(parts, maxChars);
+}
+
+/**
+ * The label a clickable with no label of its own borrows from the texts under
+ * it, in document order: trimmed, empty and repeated ones left out, joined with
+ * " / ", and cut at `maxChars` with "…". Shared with the e2e runner's Android
+ * tree, so a borrowed label reads there as `describe` prints it.
+ */
+export function joinDescendantText(texts: Iterable<string>, maxChars = 120): string {
+  const parts: string[] = [];
+  const seen = new Set<string>();
+  for (const t of texts) {
+    const v = t.trim();
+    if (v && !seen.has(v)) {
+      seen.add(v);
+      parts.push(v);
     }
   }
   const s = parts.join(" / ");
@@ -772,10 +809,11 @@ export function parseUiAutomatorDump(
   }
   const includeSystem = options.includeSystem === true;
   const opts: PruneOptions = { screenW, screenH, includeSystem };
+  const openedOpts: PruneOptions = { ...opts, includeSystem: true };
   const topChildren: DescribeNode[] = [];
   for (const c of root.children) {
     if (c.tag !== "node") continue;
-    const ui = pruneSubtree(c, opts);
+    const ui = pruneSubtree(c, isOpenedSystemWindow(c.attrs) ? openedOpts : opts);
     for (const n of ui) {
       const dn = describeFromUiTree(n, screenW, screenH);
       if (dn) topChildren.push(dn);

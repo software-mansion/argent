@@ -1,0 +1,104 @@
+---
+sidebar_position: 10
+sidebar_label: Physical devices
+title: Control a physical iPhone or Android device from an AI agent
+description: Argent drives physical iPhones and Android devices over a USB cable or Wi-Fi. The agent launches the app, reads the screen, taps, and types as on a simulator.
+sidebar_custom_props:
+  icon: smartphone
+---
+
+# Physical devices
+
+Argent drives your real phones with the same tools as simulators and emulators. The agent launches the app, reads the screen, taps, swipes, and types on the phone. Argent connects to a phone over a USB cable or over Wi-Fi.
+
+## Physical iPhones {#physical-iphones}
+
+Argent drives iPhones. Argent does not support physical iPads yet.
+
+### Set up an iPhone {#requirements}
+
+You need:
+
+- A Mac with Xcode, and an Apple ID signed in to Xcode (Xcode > Settings > Accounts). A free Personal Team is sufficient.
+- Developer Mode on the iPhone: Settings > Privacy & Security > Developer Mode.
+- An Apple Development certificate. If you have none, open Xcode > Settings > Accounts, then select Manage Certificates > + > Apple Development.
+
+Connect the iPhone to the Mac with a USB cable one time, then tap **Trust** on the iPhone. After that, Argent also reaches the iPhone over Wi-Fi on the same network. Keep the iPhone unlocked while the agent works.
+
+If your certificates come from several teams, set `ARGENT_IOS_TEAM_ID` in the [configuration](/docs/reference/configuration#devices) to select one.
+
+### The first run {#the-first-run}
+
+1. Argent builds and installs an app named **Argent Runner** on the iPhone. The first build takes a few minutes. Keep the app installed.
+2. iOS asks you to trust the developer. Open Settings > General > VPN & Device Management on the iPhone and trust it.
+
+With a free Personal Team, the signature expires after about 7 days, and Argent signs the app again at the next interaction.
+
+### What works on an iPhone {#what-works}
+
+- Launch, restart, reinstall, and uninstall apps, give launch arguments, and open URLs. A web URL opens in Safari unless the agent names your app.
+- Read the screen, take screenshots, and compare them for [visual regressions](/docs/features/visual-regression).
+- Tap, swipe, long press, drag, type, and press the Home, volume, and Action buttons. Pinches, two-finger turns, and custom finger paths work in portrait only.
+- Read and set the clipboard, with Xcode 27.1 or later.
+- Record and replay E2E tests with [Argent E2E](/docs/features/e2e). Name the iPhone in your request, because a replay never selects it automatically.
+- [Debug JavaScript](/docs/features/debugging) and [profile](/docs/features/profiling) React and native code in a development build. For Metro, allow the app Local Network access (Settings > Privacy & Security > Local Network).
+- [Record the screen](/docs/features/screen-recording) and [measure the launch time](/docs/features/profiling#profiling-app-launches) over the USB cable.
+
+### One app at a time {#one-app-at-a-time}
+
+On an iPhone, the agent works in one app at a time. Screen reads and gestures go to the app that the agent launched. To use the Home Screen or a system dialog, the agent switches to the system UI, then back. A screenshot always shows the full screen.
+
+### iPhone limits {#limits}
+
+- Network inspection, native view inspection, paste, audio, and network conditions are not available. Use a simulator for these.
+- The agent cannot rotate or shake the iPhone, press the side button, or open the App Switcher. Of the special keys, the agent types only Enter and Backspace.
+- The agent cannot change app permissions or device settings, such as dark mode or text size. Change them in the Settings app.
+
+### Troubleshooting {#troubleshooting}
+
+| Symptom                                       | Action                                                                                                                                             |
+| --------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| The iPhone is missing from the device list    | Unlock it and check that Xcode shows it. After an Xcode update, see [After an Xcode update](/docs/fundamentals/installation#after-an-xcode-update) |
+| The iPhone does not connect over Wi-Fi        | Keep it unlocked and on the same network as the Mac, or connect the cable                                                                          |
+| Argent Runner does not start on the first run | Trust the developer: Settings > General > VPN & Device Management                                                                                  |
+| An app launch fails on an unlocked iPhone     | Close the system prompt on the iPhone screen that blocks the launch                                                                                |
+| Argent Runner stops twice in the same app     | Restart the app and try again                                                                                                                      |
+
+## Physical Android devices {#physical-android-devices}
+
+Argent drives an Android phone or tablet over a USB cable or wireless debugging.
+
+<Video
+  src="/video/physical-android.mp4"
+  width={1376}
+  height={900}
+  caption="The agent drives a physical Pixel connected over adb"
+/>
+
+### Set up an Android device {#set-up-an-android-device}
+
+1. On the device, open Settings > About phone and tap **Build number** seven times. This turns on Developer options.
+2. In Developer options, turn on **USB debugging**.
+3. Connect the device to your computer with a USB cable.
+4. Unlock the device and tap **Allow** in the “Allow USB debugging?” prompt. Until then, the device list shows the device as `unauthorized`.
+
+To work without a cable, turn on **Wireless debugging** in Developer options. Then pair the device with Android Studio (Pair Devices Using Wi-Fi), or with `adb pair` and `adb connect`.
+
+### What works on Android {#what-works-on-android}
+
+A physical Android device supports most of the tools of an emulator: apps, URLs, screenshots, [visual regressions](/docs/features/visual-regression), taps, swipes, pinches, typing, hardware buttons, rotation, permissions, and system settings such as dark mode. The agent can also:
+
+- [Record the screen](/docs/features/screen-recording). Secure screens, such as password fields and DRM video, come out black.
+- [Inspect the network requests](/docs/features/network) of a debuggable app.
+- [Debug JavaScript](/docs/features/debugging) and [profile](/docs/features/profiling) React and native code. For native call stacks, the app must be debuggable or profileable.
+- Record and replay E2E tests with [Argent E2E](/docs/features/e2e).
+
+A development build reaches Metro on your computer through `adb reverse tcp:8081 tcp:8081`. `npx expo run:android` and `npx react-native run-android` run this command for you. Run it again after the device restarts.
+
+### Android limits {#android-limits}
+
+- The agent cannot fold or shake the device, paste text, or simulate network conditions. Use an emulator for these.
+- Over wireless debugging, the agent cannot turn off Wi-Fi or turn on airplane mode, because that cuts the connection.
+- Argent runs a screen-sharing process on the device during a session. If the computer sleeps or the cable disconnects, it can keep running. To stop it, connect the device and run `adb -s <serial> shell pkill -f 'screensharing[.]Main'`. This command also stops the device mirror of Android Studio.
+
+The [tools reference](/docs/reference/tools#devices-and-apps) lists all tools and shows how a physical device appears in the device list.

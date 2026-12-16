@@ -8,7 +8,7 @@ vi.mock("../src/utils/cloud-android/leases", () => ({
 
 const held = (tool: string, args: Record<string, unknown>) => {
   vi.mocked(noteCloudAndroidCall).mockClear();
-  startCloudCall(tool, cloudCallTargets(tool, args), args)();
+  startCloudCall(tool, cloudCallTargets(args), args)();
   return vi.mocked(noteCloudAndroidCall).mock.calls.map(([id]) => id);
 };
 
@@ -28,7 +28,6 @@ describe("cloud lease activity", () => {
     ["debugger-status", { port: 8081 }],
     ["react-profiler-start", { port: 8081 }],
     ["await_user_selection", {}],
-    ["e2e-add-step", { command: "describe", args: "{}" }],
   ])("holds nothing for a %s that names no device", (tool, args) => {
     expect(held(tool, args)).toEqual([]);
   });
@@ -36,15 +35,9 @@ describe("cloud lease activity", () => {
   it("resolves the debugger connection’s device id back to the leased serial", () => {
     rememberDeviceAlias("metro-id", "leased");
     try {
-      expect(cloudCallTargets("debugger-status", { device_id: "metro-id" })).toEqual(["leased"]);
+      expect(cloudCallTargets({ device_id: "metro-id" })).toEqual(["leased"]);
     } finally {
       forgetDeviceAlias("metro-id");
     }
-  });
-
-  it("keeps the explicit targets of recorded steps, including all devices", () => {
-    expect(
-      cloudCallTargets("e2e-add-step", { args: JSON.stringify({ devices: ["other", "leased"] }) })
-    ).toEqual(["other", "leased"]);
   });
 });

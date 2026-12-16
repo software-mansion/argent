@@ -128,6 +128,7 @@ describe("running a version 1 e2e test on a landscape iOS simulator", () => {
     ["without a version", "", true],
     ["at version 1", "version: 1\n", true],
     ["at version 2", "version: 2\n", false],
+    ["at version 3", "version: 3\n", false],
   ])("a file %s", async (_name, header, legacy) => {
     await writeYaml("t", header + STEPS);
     const seen: Array<{ tool: string; native: boolean; args: Record<string, unknown> }> = [];

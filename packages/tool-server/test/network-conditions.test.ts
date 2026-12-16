@@ -24,10 +24,12 @@ import type { NativeDevtoolsAppState } from "../src/blueprints/native-devtools";
 import { createNetworkManager } from "../src/chromium-server/network";
 import { adbShell, runAdb } from "../src/utils/adb";
 import { externalClaimForAnyId } from "../src/utils/external-devices";
+import { ensureDeps } from "../src/utils/check-deps";
 
 const chromiumUdid = "chromium-cdp-9222";
 const androidEmulator = "emulator-5554";
 const iosUdid = "AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA";
+const remoteIosUdid = `remote:${iosUdid}`;
 const bundleId = "com.example.app";
 
 function fakeCdp() {
@@ -93,6 +95,9 @@ describe("network-conditions parameters", () => {
     expect(Object.keys(networkConditionsTool.services!({ udid: iosUdid, bundleId }))).toEqual([
       "nativeDevtools",
     ]);
+    expect(Object.keys(networkConditionsTool.services!({ udid: remoteIosUdid, bundleId }))).toEqual(
+      ["nativeDevtools"]
+    );
     expect(networkConditionsTool.services!({ udid: androidEmulator })).toEqual({
       networkShaper: `AndroidNetworkShaper:${androidEmulator}`,
     });
@@ -509,6 +514,20 @@ describe("network-conditions on an iOS simulator", () => {
       bundleId,
       expect.objectContaining({ conditions: expect.objectContaining({ latency: 900 }) })
     );
+  });
+
+  it("hands the conditions of an Argent Cloud simulator to the app's native devtools", async () => {
+    const { api, services } = fakeNativeDevtools();
+
+    await expect(
+      networkConditionsTool.execute(services, { udid: remoteIosUdid, bundleId, offline: true })
+    ).resolves.toEqual({ scope: "app", conditions: { offline: true } });
+
+    expect(api.setNetworkConditions).toHaveBeenCalledWith(
+      bundleId,
+      expect.objectContaining({ conditions: expect.objectContaining({ offline: true }) })
+    );
+    expect(vi.mocked(ensureDeps).mock.calls.at(-1)).toEqual([["sim-remote"]]);
   });
 
   it("rejects a physical iOS device", async () => {

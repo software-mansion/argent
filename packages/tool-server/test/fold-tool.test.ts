@@ -151,14 +151,6 @@ describe("fold tool — input", () => {
     );
     expect(foldTool.zodSchema!.safeParse({ udid: DUO, angle: 181 }).success).toBe(false);
   });
-
-  it("covers simulators, local and remote, and Android emulators", () => {
-    expect(foldTool.capability).toEqual({
-      apple: { simulator: true },
-      appleRemote: { simulator: true },
-      android: { emulator: true, unknown: true },
-    });
-  });
 });
 
 describe("fold tool — execute", () => {

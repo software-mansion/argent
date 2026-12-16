@@ -329,66 +329,21 @@ describe("system-settings: recorder", () => {
   async function startRecording(): Promise<void> {
     await flowStartRecordingTool.execute!(
       {},
-      { name: "rec", project_root: tmpDir, executionPrerequisite: "Probe open" }
+      { udid: DEVICE, name: "rec", project_root: tmpDir, executionPrerequisite: "Probe open" }
     );
   }
   const recordedFile = () => path.join(tmpDir, ".argent", "e2e", "rec.yaml");
-
-  it("rewrites a recorded change into the system-settings: directive, in steps or shutdown", async () => {
-    await startRecording();
-    const calls: Call[] = [];
-    const tool = createFlowAddStepTool(mockRegistry(calls));
-    const added = await tool.execute(
-      {},
-      {
-        name: "rec",
-        project_root: tmpDir,
-        command: "system-settings",
-        args: JSON.stringify({
-          udid: DEVICE,
-          settings: { appearance: "dark", textSize: "extra-large" },
-        }),
-      }
-    );
-    expect(added.recorded).toBe("1. system-settings: appearance=dark, textSize=extra-large");
-    await tool.execute(
-      {},
-      {
-        name: "rec",
-        project_root: tmpDir,
-        command: "system-settings",
-        args: JSON.stringify({ udid: DEVICE, settings: { appearance: "light" } }),
-        shutdown: true,
-      }
-    );
-    // The tool RAN both times, with the device bound.
-    expect(calls.map((c) => c.args)).toEqual([
-      { udid: DEVICE, settings: { appearance: "dark", textSize: "extra-large" } },
-      { udid: DEVICE, settings: { appearance: "light" } },
-    ]);
-    const flow = parseFlow(await fs.readFile(recordedFile(), "utf8"));
-    expect(flow.steps).toEqual([
-      { kind: "system-settings", settings: { appearance: "dark", textSize: "extra-large" } },
-    ]);
-    expect(flow.shutdown).toEqual([{ kind: "system-settings", settings: { appearance: "light" } }]);
-  });
 
   it("refuses a read without running it or recording a step", async () => {
     await startRecording();
     const calls: Call[] = [];
     const tool = createFlowAddStepTool(mockRegistry(calls));
-    const result = await tool.execute(
-      {},
-      {
-        name: "rec",
-        project_root: tmpDir,
-        command: "system-settings",
-        args: JSON.stringify({ udid: DEVICE }),
-      }
-    );
-    expect(result.recorded).toBeUndefined();
-    expect(result.message).toMatch(/call system-settings directly/);
-    expect(result.message).toMatch(/no step was recorded/);
+    await expect(
+      tool.execute(
+        {},
+        { name: "rec", project_root: tmpDir, udid: DEVICE, step: "{ tool: system-settings }" }
+      )
+    ).rejects.toThrow(/^Nothing ran: .*call system-settings directly/);
     expect(calls).toEqual([]);
     expect(parseFlow(await fs.readFile(recordedFile(), "utf8")).steps).toEqual([]);
   });

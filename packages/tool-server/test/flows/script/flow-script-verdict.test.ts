@@ -5,13 +5,16 @@ import * as path from "node:path";
 import type { Registry, ToolContext } from "@argent/registry";
 import { createRunFlowTool, type FlowRunResult } from "../../../src/tools/flows/flow-run";
 import { flowStartRecordingTool } from "../../../src/tools/flows/flow-start-recording";
-import { flowAddScriptTool } from "../../../src/tools/flows/flow-add-script";
+import { createFlowAddScriptTool } from "../../../src/tools/flows/flow-add-script";
 import { scriptVerdict, type ScriptRan } from "../../../src/tools/flows/flow-script-step";
 import { __resetRecordingsForTesting, parseFlow } from "../../../src/tools/flows/flow-utils";
 import type {
   FlowScriptFailureKind,
   FlowScriptResult,
 } from "../../../src/tools/flows/script/flow-script-executor";
+
+// The registry runs only the guard check of a `when` tag.
+const flowAddScriptTool = createFlowAddScriptTool({} as never);
 
 const { executeMock } = vi.hoisted(() => ({ executeMock: vi.fn() }));
 
@@ -52,7 +55,10 @@ async function runScript(): Promise<FlowRunResult["steps"][number]> {
 }
 
 async function recordScript(ctx?: ToolContext) {
-  await flowStartRecordingTool.execute({}, { name: "recorded", project_root: root });
+  await flowStartRecordingTool.execute(
+    {},
+    { udid: "device-1", name: "recorded", project_root: root }
+  );
   return flowAddScriptTool.execute(
     {},
     {

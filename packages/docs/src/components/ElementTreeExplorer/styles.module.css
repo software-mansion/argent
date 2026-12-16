@@ -1,0 +1,215 @@
+.explorer {
+  --tree-accent: var(--swm-purple-light-100);
+  --tree-accent-soft: color-mix(in srgb, var(--swm-purple-light-100) 18%, transparent);
+
+  margin: 24px 0;
+  padding: 20px;
+  border-radius: var(--swm-radius);
+  background-color: var(--swm-off-background);
+}
+
+:root[data-theme="dark"] .explorer {
+  --tree-accent: var(--swm-purple-dark-100);
+  --tree-accent-soft: color-mix(in srgb, var(--swm-purple-dark-100) 24%, transparent);
+}
+
+.switcher {
+  display: inline-flex;
+  gap: 4px;
+  margin-bottom: 16px;
+  padding: 4px;
+  border-radius: var(--swm-radius);
+  background-color: var(--swm-background);
+}
+
+.switch {
+  padding: 6px 14px;
+  font-family: var(--swm-body-font);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.2;
+  color: var(--ifm-font-color-base);
+  background: transparent;
+  border: none;
+  border-radius: var(--swm-radius);
+  cursor: pointer;
+}
+
+.switch:hover {
+  color: var(--tree-accent);
+}
+
+.switchActive,
+.switchActive:hover {
+  color: var(--swm-background);
+  background-color: var(--ifm-font-color-base);
+}
+
+.switch:focus-visible,
+.line:focus-visible {
+  outline: 2px solid var(--tree-accent);
+  outline-offset: 2px;
+}
+
+.columns {
+  display: grid;
+  grid-template-columns: 240px minmax(0, 1fr);
+  gap: 20px;
+  align-items: start;
+}
+
+.device {
+  position: relative;
+  border: 6px solid var(--swm-navy-light-100);
+  border-radius: 36px;
+  overflow: hidden;
+  background-color: var(--swm-navy-light-100);
+}
+
+:root[data-theme="dark"] .device {
+  border-color: var(--swm-navy-dark-70);
+  background-color: var(--swm-navy-dark-70);
+}
+
+.screenshot {
+  display: block;
+  width: 100%;
+  height: auto;
+  border-radius: 30px;
+}
+
+.overlay {
+  position: absolute;
+  inset: 0;
+}
+
+.target {
+  position: absolute;
+  cursor: pointer;
+}
+
+.box {
+  position: absolute;
+  border-radius: 4px;
+  outline-offset: -2px;
+  pointer-events: none;
+}
+
+.boxActive {
+  outline: 2px solid var(--tree-accent);
+  background-color: var(--tree-accent-soft);
+}
+
+.boxSelected {
+  outline: 2px dashed var(--tree-accent);
+}
+
+.treePanel {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  border-radius: var(--swm-radius-small);
+  background-color: var(--swm-background);
+  overflow: hidden;
+}
+
+.treeHeader {
+  padding: 10px 14px;
+  font-size: 13px;
+  font-weight: 500;
+  border-bottom: 1px solid var(--swm-border);
+}
+
+.tree {
+  max-height: 440px;
+  margin: 0;
+  padding: 6px;
+  list-style: none;
+  overflow-y: auto;
+}
+
+.tree li {
+  margin: 0;
+}
+
+.line {
+  display: block;
+  width: 100%;
+  padding: 3px 8px 3px 24px;
+  text-indent: -16px;
+  font-family: var(--swm-code-font);
+  font-size: 12px;
+  line-height: 1.5;
+  text-align: left;
+  color: var(--ifm-font-color-base);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  background: transparent;
+  border: none;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.lineActive {
+  background-color: var(--tree-accent-soft);
+}
+
+.lineSelected {
+  box-shadow: inset 0 0 0 1px var(--tree-accent);
+}
+
+.details {
+  margin: 16px 0 0;
+  font-size: 14px;
+}
+
+.placeholder {
+  margin: 0;
+}
+
+.facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  margin: 0;
+}
+
+.facts code,
+.selector code {
+  overflow-wrap: anywhere;
+}
+
+.selector {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 12px;
+  margin: 10px 0 0;
+}
+
+.selector span {
+  font-weight: 500;
+}
+
+.note {
+  margin: 10px 0 0;
+}
+
+@media (max-width: 720px) {
+  .explorer {
+    padding: 14px;
+  }
+
+  .columns {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .device {
+    width: 200px;
+    justify-self: center;
+  }
+
+  .tree {
+    max-height: 300px;
+  }
+}
