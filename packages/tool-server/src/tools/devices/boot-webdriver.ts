@@ -28,7 +28,7 @@ const WAITING_PROGRESS_MS = 60_000;
 export async function bootWebDriver(
   providerId: string,
   capabilities: Capabilities | undefined,
-  ctx?: Pick<ToolContext, "signal" | "emitProgress">
+  ctx?: Pick<ToolContext, "signal" | "emitProgress" | "session">
 ): Promise<WebDriverBootResult> {
   const provider = findWebDriverProvider(providerId);
   if (!provider) {
@@ -56,6 +56,7 @@ export async function bootWebDriver(
     provider,
     capabilities: capabilities ?? {},
     signal: ctx?.signal,
+    session: ctx?.session,
   }).finally(() => clearInterval(waiting));
   return {
     platform: "webdriver",

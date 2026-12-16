@@ -28,9 +28,11 @@ vi.mock("../src/utils/emulator-console", async (importOriginal) => ({
 const releaseWebDriver = vi.hoisted(() =>
   vi.fn(async (id: string) => (id.startsWith("webdriver-") ? { id } : null))
 );
+const openWebDriver = vi.hoisted(() => [] as { id: string; openedBy: string }[]);
 vi.mock("../src/utils/webdriver/sessions", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../src/utils/webdriver/sessions")>()),
   releaseWebDriverDevice: releaseWebDriver,
+  listWebDriverDevices: () => openWebDriver,
 }));
 
 let finishHold = (): void => {};
@@ -91,6 +93,7 @@ function release(server: ReturnType<typeof app>, session: string | undefined, ud
 }
 
 afterEach(() => {
+  openWebDriver.length = 0;
   vi.useRealTimers();
   for (const session of ["a", "b", "session-alpha"]) deviceClaims.release(session);
 });
@@ -232,6 +235,24 @@ describe("device claims over HTTP", () => {
     expect(res.body.error_code).toBe("DEVICE_IN_USE");
     expect(releaseWebDriver).not.toHaveBeenCalled();
     expect((await release(server, "a", device)).body.data).toEqual({ released: [device] });
+  });
+
+  it("keeps a WebDriver device for the session that opened it after its claim lapsed", async () => {
+    const server = app();
+    const device = "webdriver-appium-def456";
+    openWebDriver.push({ id: device, openedBy: "a" });
+    releaseWebDriver.mockClear();
+
+    const refused = await release(server, "b", device);
+    expect(refused.status).toBe(409);
+    expect(refused.body.error).toContain("was opened by another Argent session");
+    expect(refused.body.error).not.toContain("retry");
+    await tap(server, device, "b");
+    expect((await release(server, "b")).body.data).toEqual({ released: [device] });
+    expect(releaseWebDriver).not.toHaveBeenCalled();
+
+    expect((await release(server, "a")).body.data).toEqual({ released: [device] });
+    expect(releaseWebDriver.mock.calls[0]?.[0]).toBe(device);
   });
 
   it("keeps the device claimed until a cancelled call has stopped", async () => {

@@ -37,6 +37,8 @@ export interface WebDriverDevice {
   os: WebDriverOs;
   name: string;
   sessionId: string;
+  /** The Argent session that opened the device. */
+  openedBy?: string;
   /** Sent again to open a new session when the hub loses this one. */
   request: Capabilities;
   capabilities: Capabilities;
@@ -453,6 +455,8 @@ export interface OpenWebDriverSessionOptions {
   provider: WebDriverProvider;
   capabilities: Capabilities;
   signal?: AbortSignal;
+  /** The Argent session that opens the device. */
+  session?: string;
 }
 
 /** Opens a session on the provider's hub and registers its device. */
@@ -460,6 +464,7 @@ export async function openWebDriverSession({
   provider,
   capabilities,
   signal,
+  session,
 }: OpenWebDriverSessionOptions): Promise<WebDriverDevice> {
   const hub = provider.hub();
   if (!hub) {
@@ -487,7 +492,7 @@ export async function openWebDriverSession({
   }
   if (stopping) throw stoppingFailure();
   const release = reserveDevice(provider, hub, merged);
-  const start = startSession(provider, hub, merged, signal);
+  const start = startSession(provider, hub, merged, { signal, session });
   starting.add(start);
   try {
     return await start;
@@ -548,7 +553,7 @@ async function startSession(
   provider: WebDriverProvider,
   hub: WebDriverHub,
   merged: Capabilities,
-  signal?: AbortSignal
+  { signal, session: openedBy }: Pick<OpenWebDriverSessionOptions, "signal" | "session">
 ): Promise<WebDriverDevice> {
   const app = await uploadLocalApp(provider, hub, merged, signal);
   const request = provider.prepareCapabilities(app.capabilities);
@@ -573,6 +578,7 @@ async function startSession(
     os,
     name: deviceName(os, effective),
     sessionId: session.sessionId,
+    ...(openedBy ? { openedBy } : {}),
     request,
     capabilities: effective,
     lastUsedAt: Date.now(),

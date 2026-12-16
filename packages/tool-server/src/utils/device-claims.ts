@@ -310,8 +310,8 @@ function captureHoldMs(result: unknown): number | undefined {
 
 /** Refuses a call with `DEVICE_IN_USE`; the HTTP layer answers it with 409. */
 export class DeviceInUseError extends Error {
-  constructor(device: string) {
-    super(deviceInUseMessage(device));
+  constructor(device: string, message = deviceInUseMessage(device)) {
+    super(message);
     this.name = "DeviceInUseError";
     withFailureSignal(this, {
       error_code: FAILURE_CODES.DEVICE_IN_USE,
