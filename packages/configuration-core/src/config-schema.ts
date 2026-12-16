@@ -245,7 +245,7 @@ export const CONFIG_SCHEMA: readonly ConfigDefinition[] = [
     description:
       "Capabilities sent with every `webdriver:testmuai` session on the TestMu AI real device " +
       "cloud, such as `platformName` and `LT:Options` with `deviceName` and `platformVersion`. " +
-      "The capabilities `boot-device` passes win key by key.",
+      "The capabilities `boot-device` passes win key by key, also inside `LT:Options`.",
     scopes: ["project", "global"],
     parse: asPlainObject,
     expected: "a JSON object",
