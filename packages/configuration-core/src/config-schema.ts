@@ -241,6 +241,33 @@ export const CONFIG_SCHEMA: readonly ConfigDefinition[] = [
     example: '{"platformName":"Android","appium:automationName":"UiAutomator2"}',
   },
   {
+    key: "awsDeviceFarm.projectArn",
+    description:
+      "ARN of the AWS Device Farm project that argent opens remote access sessions in. " +
+      "`boot-device` with `webdriver:devicefarm` then drives a real device of Device Farm. " +
+      "Credentials come from the environment of the tool-server, as the AWS CLI finds them.",
+    scopes: ["project", "global"],
+    parse: (raw) => {
+      const value = asString(raw);
+      return value?.startsWith("arn:aws:devicefarm:") ? value : undefined;
+    },
+    expected: "a Device Farm project ARN (arn:aws:devicefarm:...)",
+    merge: "prioritize-local",
+    example: "arn:aws:devicefarm:us-west-2:111122223333:project:EXAMPLE",
+  },
+  {
+    key: "awsDeviceFarm.capabilities",
+    description:
+      "Appium capabilities sent with every `webdriver:devicefarm` session, such as " +
+      "`platformName` and `appium:deviceName`. The capabilities `boot-device` passes win " +
+      "key by key.",
+    scopes: ["project", "global"],
+    parse: asPlainObject,
+    expected: "a JSON object",
+    merge: "prioritize-local",
+    example: '{"platformName":"Android","appium:deviceName":"Google Pixel 8"}',
+  },
+  {
     key: "recordings.directory",
     description:
       "Directory where finished screen recordings (mp4) are saved on the client host. " +
