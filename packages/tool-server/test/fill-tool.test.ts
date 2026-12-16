@@ -414,6 +414,26 @@ describe("fill: ref or selector", () => {
     ).resolves.toEqual({ verified: true });
   });
 
+  it("fills an empty Compose field by its drawn label once the keyboard scrolls the focused one away", async () => {
+    const drawn = (hint: string, y: number, focused = false): DescribeNode => ({
+      ...field("", y, focused),
+      hint,
+      hintDrawn: true,
+    });
+    assignElementRefs(
+      ANDROID,
+      show(drawn("Name", 0.2, true), drawn("Email", 0.3), drawn("Phone", 0.4), drawn("Notes", 0.5)),
+      "uiautomator"
+    );
+    const helper = helperAnswers({ focused: true, performed: true, verified: true });
+    const registry = targetRegistry({ helper }, () =>
+      show(drawn("Email", 0.1), drawn("Phone", 0.2), drawn("Notes", 0.3, true))
+    );
+    await expect(
+      createFillTool(registry).execute({}, { udid: ANDROID, text: "VIP", ref: "e4" })
+    ).resolves.toEqual({ verified: true });
+  });
+
   it("refuses a disabled field before any tap", async () => {
     show(field("Name", 0.1, true), { ...field("Promo code", 0.5), disabled: true });
     const helper = helperAnswers();
