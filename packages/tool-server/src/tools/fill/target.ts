@@ -142,7 +142,7 @@ export async function focusTarget(
   target: ElementTarget,
   options?: ToolContext
 ): Promise<void> {
-  const { node, point, data } = await readTarget(registry, device, services, target);
+  const { node, point, data } = await readTarget(registry, device, services, target, true);
   if (!takesText(node, data)) {
     throw fillTargetError(
       "FILL_TARGET_NOT_TEXT_FIELD",

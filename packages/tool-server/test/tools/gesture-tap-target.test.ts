@@ -496,6 +496,32 @@ describe("gesture-tap element targets", () => {
     expect(sent).toEqual([]);
   });
 
+  it("taps a button of an app's own PIN pad", async () => {
+    const labels = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "Face ID", "0", "Delete"];
+    const key = (label: string, i: number): DescribeNode => ({
+      role: "AXButton",
+      label,
+      frame: {
+        x: 0.05 + (i % 3) * 0.3,
+        y: 0.55 + Math.floor(i / 3) * 0.1,
+        width: 0.28,
+        height: 0.08,
+      },
+      children: [],
+    });
+    screen = {
+      source: "ax-service",
+      tree: {
+        role: "AXGroup",
+        frame: { x: 0, y: 0, width: 1, height: 1 },
+        children: labels.map(key),
+      },
+    };
+
+    await tool.execute(services, { udid: UDID, selector: { text: "Face ID" } });
+    expect(sent[0]).toMatchObject({ type: "Down", y: expect.closeTo(0.89) });
+  });
+
   it("taps a tab whose label says more than a heading with the selector's text", async () => {
     show(
       {
@@ -555,33 +581,6 @@ describe("gesture-tap element targets", () => {
         role: "AXGroup",
         frame: { x: 0, y: 0, width: 1, height: 1 },
         children: [
-          {
-            role: "AXTextField",
-            value: "Email",
-            frame: { x: 0.1, y: 0.3, width: 0.8, height: 0.05 },
-            children: [],
-          },
-        ],
-      },
-    };
-
-    await tool.execute(services, { udid: UDID, selector: { text: "Email" } });
-    expect(sent[0]).toMatchObject({ type: "Down", y: expect.closeTo(0.325) });
-  });
-
-  it("taps an iOS field whose placeholder repeats the label above it", async () => {
-    screen = {
-      source: "ax-service",
-      tree: {
-        role: "AXGroup",
-        frame: { x: 0, y: 0, width: 1, height: 1 },
-        children: [
-          {
-            role: "AXStaticText",
-            label: "Email",
-            frame: { x: 0.1, y: 0.2, width: 0.8, height: 0.05 },
-            children: [],
-          },
           {
             role: "AXTextField",
             value: "Email",

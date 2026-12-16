@@ -23,7 +23,7 @@ import { describeHarmony } from "../tools/describe/platforms/harmony";
 import { describeMacos } from "../tools/describe/platforms/macos";
 import { InvalidToolInputError } from "./capability";
 import { harmonyConnectKey } from "./device-info";
-import { isActionable, isTextInput, isWebSource, locateElementRef } from "./element-refs";
+import { isActionable, isTextInput, locateElementRef } from "./element-refs";
 import {
   androidTapPoint,
   ownCovers,
@@ -177,24 +177,25 @@ function controlOf(root: DescribeNode, selector: Selector, n: DescribeNode): Des
   return isActionable(n) ? n : (actionableHolder(root, selector, n) ?? n);
 }
 
-// After typing "Paris", `{ text: Paris }` means a result that shows it, so the
-// text a field holds is no name of it. An iOS field shows its placeholder as
-// its value, so there only the focused field's value counts as typed, and a
-// field matches by its value when nothing else matches.
-function markTypedValues(data: DescribeTreeData, typed: boolean): void {
-  const web = isWebSource(data.source);
-  for (const n of allNodes(data.tree)) {
-    if (!isTextInput(n) || n.value === undefined || n.password) continue;
-    n.typedValue = typed && (web || n.focused === true);
+function markTypedValues(root: DescribeNode, typed: boolean): void {
+  for (const n of allNodes(root)) {
+    if (isTextInput(n) && n.value !== undefined && !n.password) n.typedValue = typed;
   }
 }
 
-function pickBySelector(data: DescribeTreeData, selector: Selector): DescribeNode | undefined {
-  markTypedValues(data, true);
-  const pick = selectorToNode(data.tree, selector);
-  if (pick) return pick;
-  markTypedValues(data, false);
-  return selectorToNode(data.tree, selector);
+// After typing "Paris", `{ text: Paris }` means a result that shows it, so the
+// text a field holds names it only when nothing else matches. An iOS field
+// shows its placeholder as its value, which `byFieldValue` lets name it.
+function pickBySelector(
+  root: DescribeNode,
+  selector: Selector,
+  byFieldValue: boolean
+): DescribeNode | undefined {
+  markTypedValues(root, !byFieldValue);
+  const pick = selectorToNode(root, selector);
+  if (pick || byFieldValue) return pick;
+  markTypedValues(root, false);
+  return selectorToNode(root, selector);
 }
 
 function controlsOf(root: DescribeNode, selector: Selector, nodes: DescribeNode[]) {
@@ -210,10 +211,13 @@ function isNamedFirst(n: DescribeNode, text: string | undefined): boolean {
 // A control's text often shows again in a title or a label beside it; the
 // control is the one meant, also when its label says more, such as a tab
 // button "Search, tab, 2 of 3" beside the heading "Search".
-function findBySelector(data: DescribeTreeData, selector: Selector): DescribeNode {
-  const root = data.tree;
+function findBySelector(
+  root: DescribeNode,
+  selector: Selector,
+  byFieldValue: boolean
+): DescribeNode {
   const named = JSON.stringify(selector);
-  const pick = pickBySelector(data, selector);
+  const pick = pickBySelector(root, selector, byFieldValue);
   if (!pick) {
     throw targetError(
       "ELEMENT_SELECTOR_NO_MATCH",
@@ -251,6 +255,13 @@ function unionOf(frames: readonly DescribeFrame[]): DescribeFrame {
   return { x, y, width: right - x, height: bottom - y };
 }
 
+// An app's own PIN pad draws buttons, while the system pad's delete key is a
+// key group when it carries no identifier.
+function isDeleteKey(n: DescribeNode): boolean {
+  if (n.identifier) return n.identifier.toLowerCase() === "delete";
+  return n.role !== "AXButton" && n.label?.toLowerCase() === "delete";
+}
+
 /**
  * The keys of an iOS number or phone pad, which draws no letter rows, so
  * describe keeps its keys: one per digit, each with the digit first in its
@@ -265,7 +276,7 @@ function numberPadKeys(nodes: readonly DescribeNode[]): DescribeNode[] {
       digits.set(digit, n);
     }
   }
-  const remove = lower.find((n) => (n.identifier ?? n.label)?.toLowerCase() === "delete");
+  const remove = lower.find((n) => isDeleteKey(n));
   if (digits.size < DIGITS.length || !remove) return [];
   const keys = [...digits.values(), remove];
   return unionOf(keys.map((k) => k.frame)).width >= 0.6 ? keys : [];
@@ -352,12 +363,13 @@ function tapPointOf(node: DescribeNode, target: ElementTarget): TapPoint {
 function findTarget(
   deviceId: string,
   data: DescribeTreeData,
-  target: ElementTarget
+  target: ElementTarget,
+  byFieldValue = false
 ): { node: DescribeNode; point: TapPoint } {
   const items = layoutDescribeTree(data.tree, { source: data.source });
   const found = target.ref
     ? locateElementRef(deviceId, target.ref, layoutNodes(items), data.source)
-    : findBySelector(data, target.selector!);
+    : findBySelector(data.tree, target.selector!, byFieldValue);
   const node = switchInside(found) ?? found;
   const point = tapPointOf(node, target);
   assertAboveKeyboard(data.tree, node, point, items, target);
@@ -399,10 +411,11 @@ export async function readTarget(
   registry: Registry,
   device: DeviceInfo,
   services: Record<string, unknown>,
-  target: ElementTarget
+  target: ElementTarget,
+  byFieldValue = false
 ): Promise<{ node: DescribeNode; point: TapPoint; data: DescribeTreeData }> {
   const data = await readDescribeTree(registry, device, services);
-  const { node, point } = findTarget(device.id, data, target);
+  const { node, point } = findTarget(device.id, data, target, byFieldValue);
   if (!ANDROID_VIEW_SOURCES.has(data.source)) return { node, point, data };
   const hit = await readAndroidStacking(registry, device);
   return { node, point: hit ? androidPoint(hit, node, point, target) : point, data };
