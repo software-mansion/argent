@@ -23,7 +23,7 @@ import { describeHarmony } from "../tools/describe/platforms/harmony";
 import { describeMacos } from "../tools/describe/platforms/macos";
 import { InvalidToolInputError } from "./capability";
 import { harmonyConnectKey } from "./device-info";
-import { isActionable, isTextInput, isWebSource, locateElementRef } from "./element-refs";
+import { isActionable, isTextInput, locateElementRef } from "./element-refs";
 import {
   androidTapPoint,
   ownCovers,
@@ -177,13 +177,21 @@ function controlOf(root: DescribeNode, selector: Selector, n: DescribeNode): Des
   return isActionable(n) ? n : (actionableHolder(root, selector, n) ?? n);
 }
 
-// The text a web field holds is no name of it: after typing "Paris", `{ text: Paris }`
-// means a result that shows it. An iOS field can show its placeholder as its value.
-function markTypedValues(data: DescribeTreeData): void {
-  if (!isWebSource(data.source)) return;
-  for (const n of allNodes(data.tree)) {
-    if (isTextInput(n) && n.value !== undefined && !n.password) n.typedValue = true;
+function markTypedValues(root: DescribeNode, typed: boolean): void {
+  for (const n of allNodes(root)) {
+    if (isTextInput(n) && n.value !== undefined && !n.password) n.typedValue = typed;
   }
+}
+
+// The text a field holds is no name of it: after typing "Paris", `{ text: Paris }`
+// means a result that shows it. An iOS field shows its placeholder as its value,
+// so a field matches by its value only when nothing else matches.
+function pickBySelector(root: DescribeNode, selector: Selector): DescribeNode | undefined {
+  markTypedValues(root, true);
+  const pick = selectorToNode(root, selector);
+  if (pick) return pick;
+  markTypedValues(root, false);
+  return selectorToNode(root, selector);
 }
 
 function controlsOf(root: DescribeNode, selector: Selector, nodes: DescribeNode[]) {
@@ -199,11 +207,9 @@ function isNamedFirst(n: DescribeNode, text: string | undefined): boolean {
 // A control's text often shows again in a title or a label beside it; the
 // control is the one meant, also when its label says more, such as a tab
 // button "Search, tab, 2 of 3" beside the heading "Search".
-function findBySelector(data: DescribeTreeData, selector: Selector): DescribeNode {
-  const root = data.tree;
+function findBySelector(root: DescribeNode, selector: Selector): DescribeNode {
   const named = JSON.stringify(selector);
-  markTypedValues(data);
-  const pick = selectorToNode(root, selector);
+  const pick = pickBySelector(root, selector);
   if (!pick) {
     throw targetError(
       "ELEMENT_SELECTOR_NO_MATCH",
@@ -340,7 +346,7 @@ function findTarget(
   const items = layoutDescribeTree(data.tree, { source: data.source });
   const found = target.ref
     ? locateElementRef(deviceId, target.ref, layoutNodes(items), data.source)
-    : findBySelector(data, target.selector!);
+    : findBySelector(data.tree, target.selector!);
   const node = switchInside(found) ?? found;
   const point = tapPointOf(node, target);
   assertAboveKeyboard(data.tree, node, point, items, target);
