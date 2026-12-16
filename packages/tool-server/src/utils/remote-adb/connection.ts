@@ -199,3 +199,20 @@ export async function answersOverAdb(
   }
   return false;
 }
+
+/** Rejects when `signal` aborts, leaving `work` to finish on its own. */
+export async function untilAborted<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
+  // A rejection after the caller gave up has nobody to report to.
+  work.catch(() => {});
+  signal.throwIfAborted();
+  let onAbort: (() => void) | undefined;
+  const aborted = new Promise<never>((_, reject) => {
+    onAbort = () => reject(signal.reason as Error);
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+  try {
+    return await Promise.race([work, aborted]);
+  } finally {
+    signal.removeEventListener("abort", onAbort!);
+  }
+}

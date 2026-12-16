@@ -31,7 +31,7 @@ interface ReleaseDeviceResult {
 const remoteAdbClouds = REMOTE_ADB_CLOUDS.map((cloud) => cloud.label).join(" or ");
 
 async function stopCloudDevices(
-  session: string,
+  session: string | undefined,
   udid: string | undefined,
   released: readonly string[]
 ): Promise<string[]> {
@@ -58,14 +58,17 @@ export const releaseDeviceTool: ToolDefinition<Params, ReleaseDeviceResult> = {
   },
   services: () => ({}),
   async execute(_services, params, ctx) {
-    if (!ctx?.session) {
+    const session = ctx?.session;
+    if (!session) {
+      const stopped = await stopCloudDevices(undefined, params.udid, []);
+      if (stopped.length > 0) return { released: stopped, stopped };
       throw new InvalidToolInputError(
         "release-device needs a session. Set ARGENT_SESSION to the value the session used."
       );
     }
     const device = params.udid === undefined ? undefined : claimKey(params.udid);
-    const released = deviceClaims.release(ctx.session, device);
-    const stopped = await stopCloudDevices(ctx.session, params.udid, released);
+    const released = deviceClaims.release(session, device);
+    const stopped = await stopCloudDevices(session, params.udid, released);
     if (stopped.length === 0) return { released };
     return { released: [...new Set([...released, ...stopped])], stopped };
   },

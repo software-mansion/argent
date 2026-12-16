@@ -7,6 +7,7 @@ import {
   assertLocalAdbServer,
   attachOverAdb,
   defaultRemoteAdb,
+  untilAborted,
   type RemoteAdb,
   type RemoteAdbFailures,
 } from "../remote-adb/connection";
@@ -731,23 +732,6 @@ function acquireFailure(err: unknown): FailureError {
 /** The caller's signal, ended early by a tool-server shutdown. */
 function withShutdown(signal: AbortSignal | undefined): AbortSignal {
   return signal ? AbortSignal.any([signal, shutdown.signal]) : shutdown.signal;
-}
-
-/** Rejects when `signal` aborts, leaving `work` to finish on its own. */
-async function untilAborted<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
-  // A rejection after the caller gave up has nobody to report to.
-  work.catch(() => {});
-  signal.throwIfAborted();
-  let onAbort: (() => void) | undefined;
-  const aborted = new Promise<never>((_, reject) => {
-    onAbort = () => reject(signal.reason as Error);
-    signal.addEventListener("abort", onAbort, { once: true });
-  });
-  try {
-    return await Promise.race([work, aborted]);
-  } finally {
-    signal.removeEventListener("abort", onAbort!);
-  }
 }
 
 function reuse(lease: Lease): CloudAndroidEmulator {

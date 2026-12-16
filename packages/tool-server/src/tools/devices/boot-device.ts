@@ -2913,6 +2913,7 @@ async function bootRemoteAdb(
     timeoutMs: params.bootTimeoutMs ?? 480_000,
     signal: ctx?.signal,
     session: ctx?.session,
+    heldElsewhere: (serial) => heldByAnotherSession(ctx?.session, serial),
   });
   if (!device) return null;
   return {
@@ -3153,7 +3154,7 @@ Returns a platform-tagged payload with the target id (\`udid\` / \`serial\` / \`
       }
       if (hasUdid) {
         const remote = await bootRemoteAdb(params, ctx);
-        if (remote) return remote;
+        if (remote) return claimBooted(ctx?.session, remote);
       }
       const cloudAndroidTarget = hasUdid ? parseCloudAndroidDeviceId(params.udid!) : null;
       if (cloudAndroidTarget) {

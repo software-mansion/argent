@@ -440,15 +440,16 @@ type RemoteAdbListing = Awaited<ReturnType<typeof remoteAdbListing>>;
 
 /** How to start a device on each configured remote-adb cloud, and which ones are running. */
 function remoteAdbNote(listing: RemoteAdbListing): string[] {
-  return listing.map(({ cloud, held }) => {
+  return listing.map(({ cloud, held, targetsError }) => {
     const running =
       held.length > 0
         ? ` ${held.map((h) => `'${h.serial}'`).join(", ")} ${held.length === 1 ? "is a device" : "are devices"} this tool server started there (kind 'device').`
         : "";
-    return (
-      `Android: ${cloud.label} is configured.${running} Pass a '${cloud.id}:<${cloud.targetName}>' udid to boot-device to start a device; ` +
-      `it returns the adb serial to drive. ${REMOTE_ADB_IDLE_NOTE}`
-    );
+    const start = targetsError
+      ? `Argent could not list what it can start there: ${targetsError}.`
+      : `Pass a '${cloud.id}:<${cloud.targetName}>' udid to boot-device to start a device; it returns the adb serial to drive.`;
+    const lifetime = targetsError && held.length === 0 ? "" : ` ${REMOTE_ADB_IDLE_NOTE}`;
+    return `Android: ${cloud.label} is configured.${running} ${start}${lifetime}`;
   });
 }
 
