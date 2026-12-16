@@ -542,7 +542,7 @@ export function findAll(
 }
 
 /** Every node under `root`, in tree order, without the root itself. */
-function allNodes(root: DescribeNode): DescribeNode[] {
+export function allNodes(root: DescribeNode): DescribeNode[] {
   const all: DescribeNode[] = [];
   const collect = (node: DescribeNode): void => {
     all.push(node);
