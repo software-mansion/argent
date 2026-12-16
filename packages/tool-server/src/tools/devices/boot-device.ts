@@ -24,6 +24,7 @@ import {
   subprocessFailureMetadata,
   type Registry,
   type ToolCapability,
+  type ToolContext,
   type ToolDefinition,
 } from "@argent/registry";
 import { TV_CONTROL_NAMESPACE } from "../../blueprints/tv-control";
@@ -127,6 +128,7 @@ import {
   type AndroidConfig,
   type AndroidConfigRequest,
 } from "../../utils/cloud-android/leases";
+import { REMOTE_ADB_IDLE_NOTE, bootRemoteAdbDevice } from "../../utils/remote-adb/leases";
 import { bootElectronApp, type ElectronBootResult } from "./boot-electron";
 import { bootMacosApp, type MacosBootResult } from "./boot-macos";
 
@@ -149,6 +151,15 @@ type CloudAndroidBootResult = {
   note: string;
 };
 
+/** A device of a remote-adb cloud, driven over adb at its network serial. */
+type RemoteAdbBootResult = {
+  platform: "android";
+  serial: string;
+  booted: true;
+  cloud: { name: string; instanceId: string };
+  note: string;
+};
+
 type IosBootResult =
   | { platform: "ios"; udid: string; booted: true; note?: string }
   | { platform: "ios"; udid: string; booted: false; prepared: true };
@@ -158,6 +169,7 @@ type BootDeviceResult =
   | { platform: "ios-remote"; udid: string; booted: true }
   | AndroidBootResult
   | CloudAndroidBootResult
+  | RemoteAdbBootResult
   | VegaBootResult
   | HarmonyBootResult
   | ElectronBootResult
@@ -2891,6 +2903,35 @@ async function bootCloudAndroid(
   };
 }
 
+/** Starts a device on a remote-adb cloud, or reuses the one held for the same target. */
+async function bootRemoteAdb(
+  params: BootDeviceParams,
+  ctx: ToolContext | undefined
+): Promise<RemoteAdbBootResult | null> {
+  const device = await bootRemoteAdbDevice(params.udid!, {
+    force: params.force,
+    timeoutMs: params.bootTimeoutMs ?? 480_000,
+    signal: ctx?.signal,
+    session: ctx?.session,
+    heldElsewhere: (serial) => heldByAnotherSession(ctx?.session, serial),
+  });
+  if (!device) return null;
+  return {
+    platform: "android",
+    serial: device.serial,
+    booted: true,
+    cloud: { name: device.cloud, instanceId: device.instanceId },
+    note:
+      (device.reused
+        ? `Reused the ${device.cloud} device this tool server already started; \`force: true\` replaces it with a fresh one. `
+        : "") +
+      `Drive it by serial \`${device.serial}\`, a network adb device (\`kind: 'device'\`). ${REMOTE_ADB_IDLE_NOTE}` +
+      (device.runLimitMinutes
+        ? ` ${device.cloud} stops it ${device.runLimitMinutes} min after its boot.`
+        : ""),
+  };
+}
+
 /**
  * `classifyDevice` calls every unrecognised id `android`; only an `emulator-`
  * serial is known to be one. Off macOS, `undefined` leaves `bootIos` to say
@@ -2939,7 +2980,7 @@ const zodSchema = z.object({
     .string()
     .optional()
     .describe(
-      "iOS simulator UDID or Argent Cloud Android id (`argent-cloud:android` or `argent-cloud:android:<preset>`) from `list-devices`.<flag:macos-apps> Or Mac app id (`macos-app-<bundle id>`) to relaunch from its last path.</flag:macos-apps>"
+      "iOS simulator UDID, Argent Cloud Android id (`argent-cloud:android` or `argent-cloud:android:<preset>`), or cloud device id (`genymotion:<recipe uuid>`) from `list-devices`.<flag:macos-apps> Or Mac app id (`macos-app-<bundle id>`) to relaunch from its last path.</flag:macos-apps>"
     ),
   avdName: z
     .string()
@@ -3113,6 +3154,10 @@ Returns a platform-tagged payload with the target id (\`udid\` / \`serial\` / \`
             force: params.force,
           })
         );
+      }
+      if (hasUdid) {
+        const remote = await bootRemoteAdb(params, ctx);
+        if (remote) return claimBooted(ctx?.session, remote);
       }
       const cloudAndroidTarget = hasUdid ? parseCloudAndroidDeviceId(params.udid!) : null;
       if (cloudAndroidTarget) {

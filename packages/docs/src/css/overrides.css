@@ -121,6 +121,11 @@ button[class*="DocSearch-Button"] {
   padding-left: 24px;
 }
 
+/* A title word too wide for the space next to the floated Copy page button moves below it instead of breaking. */
+.markdown header h1 {
+  overflow-wrap: normal;
+}
+
 /* On narrow screens, tab labels wrap to a second row instead of hiding off screen. */
 .markdown .tabs {
   flex-wrap: wrap;
