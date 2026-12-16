@@ -699,14 +699,19 @@ describe("element refs", () => {
     );
   });
 
-  it("keeps the ref of a toolbar button while the button beside it changes its label", () => {
-    const toolbar = (play: string) => [
-      node("AXButton", play, frame(0.9, 0.05)),
-      node("AXButton", "Next", frame(0.9, 0.6)),
-    ];
-    describeText(screen(...toolbar("Play")));
-    const paused = toolbar("Pause");
-    expect(locateElementRef(DEVICE, "e2", paused, "ax-service")).toBe(paused[1]);
+  it("fails the ref of a lone Android button once the clickable row beside it shows another person", () => {
+    const request = (name: string) =>
+      parseUiAutomatorDump(
+        `<hierarchy><node class="android.widget.LinearLayout" clickable="true" bounds="[0,400][700,500]"><node class="android.widget.TextView" text="${name} wants to connect" bounds="[20,420][680,480]"/></node><node class="android.widget.Button" text="Accept" clickable="true" bounds="[700,400][1000,500]"/></hierarchy>`,
+        1000,
+        2000
+      );
+    const refs = describeText(request("Alice"), "android-devtools");
+    const accept = /\[(e\d+)\] Button "Accept"/.exec(refs)![1]!;
+    const bob = layoutNodes(layoutDescribeTree(request("Bob"), { source: "android-devtools" }));
+    expect(failureCode(() => locateElementRef(DEVICE, accept, bob, "android-devtools"))).toBe(
+      FAILURE_CODES.ELEMENT_REF_STALE
+    );
   });
 
   it("tells web buttons apart by the text they show as their value", () => {
