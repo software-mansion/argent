@@ -103,6 +103,8 @@ On a local iOS simulator, the tool fails and does not install the `.app` if the 
 
 On Android, `uninstall-app` removes only the update of a system app that has one, such as Chrome or Gmail on most phones. The app goes back to the version that came with the device, and the result has `updateRemoved: true` and a `note`. Android also deletes the data of the app when the update was a newer version. When the device reports the versions, the `note` says whether Android deleted the data.
 
+Some system apps, such as Chrome, run from a copy that Android unpacks to the device storage. When such an app has no update, the uninstall unpacks the same version again: the tool fails, and the app and its data stay. In an E2E test, a `tool: uninstall-app` step with `updateRemoved: true` in its result fails, because the app is still installed.
+
 #### Install from a URL on an Argent Cloud Android emulator
 
 On a running Argent Cloud Android emulator, `reinstall-app` takes `appUrl` in place of `appPath`. `appUrl` is the `https://` URL of an `.apk`. The emulator downloads the file, so the file does not pass through your computer. The emulator sends no header and no login, so use a public link or a presigned link. With `sha256`, the install fails unless the download has that SHA-256 hash. A URL with a user name or a password, a URL of an `.aab` or `.apks` file, and a zip that contains the `.apk` are refused.
