@@ -622,6 +622,35 @@ describe("gesture-tap element targets", () => {
     expect(sent[0]).toMatchObject({ type: "Down", y: expect.closeTo(0.125) });
   });
 
+  it("taps an Android result over a field without focus that holds its text", async () => {
+    screen = {
+      source: "uiautomator",
+      tree: {
+        role: "Screen",
+        frame: { x: 0, y: 0, width: 1, height: 1 },
+        children: [
+          {
+            role: "TextField",
+            value: "Paris",
+            clickable: true,
+            frame: { x: 0.1, y: 0.1, width: 0.8, height: 0.05 },
+            children: [],
+          },
+          {
+            role: "StaticText",
+            label: "Paris, France",
+            clickable: true,
+            frame: { x: 0.1, y: 0.4, width: 0.8, height: 0.05 },
+            children: [],
+          },
+        ],
+      },
+    };
+
+    await tool.execute(services, { udid: UDID, selector: { text: "Paris" } });
+    expect(sent[0]).toMatchObject({ type: "Down", y: expect.closeTo(0.425) });
+  });
+
   it("taps an iOS result over a field that kept the same text after a submit", async () => {
     screen = {
       source: "ax-service",
