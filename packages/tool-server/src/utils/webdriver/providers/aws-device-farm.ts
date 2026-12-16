@@ -35,6 +35,9 @@ const DEVICE_CAPABILITIES = [
 ];
 const APP_TYPES: Record<string, string> = { ".apk": "ANDROID_APP", ".ipa": "IOS_APP" };
 const AVAILABILITY_ORDER = ["HIGHLY_AVAILABLE", "AVAILABLE", "BUSY"];
+/** Device Farm does not document its refusal of a deleted or expired upload. */
+const APP_REFUSED =
+  /CreateRemoteAccessSession failed \((ArgumentException|NotFoundException)\).*\b(app|upload)\b/i;
 /** Device Farm's answers for keys it does not accept: unknown, wrong, or expired. */
 const REJECTED_CREDENTIALS = new Set([
   "UnrecognizedClientException",
@@ -470,6 +473,9 @@ export const awsDeviceFarmProvider: WebDriverProvider = {
       : IDLE_TIMEOUT_S;
   },
   appFileTypes: Object.keys(APP_TYPES),
+  isAppRefused(message: string) {
+    return APP_REFUSED.test(message);
+  },
   async uploadApp(hub: WebDriverHub, localPath: string, signal?: AbortSignal) {
     const type = APP_TYPES[extname(localPath).toLowerCase()];
     const { upload } = await deviceFarm<{ upload: Upload }>(
