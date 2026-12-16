@@ -134,7 +134,7 @@ export async function readAndroidStacking(
 }
 
 /** The stacking of a devtools helper dump read with `hitData`. */
-export function androidStackingOf(
+function androidStackingOf(
   xml: string,
   width: number,
   height: number
