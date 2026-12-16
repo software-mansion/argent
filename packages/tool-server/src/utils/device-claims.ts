@@ -437,6 +437,7 @@ export class DeviceClaims implements LeaseHolder {
       return {
         until: "idle",
         inMs: claim.activeCalls > 0 ? Math.max(inMs, HELD_IDLE_TIMEOUT_MS) : inMs,
+        untilRelease: true,
       };
     }
     const captureEnd = Math.max(0, ...claim.captures.values());
@@ -633,6 +634,13 @@ export function parseSession(header: string | undefined): string | null | undefi
 }
 
 export function deviceInUseMessage(device: string, session?: string, hold?: Hold): string {
+  if (hold?.until === "idle" && hold.untilRelease) {
+    return (
+      `Device ${device} is held by a session of another Argent tool-server (a different install or Argent home) ` +
+      `until that session calls release-device or leaves the device idle for ${duration(hold.inMs)} more. ` +
+      `Pick another device from list-devices or ask the user.`
+    );
+  }
   if (hold) {
     return (
       `Device ${device} is in use by another Argent tool-server (a different install or Argent home). ` +

@@ -95,6 +95,9 @@ describe("device claims across tool-servers", () => {
 
     const refused = await b.claims.claim("b", [EMU]);
     expect(refused).toMatchObject({ ok: false, device: EMU, hold: { until: "idle", inMs: 600 } });
+    expect(deviceInUseMessage(EMU, "b", !refused.ok ? refused.hold : undefined)).toContain(
+      "Its claim ends in 1 s."
+    );
     expect(await b.claims.ownerOf(EMU, "b")).toBe("another session");
     expect(a.freed).toEqual([]);
   });
@@ -108,9 +111,12 @@ describe("device claims across tool-servers", () => {
     a.advance(90_000);
 
     const refused = await b.claims.claim("b", [EMU]);
-    expect(refused).toMatchObject({ ok: false, hold: { until: "idle", inMs: 58.5 * 60_000 } });
+    expect(refused).toMatchObject({
+      ok: false,
+      hold: { until: "idle", inMs: 58.5 * 60_000, untilRelease: true },
+    });
     expect(deviceInUseMessage(EMU, "b", !refused.ok ? refused.hold : undefined)).toContain(
-      "Its claim ends in 59 min."
+      "until that session calls release-device or leaves the device idle for 59 min more."
     );
     a.claims.release("a", EMU, { keepHeld: true });
     expect(await claimAndEnd(b, "b")).toBe(false);
@@ -147,7 +153,7 @@ describe("device claims across tool-servers", () => {
 
     expect(await b.claims.claim("b", [EMU])).toMatchObject({
       ok: false,
-      hold: { until: "idle", inMs: 60 * 60_000 },
+      hold: { until: "idle", inMs: 60 * 60_000, untilRelease: true },
     });
   });
 
