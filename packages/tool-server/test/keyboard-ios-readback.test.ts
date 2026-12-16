@@ -69,7 +69,7 @@ async function typeOn(fake: ReturnType<typeof fakeScreen>, text: string, after: 
 
 const saved = { ...READBACK_TIMING };
 beforeEach(() => {
-  Object.assign(READBACK_TIMING, { resolveMs: 50, treeMs: 50, checkMs: 300 });
+  Object.assign(READBACK_TIMING, { resolveMs: 50, focusResolveMs: 50, treeMs: 50, checkMs: 300 });
 });
 afterEach(() => {
   Object.assign(READBACK_TIMING, saved);

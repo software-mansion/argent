@@ -17,6 +17,8 @@ export const FAILURE_CODES = {
   HTTP_DEPENDENCY_PREFLIGHT_MISSING: "HTTP_DEPENDENCY_PREFLIGHT_MISSING",
   // Another session holds a claim on the device the call names.
   DEVICE_IN_USE: "DEVICE_IN_USE",
+  // The device the call names shut down, disconnected, or does not exist.
+  DEVICE_NOT_CONNECTED: "DEVICE_NOT_CONNECTED",
   // The client's POST /upload of a file input was refused, so the call was not sent.
   FILE_INPUT_UPLOAD_FAILED: "FILE_INPUT_UPLOAD_FAILED",
 
@@ -458,6 +460,8 @@ export const FAILURE_CODES = {
   MACOS_APP_LIBRARY_OUTDATED: "MACOS_APP_LIBRARY_OUTDATED",
   /** The user clicked, scrolled or typed in the app while argent's pointer moved, and took the pointer back. */
   MACOS_APP_POINTER_TAKEN_OVER: "MACOS_APP_POINTER_TAKEN_OVER",
+
+  DESCRIBE_SCREEN_NOT_READY: "DESCRIBE_SCREEN_NOT_READY",
 
   KEYBOARD_KEY_UNSUPPORTED: "KEYBOARD_KEY_UNSUPPORTED",
   KEYBOARD_CHARACTER_UNSUPPORTED: "KEYBOARD_CHARACTER_UNSUPPORTED",

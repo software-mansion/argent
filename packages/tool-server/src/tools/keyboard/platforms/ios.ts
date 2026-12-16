@@ -8,14 +8,16 @@ import { fillIos } from "../../fill/ios";
 import { charToKeyPress } from "../key-codes";
 import type { KeyboardParams, KeyboardResult } from "../types";
 import { typeSimulatorServer } from "../simulator-server-keys";
-import { typeWithReadback } from "../ios-readback";
+import { nothingHasTextFocus, typeWithReadback } from "../ios-readback";
+import { textNotFocusedError } from "../not-focused";
 import { typeTv } from "./tv";
 
 /** HID keys, then a read-back of the field where one can tell (../ios-readback.ts). */
 async function typeAndReadBack(
   registry: Registry,
   device: DeviceInfo,
-  params: KeyboardParams
+  params: KeyboardParams,
+  probeFocus = true
 ): Promise<KeyboardResult> {
   if (params.clear) {
     if (params.text) {
@@ -34,6 +36,8 @@ async function typeAndReadBack(
     if (!params.text && !params.key) {
       return { typed: "", keys: 0, cleared: true };
     }
+  } else if (probeFocus && params.text && (await nothingHasTextFocus(registry, device))) {
+    throw textNotFocusedError("keyboard_text_not_focused_ios");
   }
   const { result, readback } = await typeWithReadback(registry, device, params.text ?? "", () =>
     typeSimulatorServer(registry, device, params)
@@ -63,14 +67,15 @@ export function makeIosRemoteImpl(
 ): PlatformImpl<Record<string, unknown>, KeyboardParams, KeyboardResult> {
   return {
     handler: async (_services, params, device) => {
-      if (params.clear && (await isRemoteTvOsSimulator(device.id))) {
+      const tv = await isRemoteTvOsSimulator(device.id);
+      if (params.clear && tv) {
         throw new UnsupportedOperationError(
           "keyboard",
           device,
           "clearing a field with `clear: true` is not supported on a TV target"
         );
       }
-      return typeAndReadBack(registry, device, params);
+      return typeAndReadBack(registry, device, params, !tv);
     },
   };
 }

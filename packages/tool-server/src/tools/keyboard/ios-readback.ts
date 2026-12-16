@@ -35,6 +35,11 @@ export const READBACK_TIMING = {
   /** Budget to reach the ax-service; past it, typing goes on unchecked. */
   resolveMs: 1_500,
   /**
+   * Budget to reach the ax-service before typing text, to learn whether
+   * anything has focus. A first start takes a few seconds.
+   */
+  focusResolveMs: 5_000,
+  /**
    * Budget for each tree read. Before typing, past it the typing goes on
    * unchecked; after typing, the ax-service check decides.
    */
@@ -87,6 +92,35 @@ async function within<T>(ms: number, run: () => Promise<T>): Promise<T | undefin
   }
 }
 
+async function resolveAx(
+  registry: Registry,
+  device: DeviceInfo,
+  ms = READBACK_TIMING.resolveMs
+): Promise<AXServiceApi | undefined> {
+  return within(ms, async () => {
+    const ref = axServiceRef(device);
+    const api = await registry.resolveService<AXServiceApi>(ref.urn, ref.options);
+    return api.degraded ? undefined : api;
+  });
+}
+
+/**
+ * True only when the ax-service answers that the app has no first responder,
+ * so typed keys would go nowhere. An ax-service that is missing, degraded or
+ * slow, or a tree read that gives up, answers false, and typing goes on as before.
+ */
+export async function nothingHasTextFocus(
+  registry: Registry,
+  device: DeviceInfo
+): Promise<boolean> {
+  const ax = await resolveAx(registry, device, READBACK_TIMING.focusResolveMs);
+  if (!ax) return false;
+  const nodes = (await within(READBACK_TIMING.treeMs, () => ax.tree()))?.nodes;
+  if (!nodes || focusedInput(nodes)) return false;
+  const answer = await within(READBACK_TIMING.checkMs, () => ax.fill("", { check: true }));
+  return answer?.focused === false;
+}
+
 /**
  * Types with `type` and, where the check means something, reads the field
  * back. Never fails on the check itself: a missing or unreadable ax-service
@@ -101,11 +135,7 @@ export async function typeWithReadback<T>(
 ): Promise<{ result: T; readback?: ReadbackOutcome }> {
   if (!text || FOCUS_MOVING.test(text)) return { result: await type() };
 
-  const ax = await within(READBACK_TIMING.resolveMs, async () => {
-    const ref = axServiceRef(device);
-    const api = await registry.resolveService<AXServiceApi>(ref.urn, ref.options);
-    return api.degraded ? undefined : api;
-  });
+  const ax = await resolveAx(registry, device);
   const readTree = async () =>
     ax ? (await within(READBACK_TIMING.treeMs, () => ax.tree()))?.nodes : undefined;
 
