@@ -24,11 +24,16 @@ interface ElementRefEntry {
   field?: FieldKind;
 }
 
-/** A text field's role and identifier, how many fields share them, and its hint. */
+/**
+ * A text field's role and identifier, how many fields share them,
+ * its place among them, and its hint.
+ */
 interface FieldKind {
   kind: string;
   count: number;
+  order: number;
   hint: string;
+  hintDrawn: boolean;
 }
 
 interface DeviceRefs {
@@ -145,9 +150,16 @@ function identities(
   const kindOf = (n: DescribeNode) => JSON.stringify([n.role, n.identifier ?? ""]);
   const fields = actionable.filter((n) => labelIsText(n, source));
   const kindCounts = countBy(fields, kindOf);
+  const orderOf = (n: DescribeNode) => fields.filter((f) => kindOf(f) === kindOf(n)).indexOf(n);
   const fieldOf = (n: DescribeNode): FieldKind | undefined =>
     labelIsText(n, source)
-      ? { kind: kindOf(n), count: kindCounts.get(kindOf(n))!, hint: n.hint ?? "" }
+      ? {
+          kind: kindOf(n),
+          count: kindCounts.get(kindOf(n))!,
+          order: orderOf(n),
+          hint: n.hint ?? "",
+          hintDrawn: Boolean(n.hintDrawn),
+        }
       : undefined;
   return new Map(
     withRows.map(({ n, row, identity }) => [
@@ -163,12 +175,26 @@ function isOnlyField(a: FieldKind | undefined, b: FieldKind | undefined): boolea
   return a.hint === "" || b.hint === "";
 }
 
+// A label a field draws can pass from one field to another as focus moves, so
+// a match on it holds only for the field in the same place among the same fields.
+function isSameDrawnField(a: FieldKind | undefined, b: FieldKind | undefined): boolean {
+  if (!a?.hintDrawn && !b?.hintDrawn) return true;
+  return a?.count === b?.count && a?.order === b?.order;
+}
+
 // An element that alone has its identity also stays itself while look-alikes
 // of it come or go, as long as its row's text stays.
 function isEntryOf(entry: ElementRefEntry, id: Identity): boolean {
-  if (entry.identity === id.identity) return entry.lookAlikes === id.count;
+  if (entry.identity === id.identity) {
+    return entry.lookAlikes === id.count && isSameDrawnField(entry.field, id.field);
+  }
   if (isOnlyField(entry.field, id.field)) return true;
-  return entry.lookAlikes === 1 && id.count === 1 && entry.row === id.row;
+  return (
+    entry.lookAlikes === 1 &&
+    id.count === 1 &&
+    entry.row === id.row &&
+    isSameDrawnField(entry.field, id.field)
+  );
 }
 
 function countBy<T>(items: Iterable<T>, keyOf: (item: T) => string): Map<string, number> {
@@ -253,7 +279,9 @@ export function locateElementRef(
   }
   const found = [...identities(nodes, source)];
   const matches = found.filter(([, id]) => isEntryOf(entry, id));
-  const sameIdentity = found.filter(([, id]) => id.identity === entry.identity);
+  const sameIdentity = found.filter(
+    ([, id]) => id.identity === entry.identity && isSameDrawnField(entry.field, id.field)
+  );
   const candidates = (matches.length > 0 ? matches : sameIdentity).map(([n]) => n);
   if (candidates.length === 0) {
     throw refError(
