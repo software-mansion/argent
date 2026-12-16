@@ -1,14 +1,22 @@
-import type { DescribeFrame, DescribeNode, DescribeSource } from "../tools/describe/contract";
+import type { DeviceInfo, Registry } from "@argent/registry";
+import { androidDevtoolsRef, type AndroidDevtoolsApi } from "../blueprints/android-devtools";
+import type { DescribeFrame, DescribeNode } from "../tools/describe/contract";
+import {
+  labelOf,
+  parseUiAutomatorBounds,
+  parseUiAutomatorXml,
+  type ParsedXmlNode,
+} from "../tools/describe/platforms/android/uiautomator-parser";
+import {
+  buildStacking,
+  tapCoverAt,
+  type PixelRect,
+  type Stacking,
+  type TapCover,
+} from "../tools/flows/flow-android-hit";
 import { frameContains } from "./ui-tree-match";
 
 type Point = { x: number; y: number };
-
-// On Android a view later in the tree draws over the earlier ones, so only
-// touch-taking views after the target's subtree count as covers.
-const DRAW_ORDER_SOURCES: ReadonlySet<DescribeSource> = new Set([
-  "uiautomator",
-  "android-devtools",
-]);
 
 // A strip thinner than this is an edge that a finger can miss.
 const MIN_STRIP = 0.01;
@@ -23,6 +31,10 @@ function takesTouches(n: DescribeNode): boolean {
 
 function overlaps(a: DescribeFrame, b: DescribeFrame): boolean {
   return a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
+}
+
+function sameFrame(a: DescribeFrame, b: DescribeFrame): boolean {
+  return a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height;
 }
 
 function center(f: DescribeFrame): Point {
@@ -63,18 +75,17 @@ function stripsAround(target: DescribeFrame, cover: DescribeFrame): DescribeFram
   return strips.filter((s) => s.width >= MIN_STRIP && s.height >= MIN_STRIP);
 }
 
-/** The views drawn over `node` on an Android screen. */
-export function coversOf(
-  root: DescribeNode,
-  node: DescribeNode,
-  source: DescribeSource
-): DescribeNode[] {
-  if (!DRAW_ORDER_SOURCES.has(source)) return [];
-  const all = preorder(root);
-  const at = all.indexOf(node);
-  if (at < 0) return [];
-  const after = all.slice(at + preorder(node).length);
-  return after.filter((n) => takesTouches(n) && overlaps(n.frame, node.frame));
+/**
+ * The controls inside `node` that take a tap meant for it: a child is drawn
+ * over its parent, so a card's "Cancel" button takes a tap at the card's
+ * middle.
+ */
+export function ownCovers(node: DescribeNode): DescribeNode[] {
+  return preorder(node)
+    .slice(1)
+    .filter(
+      (n) => takesTouches(n) && overlaps(n.frame, node.frame) && !sameFrame(n.frame, node.frame)
+    );
 }
 
 /**
@@ -83,12 +94,109 @@ export function coversOf(
  */
 export function uncoveredPoint(
   frame: DescribeFrame,
-  covers: readonly DescribeNode[]
+  covers: readonly DescribeFrame[]
 ): Point | undefined {
   const visible = onScreen(frame);
-  const free = (p: Point) => !covers.some((c) => frameContains(c.frame, p.x, p.y));
+  const free = (p: Point) => !covers.some((c) => frameContains(c, p.x, p.y));
   const strips = covers
-    .flatMap((c) => stripsAround(visible, c.frame))
+    .flatMap((c) => stripsAround(visible, c))
     .sort((a, b) => b.width * b.height - a.width * a.height);
   return [visible, ...strips].map(center).find(free);
+}
+
+/** An Android screen's windows and views in the order they are drawn, as e2e steps read them. */
+export interface AndroidStacking {
+  stack: Stacking;
+  views: ParsedXmlNode[];
+  width: number;
+  height: number;
+}
+
+/** The stacking of the screen now, or undefined when the devtools helper does not answer. */
+export async function readAndroidStacking(
+  registry: Registry,
+  device: DeviceInfo
+): Promise<AndroidStacking | undefined> {
+  try {
+    const ref = androidDevtoolsRef(device);
+    const devtools = await registry.resolveService<AndroidDevtoolsApi>(ref.urn, ref.options);
+    const [{ xml }, size] = await Promise.all([
+      devtools.getHierarchy({ clearCache: true, hitData: true }),
+      devtools.getScreenSize(),
+    ]);
+    return androidStackingOf(xml, size.width, size.height);
+  } catch {
+    return undefined;
+  }
+}
+
+/** The stacking of a devtools helper dump read with `hitData`. */
+export function androidStackingOf(
+  xml: string,
+  width: number,
+  height: number
+): AndroidStacking | undefined {
+  const root = parseUiAutomatorXml(xml);
+  if (!root || width <= 0 || height <= 0) return undefined;
+  const stack = buildStacking(root.children.filter((c) => c.tag === "node"));
+  return { stack, views: stack.order, width, height };
+}
+
+function toFrame(r: PixelRect, width: number, height: number): DescribeFrame {
+  return { x: r.x / width, y: r.y / height, width: r.w / width, height: r.h / height };
+}
+
+function nearlySame(a: DescribeFrame, b: DescribeFrame, width: number, height: number): boolean {
+  const px = 1.5 / width;
+  const py = 1.5 / height;
+  return (
+    Math.abs(a.x - b.x) <= px &&
+    Math.abs(a.width - b.width) <= px &&
+    Math.abs(a.y - b.y) <= py &&
+    Math.abs(a.height - b.height) <= py
+  );
+}
+
+/**
+ * The view of the dump that `node` came from: the innermost one with its
+ * bounds, and with its label when views of several windows share them.
+ */
+function viewOf(hit: AndroidStacking, node: DescribeNode): ParsedXmlNode | undefined {
+  const same = hit.views.filter((view) => {
+    const rect = parseUiAutomatorBounds(view.attrs.bounds ?? "");
+    return (
+      rect && nearlySame(toFrame(rect, hit.width, hit.height), node.frame, hit.width, hit.height)
+    );
+  });
+  const windows = new Set(same.map((view) => hit.stack.places.get(view)?.win));
+  if (windows.size <= 1) return same.at(-1);
+  const named = same.filter((view) => labelOf(view.attrs) === node.label);
+  return named.length === 1 ? named[0] : undefined;
+}
+
+/**
+ * A point of `node` that a tap reaches on an Android screen, as e2e steps
+ * judge it: `point` when nothing else takes it, else the middle of the largest
+ * strip beside the view that does and outside `own`, the controls inside
+ * `node`. The cover when no such point is free.
+ */
+export function androidTapPoint(
+  hit: AndroidStacking,
+  node: DescribeNode,
+  point: Point,
+  own: readonly DescribeFrame[]
+): { point: Point } | { cover: TapCover } {
+  const view = viewOf(hit, node);
+  if (!view) return { point };
+  const coverAt = (p: Point) =>
+    tapCoverAt(hit.stack, view, p.x * hit.width, p.y * hit.height, hit.width, hit.height);
+  const cover = coverAt(point);
+  if (!cover) return { point };
+  if ("keyboard" in cover || !cover.rect) return { cover };
+  const strips = stripsAround(onScreen(node.frame), toFrame(cover.rect, hit.width, hit.height));
+  const free = strips
+    .sort((a, b) => b.width * b.height - a.width * a.height)
+    .map(center)
+    .find((p) => !own.some((c) => frameContains(c, p.x, p.y)) && !coverAt(p));
+  return free ? { point: free } : { cover };
 }

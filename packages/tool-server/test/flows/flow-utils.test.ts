@@ -399,6 +399,26 @@ describe("parseFlow", () => {
     expect(unknownToolMessage("update-argnt", callable)).toBe('Tool "update-argnt" not found');
   });
 
+  it("refuses a tool step that taps by a describe ref, which a replay cannot find", () => {
+    const refusal = (step: string): string => {
+      try {
+        parseFlow(`steps:\n  - ${step}\n`);
+      } catch (err) {
+        return (err as Error).message;
+      }
+      throw new Error(`parsed: ${step}`);
+    };
+    expect(refusal("tool: gesture-tap\n    args: { ref: e2 }")).toContain(
+      "pass a `selector` instead"
+    );
+    expect(
+      refusal("tool: run-sequence\n    args: { steps: [{ tool: gesture-tap, args: { ref: e2 } }] }")
+    ).toContain("pass a `selector` instead");
+    expect(
+      parseFlow("steps:\n  - tool: gesture-tap\n    args: { selector: { text: Delete } }\n").steps
+    ).toHaveLength(1);
+  });
+
   it("keeps parsing a tool step with null args or a quoted number of milliseconds", async () => {
     // Both run today: null args are no args, and the runner sleeps a quoted
     // number as the number it holds.

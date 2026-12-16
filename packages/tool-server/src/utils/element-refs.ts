@@ -86,8 +86,24 @@ function labelIsText(n: DescribeNode, source: DescribeSource): boolean {
   return isTextInput(n) && TEXT_LABEL_SOURCES.has(source);
 }
 
+// A web page gives a button or a link with no name of its own the text it
+// shows as its value.
+const WEB_SOURCES: ReadonlySet<DescribeSource> = new Set([
+  "cdp-dom",
+  "uiautomator+cdp",
+  "android-devtools+cdp",
+]);
+
+const VALUE_HOLDING_ROLE = /^(ax)?(combobox|popupbutton|slider|spinbutton)$/i;
+
+function shownLabel(n: DescribeNode, source: DescribeSource): string {
+  if (n.label || !WEB_SOURCES.has(source)) return n.label ?? "";
+  const holdsValue = isTextInput(n) || n.adjustable || VALUE_HOLDING_ROLE.test(n.role);
+  return holdsValue ? "" : (n.value ?? "");
+}
+
 export function ownIdentity(n: DescribeNode, source: DescribeSource): string {
-  const label = labelIsText(n, source) ? (n.hint ?? "") : (n.label ?? "");
+  const label = labelIsText(n, source) ? (n.hint ?? "") : shownLabel(n, source);
   return JSON.stringify([n.role, n.identifier ?? "", label]);
 }
 
@@ -189,6 +205,11 @@ interface FieldSlot {
   belowFocus: boolean;
 }
 
+// A placeholder goes once its field holds text, which leaves the field no hint.
+function hasNoHint(own: string): boolean {
+  return (JSON.parse(own) as string[])[2] === "";
+}
+
 function movesWithFocus(a: FieldKind): boolean {
   return a.focusAt >= 0 && (a.at === a.focusAt || a.at === a.focusAt + 1);
 }
@@ -235,10 +256,14 @@ function isSamePlace(a: FieldKind, b: FieldKind): boolean {
   const leftOut = slotsA.length < a.fields.length || slotsB.length < b.fields.length;
   const selfMoves = (selfA.focused && selfB.focused) || (selfA.belowFocus && selfB.belowFocus);
   const sameFields = a.fields.length === b.fields.length;
+  if (selfA.belowFocus && selfB.belowFocus && a.fields[a.focusAt] !== b.fields[b.focusAt]) {
+    return false;
+  }
   let confirmed = !leftOut && (sameFields || !selfMoves);
   for (const [i, slotB] of slotsB.entries()) {
     const slotA = slotsA[i];
     if (!slotA || slotB.self || slotA.focused || slotB.focused) continue;
+    if (hasNoHint(slotA.own) || hasNoHint(slotB.own)) continue;
     if (slotA.own !== slotB.own) return false;
     if (!(slotA.belowFocus && slotB.belowFocus)) confirmed = true;
   }
@@ -256,12 +281,17 @@ function isSameDrawnField(a: FieldKind | undefined, b: FieldKind | undefined): b
 }
 
 // An element that alone has its identity also stays itself while look-alikes
-// of it come or go, as long as its row's text stays. Look-alikes resolve only
-// by place on an unchanged screen, which a label passing between them changes.
+// of it come or go, as long as its row's text stays: a row that now shows
+// other text, such as another person's name, makes it another element. A text
+// field's row can hold the text of the field beside it. Look-alikes resolve
+// only by place on an unchanged screen, which a label passing between them
+// changes.
 function isEntryOf(entry: ElementRefEntry, id: Identity): boolean {
   if (entry.identity === id.identity) {
-    const lookAlike = id.count > 1;
-    return entry.lookAlikes === id.count && (lookAlike || isSameDrawnField(entry.field, id.field));
+    if (entry.lookAlikes !== id.count) return false;
+    if (id.count > 1) return true;
+    const sameRow = Boolean(id.field) || entry.row === id.row;
+    return sameRow && isSameDrawnField(entry.field, id.field);
   }
   if (isOnlyField(entry.field, id.field)) return true;
   return (
