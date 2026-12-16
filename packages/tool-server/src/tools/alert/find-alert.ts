@@ -1,6 +1,7 @@
 import type { DescribeFrame } from "../describe/contract";
 import type { UiTree, UiTreeNode } from "../ui-tree/index";
 import { isSystemDialogWindow } from "../ui-tree/android";
+import { intersect } from "../ui-tree/ios";
 import { InvalidToolInputError } from "../../utils/capability";
 
 export interface AlertButton {
@@ -18,7 +19,7 @@ export interface FoundAlert {
   source: "system" | "app";
   /** Closes the dialog without pressing any of its buttons. */
   cancel?: AlertButton;
-  /** A popover that a tap outside it closes, with no free point above or below it to tap. */
+  /** A popover that a tap outside it closes, where the keyboard leaves no point above or below it to tap. */
   coveredOutside?: true;
 }
 
@@ -40,8 +41,12 @@ const SCREEN_EDGE = 0.03;
 // Keeps a tap outside a popover off the status bar and the home indicator.
 const OUTSIDE_TAP_MIN_Y = 0.12;
 const OUTSIDE_TAP_MAX_Y = 0.88;
+// Keeps it off the edge of the keyboard: where the popover meets the keyboard, a tap between them hits either.
+const OUTSIDE_TAP_KEYBOARD_GAP = 0.01;
 
 const BAR_TYPES = new Set(["NavigationBar", "TabBar"]);
+
+const FULL_SCREEN: DescribeFrame = { x: 0, y: 0, width: 1, height: 1 };
 
 function readable(text: string | undefined): string | undefined {
   const trimmed = text?.trim();
@@ -168,21 +173,25 @@ function holdsScreen(frame: DescribeFrame): boolean {
 }
 
 /**
- * The top of what the app's windows in front of the popover's draw: the
- * keyboard, with its predictions bar and the app's input accessory, docked at
- * the bottom. A tap there or below lands on them, not on the region that
- * closes the popover. Their windows and some containers hold the whole screen
- * and draw nothing of their own. 1 when nothing is in front.
+ * The top edge of what the app draws in the windows in front of the popover's
+ * window: the keyboard, with its predictions bar and the app's input accessory,
+ * docked at the bottom. A tap there or below lands on them, not on the region
+ * that closes the popover. Their windows and some containers hold the whole
+ * screen and draw nothing of their own. A frame counts only within its
+ * ancestors' frames: a container in the predictions bar reaches far above the
+ * bar. 1 when nothing is in front.
  */
 function frontTop(root: UiTreeNode, popover: UiTreeNode): number {
   const own = root.children.findIndex((window) => findNode([window], (node) => node === popover));
   let top = 1;
-  const walk = (node: UiTreeNode): void => {
+  const walk = (node: UiTreeNode, clip: DescribeFrame): void => {
     const frame = visibleFrame(node);
-    if (frame && !holdsScreen(frame)) top = Math.min(top, frame.y);
-    for (const child of node.children) walk(child);
+    const shown = frame ? intersect(frame, clip) : clip;
+    if (!shown) return;
+    if (frame && !holdsScreen(shown)) top = Math.min(top, shown.y);
+    for (const child of node.children) walk(child, shown);
   };
-  for (const window of root.children.slice(own + 1)) walk(window);
+  for (const window of root.children.slice(own + 1)) walk(window, FULL_SCREEN);
   return top;
 }
 
@@ -199,8 +208,15 @@ function outsideTap(
   const bars = barFrames(root);
   const y = (frame.y >= front - bottom ? [above, below] : [below, above])
     .map((middle) => Math.min(OUTSIDE_TAP_MAX_Y, Math.max(OUTSIDE_TAP_MIN_Y, middle)))
-    .find((y) => y < front && !spans(frame, y) && !bars.some((bar) => spans(bar, y)));
-  if (y === undefined) return { coveredOutside: true };
+    .find(
+      (y) =>
+        y <= front - OUTSIDE_TAP_KEYBOARD_GAP &&
+        !spans(frame, y) &&
+        !bars.some((bar) => spans(bar, y))
+    );
+  // With nothing in front, the popover itself or the bars take both points: no
+  // keyboard to blame, so dismiss falls back to the buttons as for any dialog.
+  if (y === undefined) return front < 1 ? { coveredOutside: true } : {};
   return { cancel: { label: "outside the popover", frame: { x: 0.5, y, width: 0, height: 0 } } };
 }
 
