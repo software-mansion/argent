@@ -125,9 +125,8 @@ export type ClaimResult =
  * Which session drives each device. A claim lasts while its session keeps
  * calling: it ends on release, or once the device has had no call in flight
  * for {@link CLAIM_IDLE_TIMEOUT_MS} ({@link HELD_IDLE_TIMEOUT_MS} when held
- * until release), or once its
- * id names another boot. Sessions that wait for a device get it in the order
- * they started waiting.
+ * until release), or once its id names another boot. Sessions that wait for a
+ * device get it in the order they started waiting.
  */
 export class DeviceClaims {
   private readonly claims = new Map<string, Claim>();
@@ -220,7 +219,7 @@ export class DeviceClaims {
     return result;
   }
 
-  /** Keeps `session`'s claim on `device` past the idle window, until a release. */
+  /** Keeps `session`'s claim on `device` past the idle window, until a release or {@link HELD_IDLE_TIMEOUT_MS} without a call. */
   holdUntilRelease(session: string, device: string): void {
     const claim = this.liveClaim(device);
     if (claim?.session === session) claim.untilRelease = true;

@@ -20,7 +20,7 @@ const zodSchema = z
     hold: z
       .boolean()
       .default(false)
-      .describe("Keep the claim until release-device, also when the device is idle."),
+      .describe("Keep the claim until release-device or 60 idle minutes."),
     waitSeconds: z
       .number()
       .int()
@@ -81,7 +81,7 @@ export function createClaimDeviceTool(
   return {
     id: CLAIM_DEVICE_TOOL_ID,
     description:
-      "Claim a device for this session. Set hold to keep it until release-device, and waitSeconds to wait while another session holds it.",
+      "Claim a device for this session. Set hold to keep it until release-device or 60 idle minutes, and waitSeconds to wait while another session holds it.",
     zodSchema,
     hideFromMcp: true,
     longRunning: true,
