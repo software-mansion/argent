@@ -13,6 +13,7 @@ Argent lets your agent look inside the running app while it finds the cause of a
 
 - [Read the console logs](#what-did-the-app-log) of React Native, Chromium, and Electron apps.
 - [Read the native crash reports](#why-did-it-crash) of iOS simulators and Android, and the app logs from before a crash.
+- [Read the native system log](#why-did-it-crash) of iOS simulators and Android devices while the agent reproduces a bug.
 - [Inspect the network requests](#what-did-the-network-do) and their responses.
 - [Run JavaScript in the app](#what-is-in-the-app-state) to read a store or call a function.
 - [Find the React component](#what-is-on-screen) that renders an element, with its source file and line.
@@ -43,6 +44,8 @@ In a React Native app that uses React Native DevTools, the agent also sees up to
 Argent keeps the console logs of each session for 24 hours. When the app crashes, the agent reads the last logs before the crash.
 
 For a crash in native code, the agent reads the crash reports that your Mac saves for iOS simulators, and the Android system log.
+
+On iOS simulators and Android devices, the agent can also capture the native system log. The agent starts the capture, does the action, and reads only the new lines. A filter keeps only the lines that match, for example the name of your app.
 
 ## What did the network do?
 
@@ -93,6 +96,7 @@ For a slow screen, a UI hang, or a slow launch, see [Profiling](/docs/features/p
 - The React component tree and the JavaScript reload are not available in Vega, Chromium, and Electron apps.
 - The native view tree is available on iOS simulators and in Mac apps that are not Mac Catalyst apps. In a Mac Catalyst app, the agent reads the elements on screen instead.
 - A React Native app keeps 1000 logs at most before the agent connects. If the app writes more logs, the agent does not see the oldest logs.
+- Argent keeps the newest 20,000 lines of the native system log. An iOS simulator logs a lot, so the agent filters the log on iOS.
 
 ## Learn more
 

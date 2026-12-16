@@ -44,14 +44,18 @@ When a flow works, ask the agent to record it as an [e2e test](/docs/features/e2
 
 The agent opens your app by its bundle ID or package name. Thus each run starts from a known screen. The agent can also do these tasks:
 
+- List the apps on the device, to find the bundle ID of an app. This works on iOS simulators and Android.
 - Open a deep link.
 - Restart the app.
 - Reinstall the app with clean data, to test the first run.
+- Uninstall the app from an iOS simulator, iPhone, or Android device, to test a first install or a link that opens with no app installed. On iOS, the app’s keychain items stay.
 - Give launch arguments to the app (for example, to turn on a feature flag). This works on Apple simulators, physical iPhones, and Mac apps.
 
 ## Type text and passwords
 
 The agent taps a text field first and then types into it. The agent can also press keys such as enter or escape. On iOS simulators, Android emulators, and Mac apps, the agent can paste text in one step.
+
+The agent can read the clipboard of an iOS simulator or a physical iPhone to check what a copy button copied. On iOS simulators, iPhones, and Android emulators, the agent can also put text on the clipboard before your app reads it. On an iPhone, the clipboard needs Xcode 27.1 or later. Argent puts that text on the clipboard as written and does not fill in secret placeholders there.
 
 To sign in, give the agent a placeholder for the password (for example, `{{secret:APP_PASSWORD}}`). Argent fills in the value from your environment. The password does not go into the agent conversation. See [Secrets](/docs/reference/configuration#secrets) for where to store the value.
 
@@ -77,6 +81,8 @@ The agent also controls the device around the app:
 - Press hardware buttons, such as home, back, and volume.
 - Shut down an iOS simulator or Android emulator, for example to test a cold start.
 - Shake the device to open what your app shows on a shake, such as a feedback sheet or the developer menu.
+- Ring an Android emulator with an incoming phone call, or send it an SMS with a verification code.
+- Enroll Face ID or Touch ID, then pass or fail a biometric prompt with a matching or a different face or finger.
 - Turn on dark mode or a larger text size on local iOS simulators and on Android emulators and devices. TVs do not support this.
 
 A settings change stays in effect after the test. Ask the agent to restore the previous settings when you need them back.
@@ -96,7 +102,9 @@ Each agent works on its own device. When one agent uses a device, a different ag
 
 - On TVs, the agent moves the focus with the remote. The agent cannot tap the screen.
 - Swipe, pinch, and rotate are for touch screens. In Chromium and Mac apps, the agent scrolls and drags with the mouse.
-- Shake works only on iOS simulators and Android emulators. Paste works only on iOS simulators, Android emulators, and Mac apps. Shake and paste do not work on Apple TV, Android TV, Vega, and HarmonyOS devices.
+- Shake and biometrics work only on iOS simulators and Android emulators. On Android, enroll the fingerprint in Settings. Paste works only on iOS simulators, Android emulators, and Mac apps. Shake and paste do not work on Apple TV, Android TV, Vega, and HarmonyOS devices.
+- The agent reads the clipboard only on iOS simulators and iPhones. On Android emulators, the agent can only set the clipboard.
+- Phone calls and SMS work only on Android emulators.
 - In Chromium, the agent uses the active tab.
 - On a physical iPhone, the agent controls one app at a time. See [Physical devices](/docs/features/physical-devices#physical-iphones).
 
