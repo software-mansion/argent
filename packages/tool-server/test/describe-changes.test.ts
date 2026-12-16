@@ -54,7 +54,7 @@ describe("describe changes", () => {
 
     expect(lines).toEqual([
       '+ [e4] AXButton "Done"',
-      '~ [e2] AXSwitch "Wi-Fi" value="1" (was value="0")',
+      '~ [e2] AXSwitch "Wi-Fi" value="1" (was value="0" no ref)',
       '- AXButton "Edit"',
       "… 1 element moved; call describe for its place",
     ]);
@@ -324,7 +324,7 @@ describe("describe changes", () => {
       expect(
         record({ ...read, nodes: [filled, ticked], refs, printed: printed(filled, ticked) })?.lines
       ).toEqual([
-        '~ [e1] TextField "me@x.io" hint="Email" [clickable] @(0.5,0.125) (was "Email")',
+        '~ [e1] TextField "me@x.io" hint="Email" [clickable] @(0.5,0.125) (was "Email" no ref)',
         '~ CheckBox "Remember" [checked] (0,0.3,1,0.05) (was no value or state)',
       ]);
     });

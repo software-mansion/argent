@@ -132,7 +132,7 @@ function changeLine(previous: ElementState, e: ElementState): string | undefined
   }
   if (previous.ref) {
     if (previous.ref !== e.ref) was.push(`[${previous.ref}]`);
-  } else if (e.ref && was.length === 0) was.push("no ref");
+  } else if (e.ref) was.push("no ref");
   const reprinted =
     previous.line && previous.line !== e.line && sameBounds(previous.frame, e.frame);
   if (was.length === 0 && reprinted) was.push(previous.line!);
