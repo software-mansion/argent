@@ -397,14 +397,83 @@ function coveredError(cover: string, target: ElementTarget): InvalidToolInputErr
   );
 }
 
-function tapPointOf(node: DescribeNode, target: ElementTarget): TapPoint {
-  if (node.tapPoint) return { x: clamp01(node.tapPoint.x), y: clamp01(node.tapPoint.y) };
-  const covers = ownCovers(node);
-  const point = uncoveredPoint(
-    node.frame,
-    covers.map((c) => c.frame)
+const IOS_READS: ReadonlySet<DescribeSource> = new Set(["ax-service", "xcuitest-runner"]);
+
+// Rows of a list touch, and rounding can make them overlap by a hair.
+const MIN_OVERLAP = 0.01;
+
+function overlapsClearly(a: DescribeFrame, b: DescribeFrame): boolean {
+  const width = Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x);
+  const height = Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y);
+  return width > MIN_OVERLAP && height > MIN_OVERLAP;
+}
+
+// The floating search bar of iOS 26 and 27 takes taps around its field: in
+// iOS 27 Settings, up to about 1.2 times the field's height above it.
+function touchArea(f: DescribeFrame): DescribeFrame {
+  const m = 1.3 * Math.min(f.width, f.height);
+  return { x: f.x - m, y: f.y - m, width: f.width + 2 * m, height: f.height + 2 * m };
+}
+
+// From half its field's height above the field down, the bar takes every tap.
+function barBelow(f: DescribeFrame): DescribeFrame {
+  const top = f.y - f.height / 2;
+  return { x: 0, y: top, width: 1, height: 1 - top };
+}
+
+function parentsOf(root: DescribeNode): Map<DescribeNode, DescribeNode> {
+  const parents = new Map<DescribeNode, DescribeNode>();
+  for (const n of [root, ...allNodes(root)]) {
+    for (const child of n.children) parents.set(child, n);
+  }
+  return parents;
+}
+
+function inScrollView(parents: Map<DescribeNode, DescribeNode>, n: DescribeNode): boolean {
+  for (let p = parents.get(n); p; p = parents.get(p)) {
+    if (p.scrollable) return true;
+  }
+  return false;
+}
+
+// An iOS read has no drawing order. A text field in the lower half of the
+// screen, outside any scroll view and listed after content it overlaps, floats
+// over that content, as the search bar of iOS 27 Settings does.
+function iosFloatingFieldsOver(root: DescribeNode, node: DescribeNode): DescribeNode[] {
+  const nodes = allNodes(root);
+  const at = nodes.indexOf(node);
+  const parents = parentsOf(root);
+  const isContent = (m: DescribeNode) => m.scrollable === true || takesTap(m);
+  const floats = (n: DescribeNode, before: number) =>
+    !inScrollView(parents, n) &&
+    nodes.some((m, i) => i < before && isContent(m) && overlapsClearly(m.frame, n.frame));
+  return nodes.filter(
+    (n, i) =>
+      i > at &&
+      isTextInput(n) &&
+      centerOf(n).y > 0.5 &&
+      overlapsClearly(touchArea(n.frame), node.frame) &&
+      floats(n, i)
   );
-  if (!point) throw coveredError(coverName(covers[0]!), target);
+}
+
+function tapPointOf(
+  node: DescribeNode,
+  target: ElementTarget,
+  fields: readonly DescribeNode[]
+): TapPoint {
+  if (node.tapPoint) {
+    const { x, y } = node.tapPoint;
+    const field = fields.find((f) => frameContains(touchArea(f.frame), x, y));
+    if (field) throw coveredError(coverName(field), target);
+    return { x: clamp01(x), y: clamp01(y) };
+  }
+  const own = ownCovers(node);
+  const ownFrames = own.map((c) => c.frame);
+  const point =
+    uncoveredPoint(node.frame, [...fields.map((f) => touchArea(f.frame)), ...ownFrames]) ??
+    uncoveredPoint(node.frame, [...fields.map((f) => barBelow(f.frame)), ...ownFrames]);
+  if (!point) throw coveredError(coverName([...fields, ...own][0]!), target);
   return { x: clamp01(point.x), y: clamp01(point.y) };
 }
 
@@ -422,7 +491,8 @@ function findTarget(
         byFieldValue,
       });
   const node = switchInside(found) ?? found;
-  const point = tapPointOf(node, target);
+  const fields = IOS_READS.has(data.source) ? iosFloatingFieldsOver(data.tree, node) : [];
+  const point = tapPointOf(node, target, fields);
   assertAboveKeyboard(data.tree, node, point, items, target);
   return { node, point };
 }
