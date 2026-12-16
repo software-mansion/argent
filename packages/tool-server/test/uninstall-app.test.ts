@@ -148,7 +148,7 @@ describe("uninstall-app on Android", () => {
   });
 
   it("fails when adb could not uninstall the app", async () => {
-    deviceLists(74001498, 74001498);
+    deviceLists(74001498);
     vi.mocked(runAdb).mockResolvedValue({
       stdout: "Failure [DELETE_FAILED_INTERNAL_ERROR]\n",
       stderr: "",

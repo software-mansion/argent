@@ -15,7 +15,7 @@ export const uninstallAppTool: ToolDefinition<UninstallAppParams, UninstallAppRe
   id: "uninstall-app",
   description: `Uninstall an app and its data from an iOS simulator, iPhone, or Android device. On iOS, its keychain items stay.
 Use when a test needs the app absent (first-install flows, deep links with no app installed) or to clean up. To install a build, use \`reinstall-app\`.
-Returns \`{ uninstalled }\`, \`false\` when the app was not installed. Fails if the app stays installed (system apps).
+Returns \`{ uninstalled }\`, \`false\` when the app was not installed. Fails if the app stays installed (a system app with no update).
 On Android, a system app with an update loses only the update and goes back to its preinstalled version: returns \`{ uninstalled: false, updateRemoved: true, note }\`. When the device reports versions, the note says whether its data was deleted.`,
   zodSchema: uninstallAppZodSchema,
   destructive: true,
