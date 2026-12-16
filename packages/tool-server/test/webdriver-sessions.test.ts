@@ -358,7 +358,7 @@ describe("WebDriver session lifecycle", () => {
     const server = provider({ allocatesDevices: false });
     wire.newSession.mockResolvedValueOnce({
       sessionId: "first",
-      capabilities: { udid: "emulator-5554" },
+      capabilities: { deviceName: "emulator-5554", deviceUDID: "emulator-5554" },
     });
     const first = await openWebDriverSession({ provider: server, capabilities: {} });
 

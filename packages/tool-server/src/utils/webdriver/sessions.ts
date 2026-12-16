@@ -347,11 +347,14 @@ async function uploadLocalApp(
   return { capabilities: { ...capabilities, [APP_CAPABILITY]: uploaded }, uploadKey: key };
 }
 
-/** The device a session runs on: the requested one, or the one the hub reported. */
+/**
+ * The device a session runs on: the requested one, or the one the hub reported
+ * (XCUITest reports `udid`, UiAutomator2 `deviceUDID`).
+ */
 function sessionUdid(device: WebDriverDevice): string | undefined {
   return (
     stringCapability(device.request, UDID_CAPABILITY) ??
-    stringCapability(device.capabilities, UDID_CAPABILITY, "udid")
+    stringCapability(device.capabilities, UDID_CAPABILITY, "udid", "deviceUDID")
   );
 }
 
