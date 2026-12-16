@@ -18,6 +18,8 @@ interface ElementState {
   label?: string;
   /** No other element of the describe has its role and identifier. */
   uniqueId: boolean;
+  /** Its identifier is the app's own, not one Android gives views of every kind. */
+  appId: boolean;
   state: string;
 }
 
@@ -57,6 +59,7 @@ function elementState(
     name: `${ref ? `[${ref}] ` : ""}${n.role}${label}${id}`,
     ...(labelInKey ? {} : { label: n.label ?? "" }),
     uniqueId,
+    appId: !n.identifier?.startsWith("android:"),
     state: stateOf(n),
   };
 }
@@ -135,7 +138,7 @@ function pairUp(
   }
   for (const [key, left] of byKey(after.filter((e) => !previous.has(e)))) {
     const onlyOneEachSide = left.length === 1 && unpaired.get(key)?.length === 1;
-    const sameElement = left[0]!.label === undefined || left[0]!.uniqueId;
+    const sameElement = left[0]!.label === undefined || (left[0]!.uniqueId && left[0]!.appId);
     if (onlyOneEachSide && sameElement) take(left[0]!, () => true);
   }
   return { previous, unpaired };

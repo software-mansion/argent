@@ -88,6 +88,22 @@ describe("describe changes", () => {
     expect(lines).toEqual(['~ AXStaticText "deleted=Item 2" id="log" (was "deleted=")']);
   });
 
+  it("does not pair two texts that each are the only one with an Android framework id", () => {
+    const title = (label: string, y: number) =>
+      el("StaticText", label, y, { identifier: "android:id/title" });
+    recordScreenChanges("d", [title("Connection preferences", 0.131)], undefined, "uiautomator");
+    const lines = recordScreenChanges(
+      "d",
+      [title("No recent search results", 0.431)],
+      undefined,
+      "uiautomator"
+    );
+    expect(lines).toEqual([
+      '+ StaticText "No recent search results" id="android:id/title"',
+      '- StaticText "Connection preferences" id="android:id/title"',
+    ]);
+  });
+
   it("keeps an iOS text field's label, which is not its text, in its key", () => {
     const field = (label: string, y: number) => el("AXTextField", label, y);
     recordScreenChanges("d", [field("Name", 0.1), field("Email", 0.2)], undefined, "ax-service");
