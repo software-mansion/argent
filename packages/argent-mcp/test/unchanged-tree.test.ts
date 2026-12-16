@@ -162,11 +162,11 @@ describe("createTreeMemory", () => {
     expect(result.text).toContain('+   AXButton "Row 2" value="on"');
   });
 
-  it("sends a line diff when a hint line before the tree changed", () => {
+  it("sends a line diff when a later hint line changed", () => {
     const { trees } = memoryWithClock();
-    const hinted = `Hint: one\nHint: two\n${LONG_TREE}`;
+    const hinted = `Hint: one\ntwo\n${LONG_TREE}`;
     trees.afterAction("u", hinted, "gesture-tap", read(LONG_TREE));
-    const toggled = `Hint: one\nHint: three\n${LONG_TREE.replace('"Row 2"', '"Row 2" value="on"')}`;
+    const toggled = `Hint: one\nthree\n${LONG_TREE.replace('"Row 2"', '"Row 2" value="on"')}`;
 
     const result = trees.afterAction(
       "u",
@@ -174,7 +174,7 @@ describe("createTreeMemory", () => {
       "gesture-tap",
       read(toggled, ["~ Row 2"], LONG_TREE)
     );
-    expect(result.mode).not.toBe("changes");
+    expect(result.mode).toBe("diff");
   });
 
   it("sends changes against a tree from the agent's own describe", () => {

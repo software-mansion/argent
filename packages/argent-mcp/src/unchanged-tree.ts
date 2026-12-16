@@ -48,8 +48,9 @@ const MAX_EDIT_DISTANCE = 256;
 const CONTEXT_LINES = 1;
 
 /**
- * Starts the line `describe` adds when it caps its changes or elements moved:
- * the changes then leave out what the agent needs, such as new places to tap.
+ * Starts the line `describe` adds when it caps its changes, elements moved, or
+ * nesting, the root, or the keyboard changed: the changes then leave out what
+ * the agent needs, such as new places to tap.
  */
 const INCOMPLETE_CHANGES_PREFIX = "… ";
 
