@@ -17,14 +17,26 @@ Argent drives real Android phones and iPhones in [Kobiton](https://kobiton.com),
 
 ## Connect Argent to Kobiton
 
-Set these variables in the environment of the tool-server, then restart it with `argent server stop`:
+Argent reads your user name from `KOBITON_USER` and your API key from `KOBITON_API_KEY`. Put these variables in the `env` object of the Argent entry in the MCP config of your editor:
 
-```bash
-export KOBITON_USER=<user name>
-export KOBITON_API_KEY=<API key>
+```json
+{
+  "mcpServers": {
+    "argent": {
+      "command": "argent",
+      "args": ["mcp"],
+      "env": {
+        "KOBITON_USER": "<user name>",
+        "KOBITON_API_KEY": "<API key>"
+      }
+    }
+  }
+}
 ```
 
-For a custom domain or a standalone installation, also set `KOBITON_PORTAL` to the API address, for example `https://api-<custom domain>.kobiton.com`.
+When you use `argent run` in a terminal, export the variables in that terminal instead. After you change a variable, run `argent server stop`. The next tool call then starts a tool-server that has the new value.
+
+For a standalone installation, set `KOBITON_PORTAL` to the custom domain of your Kobiton server with port 3000, for example `https://example.kobiton.com:3000`. Do not add `/wd/hub`.
 
 To give every session the same capabilities, set `kobiton.capabilities`. See [Configuration keys](/docs/reference/configuration#available-keys).
 
@@ -43,11 +55,11 @@ Ask the agent to open a device on Kobiton. The agent can pass [Kobiton capabilit
 
 ## Install your app
 
-Set `appium:app` to the path of an `.apk` or `.ipa` file on your computer. Argent uploads the file to Kobiton and installs it when the session starts. To use an app that is already in Kobiton, set `kobiton:app` to `kobiton-store:<app ID>`.
+Set `appium:app` to the absolute path of an `.apk` or `.ipa` file on your computer. Argent uploads the file to Kobiton and installs it when the session starts. To use an app that is already in Kobiton, set `appium:app` to `kobiton-store:<app ID>`. The app that the agent passes replaces the app in `kobiton.capabilities`.
 
 ## Limits
 
-The agent uses the same tools as on an [Appium server](/docs/integrations/appium#what-the-agent-can-do). Logs, network capture, profiling, screen recording, and JavaScript debugging do not work. Kobiton does not support iPhones with iOS 15 or later that have a passcode.
+The agent uses the same tools as on an [Appium server](/docs/integrations/appium#what-the-agent-can-do). Logs, network capture, profiling, screen recording, and JavaScript debugging do not work. By default, Argent uses the basic Appium 2 runtime of Kobiton (`kobiton:runtime` set to `appium`). This runtime does not support iPhones with iOS 15 or later that have a passcode.
 
 ## Release the device
 
