@@ -377,6 +377,48 @@ describe("gesture-tap element targets", () => {
     expect(sent).toEqual([]);
   });
 
+  it("refuses an app button that an iOS 27 read lists among the keyboard's keys", async () => {
+    const key = (label: string, x: number, y: number, identifier?: string): DescribeNode => ({
+      role: identifier ? "AXButton" : "AXGroup",
+      label,
+      ...(identifier ? { identifier } : {}),
+      frame: { x, y, width: 0.098, height: 0.083 },
+      children: [],
+    });
+    const rows = ["QWERTYUIOP", "ASDFGHJKL", "ZXCVBNM"];
+    screen = {
+      source: "ax-service",
+      tree: {
+        role: "AXGroup",
+        frame: { x: 0, y: 0, width: 1, height: 1 },
+        children: [
+          ...rows.flatMap((row, r) =>
+            [...row].map((l, c) => key(l, 0.01 + c * 0.098, 0.627 + r * 0.082))
+          ),
+          {
+            role: "AXButton",
+            label: "Continue",
+            identifier: "continue",
+            frame: { x: 0.31, y: 0.807, width: 0.199, height: 0.051 },
+            children: [],
+          },
+          key("shift", 0.01, 0.791, "shift"),
+          key("space", 0.305, 0.875, "space"),
+          key("delete", 0.88, 0.791, "delete"),
+          key("Return", 0.78, 0.875, "Return"),
+        ],
+      },
+    };
+
+    expect(
+      await errorCode(tool.execute(services, { udid: UDID, selector: { text: "Continue" } }))
+    ).toBe(FAILURE_CODES.ELEMENT_UNDER_KEYBOARD);
+    expect(sent).toEqual([]);
+
+    await tool.execute(services, { udid: UDID, selector: { identifier: "Return" } });
+    expect(sent[0]).toMatchObject({ type: "Down" });
+  });
+
   it("refuses a button under the iOS number pad, but taps its keys", async () => {
     const key = (label: string, i: number): DescribeNode => ({
       role: "AXButton",

@@ -278,18 +278,25 @@ function isLetterKey(n: DescribeNode, keyboard: DescribeFrame): boolean {
   return isKeyRole(n) && !n.identifier && n.label?.length === 1 && frameContains(keyboard, x, y);
 }
 
-// An app button can carry a key's identifier, such as `continue`. The tree
-// lists the keyboard's keys after the app's elements, and its action keys
-// after its letter keys.
+// An app button can carry a key's identifier, such as `continue`; a key is as
+// tall as the keyboard's letter keys.
+function isKeyLike(n: DescribeNode, letter: DescribeNode): boolean {
+  return Math.abs(n.frame.height - letter.frame.height) <= 0.15 * letter.frame.height;
+}
+
 function keyboardOf(root: DescribeNode, items: readonly LayoutItem[]): Keyboard | undefined {
   const summary = items.find((item) => "keyboard" in item);
   if (summary && "keyboard" in summary) {
-    const order = allNodes(root);
-    const firstLetter = order.findIndex((n) => isLetterKey(n, summary.keyboard));
-    const keys = order
-      .slice(firstLetter + 1)
-      .filter((n) => isKeyboardActionKey(n) && n.frame.width <= 0.6);
-    return { frame: summary.keyboard, keys: firstLetter >= 0 ? keys : [] };
+    const nodes = allNodes(root);
+    const letter = nodes.find((n) => isLetterKey(n, summary.keyboard));
+    const keys = nodes.filter(
+      (n) =>
+        letter !== undefined &&
+        isKeyboardActionKey(n) &&
+        n.frame.width <= 0.6 &&
+        isKeyLike(n, letter)
+    );
+    return { frame: summary.keyboard, keys };
   }
   const pad = numberPadKeys(layoutNodes(items));
   return pad.length > 0 ? { frame: unionOf(pad.map((k) => k.frame)), keys: pad } : undefined;
