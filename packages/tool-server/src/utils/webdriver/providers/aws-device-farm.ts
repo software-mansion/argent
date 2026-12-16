@@ -196,6 +196,22 @@ function availabilityRank(device: Device): number {
   return rank === -1 ? AVAILABILITY_ORDER.length : rank;
 }
 
+function isPickable(device: Device): boolean {
+  return availabilityRank(device) < AVAILABILITY_ORDER.length;
+}
+
+/** The devices Argent can open, as `<name> (<os>)`, with `busy` for those another customer uses. */
+function pickableDevices(devices: Device[]): string {
+  const offered = devices
+    .filter(isPickable)
+    .map((device) =>
+      device.availability === "BUSY"
+        ? `${device.name} (${device.os}, busy)`
+        : `${device.name} (${device.os})`
+    );
+  return [...new Set(offered)].slice(0, 15).join(", ") || "none";
+}
+
 /** The device ARN for `appium:deviceName` (a name or an ARN) and `appium:platformVersion`. */
 async function pickDevice(
   hub: WebDriverHub,
@@ -209,15 +225,24 @@ async function pickDevice(
   const devices = await listRemoteAccessDevices(hub, platform, signal);
   const matches = devices
     .filter((device) => !name || device.name.toLowerCase() === name.toLowerCase())
-    .filter((device) => !version || device.os === version || device.os.startsWith(`${version}.`))
-    .filter((device) => availabilityRank(device) < AVAILABILITY_ORDER.length)
+    .filter((device) => !version || device.os === version || device.os.startsWith(`${version}.`));
+  const pickable = matches
+    .filter(isPickable)
     .sort((a, b) => availabilityRank(a) - availabilityRank(b));
-  if (matches[0]) return matches[0].arn;
-  const offered = [...new Set(devices.map((device) => `${device.name} (${device.os})`))];
+  if (pickable[0]) return pickable[0].arn;
+  const available = `Available devices: ${pickableDevices(devices)}.`;
+  if (matches[0]) {
+    throw failure(
+      `${matches[0].name} (${matches[0].os}) is temporarily not available on AWS Device Farm. ` +
+        `Try again later or pick another device. ${available}`,
+      FAILURE_CODES.WEBDRIVER_SESSION_START_FAILED,
+      "devicefarm_device"
+    );
+  }
   throw failure(
-    `AWS Device Farm has no available ${platform === "IOS" ? "iOS" : "Android"} device for ` +
+    `AWS Device Farm has no ${platform === "IOS" ? "iOS" : "Android"} device for ` +
       `remote access that matches ${JSON.stringify({ [DEVICE_NAME]: name, [PLATFORM_VERSION]: version })}. ` +
-      `Devices: ${offered.slice(0, 15).join(", ") || "none"}.`,
+      available,
     FAILURE_CODES.WEBDRIVER_SESSION_START_FAILED,
     "devicefarm_device"
   );
