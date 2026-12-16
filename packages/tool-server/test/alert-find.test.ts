@@ -200,6 +200,20 @@ describe("findAndroidAlert", () => {
     expect(pickButton(alert, "dismiss").label).toBe("back");
   });
 
+  it("does not report a full-screen activity that uses an alertTitle id", () => {
+    const screen = node(
+      {
+        "class": "android.widget.FrameLayout",
+        "window-type": "1",
+        "package": "com.example",
+        "bounds": "[0,0][1080,2400]",
+      },
+      text("com.example:id/alertTitle", "Storage almost full", "[40,300][1040,380]") +
+        button("com.example:id/ok", "OK", "[40,400][1040,520]")
+    );
+    expect(findAndroidAlert(android(screen))).toBeUndefined();
+  });
+
   it("does not press back for a floating window that is not a dialog", () => {
     const overlay = node(
       {

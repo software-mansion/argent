@@ -240,6 +240,7 @@ const ANDROID_DIALOG_IDS = new Set([
   "android:id/button1",
   "android:id/button2",
   "android:id/button3",
+  "android:id/alertTitle",
 ]);
 
 const ANDROID_DIALOG_PANEL_ID = /:id\/(alertTitle|select_dialog_listview)$/;
@@ -256,15 +257,18 @@ function holdsId(node: UiTreeNode, test: (id: string) => boolean): boolean {
 }
 
 function isDialogId(id: string): boolean {
-  return (
-    ANDROID_DIALOG_IDS.has(id) ||
-    ANDROID_DIALOG_PANEL_ID.test(id) ||
-    /:id\/permission_(allow|deny)/.test(id)
-  );
+  return ANDROID_DIALOG_IDS.has(id) || /:id\/permission_(allow|deny)/.test(id);
 }
 
 function isButtonlessDialogId(id: string): boolean {
   return id === ANDROID_PROGRESS_ID || ANDROID_DIALOG_PANEL_ID.test(id);
+}
+
+/** An app's own dialog ids can name views of a full-screen activity, so they count only in an inset window. */
+function holdsPanelId(root: UiTreeNode): boolean {
+  const frame = root.frame;
+  const inset = !!frame && (frame.x > 0 || frame.x + frame.width < 1);
+  return inset && holdsId(root, (id) => ANDROID_DIALOG_PANEL_ID.test(id));
 }
 
 /** A window that floats in the middle of the screen: it neither starts at the top nor ends at the bottom. */
@@ -282,7 +286,7 @@ export function findAndroidAlert(tree: UiTree): FoundAlert | undefined {
   for (const root of tree.roots) {
     if (root.covered) continue;
     const system = !!root.bundleId && isSystemDialogWindow(root.bundleId, root.frame);
-    const dialog = system || holdsId(root, isDialogId);
+    const dialog = system || holdsId(root, isDialogId) || holdsPanelId(root);
     if (!dialog && !floats(root.frame)) continue;
     const source = system ? "system" : "app";
     const alert = withAndroidTexts(readAlert([root], source), root);
