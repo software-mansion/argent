@@ -42,6 +42,8 @@ export interface GenymotionInstance {
   uuid: string;
   name: string;
   state: string;
+  /** `timeouts.global`: minutes from boot to the stop; 0 or absent without a limit. */
+  maxRunMinutes?: number;
 }
 
 export function isGoneState(state: string): boolean {
@@ -98,7 +100,13 @@ async function request(
 
 function parseInstance(raw: unknown): GenymotionInstance | null {
   if (!isRecord(raw) || typeof raw.uuid !== "string" || typeof raw.state !== "string") return null;
-  return { uuid: raw.uuid, name: typeof raw.name === "string" ? raw.name : "", state: raw.state };
+  const maxRun = isRecord(raw.timeouts) ? raw.timeouts.global : undefined;
+  return {
+    uuid: raw.uuid,
+    name: typeof raw.name === "string" ? raw.name : "",
+    state: raw.state,
+    ...(typeof maxRun === "number" && maxRun > 0 ? { maxRunMinutes: maxRun } : {}),
+  };
 }
 
 function parseRecipe(raw: unknown): GenymotionRecipe | null {
@@ -146,14 +154,18 @@ export async function listRecipes(
  * Starts an instance of `recipe`. The inactivity timeout is off: the cloud
  * counts only web player connections, not adb, so it would stop a device an
  * agent drives. The global timeout (minutes from boot) stops a device that
- * Argent lost, for example after a crash.
+ * Argent lost, for example after a crash. Without `maxRunMinutes` the
+ * organization's default applies, as with gmsaas.
  */
 export async function startInstance(
   config: GenymotionConfig,
   recipe: string,
   name: string
 ): Promise<GenymotionInstance> {
-  const timeouts = { inactivity: 0, global: config.maxRunMinutes };
+  const timeouts = {
+    inactivity: 0,
+    ...(config.maxRunMinutes !== null ? { global: config.maxRunMinutes } : {}),
+  };
   const body = await request(
     config,
     "POST",

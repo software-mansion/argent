@@ -20,6 +20,8 @@ export interface RemoteAdbCloud {
   readonly targetName: string;
   /** What the user sets to configure it, for the message when it is not configured. */
   readonly setupHint: string;
+  /** How the user changes the run limit, for the message when the cloud stops a device at it. */
+  readonly runLimitHint: string;
   /** Reads the credentials once, at tool-server start, and removes them from its environment. */
   capture(): void;
   configured(): boolean;
@@ -50,6 +52,8 @@ export interface RemoteAdbInstance {
   id: string;
   /** The name Argent gave it at start. */
   name: string;
+  /** The cloud stops the device this many minutes after its boot; absent without a limit. */
+  runLimitMinutes?: number;
 }
 
 /** A failure a cloud reports, with what it means for the agent. */

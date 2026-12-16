@@ -8,7 +8,11 @@ import {
   heldByAnotherSession,
 } from "../../utils/device-claims";
 import { REMOTE_ADB_CLOUDS } from "../../utils/remote-adb/clouds";
-import { remoteAdbSerialsHeldBy, stopReleasedRemoteAdbDevice } from "../../utils/remote-adb/leases";
+import {
+  cancelRemoteAdbBoots,
+  remoteAdbSerialsHeldBy,
+  stopReleasedRemoteAdbDevice,
+} from "../../utils/remote-adb/leases";
 
 const zodSchema = z
   .object({
@@ -24,7 +28,7 @@ type Params = z.infer<typeof zodSchema>;
 interface ReleaseDeviceResult {
   /** The devices this call released, by their udid or serial. */
   released: string[];
-  /** The cloud devices this call stopped, by serial. */
+  /** The cloud devices this call stopped, by serial, or by cloud device id for a boot it cancelled. */
   stopped?: string[];
 }
 
@@ -35,7 +39,7 @@ async function stopCloudDevices(
   udid: string | undefined,
   released: readonly string[]
 ): Promise<string[]> {
-  const stopped: string[] = [];
+  const stopped = await cancelRemoteAdbBoots(session, udid);
   for (const serial of remoteAdbSerialsHeldBy(session, udid, released)) {
     if (await heldByAnotherSession(session, serial)) continue;
     await stopReleasedRemoteAdbDevice(serial);

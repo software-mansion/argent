@@ -67,6 +67,8 @@ interface Lease {
   serial: string;
   /** The session that last booted or reused it. */
   session: string | undefined;
+  /** When Argent asked the cloud to start it. */
+  startedAt: number;
   inFlight: number;
   lastUsed: number;
   /** Released while a call was in flight: stopped when the last call ends. */
@@ -80,6 +82,8 @@ export interface RemoteAdbDevice {
   instanceId: string;
   cloud: string;
   reused: boolean;
+  /** The cloud stops the device this many minutes after its boot. */
+  runLimitMinutes?: number;
 }
 
 const leases = new Map<string, Lease>();
@@ -87,12 +91,21 @@ const leases = new Map<string, Lease>();
 const endedSerials = new Map<string, string>();
 const endReasons = new Map<string, { reason: string; at: number }>();
 const bootLocks = new Map<string, Promise<unknown>>();
+interface PendingBoot {
+  udid: string;
+  session: string | undefined;
+  lease: Promise<Lease>;
+  cancel: AbortController;
+}
+
 /** Boots by target and session, which run on when their caller gives up. */
-const pendingBoots = new Map<string, Promise<Lease>>();
+const pendingBoots = new Map<string, PendingBoot>();
 /** Boots and stops that run on after their caller, which a shutdown waits for. */
 const background = new Set<Promise<void>>();
-/** Clouds whose orphaned devices this process already stopped. */
-const sweptClouds = new Set<string>();
+/** The random parts of the names of devices whose start still runs. */
+const starting = new Set<string>();
+/** Clouds this process started devices on, to sweep at shutdown. */
+const usedClouds = new Set<RemoteAdbCloud>();
 let statusTimer: ReturnType<typeof setInterval> | null = null;
 let checking = false;
 let closing = false;
@@ -161,34 +174,43 @@ function ownerPrefix(): string {
   return `argent-${owner}-`;
 }
 
-function instanceName(): string {
-  return `${ownerPrefix()}${process.pid}-${randomBytes(3).toString("hex")}`;
+function instanceName(tag: string): string {
+  return `${ownerPrefix()}${process.pid}-${tag}`;
 }
 
-function orphanPid(name: string): number | null {
+/** The pid and random part of a name this host and Argent home gave, also after a cloud's rename. */
+function parseOwnName(name: string): { pid: number; tag: string } | null {
   const prefix = ownerPrefix();
   if (!name.startsWith(prefix)) return null;
-  const pid = Number(name.slice(prefix.length).split("-")[0]);
-  if (!Number.isInteger(pid) || pid === process.pid || isProcessAlive(pid)) return null;
-  return pid;
+  const [pid = "", tag = ""] = name.slice(prefix.length).split(/[-\s]/);
+  return /^\d+$/.test(pid) ? { pid: Number(pid), tag } : null;
 }
 
-async function stopOrphans(cloud: RemoteAdbCloud): Promise<void> {
-  if (sweptClouds.has(cloud.id)) return;
-  sweptClouds.add(cloud.id);
+/**
+ * A device of this host and Argent home that no tool server drives: one a
+ * stopped tool server left running, or one this process started without
+ * learning it, after a lost or failed start answer.
+ */
+function isStray(instance: RemoteAdbInstance): boolean {
+  const owner = parseOwnName(instance.name);
+  if (!owner) return false;
+  if (owner.pid !== process.pid) return !isProcessAlive(owner.pid);
+  if (starting.has(owner.tag)) return false;
+  return ![...leases.values()].some((lease) => lease.instance.id === instance.id);
+}
+
+async function stopStrays(cloud: RemoteAdbCloud): Promise<void> {
   let running: RemoteAdbInstance[];
   try {
     running = await cloud.running();
   } catch (err) {
-    sweptClouds.delete(cloud.id);
     log(`could not list ${cloud.label} devices: ${describe(err)}`);
     return;
   }
-  for (const instance of running) {
-    if (orphanPid(instance.name) === null) continue;
+  for (const instance of running.filter(isStray)) {
     await cloud
       .stop(instance)
-      .then(() => log(`stopped ${instance.name}, which a stopped tool server left running`))
+      .then(() => log(`stopped ${instance.name}, which no tool server drives`))
       .catch((err: unknown) => log(`could not stop ${instance.name}: ${describe(err)}`));
   }
 }
@@ -246,6 +268,13 @@ async function checkStatus(): Promise<void> {
   }
 }
 
+function cloudStopReason(lease: Lease): string {
+  const { cloud, instance, startedAt } = lease;
+  const limit = instance.runLimitMinutes;
+  if (!limit || Date.now() - startedAt < limit * 60_000) return `${cloud.label} stopped it`;
+  return `${cloud.label} stopped it at its run limit, ${limit} minutes after its boot. ${cloud.runLimitHint}`;
+}
+
 async function checkLeases(): Promise<void> {
   for (const lease of [...leases.values()]) {
     try {
@@ -259,7 +288,7 @@ async function checkLeases(): Promise<void> {
     }
     const status = await lease.cloud.status(lease.instance).catch(() => "unknown" as const);
     if (status === "gone" && leases.get(lease.serial) === lease) {
-      void endLease(lease, `${lease.cloud.label} stopped it`, false);
+      void endLease(lease, cloudStopReason(lease), false);
     }
   }
 }
@@ -269,7 +298,8 @@ function track(
   target: string,
   instance: RemoteAdbInstance,
   serial: string,
-  session: string | undefined
+  session: string | undefined,
+  startedAt: number
 ) {
   registerCloudAndroidSerial(serial, instance.id);
   const lease: Lease = {
@@ -278,6 +308,7 @@ function track(
     instance,
     serial,
     session,
+    startedAt,
     inFlight: 0,
     lastUsed: Date.now(),
     released: false,
@@ -293,19 +324,28 @@ function track(
   return lease;
 }
 
-function heldFor(
-  cloud: RemoteAdbCloud,
-  target: string,
-  session: string | undefined
-): Lease | undefined {
+/** The session's devices for `target`, then those booted without a session. */
+function leasesFor(cloud: RemoteAdbCloud, target: string, session: string | undefined): Lease[] {
   const forTarget = [...leases.values()].filter((l) => l.cloud === cloud && l.target === target);
-  return (
-    forTarget.find((l) => l.session === session) ?? forTarget.find((l) => l.session === undefined)
-  );
+  const own = forTarget.filter((l) => l.session === session);
+  const sessionless = session === undefined ? [] : forTarget.filter((l) => l.session === undefined);
+  return [...own, ...sessionless];
 }
 
 /** Whether another session holds a claim on a serial. */
 export type HeldElsewhere = (serial: string) => Promise<boolean>;
+
+async function freeLeaseFor(
+  cloud: RemoteAdbCloud,
+  target: string,
+  session: string | undefined,
+  heldElsewhere: HeldElsewhere
+): Promise<Lease | undefined> {
+  for (const lease of leasesFor(cloud, target, session)) {
+    if (!(await heldElsewhere(lease.serial))) return lease;
+  }
+  return undefined;
+}
 
 function inUse(lease: Lease): FailureError {
   return remoteAdbFailure(
@@ -359,11 +399,30 @@ async function startDevice(
   signal: AbortSignal,
   session: string | undefined
 ): Promise<Lease> {
-  await stopOrphans(cloud);
+  usedClouds.add(cloud);
+  await stopStrays(cloud);
   signal.throwIfAborted();
+  const tag = randomBytes(3).toString("hex");
+  starting.add(tag);
+  try {
+    return await startTagged(cloud, target, instanceName(tag), deadline, signal, session);
+  } finally {
+    starting.delete(tag);
+  }
+}
+
+async function startTagged(
+  cloud: RemoteAdbCloud,
+  target: string,
+  name: string,
+  deadline: number,
+  signal: AbortSignal,
+  session: string | undefined
+): Promise<Lease> {
+  const startedAt = Date.now();
   let instance: RemoteAdbInstance;
   try {
-    instance = await cloud.start(target, instanceName(), signal);
+    instance = await cloud.start(target, name, signal);
   } catch (err) {
     signal.throwIfAborted();
     throw startFailure(cloud, err);
@@ -391,7 +450,7 @@ async function startDevice(
   }
   let lease: Lease;
   try {
-    lease = track(cloud, target, instance, serial, session);
+    lease = track(cloud, target, instance, serial, session, startedAt);
   } catch (err) {
     await stopNow();
     throw remoteAdbFailure(
@@ -479,22 +538,43 @@ function bootKey(udid: string, session: string | undefined): string {
 function startPendingBoot(
   cloud: RemoteAdbCloud,
   target: string,
-  key: string,
+  udid: string,
   deadline: number,
   session: string | undefined
 ): Promise<Lease> {
+  const key = bootKey(udid, session);
+  const cancel = new AbortController();
   const signal = AbortSignal.any([
     shutdown.signal,
+    cancel.signal,
     AbortSignal.timeout(Math.max(0, deadline - Date.now())),
   ]);
-  const boot = inBackground(startDevice(cloud, target, deadline, signal, session));
+  const lease = inBackground(startDevice(cloud, target, deadline, signal, session));
+  const boot: PendingBoot = { udid, session, lease, cancel };
   pendingBoots.set(key, boot);
-  void boot
+  void lease
     .catch(() => {})
     .finally(() => {
       if (pendingBoots.get(key) === boot) pendingBoots.delete(key);
     });
-  return boot;
+  return lease;
+}
+
+/**
+ * Cancels the session's boots that still run, the one `device` names or
+ * every one, and waits until each has stopped the device it started.
+ * Returns their `<cloud id>:<target>` ids.
+ */
+export async function cancelRemoteAdbBoots(
+  session: string | undefined,
+  device: string | undefined
+): Promise<string[]> {
+  const cancelled = [...pendingBoots.values()].filter(
+    (boot) => boot.session === session && (device === undefined || boot.udid === device)
+  );
+  for (const boot of cancelled) boot.cancel.abort(new Error("release-device cancelled the boot"));
+  await Promise.all(cancelled.map((boot) => boot.lease.catch(() => {})));
+  return cancelled.map((boot) => boot.udid);
 }
 
 function bootWithin(
@@ -514,13 +594,13 @@ function bootWithin(
     instanceId: lease.instance.id,
     cloud: cloud.label,
     reused,
+    ...(lease.instance.runLimitMinutes ? { runLimitMinutes: lease.instance.runLimitMinutes } : {}),
   });
   const key = bootKey(udid, session);
   return withKeyedLock(bootLocks, key, async () => {
-    const pending = pendingBoots.get(key)?.catch(() => null);
+    const pending = pendingBoots.get(key)?.lease.catch(() => null);
     if (pending) await untilAborted(pending, signal);
-    const owned = heldFor(cloud, target, session);
-    const held = owned && !(await heldElsewhere(owned.serial)) ? owned : undefined;
+    const held = await freeLeaseFor(cloud, target, session, heldElsewhere);
     if (held && !force && (await answersOverAdb(adb, held.serial, () => held.ended, signal))) {
       held.lastUsed = Date.now();
       held.session = session;
@@ -539,7 +619,7 @@ function bootWithin(
       );
     }
     assertLocalAdbServer(failuresOf(cloud), `A ${cloud.label} device`);
-    const boot = startPendingBoot(cloud, target, key, deadline, session);
+    const boot = startPendingBoot(cloud, target, udid, deadline, session);
     return device(await untilAborted(boot, signal), false);
   });
 }
@@ -606,10 +686,11 @@ export function noteRemoteAdbCall(serial: string): () => void {
   };
 }
 
-/** The serial of the device `device` names: its serial, or the `<cloud id>:<target>` it booted from. */
-function heldSerial(device: string, session: string | undefined): string {
+/** The serials `device` names: itself, or the session's devices of the `<cloud id>:<target>` it is. */
+function heldSerials(device: string, session: string | undefined): string[] {
   const parsed = parseRemoteAdbDeviceId(device);
-  return (parsed && heldFor(parsed.cloud, parsed.target, session)?.serial) ?? device;
+  if (!parsed) return [device];
+  return leasesFor(parsed.cloud, parsed.target, session).map((lease) => lease.serial);
 }
 
 /**
@@ -622,9 +703,9 @@ export function remoteAdbSerialsHeldBy(
   device: string | undefined,
   released: readonly string[]
 ): string[] {
-  const named = device === undefined ? undefined : heldSerial(device, session);
+  const named = device === undefined ? undefined : heldSerials(device, session);
   return [...leases.values()]
-    .filter((lease) => named === undefined || lease.serial === named)
+    .filter((lease) => named === undefined || named.includes(lease.serial))
     .filter(
       (lease) =>
         lease.session === session ||
@@ -679,6 +760,7 @@ export async function releaseRemoteAdbLeases(): Promise<void> {
   for (const lease of [...leases.values()]) {
     void inBackground(endLease(lease, "the tool server stopped", true));
   }
+  for (const cloud of usedClouds) void inBackground(stopStrays(cloud));
   let timer: ReturnType<typeof setTimeout> | undefined;
   const budget = new Promise<void>((resolve) => {
     timer = setTimeout(resolve, SHUTDOWN_BUDGET_MS);
@@ -705,7 +787,8 @@ export function __resetRemoteAdbForTesting(): void {
   background.clear();
   endedSerials.clear();
   endReasons.clear();
-  sweptClouds.clear();
+  starting.clear();
+  usedClouds.clear();
   if (statusTimer) clearInterval(statusTimer);
   statusTimer = null;
 }

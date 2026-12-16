@@ -20,6 +20,7 @@ import {
   captureGenymotionConfig,
   genymotionConfig,
   GENYMOTION_TOKEN_ENV,
+  MAX_RUN_ENV,
   type GenymotionConfig,
 } from "./config";
 import { adbConnect, adbDisconnect, checkGmsaas } from "./gmsaas";
@@ -67,7 +68,7 @@ async function waitOnline(
   cfg: GenymotionConfig,
   instance: RemoteAdbInstance,
   signal: AbortSignal
-): Promise<void> {
+): Promise<GenymotionInstance> {
   while (true) {
     const current = await getInstance(cfg, instance.id, signal);
     if (!current || isGoneState(current.state)) {
@@ -76,14 +77,15 @@ async function waitOnline(
         "network"
       );
     }
-    if (current.state === "ONLINE") return;
+    if (current.state === "ONLINE") return current;
     await delay(ONLINE_POLL_MS, undefined, { signal });
   }
 }
 
 /**
  * Starts an instance, or finds the one a start request created when its
- * answer was lost (a timeout or a dropped connection).
+ * answer was lost or failed (a timeout, a dropped connection, or a gateway
+ * error).
  */
 async function startOrFind(
   cfg: GenymotionConfig,
@@ -93,7 +95,7 @@ async function startOrFind(
   try {
     return await startInstance(cfg, target, name);
   } catch (err) {
-    if (err instanceof RemoteAdbCloudError) throw err;
+    if (err instanceof RemoteAdbCloudError && err.kind !== "network") throw err;
     const created = await findInstanceByName(cfg, name).catch(() => null);
     if (!created) throw err;
     return created;
@@ -105,6 +107,7 @@ export const genymotion: RemoteAdbCloud = {
   label: "Genymotion SaaS",
   targetName: "recipe UUID",
   setupHint: `Set ${GENYMOTION_TOKEN_ENV} to a Genymotion SaaS API token in the tool server's environment, then restart the tool server (\`argent server stop\`).`,
+  runLimitHint: `To change the limit, set ${MAX_RUN_ENV} in the tool server's environment`,
   capture: captureGenymotionConfig,
   configured: () => genymotionConfig() !== null,
 
@@ -121,18 +124,21 @@ export const genymotion: RemoteAdbCloud = {
    */
   async start(target, name, signal) {
     const cfg = config();
+    if (cfg.maxRunError) throw new RemoteAdbCloudError(cfg.maxRunError, "refused");
     await checkGmsaas(cfg);
     signal.throwIfAborted();
     const started = await startOrFind(cfg, target, name);
     const instance = { id: started.uuid, name: started.name || name };
+    let online: GenymotionInstance;
     try {
       signal.throwIfAborted();
-      await waitOnline(cfg, instance, signal);
+      online = await waitOnline(cfg, instance, signal);
     } catch (err) {
       await stopInstance(cfg, instance.id).catch(() => {});
       throw err;
     }
-    return instance;
+    const maxRunMinutes = online.maxRunMinutes ?? started.maxRunMinutes;
+    return { ...instance, ...(maxRunMinutes ? { runLimitMinutes: maxRunMinutes } : {}) };
   },
 
   connect: (instance, signal) => adbConnect(config(), instance.id, signal),

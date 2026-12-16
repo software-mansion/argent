@@ -2925,7 +2925,10 @@ async function bootRemoteAdb(
       (device.reused
         ? `Reused the ${device.cloud} device this tool server already started; \`force: true\` replaces it with a fresh one. `
         : "") +
-      `Drive it by serial \`${device.serial}\`, a network adb device (\`kind: 'device'\`). ${REMOTE_ADB_IDLE_NOTE}`,
+      `Drive it by serial \`${device.serial}\`, a network adb device (\`kind: 'device'\`). ${REMOTE_ADB_IDLE_NOTE}` +
+      (device.runLimitMinutes
+        ? ` ${device.cloud} stops it ${device.runLimitMinutes} minutes after its boot.`
+        : ""),
   };
 }
 

@@ -7,6 +7,7 @@ import {
   __resetRemoteAdbForTesting,
   __setRemoteAdbForTesting,
   bootRemoteAdbDevice,
+  cancelRemoteAdbBoots,
   endedRemoteAdbReason,
   noteRemoteAdbCall,
   releaseRemoteAdbLeases,
@@ -32,6 +33,7 @@ function fakeCloud(): FakeCloud {
     label: "Fake Cloud",
     targetName: "target",
     setupHint: "Set FAKE_TOKEN.",
+    runLimitHint: "Set FAKE_LIMIT to change it",
     calls: [],
     live: new Map(),
     leftOver: [],
@@ -206,6 +208,81 @@ describe("remote-adb leases", () => {
     });
     expect(other!.serial).not.toBe(first!.serial);
     expect(cloud.calls).toEqual(["start phone", "start phone"]);
+  });
+
+  it("reuses the device it booted after another session took its first one", async () => {
+    const first = await bootRemoteAdbDevice("fakecloud:phone", { timeoutMs: 5_000, session: "a" });
+    const takenByB = async (serial: string) => serial === first!.serial;
+    const boot = () =>
+      bootRemoteAdbDevice("fakecloud:phone", {
+        timeoutMs: 5_000,
+        session: "a",
+        heldElsewhere: takenByB,
+      });
+    const second = await boot();
+    expect(await boot()).toMatchObject({ serial: second!.serial, reused: true });
+    expect(cloud.calls).toEqual(["start phone", "start phone"]);
+    expect(remoteAdbSerialsHeldBy("a", "fakecloud:phone", [])).toEqual([
+      first!.serial,
+      second!.serial,
+    ]);
+  });
+
+  it("stops a device whose start answer failed, at the next boot and at shutdown", async () => {
+    const start = cloud.start.bind(cloud);
+    cloud.start = async (target, name, signal) => {
+      await start(target, name, signal);
+      throw new Error("HTTP 504");
+    };
+    await expect(boot()).rejects.toThrow("HTTP 504");
+    cloud.start = start;
+    await boot();
+    expect(cloud.calls).toEqual(["start phone", "stop i-1", "start phone"]);
+    cloud.start = async (target, name, signal) => {
+      await start(target, name, signal);
+      throw new Error("HTTP 504");
+    };
+    await expect(bootRemoteAdbDevice("fakecloud:tablet", { timeoutMs: 5_000 })).rejects.toThrow(
+      "HTTP 504"
+    );
+    await releaseRemoteAdbLeases();
+    expect(cloud.calls.slice(3).sort()).toEqual(["start tablet", "stop i-2", "stop i-3"]);
+  });
+
+  it("stops the device of a boot that release-device cancelled", async () => {
+    let finishStart = () => {};
+    cloud.startDelay = new Promise((resolve) => (finishStart = resolve));
+    const caller = new AbortController();
+    const cancelled = bootRemoteAdbDevice("fakecloud:phone", {
+      timeoutMs: 5_000,
+      session: "a",
+      signal: caller.signal,
+    }).catch(() => {});
+    await until(() => cloud.calls.length === 1);
+    caller.abort(new Error("client timeout"));
+    await cancelled;
+    expect(await cancelRemoteAdbBoots("b", undefined)).toEqual([]);
+    const release = cancelRemoteAdbBoots("a", undefined);
+    finishStart();
+    expect(await release).toEqual(["fakecloud:phone"]);
+    expect(cloud.calls).toEqual(["start phone", "stop i-1"]);
+  });
+
+  it("says when the cloud stopped a device at its run limit", async () => {
+    __setRemoteAdbForTesting({ timing: { statusMs: 20 } });
+    const start = cloud.start.bind(cloud);
+    cloud.start = async (target, name, signal) => ({
+      ...(await start(target, name, signal)),
+      runLimitMinutes: 0.001,
+    });
+    const device = await boot();
+    expect(device!.runLimitMinutes).toBe(0.001);
+    await new Promise((r) => setTimeout(r, 80));
+    cloud.live.clear();
+    await until(() => endedRemoteAdbReason(device!.serial) !== undefined);
+    expect(endedRemoteAdbReason(device!.serial)).toBe(
+      "Fake Cloud stopped it at its run limit, 0.001 minutes after its boot. Set FAKE_LIMIT to change it"
+    );
   });
 
   it("lets a release that names a device booted without a session stop it", async () => {

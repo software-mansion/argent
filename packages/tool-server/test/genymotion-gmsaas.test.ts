@@ -8,7 +8,12 @@ import {
   checkGmsaas,
 } from "../src/utils/remote-adb/genymotion/gmsaas";
 
-const config = { token: "token", baseUrl: "http://127.0.0.1:1", maxRunMinutes: 120 };
+const config = {
+  token: "token",
+  baseUrl: "http://127.0.0.1:1",
+  maxRunMinutes: 120,
+  maxRunError: null,
+};
 
 let dir: string;
 let path: string | undefined;
