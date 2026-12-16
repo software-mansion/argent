@@ -1,4 +1,6 @@
 import { mkdtempSync, writeFileSync } from "node:fs";
+import { createServer, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -71,12 +73,20 @@ describe("KOBITON_PORTAL", () => {
 
 describe("Kobiton app upload", () => {
   let app: string;
+  let storage: Server;
+  let putUrl: string;
 
-  beforeEach(() => {
+  beforeEach(async () => {
     app = join(mkdtempSync(join(tmpdir(), "kobiton-upload-")), "demo.apk");
     writeFileSync(app, "apk");
+    storage = createServer((req, res) => req.resume().on("end", () => res.end()));
+    await new Promise<void>((resolve) => storage.listen(0, "127.0.0.1", resolve));
+    putUrl = `http://127.0.0.1:${(storage.address() as AddressInfo).port}/put`;
   });
-  afterEach(() => vi.unstubAllGlobals());
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    storage.close();
+  });
 
   function stubKobiton(versionAnswers: Array<() => Response>): string[] {
     const polls: string[] = [];
@@ -84,9 +94,8 @@ describe("Kobiton app upload", () => {
       "fetch",
       vi.fn(async (url: string) => {
         if (url.endsWith("/v1/apps/uploadUrl")) {
-          return json({ appPath: "apps/demo.apk", url: "http://s3.test/put" });
+          return json({ appPath: "apps/demo.apk", url: putUrl });
         }
-        if (url === "http://s3.test/put") return new Response(null, { status: 200 });
         if (url.endsWith("/v1/apps")) return json({ appId: 1, versionId: 7 });
         polls.push(url);
         return versionAnswers[Math.min(polls.length, versionAnswers.length) - 1]!();

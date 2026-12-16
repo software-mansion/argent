@@ -1,9 +1,9 @@
-import { openAsBlob } from "node:fs";
 import { basename } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { getKobitonCapabilities, getKobitonCredentials } from "@argent/configuration-core";
 import { FAILURE_CODES, FailureError } from "@argent/registry";
 import type { WebDriverHubError, WebDriverProvider } from "../provider";
+import { uploadFile, type UploadResponse } from "../upload-body";
 import { basicAuth, type Capabilities, type WebDriverHub } from "../wire";
 
 const HUB_PATH = "/wd/hub";
@@ -55,14 +55,17 @@ function withTimeout(ms: number, signal?: AbortSignal): AbortSignal {
   return signal ? AbortSignal.any([signal, timeout]) : timeout;
 }
 
+function reasonOf(err: unknown): string {
+  const cause = (err as Error).cause;
+  return cause instanceof Error ? cause.message : String(err);
+}
+
 async function send(url: string, init: RequestInit, label: string): Promise<Response> {
   let response: Response;
   try {
     response = await fetch(url, init);
   } catch (err) {
-    const cause = (err as Error).cause;
-    const reason = cause instanceof Error ? cause.message : String(err);
-    throw new UploadFailure(`${label}: ${reason}`, true, err);
+    throw new UploadFailure(`${label}: ${reasonOf(err)}`, true, err);
   }
   if (!response.ok) {
     const text = await response.text().catch(() => "");
@@ -98,6 +101,26 @@ async function kobitonApi<T>(
     throw new UploadFailure(
       `${method} ${path} answered with a body that is not JSON: ${text.slice(0, 200)}. ` +
         `Check that ${PORTAL_ENV} is the API address of your Kobiton host.`
+    );
+  }
+}
+
+async function putFile(url: string, localPath: string, signal?: AbortSignal): Promise<void> {
+  const label = "PUT to the upload URL";
+  let response: UploadResponse;
+  try {
+    response = await uploadFile(url, localPath, {
+      method: "PUT",
+      headers: { "x-amz-tagging": "unsaved=true" },
+      signal: withTimeout(UPLOAD_TIMEOUT_MS, signal),
+    });
+  } catch (err) {
+    throw new UploadFailure(`${label}: ${reasonOf(err)}`, true, err);
+  }
+  if (response.status < 200 || response.status >= 300) {
+    throw new UploadFailure(
+      `${label} answered ${response.status}: ${response.text.slice(0, 200)}`,
+      response.status >= 500
     );
   }
 }
@@ -197,6 +220,7 @@ export const kobitonProvider: WebDriverProvider = {
     return getKobitonCapabilities() ?? {};
   },
   appCapabilities: [KOBITON_APP],
+  appFileTypes: [".apk", ".aab", ".ipa", ".zip"],
   prepareCapabilities(capabilities: Capabilities) {
     const os = String(capabilities.platformName).toLowerCase();
     const { [APPIUM_APP]: app, ...rest } = capabilities;
@@ -217,16 +241,7 @@ export const kobitonProvider: WebDriverProvider = {
       { filename },
       signal
     );
-    await send(
-      target.url,
-      {
-        method: "PUT",
-        headers: { "Content-Type": "application/octet-stream", "x-amz-tagging": "unsaved=true" },
-        body: await openAsBlob(localPath),
-        signal: withTimeout(UPLOAD_TIMEOUT_MS, signal),
-      },
-      "PUT to the upload URL"
-    );
+    await putFile(target.url, localPath, signal);
     const app = await kobitonApi<{ appId: number; versionId: number }>(
       hub,
       "POST",
