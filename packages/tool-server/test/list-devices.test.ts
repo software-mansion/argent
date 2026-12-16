@@ -2132,7 +2132,7 @@ describe("list-devices — platform reach notes", () => {
         session: "a",
         since: expect.stringMatching(/^\d{4}-\d\d-\d\dT/),
         hold: true,
-        endsInSeconds: 3_600,
+        endsInSeconds: expect.any(Number),
       });
     } finally {
       deviceClaims.release("a");

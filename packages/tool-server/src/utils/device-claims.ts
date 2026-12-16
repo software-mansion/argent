@@ -515,8 +515,7 @@ export class DeviceClaims implements LeaseHolder {
   }
 
   private waitedForByAnother(session: string, device: string): boolean {
-    const first = this.waiters.get(foldCase(device))?.[0];
-    return first !== undefined && first.session !== session;
+    return this.waiterFor(device, session) !== undefined;
   }
 
   private enqueue(waiter: Waiter, devices: readonly string[]): void {
@@ -661,8 +660,8 @@ export function deviceInUseMessage(device: string, session?: string, hold?: Hold
     );
   }
   const holder = deviceClaims.holderOf(device, session);
-  if (holder) return heldHereMessage(device, holder);
   const waiter = deviceClaims.waiterFor(device, session);
+  if (holder) return heldHereMessage(device, holder, waiter);
   if (waiter !== undefined) {
     return (
       `Argent session ${waiter} is waiting for device ${device} and gets it next. ` +
@@ -675,19 +674,23 @@ export function deviceInUseMessage(device: string, session?: string, hold?: Hold
   );
 }
 
-function heldHereMessage(device: string, { session, since, hold }: Holder): string {
-  const by = `Device ${device} is claimed by Argent session ${session} since ${isoSeconds(since)}`;
-  if (hold.until === "idle" && hold.untilRelease) {
+function heldHereMessage(
+  device: string,
+  { session, since, hold }: Holder,
+  waiter: string | undefined
+): string {
+  const by = `Device ${device} has been claimed by Argent session ${session} since ${isoSeconds(since)}`;
+  const claim =
+    hold.until === "idle" && hold.untilRelease
+      ? `${by}, held with claim-device. It lapses in ${duration(hold.inMs)} unless that session calls release-device sooner or uses the device again.`
+      : `${by} through its tool calls. ${holdEnd(hold)}`;
+  if (waiter !== undefined) {
     return (
-      `${by}, held with claim-device until it calls release-device or leaves the device idle for ${HELD_IDLE_MINUTES} min ` +
-      `(lapses in ${duration(hold.inMs)}). Only that session can release it. ` +
-      `Pick another device from list-devices, wait, or ask the user.`
+      `${claim} Argent session ${waiter} is waiting for it and gets it next. ` +
+      `Pick another device from list-devices or ask the user.`
     );
   }
-  return (
-    `${by}, through its tool calls. ${holdEnd(hold)} ` +
-    `Pick another device from list-devices, retry then, or ask the user.`
-  );
+  return `${claim} Pick another device from list-devices, wait, or ask the user.`;
 }
 
 function isoSeconds(ms: number): string {

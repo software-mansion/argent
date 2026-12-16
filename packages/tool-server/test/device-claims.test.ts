@@ -4,6 +4,7 @@ import {
   claimPickedDevice,
   claimTargets,
   deviceClaims,
+  deviceInUseMessage,
   parseSession,
 } from "../src/utils/device-claims";
 
@@ -641,6 +642,27 @@ describe("claimTargets", () => {
   });
 });
 
+describe("deviceInUseMessage", () => {
+  it("names the waiter next in line, not a retry, while another session still claims the device", async () => {
+    vi.useFakeTimers();
+    const held = await deviceClaims.claim("a", [SIM]);
+    if (held.ok) held.done(true);
+    const waiting = deviceClaims.claimWithin("w1", [SIM], 10_000);
+    await vi.advanceTimersByTimeAsync(100);
+    try {
+      const message = deviceInUseMessage(SIM, "c");
+      expect(message).toContain("claimed by Argent session a since");
+      expect(message).toContain("Argent session w1 is waiting for it and gets it next.");
+    } finally {
+      deviceClaims.release("a");
+      await vi.advanceTimersByTimeAsync(600);
+      const taken = await waiting;
+      if (taken.ok) taken.done(true);
+      deviceClaims.release("w1");
+    }
+  });
+});
+
 describe("claimPickedDevice", () => {
   it("counts a call without a session on the device it picked until the call ends", async () => {
     const done = await claimPickedDevice(undefined, SIM);
@@ -653,7 +675,7 @@ describe("claimPickedDevice", () => {
     const done = await claimPickedDevice("a", SIM);
     try {
       await expect(claimPickedDevice("b", SIM)).rejects.toThrow(
-        /claimed by Argent session a since .+, through its tool calls/
+        /claimed by Argent session a since .+ through its tool calls/
       );
       (await claimPickedDevice(undefined, SIM))();
     } finally {

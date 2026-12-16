@@ -53,7 +53,7 @@ describe("native-profiler-launch-analysis", () => {
     if (holder.ok) holder.done();
     measureOnSim();
     await expect(registry.invokeTool(ID, params, { session: "b" })).rejects.toThrow(
-      `Device ${SIM} is claimed by Argent session a since`
+      `Device ${SIM} has been claimed by Argent session a since`
     );
 
     deviceClaims.release("a");
