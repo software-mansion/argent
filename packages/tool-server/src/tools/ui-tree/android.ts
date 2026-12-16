@@ -154,13 +154,43 @@ function markCovered(node: UiTreeNode): void {
   for (const child of node.children) markCovered(child);
 }
 
-export function adaptAndroidTree(
-  capture: AndroidTreeCapture,
-  screen: { width: number; height: number }
-): UiTree {
-  const { xml, truncated } = capture;
+/** What the helper writes on a window root: its type and, from a newer helper, its input focus. */
+export interface AndroidWindow {
+  type?: number;
+  focused?: boolean;
+}
+
+/** The tree with the window of each root, at the same index. */
+export interface AndroidScreen {
+  tree: UiTree;
+  windows: AndroidWindow[];
+}
+
+type ScreenSize = { width: number; height: number };
+
+function windowOf(root: XmlNode): AndroidWindow {
+  const type = root.attrs["window-type"];
+  const focused = root.attrs["window-focused"];
+  return {
+    ...(type !== undefined ? { type: Number(type) } : {}),
+    ...(focused !== undefined ? { focused: focused === "true" } : {}),
+  };
+}
+
+export function adaptAndroidScreen(capture: AndroidTreeCapture, screen: ScreenSize): AndroidScreen {
+  const windows = (parseUiAutomatorXml(capture.xml)?.children ?? []).filter(
+    (c) => c.tag === "node"
+  );
+  return { tree: adaptWindows(windows, capture, screen), windows: windows.map(windowOf) };
+}
+
+export function adaptAndroidTree(capture: AndroidTreeCapture, screen: ScreenSize): UiTree {
+  return adaptAndroidScreen(capture, screen).tree;
+}
+
+function adaptWindows(windows: XmlNode[], capture: AndroidTreeCapture, screen: ScreenSize): UiTree {
+  const { truncated } = capture;
   const v2 = (capture.treeVersion ?? 1) >= 2;
-  const windows = (parseUiAutomatorXml(xml)?.children ?? []).filter((c) => c.tag === "node");
   const roots = windows.map((c) => mapNode(c, screen.width, screen.height, true, v2));
   const tree: UiTree = {
     schemaVersion: 1,
@@ -214,12 +244,19 @@ export function adaptAndroidTree(
   return tree;
 }
 
-export async function readAndroidUiTree(registry: Registry, device: DeviceInfo): Promise<UiTree> {
+export async function readAndroidScreen(
+  registry: Registry,
+  device: DeviceInfo
+): Promise<AndroidScreen> {
   const ref = androidDevtoolsRef(device);
   const devtools = await registry.resolveService<AndroidDevtoolsApi>(ref.urn, ref.options);
   const [capture, size] = await Promise.all([
     devtools.getHierarchy({ maxNodes: FLOW_MAX_NODES, clearCache: true }),
     devtools.getScreenSize(),
   ]);
-  return adaptAndroidTree(capture, size);
+  return adaptAndroidScreen(capture, size);
+}
+
+export async function readAndroidUiTree(registry: Registry, device: DeviceInfo): Promise<UiTree> {
+  return (await readAndroidScreen(registry, device)).tree;
 }
