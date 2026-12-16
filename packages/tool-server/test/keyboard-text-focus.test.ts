@@ -163,6 +163,32 @@ describe("keyboard text with nothing focused", () => {
     expect(helper.setText).not.toHaveBeenCalled();
   });
 
+  it("Android: types when a Chrome tab has focus, whatever the helper finds inside it", async () => {
+    const helper = androidHelper(
+      '<node class="android.widget.FrameLayout" package="com.android.chrome" content-desc="Web View" focused="true"></node>',
+      false
+    );
+    await makeAndroidImpl(registryWith(helper)).handler(
+      {},
+      { udid: ANDROID.id, text: "hi" },
+      ANDROID
+    );
+
+    expect(typedOverAdb()).toBe(true);
+    expect(helper.setText).not.toHaveBeenCalled();
+  });
+
+  it("Android: types when an app's WebView has focus", async () => {
+    const helper = androidHelper('<node class="android.webkit.WebView" focused="true">', false);
+    await makeAndroidImpl(registryWith(helper)).handler(
+      {},
+      { udid: ANDROID.id, text: "hi" },
+      ANDROID
+    );
+
+    expect(typedOverAdb()).toBe(true);
+  });
+
   it("Android: types when the helper cannot start", async () => {
     const registry = {
       resolveService: vi.fn(async () => {

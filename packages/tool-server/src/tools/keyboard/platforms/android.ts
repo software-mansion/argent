@@ -33,9 +33,14 @@ const APKSIM_INPUT: PhoneInput = {
 
 const NODE_TAG = /<node\b[^>]*>/g;
 
-function showsFocusedEditable(xml: string): boolean {
+// Chrome's content view is a FrameLayout labeled "Web View" (English UI only).
+const WEB_CONTENT =
+  / class="android\.webkit\.WebView"| class="android\.widget\.FrameLayout"[^>]* content-desc="Web View"/;
+
+function showsFocusedInputOrPage(xml: string): boolean {
   return (xml.match(NODE_TAG) ?? []).some(
-    (tag) => tag.includes(' focused="true"') && tag.includes(' editable="true"')
+    (tag) =>
+      tag.includes(' focused="true"') && (tag.includes(' editable="true"') || WEB_CONTENT.test(tag))
   );
 }
 
@@ -43,13 +48,15 @@ function showsFocusedEditable(xml: string): boolean {
  * True only when the devtools helper answers that no text input has focus.
  * The tree answers first: the helper's own check waits on a read-back when
  * the field holds text, so it runs only when the tree shows no focused input.
+ * A focused web page counts as an input: Chromium may not have published its
+ * focused field to the helper yet, and a page can use keys as shortcuts.
  */
 async function helperFindsNoFocus(registry: Registry, device: DeviceInfo): Promise<boolean> {
   try {
     const ref = androidDevtoolsRef(device);
     const helper = await registry.resolveService<AndroidDevtoolsApi>(ref.urn, ref.options);
     const { xml } = await helper.getHierarchy({ waitForIdleMs: 0 });
-    if (showsFocusedEditable(xml)) return false;
+    if (showsFocusedInputOrPage(xml)) return false;
     return (await helper.setText("", { check: true })).focused === false;
   } catch {
     return false;
