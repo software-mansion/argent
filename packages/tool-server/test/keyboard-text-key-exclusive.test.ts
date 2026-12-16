@@ -22,6 +22,11 @@ vi.mock("../src/utils/adb", async (importOriginal) => ({
   isAndroidTv,
 }));
 
+vi.mock("../src/utils/apksim", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../src/utils/apksim")>()),
+  isApksim: async () => false,
+}));
+
 // The android and vega branches declare `requires: ["adb"]`; stub the preflight
 // so these tests don't depend on an adb binary on the host.
 vi.mock("../src/utils/check-deps", async (importOriginal) => ({
