@@ -18,7 +18,7 @@ interface ElementRefEntry {
   identity: string;
   /** Its own identity with its row's text, which outlasts look-alikes coming or going. */
   row: string;
-  /** The text of the row's other elements that take no action. */
+  /** The text of the row's other elements, but for text fields, in reading order. */
   rowLabels: string[];
   frame: DescribeFrame;
   /** How many actionable elements of the describe had this identity. */
@@ -98,10 +98,6 @@ const WEB_SOURCES: ReadonlySet<DescribeSource> = new Set([
 
 const VALUE_HOLDING_ROLE = /^(ax)?(combobox|popupbutton|slider|spinbutton)$/i;
 
-export function isWebSource(source: DescribeSource): boolean {
-  return WEB_SOURCES.has(source);
-}
-
 function shownLabel(n: DescribeNode, source: DescribeSource): string {
   if (n.label || !WEB_SOURCES.has(source)) return n.label ?? "";
   const holdsValue = isTextInput(n) || n.adjustable || VALUE_HOLDING_ROLE.test(n.role);
@@ -172,7 +168,7 @@ function identities(
     const own = ownOf.get(n)!;
     const onRow = rowNodes(n, nodes, ownOf);
     const row = JSON.stringify([own, textsOf(onRow)]);
-    const rowLabels = textsOf(onRow.filter((o) => !isActionable(o)));
+    const rowLabels = textsOf(onRow.filter((o) => !isTextInput(o)));
     return { n, row, rowLabels, identity: ownCounts.get(own)! > 1 ? row : own };
   });
   const counts = countBy(withRows, ({ identity }) => identity);
@@ -293,11 +289,11 @@ function isSameDrawnField(a: FieldKind | undefined, b: FieldKind | undefined): b
   return isSamePlace(a, b);
 }
 
-// A row keeps being the same row while some of its text stays, such as the
-// "Coffee" of a quantity stepper whose count changes; a row that now shows
-// only other text, such as another person's name, is another row.
+// A row keeps being the same row while its first text stays, such as the
+// "Coffee" of a quantity stepper whose count changes; a row that now starts
+// with other text, such as another person's name, is another row.
 function isSameRow(a: readonly string[], b: readonly string[]): boolean {
-  return a.length === 0 ? b.length === 0 : a.some((text) => b.includes(text));
+  return a[0] === b[0];
 }
 
 // An element that alone has its identity also stays itself while look-alikes
@@ -410,7 +406,7 @@ export function locateElementRef(
       `The element of ref ${ref}, or the text on its row, is no longer on screen.`
     );
   }
-  if (candidates.length === 0 && entry.lookAlikes === 1) {
+  if (candidates.length === 0 && entry.lookAlikes === 1 && !entry.field) {
     throw refError(
       "ELEMENT_REF_STALE",
       `The row of ref ${ref} shows other text since the last describe, so it may be another element.`
