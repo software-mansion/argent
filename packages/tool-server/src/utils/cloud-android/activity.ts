@@ -14,9 +14,11 @@ export function cloudCallTargets(args: unknown): string[] {
   return [...new Set(targets)];
 }
 
-/** A release-device call does not keep the device it stops in use. */
+const STOPPING_TOOLS = new Set([RELEASE_DEVICE_TOOL_ID, "shutdown-device"]);
+
+/** A call that stops its device does not keep that device in use. */
 function noteRemoteCall(tool: string, id: string): () => void {
-  return tool === RELEASE_DEVICE_TOOL_ID ? () => {} : noteRemoteAdbCall(id);
+  return STOPPING_TOOLS.has(tool) ? () => {} : noteRemoteAdbCall(id);
 }
 
 /**

@@ -10,10 +10,14 @@ import {
   type ToolDefinition,
 } from "@argent/registry";
 import { parseAdbDevices, runAdb } from "../../utils/adb";
+import { assertSupported } from "../../utils/capability";
 import { dispatchByPlatform, type PlatformImpl } from "../../utils/cross-platform-tool";
 import { claimKey, deviceClaims } from "../../utils/device-claims";
+import { resolveDevice } from "../../utils/device-info";
 import { runEmuConsole } from "../../utils/emulator-console";
 import { simctlArgsForUdid } from "../../utils/ios-device-sets";
+import { REMOTE_ADB_CLOUDS } from "../../utils/remote-adb/clouds";
+import { isRemoteAdbSerial, stopReleasedRemoteAdbDevice } from "../../utils/remote-adb/leases";
 import { SIMCTL_KILL_SIGNAL } from "../../utils/simctl-config";
 
 const execFileAsync = promisify(execFile);
@@ -25,7 +29,9 @@ const zodSchema = z.object({
   udid: z
     .string()
     .min(1)
-    .describe("iOS simulator UDID or Android emulator serial from `list-devices`."),
+    .describe(
+      "iOS simulator UDID, Android emulator serial, or cloud device serial from `list-devices`."
+    ),
 });
 
 type Params = z.infer<typeof zodSchema>;
@@ -36,9 +42,17 @@ interface ShutdownDeviceResult {
 
 type Impl = PlatformImpl<Record<string, never>, Params, ShutdownDeviceResult>;
 
-const capability: ToolCapability = {
+const remoteAdbClouds = REMOTE_ADB_CLOUDS.map((cloud) => cloud.label).join(" or ");
+
+const localCapability: ToolCapability = {
   apple: { simulator: true },
   android: { emulator: true },
+};
+
+/** Also admits network serials, so a cloud device of this tool server reaches `execute`. */
+const capability: ToolCapability = {
+  apple: { simulator: true },
+  android: { emulator: true, device: true },
 };
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -108,6 +122,11 @@ const androidImpl: Impl = {
   },
 };
 
+async function stopRemoteAdbDevice(serial: string): Promise<ShutdownDeviceResult> {
+  await stopReleasedRemoteAdbDevice(serial, "shut down with shutdown-device");
+  return { shutDown: true };
+}
+
 export function createShutdownDeviceTool(
   registry: Registry
 ): ToolDefinition<Params, ShutdownDeviceResult> {
@@ -116,11 +135,11 @@ export function createShutdownDeviceTool(
     Record<string, never>,
     Params,
     ShutdownDeviceResult
-  >({ toolId: "shutdown-device", capability, ios: iosImpl, android: androidImpl });
+  >({ toolId: "shutdown-device", capability: localCapability, ios: iosImpl, android: androidImpl });
 
   return {
     id: "shutdown-device",
-    description: `Shut down an iOS simulator or Android emulator, after stopping the services Argent runs for it.
+    description: `Shut down an iOS simulator or Android emulator, after stopping the services Argent runs for it. Stops a ${remoteAdbClouds} device this tool server started.
 Use when done with a device you booted, or to test a cold start. Never shut down a device the user started without asking. Boot it again with \`boot-device\`.
 Returns \`{ shutDown: true }\`. Fails on physical devices.`,
     zodSchema,
@@ -134,8 +153,12 @@ Returns \`{ shutDown: true }\`. Fails on physical devices.`,
     capability,
     services: () => ({}),
     async execute(services, params, ctx) {
+      const remote = isRemoteAdbSerial(params.udid);
+      if (!remote) assertSupported("shutdown-device", localCapability, resolveDevice(params.udid));
       await registry.invokeTool("stop-all-simulator-servers", { devices: [params.udid] });
-      const result = await dispatch(services, params, ctx);
+      const result = remote
+        ? await stopRemoteAdbDevice(params.udid)
+        : await dispatch(services, params, ctx);
       if (ctx?.session) deviceClaims.release(ctx.session, claimKey(params.udid));
       return result;
     },
