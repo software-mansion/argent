@@ -96,7 +96,7 @@ describe("WebDriver Android typing", () => {
     expect(command).toHaveBeenCalledTimes(1);
   });
 
-  it("types through the focused element on a driver without mobile: type", async () => {
+  it("types through the focused element on a driver without mobile: type, and says it replaced the text", async () => {
     hub({
       "/element": () => FIELD,
       "mobile: type": () => {
@@ -107,8 +107,7 @@ describe("WebDriver Android typing", () => {
       "/element/field-1/value": () => null,
     });
 
-    await webDriverType(android, "hi");
-
+    expect(await webDriverType(android, "hi")).toMatch(/replaced the field's content/);
     expect(command).toHaveBeenLastCalledWith(android, "POST", "/element/field-1/value", {
       body: { text: "hi", value: ["h", "i"] },
     });

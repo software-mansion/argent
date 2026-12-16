@@ -185,19 +185,28 @@ function isUnknownCommand(err: unknown): boolean {
  * Types at the cursor of the focused field. UiAutomator2 runs the element value
  * command as a replace of the whole text, and its key actions cannot type
  * non-ASCII characters. iOS (XCUITest) types only through the focused element.
+ * Returns a warning when the text replaced the field's content.
  */
-export async function webDriverType(device: WebDriverDevice, text: string): Promise<void> {
+export async function webDriverType(
+  device: WebDriverDevice,
+  text: string
+): Promise<string | undefined> {
   const element = await focusedFieldId(device);
   if (!element) throw noFocusedField();
   if (device.os === "ios") {
     await setElementValue(device, element, text);
-    return;
+    return undefined;
   }
   try {
     await mobile(device, "type", { text });
+    return undefined;
   } catch (err) {
     if (!isUnknownCommand(err)) throw err;
     await setElementValue(device, element, text);
+    return (
+      "The text replaced the field's content: the UiAutomator2 driver on the hub is older " +
+      "than 1.44.0 and cannot type at the cursor. To add text, type the whole new value."
+    );
   }
 }
 
