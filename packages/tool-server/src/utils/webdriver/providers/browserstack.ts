@@ -29,16 +29,21 @@ function vendorOptions(capabilities: Capabilities | null): Capabilities {
 
 const FILE_TYPES_HINT = "BrowserStack takes .apk, .aab, .xapk, and .ipa files.";
 
-function uploadFailure(localPath: string, reason: string): FailureError {
-  return new FailureError(
-    `Uploading ${basename(localPath)} to BrowserStack failed: ${reason}. ${FILE_TYPES_HINT}`,
-    {
-      error_code: FAILURE_CODES.WEBDRIVER_APP_UPLOAD_FAILED,
-      failure_stage: "webdriver_app_upload",
-      failure_area: "tool_server",
-      error_kind: "unknown",
-    }
-  );
+function uploadAdvice(status: number): string | undefined {
+  if (status >= 500) return "Try again in a few minutes.";
+  if (status === 422) return FILE_TYPES_HINT;
+  return undefined;
+}
+
+function uploadFailure(localPath: string, status: number, body: string): FailureError {
+  const failed = `Uploading ${basename(localPath)} to BrowserStack failed: HTTP ${status} ${body.slice(0, 300)}.`;
+  const advice = uploadAdvice(status);
+  return new FailureError(advice ? `${failed} ${advice}` : failed, {
+    error_code: FAILURE_CODES.WEBDRIVER_APP_UPLOAD_FAILED,
+    failure_stage: "webdriver_app_upload",
+    failure_area: "tool_server",
+    error_kind: "unknown",
+  });
 }
 
 function appUrlOf(body: string): string | undefined {
@@ -92,10 +97,7 @@ export const browserStackProvider: WebDriverProvider = {
     );
     const ok = response.status >= 200 && response.status < 300;
     const appUrl = ok ? appUrlOf(response.text) : undefined;
-    if (!appUrl) {
-      const reason = `HTTP ${response.status} ${response.text.slice(0, 300)}`;
-      throw uploadFailure(localPath, reason);
-    }
+    if (!appUrl) throw uploadFailure(localPath, response.status, response.text);
     return appUrl;
   },
   idleTimeoutSeconds(capabilities: Capabilities) {
