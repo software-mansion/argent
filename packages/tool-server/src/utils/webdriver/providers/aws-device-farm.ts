@@ -108,6 +108,17 @@ async function signingCredentials(): Promise<AwsCredentials> {
 }
 
 function credentialsMissing(reason: string): DeviceFarmError {
+  if (reason.includes("aws sso login")) {
+    const profile = process.env.AWS_PROFILE?.trim();
+    const login = profile ? `aws sso login --profile ${profile}` : "aws sso login";
+    return new DeviceFarmError(
+      `The IAM Identity Center sign-in has expired (${reason.replace(/\.$/, "")}). ` +
+        `Run \`${login}\`, then try again.`,
+      reason,
+      FAILURE_CODES.WEBDRIVER_NOT_CONFIGURED,
+      "devicefarm_credentials"
+    );
+  }
   return new DeviceFarmError(
     `No AWS credentials found (${reason}). Set AWS_PROFILE, or AWS_ACCESS_KEY_ID ` +
       "and AWS_SECRET_ACCESS_KEY, in the environment of the tool-server. For an IAM Identity " +
