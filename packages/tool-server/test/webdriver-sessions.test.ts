@@ -113,6 +113,20 @@ describe("WebDriver app upload", () => {
     expect(wire.newSession).not.toHaveBeenCalled();
   });
 
+  it("names the provider's file types for an .app folder when it takes no .zip", async () => {
+    const app = join(dir, "Store.app");
+    mkdirSync(app, { recursive: true });
+
+    await expect(
+      openWebDriverSession({
+        provider: provider({ uploadApp: vi.fn(), appFileTypes: [".apk", ".ipa"] }),
+        capabilities: { "appium:app": app },
+      })
+    ).rejects.toThrow(
+      `is a folder (${app}). Pass a .apk or .ipa file, or the id of an app already uploaded to the hub.`
+    );
+  });
+
   it("refuses a missing local file instead of sending it as an app id", async () => {
     await expect(
       openWebDriverSession({

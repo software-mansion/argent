@@ -190,14 +190,25 @@ function resolveAppPath(capabilities: Capabilities): Capabilities {
   );
 }
 
+const FILE_TYPE_LIST = new Intl.ListFormat("en", { type: "disjunction" });
+
+function folderAdvice(accepted: readonly string[] | undefined): string {
+  if (!accepted || accepted.includes(".zip")) {
+    return (
+      "Pass the `.ipa` file, a `.zip` of the `.app` folder where the hub takes simulator builds, " +
+      "or the id of an app already uploaded to the hub."
+    );
+  }
+  return `Pass a ${FILE_TYPE_LIST.format(accepted)} file, or the id of an app already uploaded to the hub.`;
+}
+
 /** Refuses what the provider cannot upload: a missing path, a folder, or an unreadable file. */
-async function uploadableFile(path: string): Promise<Stats> {
+async function uploadableFile(provider: WebDriverProvider, path: string): Promise<Stats> {
   const info = await stat(path).catch(() => null);
   if (!info) throw appPathFailure(`File not found: ${path} (\`${APP_CAPABILITY}\`).`, "not_found");
   if (info.isDirectory()) {
     throw appPathFailure(
-      `\`${APP_CAPABILITY}\` is a folder (${path}). Pass the \`.ipa\` file, a \`.zip\` of the ` +
-        "`.app` folder where the hub takes simulator builds, or the id of an app already uploaded to the hub.",
+      `\`${APP_CAPABILITY}\` is a folder (${path}). ${folderAdvice(provider.appFileTypes)}`,
       "validation"
     );
   }
@@ -286,8 +297,6 @@ async function uploadOnce(
   }
 }
 
-const FILE_TYPE_LIST = new Intl.ListFormat("en", { type: "disjunction" });
-
 function refuseFileType(provider: WebDriverProvider, path: string): void {
   const accepted = provider.appFileTypes;
   if (!accepted || accepted.includes(extname(path).toLowerCase())) return;
@@ -312,7 +321,7 @@ async function uploadLocalApp(
   const app = capabilities[APP_CAPABILITY];
   const uploadApp = provider.uploadApp?.bind(provider);
   if (!uploadApp || typeof app !== "string" || !isAppPath(app)) return { capabilities };
-  const file = await uploadableFile(app);
+  const file = await uploadableFile(provider, app);
   refuseFileType(provider, app);
   const key = uploadKey(provider, hub, app, file);
   const uploaded = await uploadOnce(
