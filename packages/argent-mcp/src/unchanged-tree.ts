@@ -19,9 +19,9 @@ import {
 } from "@argent/tools-client";
 
 /**
- * Short results (unchanged notes or diffs) sent in a row for one full tree
- * before the full tree is sent again. It limits how long an agent works from
- * one old copy. Results of other tools between them are not counted, so it
+ * Short results (unchanged notes, changes, or diffs) sent in a row after a
+ * full tree before the full tree is sent again. It limits how long an agent
+ * works from one old copy. Results of other tools between them are not counted, so it
  * does not bound how far back that copy is.
  */
 export const MAX_UNCHANGED_IN_A_ROW = 3;

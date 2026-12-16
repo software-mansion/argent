@@ -253,7 +253,7 @@ const zodSchema = z.object({
     .boolean()
     .optional()
     .describe(
-      "Also return `changes`: elements that appeared (+), went (-), or changed (~), as the tree prints them, since the last describe of this device in your session (or by anyone, without one), counting trees MCP attaches after actions (not raw). At most 12 lines, then lines for moved elements or other differences. Absent without an earlier describe."
+      "Also return `changes`: elements that appeared (+), went (-), or changed (~), as the tree prints them, since the last describe of this device in your session (or any caller's, without a session), counting trees MCP attaches after actions (not raw). At most 12 lines, then lines for moved elements or other differences. Absent without an earlier describe."
     ),
 });
 
