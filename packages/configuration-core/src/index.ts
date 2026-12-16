@@ -111,6 +111,8 @@ export {
   getAndroidAdbServerPort,
   getAppiumCapabilities,
   getAppiumUrl,
+  getBrowserStackCapabilities,
+  getBrowserStackCredentials,
   getE2eBaselinesDirectory,
   isAutoUpdateEnabled,
   UnknownConfigKeyError,

@@ -75,7 +75,7 @@ function decodeOrRaw(value: string): string {
   }
 }
 
-function basicAuth(user: string, key: string): string {
+export function basicAuth(user: string, key: string): string {
   return `Basic ${Buffer.from(`${user}:${key}`).toString("base64")}`;
 }
 

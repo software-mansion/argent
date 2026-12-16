@@ -1,0 +1,62 @@
+---
+sidebar_position: 2
+sidebar_label: BrowserStack
+title: Drive BrowserStack devices with Argent
+description: Connect Argent to BrowserStack App Automate. The agent then reads the screen, taps, types, and runs e2e tests on real Android phones and iPhones at BrowserStack.
+sidebar_custom_props:
+  icon: smartphone
+---
+
+# BrowserStack
+
+Argent drives real Android phones and iPhones on [BrowserStack App Automate](https://www.browserstack.com/app-automate).
+
+## Prerequisites
+
+- A BrowserStack account with App Automate.
+- Your BrowserStack user name and access key. The App Automate dashboard shows them under **Access Key**.
+
+## Connect Argent to BrowserStack
+
+Set two environment variables for the tool-server. For an MCP client, add them to the `env` of the Argent server in the MCP configuration.
+
+```bash
+export BROWSERSTACK_USERNAME=<user name>
+export BROWSERSTACK_ACCESS_KEY=<access key>
+```
+
+The tool-server reads the variables when it starts. If Argent is already running, run `argent server stop` after you set or change them.
+
+To give every session the same device, set `browserstack.capabilities`. Do not put the access key in it.
+
+```bash
+argent config set browserstack.capabilities '{"platformName":"Android","bstack:options":{"deviceName":"Google Pixel 8","osVersion":"14.0"}}'
+```
+
+See [Configuration keys](/docs/reference/configuration#available-keys).
+
+## Open a device
+
+Ask the agent to open a device on BrowserStack. The agent can pick the device with capabilities like these:
+
+```json
+{
+  "platformName": "iOS",
+  "appium:app": "/Users/me/builds/MyApp.ipa",
+  "bstack:options": { "deviceName": "iPhone 16", "osVersion": "18" }
+}
+```
+
+The [capability builder of BrowserStack](https://www.browserstack.com/app-automate/capabilities) shows the device names, the OS versions, and the other `bstack:options` keys.
+
+## Install your app
+
+Set `appium:app` to the absolute path of an `.apk`, `.aab`, `.xapk`, or `.ipa` file on your computer. Argent uploads it to BrowserStack. You can also set `appium:app` to the `bs://` URL of an app that you uploaded before.
+
+To let the app reach a server on your computer (for example, a development server), start [BrowserStack Local](https://www.browserstack.com/docs/app-automate/appium/test-on-internal-network/manage-incoming-connections) and add `"local": "true"` to `bstack:options`.
+
+## Limits
+
+The agent uses the same tools as on an [Appium server](/docs/integrations/appium#what-the-agent-can-do). Logs, network capture, profiling, screen recording, and JavaScript debugging do not work. BrowserStack keeps the video and the logs of each session.
+
+Argent keeps the device for up to 30 minutes after the last tool call. Ask the agent to release the device when it is done, or stop the tool-server.

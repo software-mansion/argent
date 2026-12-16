@@ -17,3 +17,4 @@ A `platform: "webdriver"` entry is an Appium server (`kind: "hub"`, udid `webdri
 
 - `keyboard` types only into the focused field: tap the field first. iOS has no `back` button: tap the app's back control.
 - An empty `describe` right after a launch is normal: describe again.
+- `webdriver:browserstack` (real devices on BrowserStack): pick the device with `bstack:options` `deviceName` and `osVersion`, e.g. `{"platformName":"Android","bstack:options":{"deviceName":"Google Pixel 8","osVersion":"14.0"}}`. Set `appium:app` to the absolute path of a local `.apk`, `.aab`, `.xapk`, or `.ipa` file (Argent uploads it) or a `bs://` id.
