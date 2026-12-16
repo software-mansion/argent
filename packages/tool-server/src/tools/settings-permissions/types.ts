@@ -42,6 +42,8 @@ export interface SettingsPermissionsResult {
    * all of them fail — the tool errors instead.
    */
   skipped?: string[];
+  /** Local iOS simulator only: set when the app is not installed yet. */
+  note?: string;
 }
 
 export type SettingsPermissionsServices = Record<string, never>;

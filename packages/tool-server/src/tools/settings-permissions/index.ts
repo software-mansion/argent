@@ -45,8 +45,8 @@ type Params = z.infer<typeof zodSchema>;
 export const settingsPermissionsTool: ToolDefinition<Params, SettingsPermissionsResult> = {
   id: "settings-permissions",
   description: `Grant or deny an app's runtime permission, or reset it, without opening Settings. Use when setting up permissions before launching or triggering a prompt (changing permissions may terminate a running app).
-iOS sim: \`grant location\`/\`location-always\` requires the app installed first. Android: app must be installed and declare the mapped permissions in its manifest.
-Returns \`{ action, permission, bundleId, applied, skipped? }\`. Fails if nothing could be applied.`,
+iOS sim: \`grant location\`/\`location-always\` requires the app installed first; for an app not installed yet, \`note\` says whether the change applies on install. Android: app must be installed and declare the mapped permissions in its manifest.
+Returns \`{ action, permission, bundleId, applied, skipped?, note? }\`. Fails if nothing could be applied.`,
   zodSchema,
   searchHint: "grant deny reset revoke app permissions privacy camera microphone location settings",
   destructive: true,

@@ -27,6 +27,10 @@ function safeDestination(value: string): string {
   }
 }
 
+function isOpenableUrl(value: string): boolean {
+  return !/^\s*https?:/i.test(value) || URL.canParse(value.trim());
+}
+
 const capability: ToolCapability = {
   apple: { simulator: true, device: true },
   appleRemote: { simulator: true },
@@ -43,7 +47,10 @@ const zodSchema = z.object({
     .describe(
       "Device id from `list-devices` (iOS UDID, Android serial, <flag:harmonyos>HarmonyOS id, </flag:harmonyos>or Chromium id)."
     ),
-  url: z.string().describe("URL or custom scheme (e.g. https://example.com, myapp://path)."),
+  url: z
+    .string()
+    .refine(isOpenableUrl, { message: "Not a valid http(s) URL." })
+    .describe("URL or custom scheme (e.g. https://example.com, myapp://path)."),
   bundleId: z
     .string()
     .regex(BUNDLE_ID_PATTERN, BUNDLE_ID_MESSAGE)
