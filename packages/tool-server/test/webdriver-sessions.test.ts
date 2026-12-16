@@ -13,7 +13,7 @@ import {
   takeWebDriverRestartNote,
   webDriverCommand,
 } from "../src/utils/webdriver/sessions";
-import { uploadMultipart } from "../src/utils/webdriver/upload-body";
+import { UploadAuthRejectedError, uploadMultipart } from "../src/utils/webdriver/upload-body";
 import { hubFromUrl, type Capabilities } from "../src/utils/webdriver/wire";
 
 const wire = vi.hoisted(() => ({
@@ -183,6 +183,21 @@ describe("WebDriver app upload", () => {
       }
     }
   );
+
+  it("gives the credentials hint for a refusal the provider's own API call throws", async () => {
+    const app = join(dir, "auth-api.apk");
+    writeFileSync(app, "apk");
+    const uploadApp = vi.fn(async () => {
+      throw new UploadAuthRejectedError(401, '{"message":"Unauthorized"}');
+    });
+
+    await expect(
+      openWebDriverSession({ provider: provider({ uploadApp }), capabilities: { "appium:app": app } })
+    ).rejects.toThrow(
+      'Test cloud rejected the credentials (app upload, HTTP 401: {"message":"Unauthorized"}). ' +
+        "Set TEST_CLOUD_KEY. After you change"
+    );
+  });
 
   it("uploads a file once for repeated boot-device calls", async () => {
     const app = join(dir, "once.apk");

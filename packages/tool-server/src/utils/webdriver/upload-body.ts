@@ -53,7 +53,8 @@ export function fileChangedDuringUpload(err: unknown): Error | null {
   return null;
 }
 
-class UploadAuthRejectedError extends Error {
+/** The hub refused the credentials of an upload request (HTTP 401 or 403). */
+export class UploadAuthRejectedError extends Error {
   constructor(status: number, text: string) {
     const body = text.trim().slice(0, 300);
     super(body ? `app upload, HTTP ${status}: ${body}` : `app upload, HTTP ${status}`);

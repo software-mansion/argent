@@ -54,7 +54,8 @@ export interface WebDriverProvider {
    * Uploads a local `.apk`, `.aab`, `.ipa` or `.zip` and returns what the hub
    * takes as `appium:app` (e.g. `bs://<id>`). Without it a local path is sent
    * as is, which only a hub on this machine can open. Send the file with
-   * `uploadMultipart` or `uploadFile` from `../upload-body`.
+   * `uploadMultipart` or `uploadFile` from `../upload-body`. Throw
+   * `UploadAuthRejectedError` from there when the hub's own API refuses the credentials.
    */
   uploadApp?(hub: WebDriverHub, localPath: string, signal?: AbortSignal): Promise<string>;
   /**
