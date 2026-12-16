@@ -1,4 +1,3 @@
-import { readFile } from "node:fs/promises";
 import { basename, extname } from "node:path";
 import {
   getAwsDeviceFarmCapabilities,
@@ -8,6 +7,7 @@ import { FAILURE_CODES, FailureError, type FailureCode } from "@argent/registry"
 import { sleepOrAbort } from "../../timing";
 import type { WebDriverProvider, WebDriverReservation } from "../provider";
 import { RESTART_HINT } from "../sessions";
+import { fileChangedDuringUpload, uploadFile } from "../upload-body";
 import { hubFromUrl, type Capabilities, type WebDriverHub } from "../wire";
 import { awsCredentials, signAwsJsonRequest, type AwsCredentials } from "./aws-request";
 
@@ -248,20 +248,18 @@ async function pickDevice(
   );
 }
 
-async function putFile(url: string, data: Buffer, signal?: AbortSignal): Promise<void> {
-  const response = await fetch(url, {
-    method: "PUT",
-    headers: { "Content-Type": "application/octet-stream" },
-    body: data,
-    signal,
-  }).catch((err: Error) => {
-    throw failure(
-      `Cannot upload the app to AWS Device Farm: ${err.message}`,
-      FAILURE_CODES.WEBDRIVER_APP_UPLOAD_FAILED,
-      "devicefarm_upload_put"
-    );
-  });
-  if (!response.ok) {
+async function putFile(url: string, localPath: string, signal?: AbortSignal): Promise<void> {
+  const response = await uploadFile(url, localPath, { method: "PUT", signal }).catch(
+    (err: Error) => {
+      if (fileChangedDuringUpload(err)) throw err;
+      throw failure(
+        `Cannot upload the app to AWS Device Farm: ${err.message}`,
+        FAILURE_CODES.WEBDRIVER_APP_UPLOAD_FAILED,
+        "devicefarm_upload_put"
+      );
+    }
+  );
+  if (response.status < 200 || response.status >= 300) {
     throw failure(
       `Uploading the app to AWS Device Farm failed with HTTP ${response.status}.`,
       FAILURE_CODES.WEBDRIVER_APP_UPLOAD_FAILED,
@@ -427,16 +425,9 @@ export const awsDeviceFarmProvider: WebDriverProvider = {
       ? Math.min(value, IDLE_TIMEOUT_S)
       : IDLE_TIMEOUT_S;
   },
+  appFileTypes: Object.keys(APP_TYPES),
   async uploadApp(hub: WebDriverHub, localPath: string, signal?: AbortSignal) {
     const type = APP_TYPES[extname(localPath).toLowerCase()];
-    if (!type) {
-      throw failure(
-        "AWS Device Farm installs an Android `.apk` or a signed iOS `.ipa`. " +
-          `'${basename(localPath)}' is neither.`,
-        FAILURE_CODES.WEBDRIVER_APP_UPLOAD_FAILED,
-        "devicefarm_upload_type"
-      );
-    }
     const { upload } = await deviceFarm<{ upload: Upload }>(
       hub,
       "CreateUpload",
@@ -449,7 +440,7 @@ export const awsDeviceFarmProvider: WebDriverProvider = {
       FAILURE_CODES.WEBDRIVER_APP_UPLOAD_FAILED,
       signal
     );
-    await putFile(upload.url!, await readFile(localPath), signal);
+    await putFile(upload.url!, localPath, signal);
     await waitForUpload(hub, upload.arn, signal);
     return upload.arn;
   },
