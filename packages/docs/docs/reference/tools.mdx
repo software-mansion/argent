@@ -22,7 +22,7 @@ Run `argent tools` to list them from the terminal, `argent tools describe <name>
 | `shutdown-device`            | Shut down an iOS simulator or Android emulator. Argent first stops the services that it runs for the device                                                                                                                             |
 | `release-device`             | End the [device claim](#device-claims) of the session                                                                                                                                                                                   |
 | `launch-app`                 | Open an app by bundle id (iOS) or package name (Android)                                                                                                                                                                                |
-| `list-apps`                  | List the apps installed on an iOS simulator or an Android device                                                                                                                                                                        |
+| `list-apps`                  | List the apps installed on an iOS or Apple TV simulator or an Android device                                                                                                                                                            |
 | `restart-app`                | Terminate then relaunch an app                                                                                                                                                                                                          |
 | `reinstall-app`              | Install or reinstall an app, clearing app data and runtime permissions                                                                                                                                                                  |
 | `clear-app-data`             | Delete the data of an installed app without a reinstall, and optionally reset the iOS simulator keychain                                                                                                                                |
@@ -113,7 +113,7 @@ On Android, the intent goes to the package, or to `activity` when it is given. W
 
 On a physical iPhone, `launchArgs` and `url` can be used together.
 
-`list-apps` returns `apps`, sorted by `bundleId`. Each app has a `bundleId` and `system`. By default, the list has only the apps that the user installed. Set `includeSystem: true` to also list the apps of the operating system. On an iOS simulator, each app also has a `name` and a `version`. On Android, Argent does not read the name or the version, and the list includes the helper apps that Argent installs. On Android, `includeSystem: true` lists every package, including packages with no app to open, such as resource overlays. `list-apps` works on local iOS simulators and on Android emulators and devices. It does not support TVs.
+`list-apps` returns `apps`, sorted by `bundleId`. Each app has a `bundleId` and `system`. By default, the list has only the apps that the user installed. Set `includeSystem: true` to also list the apps of the operating system. On an iOS or Apple TV simulator, each app also has a `name` and a `version`. On Android, Argent does not read the name or the version, and the list includes the helper apps that Argent installs. On Android, `includeSystem: true` lists every package, including packages with no app to open, such as resource overlays. `list-apps` works on local iOS and Apple TV simulators and on Android emulators and devices, including Android TV.
 
 `reinstall-app` uninstalls the app first, so Argent checks the app at `appPath` before the uninstall. The tool fails and keeps the installed app when one of these checks fails:
 
@@ -129,6 +129,8 @@ On Android, Argent also checks the device after the uninstall. If the package is
 If Argent cannot check the device after the uninstall, the tool also fails and does not install the `.apk`. The app may already be uninstalled.
 
 On a local iOS simulator, the tool fails and does not install the `.app` if the uninstall does not finish within 30 seconds.
+
+On Android, `uninstall-app` removes only the update of a system app that has one, such as Chrome or Gmail on most phones. The app goes back to the version that came with the device, and the result has `updateRemoved: true` and a `note`. Android also deletes the data of the app when the update was a newer version. When the device reports the versions, the `note` says whether Android deleted the data.
 
 #### Install from a URL on an Argent Cloud Android emulator
 
@@ -456,15 +458,15 @@ The result gives `bundleId`, `cleared`, and `keychainReset` when the keychain wa
 
 ### Device claims
 
-A device claim prevents two sessions of one tool-server from using one device:
+A device claim prevents two sessions from using one device, also when they use different tool-servers:
 
 - Each MCP connection is one session. Subagents that use the MCP connection of their editor share its session.
 - A CLI or SDK process is a session when `ARGENT_SESSION` is set. Processes with the same value share one session. This session is different from the session of an MCP connection.
 - A tool call that names a device claims the device for its session. `e2e-execute` without `device` and `native-profiler-launch-analysis` without `device_id` claim the device that they select. `e2e-execute` also claims each Chromium instance that it starts, until the run ends. `boot-device` claims the device that it starts, restarts or reuses, also when the call names an AVD, image or app path. By `avdName`, it claims the running emulator that it reuses or restarts before it does so.
 - A call from a different session to a claimed device fails with `DEVICE_IN_USE`. The error names the device and does not name the other session. Two MCP connections (such as two editors or two agent CLIs) cannot use one device at the same time.
-- A call without a session claims no device and is never refused, also when it names a device.
+- A call without a session claims no device and is never refused, also when it names a device. While it runs, a different tool-server does not take the device.
 - `list-devices` adds `claim: "this session"` or `claim: "another session"` to a claimed device.
-- Each tool-server keeps its own claims, and each [Argent home](/docs/reference/configuration#argent-home) starts its own tool-server. A session of a different tool-server (such as one with a different `ARGENT_HOME_DIR`) does not see them.
+- The tool-servers of one user share their claims. Each [Argent home](/docs/reference/configuration#argent-home) and each install starts its own tool-server. A call to a device that a different tool-server claims fails with `DEVICE_IN_USE`, and the error says when that claim ends. A tool-server that does not answer within 3 seconds claims no device for that call.
 
 A claim ends when one of these events occurs:
 
@@ -473,7 +475,20 @@ A claim ends when one of these events occurs:
 - No call of the session to the device is in progress, no network capture, screen recording or profiler session that the session started on the device runs, and the last call ended more than 60 seconds ago. This also frees the device of an MCP server that was killed. A capture runs from a successful `network-capture-start`, `screen-recording-start`, `react-profiler-start` or `native-profiler-start`, also one recorded with `e2e-add-step`, until the matching stop call, for at most 30 minutes. A screen recording runs for at most its `timeLimitSeconds`. A live E2E recording keeps the claim of the session that started it, until the recording ends or for 30 minutes after its last call. When a capture reaches its limit, the 60 seconds count from that moment, so the session can still call the stop tool. `stop-all-simulator-servers` ends the captures on the devices that it stops. A `react-profiler-start` that answers `already_running` starts no capture.
 - A different emulator, Chromium instance or boot of a phone now answers on the device id, and the session made no call since that start. Android gives the serial of an emulator that stopped to the next emulator on the same port, and a new Chromium instance can use the port of an old one. Argent checks this when a different session uses or lists the device.
 
-The claims are in the memory of the tool-server. A restart of the tool-server removes all claims.
+The claims are in the memory of the tool-server. A restart of the tool-server removes its own claims.
+
+When a claim or a call without a session of a different tool-server ends, the next call of a session takes the device. A call without a session takes no device: it runs next to the services of the other tool-server, and its own services stay until that tool-server takes the device next. Before a call of a session runs, the other tool-server stops its services on the device, for example the Android helper and the simulator-server, as `stop-all-simulator-servers` does for that device. This also deletes the network captures, network logs, device log captures, and profiler sessions of that tool-server on the device. Until then, the other tool-server keeps these services, so its own next call to the device does not start them again. After the hand-over, the next call on the other tool-server that reads this data (such as `view-network-logs`) gets a note with the time of the hand-over. A tool-server that is killed frees its devices at once. A tool-server that stops frees its devices once it has stopped its services.
+
+The tool-servers find each other in a private folder of the user: `argent-leases` in the macOS user temp folder (`getconf DARWIN_USER_TEMP_DIR`), and `/tmp/argent-leases-<uid>` on Linux. Each tool-server keeps its own claims in these cases:
+
+- On Windows.
+- On macOS, `getconf DARWIN_USER_TEMP_DIR` fails.
+- The tool-server cannot create the folder, or the folder belongs to a different user or is a link.
+- The tool-server cannot listen on or connect to a socket in the folder, for example in a sandbox that blocks Unix sockets.
+- The other tool-server has a different `/tmp`, for example in a container, a snap or Flatpak app, or a systemd service with `PrivateTmp`.
+- The other tool-server is of an Argent version that does not share claims.
+
+Except on Windows, a tool-server that cannot use the folder writes a message about this to its log.
 
 ## Inspecting the screen
 
@@ -580,6 +595,7 @@ The summary lists the overall status, the percentage of changed pixels, up to 10
 | `paste`                  | Put text on the device clipboard and paste it (sim/emu), or insert it in a Mac app           |
 | `clipboard`              | Read the clipboard (iOS simulator, iPhone) or set it (sim/iPhone/emu) without a paste        |
 | `run-sequence`           | Execute several interaction steps in a single call                                           |
+| `alert`                  | [Read or answer the dialog on the screen](#alerts-and-permission-prompts)                    |
 | `screen-recording-start` | Start recording the screen to an h264 mp4                                                    |
 | `screen-recording-stop`  | Stop the recording and retrieve the video                                                    |
 
@@ -613,6 +629,20 @@ On an iOS simulator, `paste` reads the field back in the same way as `keyboard`.
 On apksim, `paste` enters the text in the focused field and leaves the clipboard unchanged.
 
 On Chromium, `keyboard` inserts a character outside ASCII, such as `Ż` or an emoji, as text. The page receives an `input` event for it, but no `keydown` or `keyup`.
+
+### Alerts and permission prompts
+
+`alert` reads the dialog on the screen of an iOS simulator or an Android emulator or device. The dialog can be a permission prompt, a system alert, or an alert of the app. With `action: "get"` (the default), the result has `present`, `title`, `message`, `buttons`, and `source` (`system` or `app`). A dialog with one text reports it as `title`.
+
+- `accept` taps the button that grants or confirms, for example Allow While Using App, Allow, or OK.
+- `dismiss` taps the button that denies or cancels, for example Don’t Allow, Deny, or Cancel.
+- `press` taps the button with the label in `button`. Case and the apostrophe style do not matter. A call with `button` and without `action` presses that button.
+
+After a tap, the result has `pressed` and `closed`. `closed: false` means that the same dialog still showed after the tap. Check it with `action: "get"` before you press again. When Argent cannot read the screen after the tap, the result has no `closed`. Argent does not press a disabled button.
+
+When a dialog has one button, `accept` taps it. `dismiss` taps a lone button only when it cancels or acknowledges the dialog, such as Cancel or OK, so it never presses a lone Delete. In a popover, it taps outside unless that button is Cancel or similar.
+
+On iOS, an action sheet in a popover counts as a dialog. When none of its buttons dismisses it, `dismiss` taps outside the popover. A sheet and a popover without an alert, such as a tip, do not count. On Android, Argent first uses the button IDs of the permission prompt and of `AlertDialog`. A dialog without buttons, such as a list of choices or a progress dialog, also counts. When no button of an `AlertDialog`, a permission prompt, or a system dialog dismisses it, `dismiss` presses back. In other cases, when no button matches, Argent taps nothing and the error lists the buttons. When no dialog shows, `accept`, `dismiss`, and `press` fail and tap nothing. When the accessibility tree is still empty, for example right after an app launches, `alert` fails and asks you to call it again.
 
 In `run-sequence`, Argent waits for the element tree to stop changing after some steps:
 
