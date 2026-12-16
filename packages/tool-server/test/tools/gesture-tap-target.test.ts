@@ -496,6 +496,47 @@ describe("gesture-tap element targets", () => {
     expect(sent).toEqual([]);
   });
 
+  it("refuses a button under the phone pad of a physical iPhone", async () => {
+    const labels = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "Shift", "0", "Delete"];
+    const key = (label: string, i: number): DescribeNode => ({
+      role: "Key",
+      label,
+      frame: {
+        x: 0.012 + (i % 3) * 0.329,
+        y: 0.647 + Math.floor(i / 3) * 0.069,
+        width: 0.329,
+        height: 0.069,
+      },
+      children: [],
+    });
+    screen = {
+      source: "xcuitest-runner",
+      tree: {
+        role: "Application",
+        frame: { x: 0, y: 0, width: 1, height: 1 },
+        children: [
+          {
+            role: "AXButton",
+            label: "Pay now",
+            frame: { x: 0.384, y: 0.836, width: 0.233, height: 0.042 },
+            children: [],
+          },
+          {
+            role: "Other",
+            identifier: "UIKeyboardLayoutStar Preview",
+            frame: { x: 0, y: 0.638, width: 1, height: 0.291 },
+            children: labels.map(key),
+          },
+        ],
+      },
+    };
+
+    expect(
+      await errorCode(tool.execute(services, { udid: UDID, selector: { text: "Pay now" } }))
+    ).toBe(FAILURE_CODES.ELEMENT_UNDER_KEYBOARD);
+    expect(sent).toEqual([]);
+  });
+
   it("taps a button of an app's own PIN pad", async () => {
     const labels = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "Face ID", "0", "Delete"];
     const key = (label: string, i: number): DescribeNode => ({
@@ -675,6 +716,33 @@ describe("gesture-tap element targets", () => {
     };
 
     await tool.execute(services, { udid: UDID, selector: { text: "Paris" } });
+    expect(sent[0]).toMatchObject({ type: "Down", y: expect.closeTo(0.425) });
+  });
+
+  it("keeps to the selector's role when a field shows its text as a placeholder", async () => {
+    screen = {
+      source: "ax-service",
+      tree: {
+        role: "AXGroup",
+        frame: { x: 0, y: 0, width: 1, height: 1 },
+        children: [
+          {
+            role: "AXTextField",
+            value: "Search",
+            frame: { x: 0.1, y: 0.1, width: 0.8, height: 0.05 },
+            children: [],
+          },
+          {
+            role: "AXButton",
+            label: "Search results",
+            frame: { x: 0.1, y: 0.4, width: 0.8, height: 0.05 },
+            children: [],
+          },
+        ],
+      },
+    };
+
+    await tool.execute(services, { udid: UDID, selector: { text: "Search", role: "Button" } });
     expect(sent[0]).toMatchObject({ type: "Down", y: expect.closeTo(0.425) });
   });
 

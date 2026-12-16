@@ -207,13 +207,14 @@ const PLACEHOLDER_AS_VALUE: ReadonlySet<DescribeSource> = new Set([
 
 // An iOS field without focus whose shown text, maybe its placeholder, is the
 // selector's text.
-function placeholderNamed(root: DescribeNode, text: string): DescribeNode | undefined {
-  return allNodes(root).find(
+function placeholderNamed(
+  root: DescribeNode,
+  selector: Selector,
+  text: string
+): DescribeNode | undefined {
+  return findAll(root, selector, true).find(
     (n) =>
-      n.typedValue &&
-      !n.focused &&
-      isVisible(n) &&
-      n.value?.trim().toLowerCase() === text.trim().toLowerCase()
+      n.typedValue && !n.focused && isVisible(n) && showsWhole({ ...n, label: undefined }, text)
   );
 }
 
@@ -234,9 +235,9 @@ function pickBySelector(
   if (text === undefined || !PLACEHOLDER_AS_VALUE.has(source) || showsWhole(pick, text)) {
     return pick;
   }
-  const placeholder = placeholderNamed(root, text);
+  const placeholder = placeholderNamed(root, selector, text);
   if (!placeholder) return pick;
-  markTypedValues(root, () => false);
+  markTypedValues(root, (n) => n.focused === true);
   return placeholder;
 }
 
@@ -291,7 +292,7 @@ function findBySelector(
 const DIGITS = "0123456789";
 
 function isKeyRole(n: DescribeNode): boolean {
-  return n.role === "AXButton" || n.role === "AXGroup" || n.role === "AXKey";
+  return ["AXButton", "AXGroup", "AXKey", "Key"].includes(n.role);
 }
 
 function unionOf(frames: readonly DescribeFrame[]): DescribeFrame {
