@@ -107,6 +107,20 @@ button[class*="DocSearch-Button"] {
   word-break: normal;
 }
 
+/* A group inside a sidebar category reads as a row, with its pages indented under it. */
+.theme-doc-sidebar-item-category-level-2 > .menu__list-item-collapsible > .menu__link {
+  margin: 0;
+  font-family: inherit;
+  font-size: 16px;
+  font-weight: 500;
+  text-decoration: none;
+}
+
+.theme-doc-sidebar-item-category-level-2 > .menu__list {
+  margin-bottom: 4px;
+  padding-left: 24px;
+}
+
 /* On narrow screens, tab labels wrap to a second row instead of hiding off screen. */
 .markdown .tabs {
   flex-wrap: wrap;

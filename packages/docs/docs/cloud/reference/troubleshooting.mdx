@@ -74,4 +74,4 @@ Run `argent cloud --version` to see the version of the CLI that Argent runs.
 
 **The daemon released the session while a test ran.** The idle timeout expired because no CLI command ran for 15 minutes. Run `argent cloud keepalive <TIME>` while the test runs, or increase `ARGENT_CLOUD_IDLE_TIMEOUT_SECS`. See [Sessions and limits](/docs/cloud/reference/sessions).
 
-**Maestro or Appium cannot start the test runner.** Read the log of the `xcodebuild` process: `xctest_runner_*.log` for Maestro, or the Appium server log with `appium:showXcodeLog: true`. The shim writes its steps there. See [Maestro](/docs/cloud/integrations/maestro) and [Appium](/docs/cloud/integrations/appium).
+**Maestro or Appium cannot start the test runner.** Read the log of the `xcodebuild` process: `xctest_runner_*.log` for Maestro, or the Appium server log with `appium:showXcodeLog: true`. The shim writes its steps there. See [Maestro](/docs/cloud/integrations/test-frameworks/maestro) and [Appium](/docs/cloud/integrations/test-frameworks/appium).

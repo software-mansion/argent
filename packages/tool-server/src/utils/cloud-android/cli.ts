@@ -39,6 +39,8 @@ const SESSION_ENV = "ARGENT_CLOUD_SESSION";
 const DEFAULT_TIMEOUT_MS = 30_000;
 const LOGIN_TIMEOUT_MS = 60_000;
 const FOLD_TIMEOUT_MS = 30_000;
+/** The instance may take 10 min to fetch the file and 15 min to install it. */
+const INSTALL_URL_TIMEOUT_MS = 26 * 60_000;
 
 /** A lease as `--json` prints it, for an Android instance. */
 export interface CliLease {
@@ -52,6 +54,10 @@ export interface CliLease {
 }
 
 export class ArgentCloudCliError extends Error {
+  /** What a command that exited with 1 printed on stdout. */
+  stdout?: string;
+  /** The `hint:` line under the client's `error:` line. */
+  hint?: string;
   constructor(
     message: string,
     readonly kind: "missing" | "outdated" | "not_logged_in" | "failed" | "timeout"
@@ -92,7 +98,13 @@ const NOT_LOGGED_IN = /^(not logged in|your session is no longer valid)\b/;
 async function run(
   config: CloudAndroidConfig,
   args: string[],
-  options: { timeoutMs?: number; signal?: AbortSignal; withCredential?: boolean } = {}
+  options: {
+    timeoutMs?: number;
+    signal?: AbortSignal;
+    withCredential?: boolean;
+    /** Receives what a command that exited with 0 printed on stderr. */
+    onStderr?: (stderr: string) => void;
+  } = {}
 ): Promise<string> {
   let bin: string;
   try {
@@ -161,6 +173,7 @@ async function run(
         return;
       }
       if (code === 0) {
+        options.onStderr?.(stderr);
         resolve(stdout);
         return;
       }
@@ -177,9 +190,14 @@ async function run(
         );
         return;
       }
-      reject(
-        new ArgentCloudCliError(message, NOT_LOGGED_IN.test(message) ? "not_logged_in" : "failed")
+      const failure = new ArgentCloudCliError(
+        message,
+        NOT_LOGGED_IN.test(message) ? "not_logged_in" : "failed"
       );
+      failure.stdout = stdout;
+      const hint = /^\s*hint:\s*(.+)$/m.exec(stderr)?.[1];
+      if (hint) failure.hint = asArgentCloudCommand(hint.trim());
+      reject(failure);
     });
   });
 }
@@ -199,7 +217,7 @@ function parse<T>(stdout: string, what: string): T {
 async function runLoggedIn(
   config: CloudAndroidConfig,
   args: string[],
-  options: { timeoutMs?: number; signal?: AbortSignal } = {}
+  options: { timeoutMs?: number; signal?: AbortSignal; onStderr?: (stderr: string) => void } = {}
 ): Promise<string> {
   try {
     return await run(config, args, options);
@@ -313,6 +331,66 @@ export async function fold(
     );
   }
   return result;
+}
+
+/** What `install <lease> <https URL>` ended with. */
+export type UrlInstall =
+  | { installed: true; output: string; /** The client's `warning:` lines. */ warnings: string[] }
+  | { installed: false; output: string; message: string; hint?: string };
+
+/**
+ * Whether the client's `install` takes an `https://` URL for an Android
+ * instance: its help lists `--sha256` from the version that does.
+ */
+export async function installTakesUrl(
+  config: CloudAndroidConfig,
+  options: { timeoutMs?: number; signal?: AbortSignal } = {}
+): Promise<boolean> {
+  try {
+    return /--sha256\b/.test(await run(config, ["install", "--help"], options));
+  } catch (err) {
+    if (err instanceof ArgentCloudCliError && err.kind === "outdated") return false;
+    throw err;
+  }
+}
+
+/**
+ * Has the instance of `leaseId` fetch the APK at `url` and install it, as
+ * `adb install -r -d -g` would. A refusal by the instance or its package
+ * manager resolves with `installed: false`; the client not running the
+ * install at all (no login, a timeout) throws. No message repeats the URL,
+ * which may be a presigned link.
+ */
+export async function installUrl(
+  config: CloudAndroidConfig,
+  leaseId: string,
+  url: string,
+  options: { sha256?: string; timeoutMs?: number; signal?: AbortSignal } = {}
+): Promise<UrlInstall> {
+  const args = ["install", leaseId, url, "--allow-downgrade", "--grant-permissions"];
+  if (options.sha256) args.push("--sha256", options.sha256);
+  let stderr = "";
+  try {
+    const output = await runLoggedIn(config, args, {
+      timeoutMs: options.timeoutMs ?? INSTALL_URL_TIMEOUT_MS,
+      signal: options.signal,
+      onStderr: (text) => (stderr = text),
+    });
+    // An install with a warning is still an install: the app runs through
+    // translation, for example.
+    const warnings = [...stderr.matchAll(/^warning:\s*(.+)$/gm)].map((m) =>
+      asArgentCloudCommand(m[1]!.trim())
+    );
+    return { installed: true, output: output.trim(), warnings };
+  } catch (err) {
+    if (!(err instanceof ArgentCloudCliError) || err.kind !== "failed") throw err;
+    return {
+      installed: false,
+      output: (err.stdout ?? "").trim(),
+      message: err.message,
+      ...(err.hint ? { hint: err.hint } : {}),
+    };
+  }
 }
 
 /**
