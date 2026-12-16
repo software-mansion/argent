@@ -134,12 +134,20 @@ function holdsOtherControl(root: DescribeNode, holder: DescribeNode): boolean {
   return allNodes(root).some((n) => centerIn(holder, n) && takesTap(n) && isVisible(n));
 }
 
+// A physical iPhone reads a SwiftUI Toggle as a row holding its label and an
+// unlabeled switch with the row's value; only the switch toggles.
+function switchInside(row: DescribeNode): DescribeNode | undefined {
+  if (row.value !== "0" && row.value !== "1") return undefined;
+  return row.children.find((c) => !c.label && c.value === row.value && takesTap(c));
+}
+
 // A control the text names: one with the same label, a switch row, whose label
 // toggles nothing, or one with no other control inside it.
 function namesHolder(root: DescribeNode, holder: DescribeNode, inner: DescribeNode): boolean {
   return (
     holder.label === inner.label ||
     isWideSwitchWithoutTapPoint(holder) ||
+    switchInside(holder) !== undefined ||
     !holdsOtherControl(root, holder)
   );
 }
@@ -231,9 +239,10 @@ function findTarget(
   target: ElementTarget
 ): { node: DescribeNode; point: TapPoint } {
   const items = layoutDescribeTree(data.tree, { source: data.source });
-  const node = target.ref
+  const found = target.ref
     ? locateElementRef(deviceId, target.ref, layoutNodes(items), data.source)
     : findBySelector(data.tree, target.selector!);
+  const node = switchInside(found) ?? found;
   const point = tapPointOf(node, data, target);
   assertAboveKeyboard(node, point, items, target);
   return { node, point };
