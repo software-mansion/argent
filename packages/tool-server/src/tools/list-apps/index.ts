@@ -85,10 +85,11 @@ async function readSimctlApps(udid: string): Promise<Record<string, SimctlAppInf
   }).catch((err: unknown) => {
     throw listAppsFailure(udid, err, "simctl");
   });
-  const json = await runPlutilToJson(plist).catch((err: unknown) => {
-    throw listAppsFailure(udid, err, "plutil");
-  });
-  return JSON.parse(json) as Record<string, SimctlAppInfo>;
+  return runPlutilToJson(plist)
+    .then((json) => JSON.parse(json) as Record<string, SimctlAppInfo>)
+    .catch((err: unknown) => {
+      throw listAppsFailure(udid, err, "plutil");
+    });
 }
 
 async function runPlutilToJson(plist: string): Promise<string> {
@@ -96,13 +97,9 @@ async function runPlutilToJson(plist: string): Promise<string> {
     timeout: LIST_TIMEOUT_MS,
     maxBuffer: DEFAULT_EXEC_MAX_BUFFER,
   });
-  let stdinError: Error | undefined;
-  plutil.child.stdin?.on("error", (err) => {
-    stdinError = err;
-  });
+  plutil.child.stdin?.on("error", () => undefined);
   plutil.child.stdin?.end(plist);
   const { stdout } = await plutil;
-  if (stdinError) throw stdinError;
   return stdout;
 }
 
@@ -151,7 +148,7 @@ export const listAppsTool: ToolDefinition<Params, ListAppsResult> = {
   id: "list-apps",
   description: `List the apps installed on an iOS or Apple TV simulator, or an Android phone or TV.
 Use when you need the bundleId for launch-app or another app tool.
-Returns { apps: [{ bundleId, name, version, system }] }, sorted by bundleId. name and version are iOS only.`,
+Returns { apps: [{ bundleId, name, version, system }] }, sorted by bundleId. name and version are Apple simulators only.`,
   zodSchema,
   readOnly: true,
   interaction: {
