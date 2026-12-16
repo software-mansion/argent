@@ -28,75 +28,60 @@ When the app feels slow, your agent records a profile while it uses the app. The
 
 ## Two profilers
 
-Argent has two profilers. The agent can run one profiler or both profilers at the same time.
+The agent can run one profiler or both at the same time:
 
 - **The React profiler** records how React updates the screen and which JavaScript functions run. It works in React Native apps on iOS simulators, physical iPhones, Android, and [Mac](/docs/features/mac-apps#profile-a-react-native-app).
-- **The native profiler** records the native work of the app: CPU time, hangs, and memory. It works in any app on iOS simulators, physical iPhones, Android, and [Mac](/docs/features/mac-apps#profile-your-app). On iOS and Mac it uses Xcode Instruments. On Android it uses Perfetto.
+- **The native profiler** records CPU time, hangs, and memory of any app on iOS simulators, physical iPhones, Android, and [Mac](/docs/features/mac-apps#profile-your-app). On iOS and Mac it uses Xcode Instruments. On Android it uses Perfetto.
 
-## A profiling session
-
-1. The agent starts the profiler.
-2. You or the agent use the app. The agent can tap, swipe, and type with the [interaction tools](/docs/features/interacting-with-apps). The profile contains only this part of the session.
-3. The agent stops the profiler. Argent saves the data.
-4. The agent reads a report of the problems that Argent found.
-
-Screenshots and element reads use CPU on the device and change the results. Thus, while a profiler records, Argent does not take a screenshot or read the elements on screen after each action, such as a tap, a swipe, or typing. The agent can still do both when it must see the screen.
+A profile contains only the part of the session between start and stop. You or the agent use the app in between; the agent taps, swipes, and types with the [interaction tools](/docs/features/interacting-with-apps). Then the agent reads a report of the problems that Argent found.
 
 ## Slow screens and renders
 
-Each time the state of the app changes, React renders the components again and updates the screen. The React report lists the slow updates. An update is slow when it takes 16 ms or more, which is longer than one frame at 60 frames per second.
-
-For each slow update, the report shows which components rendered, what started the update, and which props changed. The report also lists the components that rendered most often or for the longest time. For these components, it gives the source file and line. For the five slowest components, it adds a suggestion and the code. Thus the agent can propose a fix.
+The React report lists the slow updates: an update that takes 16 ms or more, longer than one frame at 60 frames per second. For each slow update, the report shows which components rendered, what started the update, and which props changed. It also lists the components that rendered most often or for the longest time, with their source file and line, and suggests a fix for the five slowest.
 
 ## CPU time
 
-The React profiler shows which JavaScript functions use the most CPU time. The native profiler shows the same for native code. The agent can look at one time window, one function and its callers, or one component.
-
-On iOS and Mac, the report shows the CPU time of Argent and Instruments apart from the time of the app. Thus you can tell the cost of profiling from the work of the app.
+The React profiler shows which JavaScript functions use the most CPU time, and the native profiler shows the same for native code. The agent can look at one time window, one function and its callers, or one component.
 
 ## UI hangs
 
-A hang is a time when the main thread of the app is busy and the app does not respond. The native report lists each hang and its length. On iOS and Mac, it also shows the app functions that ran during the hang.
-
-On Android, the report also gives the reason Android reports for the missed frame. It shows how much of the hang the Android runtime spent on memory cleanup.
+A hang is a time when the main thread of the app is busy and the app does not respond. The native report lists each hang and its length. On iOS and Mac, it also shows the app functions that ran during the hang. On Android, it gives the reason for the missed frame and the time spent on memory cleanup.
 
 ## Memory
 
-On iOS and Mac, the native profiler finds leaked objects. The report shows how much memory leaked. When Instruments can tell, it also shows which code created the objects. On Android, the report shows how much the memory of the app grew during the session. Memory growth is a weak sign of a leak.
+On iOS and Mac, the native profiler finds leaked objects and, when it can, the code that created them. Keep recording for about 25 seconds after the suspected leak, so the leak check catches it. On Android, the report shows how much the memory of the app grew during the session, which is a weak sign of a leak.
 
 ## The render that caused a hang
 
-When both profilers record at the same time, the agent can ask for a combined report. Argent matches the native hangs with the React updates by time. Thus the report tells you which React update caused which hang.
+When both profilers record at the same time, the agent can ask for a combined report. For each hang, it lists the React updates that ran around the same time and highlights the longest render. A hang with no React update nearby likely comes from native work. The report matches by time only, so an unrelated update can overlap a hang.
 
 ## Profiling app launches
 
-On iOS, the agent checks how fast the app launches. Argent has two ways to do this:
+On iOS, the agent checks how fast the app launches:
 
-- **A measurement** times five launches of the app. Use it to get a baseline, and to check if a change made the launch faster or slower.
-- **A launch trace** records one launch with Xcode Instruments. Use it to find the functions that use the most CPU time before the first frame.
-
-The agent queries a launch trace in the same way as other native profiles.
+- **A measurement** times five launches. Use it for a baseline, and to check if a change made the launch faster.
+- **A launch trace** records one launch with Xcode Instruments. Use it to find the functions that slow the launch.
 
 Before a launch measurement or trace:
 
-- **Use a Release build.** Debug build timings do not show the real launch time. Argent cannot detect the build configuration of an installed app, so the agent builds and installs a Release build first.
-- **Use a physical iPhone.** A simulator runs on the hardware of your Mac, so its timings do not show iPhone performance. The agent uses a simulator only with your permission.
-- **Let Argent sign its runner.** On a physical iPhone, a measurement uses the Argent test runner on the phone. Argent signs the runner with a development team from your Xcode account. A launch trace does not need the runner.
-- **Rebuild after each change.** After a change to native code or JavaScript, the agent builds and installs the app again before the next measurement.
+- **Use a Release build** on a **physical iPhone**. Debug builds and simulators do not show the real launch time. The agent uses a simulator only with your permission.
+- **Sign in to Xcode.** On an iPhone, a measurement uses the Argent test runner, which Argent signs with your development team.
+- **Rebuild after each change.** The agent builds and installs the app again before the next measurement.
 
-Launch profiling is available on iOS only. See [iOS launch analysis](/docs/reference/tools#ios-launch-analysis) in the tools reference for the options.
+Both end at the first frame, which is often only a splash screen. JavaScript bundle loading and the first React Native render are not in the result. See [iOS launch analysis](/docs/reference/tools#ios-launch-analysis) for the options.
 
 ## Compare before and after
 
-Argent saves each session to disk. The agent can load an earlier session and query it again without a new recording. Thus the agent can apply a fix, profile the same steps again, and compare the two sessions.
+Argent saves each session to disk. The agent can load an earlier session and query it again, so it can apply a fix, profile the same steps again, and compare the two sessions.
 
 ## Before you start
 
 - **React profiler.** Run a development build that loads its JavaScript from Metro.
 - **iOS simulator.** The native profiler does not need a special build.
 - **Physical iPhone.** Install a development build with debugging enabled.
-- **Android.** Use a debug build or a profileable build. Without this, the native profile has no call stacks. To make a release build profileable, add `<profileable android:shell="true"/>` under `<application>` in `AndroidManifest.xml`.
-- **Mac apps.** See [Profile your Mac app](/docs/features/mac-apps#profile-your-app) for the build requirements.
+- **Android.** Use a debug build or a profileable build, or the native profile has no call stacks. To make a release build profileable, add `<profileable android:shell="true"/>` under `<application>` in `AndroidManifest.xml`.
+- **Mac apps.** See [Profile your app](/docs/features/mac-apps#profile-your-app).
+- **Network capture.** If the profiler warns that [network capture](/docs/features/network) is on, ask the agent to stop it and restart the app.
 
 ## Example instructions
 
@@ -109,23 +94,11 @@ Argent saves each session to disk. The agent can load an earlier session and que
 ## Limits
 
 - Profiling is not available for Chromium, Electron, and Vega apps.
-- A launch trace ends at the first frame. A launch measurement also ends there, unless the app registers extended launch tasks with iOS. Later work, such as JavaScript bundle loading or the first render of a React Native screen, is not in the result. The first frame is often only a splash screen.
-- A launch trace on a simulator has no launch phases.
-- On a simulator, Xcode 26.4.x stalls when it records a launch. Argent stops before it launches the app. Use Xcode 27 or a physical iPhone.
-- With Xcode 26.4.1, the export of a launch trace can crash, so the result can be incomplete. Open the saved trace in Instruments, or use Xcode 27 and record again.
-- On iPhones with iOS 18, a measurement can return fewer than five launches. Argent reports the number of launches. Run the measurement again for a full set.
-- Argent records from the start of the session only. Start the profiler before you do the interaction.
+- Start the profiler before the interaction. A profile does not include earlier activity.
 - The native profiler stops recording after 10 minutes.
-- Agents that use the same [tool-server](/docs/fundamentals/mcp-server) share its React recordings. One tool-server at a time can record a React profile of an app. If an agent on another tool-server records, the agent asks you before it takes over.
-- A React recording that no agent checks for 5 minutes is stale. An agent on another tool-server can take it over without asking you. Argent tells both agents about the takeover. An agent on the same tool-server asks you before it discards a stale recording.
-- On React Native 0.84 and older, a second tool-server or another debugger that connects to the same app disconnects the first tool-server. Its agent loses the recording and sees a lost debugger connection.
-- A JavaScript reload ends a React recording, and Argent does not keep its data. The same is true when the debugger connection is lost.
-- A component that unmounts before the session stops can lose its name in the report.
-- Instruments can report a leak only after a leak check that starts after the leak. Keep recording for about 25 seconds after the suspected leak.
-- Native network capture can change the timings. If the profiler warns about it, ask the agent to stop the capture and restart the app. See [Network inspection](/docs/features/network).
+- A JavaScript reload ends a React recording without its data.
+- One React recording of an app runs at a time. Before an agent replaces a recording that another agent still uses, it asks you.
+- On a simulator, a launch trace has no launch phases, and Xcode 26.4.x cannot record a launch. With Xcode 26.4.1, a launch trace can be incomplete. Use Xcode 27 or a physical iPhone.
+- On iOS 18, a measurement can return fewer than five launches. Run it again for a full set.
 
-## Learn more
-
-- [Tools reference](/docs/reference/tools) for every profiling tool and its options.
-- [Mac apps](/docs/features/mac-apps#profile-your-app) for profiling on a Mac.
-- [Debugging](/docs/features/debugging) for logs, network requests, and the component tree.
+The [tools reference](/docs/reference/tools#profiling) lists every profiling tool, its options, and more limits. For logs, network requests, and the component tree, see [Debugging](/docs/features/debugging).

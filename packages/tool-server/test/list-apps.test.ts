@@ -1,3 +1,4 @@
+import { EventEmitter } from "node:events";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { getFailureSignal } from "@argent/registry";
 
@@ -15,13 +16,17 @@ const SIMCTL_LISTAPPS_JSON = JSON.stringify({
   },
 });
 
+function idleStdin() {
+  return Object.assign(new EventEmitter(), { end: (): void => undefined });
+}
+
 const execFileMock = vi.fn((cmd: string) =>
   Object.assign(
     Promise.resolve({
       stdout: cmd === "plutil" ? SIMCTL_LISTAPPS_JSON : "(simctl plist)",
       stderr: "",
     }),
-    { child: { stdin: { end: () => undefined } } }
+    { child: { stdin: idleStdin() } }
   )
 );
 vi.mock("node:child_process", async () => {
@@ -47,11 +52,6 @@ vi.mock("../src/utils/adb", async (importActual) => ({
     shellCalls.push(cmd);
     return PM_OUTPUT[cmd] ?? "";
   }),
-  isAndroidTv: vi.fn(async () => false),
-}));
-vi.mock("../src/utils/ios-devices", async (importActual) => ({
-  ...(await importActual<typeof import("../src/utils/ios-devices")>()),
-  isTvOsSimulator: vi.fn(async () => false),
 }));
 
 import { listAppsTool } from "../src/tools/list-apps";
@@ -99,12 +99,40 @@ describe("list-apps", () => {
             stderr: "Unable to lookup in current state: Shutdown\n",
           })
         ),
-        { child: { stdin: { end: () => undefined } } }
+        { child: { stdin: idleStdin() } }
       )
     );
     const error = await listAppsTool.execute!({}, { udid: IOS_UDID }).catch((err) => err);
     expect(error.message).toContain("Boot the simulator first");
     expect(getFailureSignal(error)?.error_code).toBe("IOS_LIST_APPS_FAILED");
+  });
+
+  it("fails cleanly when plutil exits before reading the listing", async () => {
+    const stdin = Object.assign(new EventEmitter(), {
+      end: () => {
+        setImmediate(() =>
+          stdin.emit("error", Object.assign(new Error("write EPIPE"), { code: "EPIPE" }))
+        );
+      },
+    });
+    const exited = Object.assign(new Error("Command failed: plutil"), {
+      code: 1,
+      stderr: "<stdin>: Property List error\n",
+    });
+    execFileMock
+      .mockImplementationOnce(() =>
+        Object.assign(Promise.resolve({ stdout: "(simctl plist)", stderr: "" }), {
+          child: { stdin: idleStdin() },
+        })
+      )
+      .mockImplementationOnce(() =>
+        Object.assign(new Promise<never>((_, reject) => setTimeout(() => reject(exited), 10)), {
+          child: { stdin },
+        })
+      );
+    const error = await listAppsTool.execute!({}, { udid: IOS_UDID }).catch((err) => err);
+    expect(error.message).toContain("Property List error");
+    expect(getFailureSignal(error)?.failure_stage).toBe("ios_list_apps_plutil");
   });
 
   it("marks Android system packages with includeSystem", async () => {
