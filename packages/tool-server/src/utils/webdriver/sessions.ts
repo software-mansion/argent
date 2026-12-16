@@ -194,7 +194,9 @@ function resolveAppPath(capabilities: Capabilities): Capabilities {
 
 const FILE_TYPE_LIST = new Intl.ListFormat("en", { type: "disjunction" });
 
-function folderAdvice(accepted: readonly string[] | undefined): string {
+function folderAdvice(provider: WebDriverProvider): string {
+  if (provider.appFolderHint) return provider.appFolderHint;
+  const accepted = provider.appFileTypes;
   if (!accepted || accepted.includes(".zip")) {
     return (
       "Pass the `.ipa` file, a `.zip` of the `.app` folder where the hub takes simulator builds, " +
@@ -210,7 +212,7 @@ async function uploadableFile(provider: WebDriverProvider, path: string): Promis
   if (!info) throw appPathFailure(`File not found: ${path} (\`${APP_CAPABILITY}\`).`, "not_found");
   if (info.isDirectory()) {
     throw appPathFailure(
-      `\`${APP_CAPABILITY}\` is a folder (${path}). ${folderAdvice(provider.appFileTypes)}`,
+      `\`${APP_CAPABILITY}\` is a folder (${path}). ${folderAdvice(provider)}`,
       "validation"
     );
   }

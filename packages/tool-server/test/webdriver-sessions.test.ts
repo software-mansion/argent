@@ -127,6 +127,19 @@ describe("WebDriver app upload", () => {
     );
   });
 
+  it("gives the provider's own hint for an .app folder", async () => {
+    const app = join(dir, "Device.app");
+    mkdirSync(app, { recursive: true });
+    const appFolderHint = "Pass a .zip of an .app built for real iPhones, or an .ipa.";
+
+    await expect(
+      openWebDriverSession({
+        provider: provider({ uploadApp: vi.fn(), appFileTypes: [".ipa", ".zip"], appFolderHint }),
+        capabilities: { "appium:app": app },
+      })
+    ).rejects.toThrow(`is a folder (${app}). ${appFolderHint}`);
+  });
+
   it("refuses a missing local file instead of sending it as an app id", async () => {
     await expect(
       openWebDriverSession({

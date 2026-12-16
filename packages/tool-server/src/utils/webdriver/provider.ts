@@ -64,6 +64,11 @@ export interface WebDriverProvider {
    */
   readonly appFileTypes?: readonly string[];
   /**
+   * What to pass instead of an `.app` folder, for the error when `appium:app`
+   * is one. Defaults to advice from `appFileTypes`.
+   */
+  readonly appFolderHint?: string;
+  /**
    * Whether an error from opening a session says the hub no longer has the
    * uploaded app (deleted, or past its retention), when it names neither the
    * app nor its capability. The next boot-device then uploads the file again.
