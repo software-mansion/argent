@@ -25,16 +25,16 @@ interface ElementRefEntry {
 }
 
 /**
- * A text field's role and identifier, how many fields share them,
- * its place among them, its hint, and whether it has focus.
+ * A text field's role and identifier, how many fields share them, its hint,
+ * whether it has focus, and the own identity of the field of its kind before it.
  */
 interface FieldKind {
   kind: string;
   count: number;
-  order: number;
   hint: string;
   hintDrawn: boolean;
   focused: boolean;
+  before: string;
 }
 
 interface DeviceRefs {
@@ -151,16 +151,20 @@ function identities(
   const kindOf = (n: DescribeNode) => JSON.stringify([n.role, n.identifier ?? ""]);
   const fields = actionable.filter((n) => labelIsText(n, source));
   const kindCounts = countBy(fields, kindOf);
-  const orderOf = (n: DescribeNode) => fields.filter((f) => kindOf(f) === kindOf(n)).indexOf(n);
+  const fieldBefore = (n: DescribeNode) => {
+    const ofKind = fields.filter((f) => kindOf(f) === kindOf(n));
+    const previous = ofKind[ofKind.indexOf(n) - 1];
+    return previous ? ownOf.get(previous)! : "";
+  };
   const fieldOf = (n: DescribeNode): FieldKind | undefined =>
     labelIsText(n, source)
       ? {
           kind: kindOf(n),
           count: kindCounts.get(kindOf(n))!,
-          order: orderOf(n),
           hint: n.hint ?? "",
           hintDrawn: Boolean(n.hintDrawn),
           focused: Boolean(n.focused),
+          before: fieldBefore(n),
         }
       : undefined;
   return new Map(
@@ -178,12 +182,12 @@ function isOnlyField(a: FieldKind | undefined, b: FieldKind | undefined): boolea
 }
 
 // A label a field draws can pass from one field to another as focus moves, so
-// a match on it that a focused field takes part in holds only for the field in
-// the same place among the same fields.
+// a match on it that a focused field takes part in holds only for the field
+// that follows the same field.
 function isSameDrawnField(a: FieldKind | undefined, b: FieldKind | undefined): boolean {
   const drawn = Boolean(a?.hintDrawn || b?.hintDrawn);
   if (!drawn || !(a?.focused || b?.focused)) return true;
-  return a?.count === b?.count && a?.order === b?.order;
+  return a?.before === b?.before;
 }
 
 // An element that alone has its identity also stays itself while look-alikes
