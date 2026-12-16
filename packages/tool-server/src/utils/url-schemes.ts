@@ -18,11 +18,15 @@ export function isWebScheme(scheme: string): boolean {
   return scheme === "http" || scheme === "https";
 }
 
-const IOS_SYSTEM_SCHEMES = new Set(["mailto", "tel", "sms", "facetime", "facetime-audio", "maps"]);
+const IOS_SIMULATOR_APPLE_APP_SCHEMES = new Set(["sms", "maps"]);
 
-/** A scheme of Apple's own iOS apps: Mail, Phone, Messages, FaceTime, and Maps. */
-export function isIosSystemScheme(scheme: string): boolean {
-  return IOS_SYSTEM_SCHEMES.has(scheme);
+/**
+ * A scheme that Messages or Maps takes on an iOS simulator, also when another
+ * app declares it. The simulator has no Mail, Phone, or FaceTime, so it offers
+ * a `mailto`, `tel`, or `facetime` link to the app that declares the scheme.
+ */
+export function isIosSimulatorAppleAppScheme(scheme: string): boolean {
+  return IOS_SIMULATOR_APPLE_APP_SCHEMES.has(scheme);
 }
 
 /**

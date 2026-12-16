@@ -532,12 +532,22 @@ describe("the app a tool: open-url step sends its link to", () => {
     expect(pinnedUrlReceiver("open-url", args, d, APP)).toBe(APP);
   });
 
-  it.each([
-    ["mailto", device("ios", "simulator")],
-    ["tel", device("ios", "simulator")],
-  ])("leaves the Apple app scheme %s to the system on iOS", (scheme, d) => {
+  // Measured on an iOS 27.0 simulator: Messages and Maps take these links also
+  // from an app that declares the scheme.
+  it.each([["sms"], ["maps"]])("leaves %s to the system on an iOS simulator", (scheme) => {
+    const d = device("ios", "simulator");
     expect(pinnedUrlReceiver("open-url", { url: `${scheme}:x` }, d, APP)).toBeUndefined();
   });
+
+  // The simulator has no Mail, Phone, or FaceTime: it offers these links to the
+  // app that declares the scheme, as it offers a custom scheme.
+  it.each([["mailto"], ["tel"], ["facetime"], ["facetime-audio"]])(
+    "sends a %s link to the pinned app on an iOS simulator",
+    (scheme) => {
+      const d = device("ios", "simulator");
+      expect(pinnedUrlReceiver("open-url", { url: `${scheme}:x` }, d, APP)).toBe(APP);
+    }
+  );
 
   it("sends a tel link to the pinned app on Android, which checks that the app takes it", () => {
     expect(

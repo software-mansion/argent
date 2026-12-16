@@ -174,7 +174,7 @@ import type { ArtifactHandle } from "../../artifacts";
 import { SECRET_PLACEHOLDER_MARKER } from "../../utils/secrets";
 import { URL_LAUNCH_SUPPORTED, urlLaunchUnsupported } from "../../utils/launch-url";
 import { describeVega } from "../describe/platforms/vega";
-import { isIosSystemScheme, isWebScheme, urlScheme } from "../../utils/url-schemes";
+import { isIosSimulatorAppleAppScheme, isWebScheme, urlScheme } from "../../utils/url-schemes";
 import { holdStatusBar, reassertStatusBar } from "../../utils/status-bar-pins";
 import { claimKey, claimPickedDevice, deviceClaims } from "../../utils/device-claims";
 
@@ -499,10 +499,11 @@ export const URL_NOT_ACCEPTED_STAGES: ReadonlySet<string> = new Set([
  * where `open-url` checks that the app takes the link (see
  * {@link URL_NOT_ACCEPTED_STAGES}). There the app gets no system prompt and
  * keeps running. An `http(s)` link is left to the system's routing, as a link
- * a user opens. So is, on iOS, a scheme of Apple's own apps (Mail, Phone,
- * Messages, FaceTime, Maps). A physical iPhone cannot check the scheme, and
- * would start the pinned app with any link, so the step runs there as written.
- * Exported for tests.
+ * a user opens. So is an `sms` or `maps` link on an iOS simulator: Messages or
+ * Maps takes it there, also from an app that declares the scheme, while a
+ * launch would hand it to that app. A physical iPhone cannot check the scheme,
+ * and would start the pinned app with any link, so the step runs there as
+ * written. Exported for tests.
  */
 export function pinnedUrlReceiver(
   toolName: string,
@@ -515,7 +516,7 @@ export function pinnedUrlReceiver(
   if (!iosSimulator && device?.platform !== "android") return undefined;
   const scheme = typeof args.url === "string" ? urlScheme(args.url) : undefined;
   if (!scheme || isWebScheme(scheme)) return undefined;
-  if (device.platform === "ios" && isIosSystemScheme(scheme)) return undefined;
+  if (iosSimulator && isIosSimulatorAppleAppScheme(scheme)) return undefined;
   return pinned;
 }
 
