@@ -182,24 +182,42 @@ function holdsText(n: DescribeNode): boolean {
   return isTextInput(n) || (/^(input|textarea)$/i.test(n.role) && !n.checkable && !n.adjustable);
 }
 
-function markTypedValues(root: DescribeNode, typed: boolean): void {
+function markTypedValues(root: DescribeNode, isTyped: (n: DescribeNode) => boolean): void {
   for (const n of allNodes(root)) {
-    if (holdsText(n) && n.value !== undefined && !n.password) n.typedValue = typed;
+    if (holdsText(n) && n.value !== undefined && !n.password) n.typedValue = isTyped(n);
   }
+}
+
+function showsWhole(n: DescribeNode, text: string): boolean {
+  const wanted = text.trim().toLowerCase();
+  return [n.label, n.value].some((shown) => shown?.trim().toLowerCase() === wanted);
+}
+
+interface PickOptions {
+  web: boolean;
+  /** Whether a field's text names it first, as for `fill`. */
+  byFieldValue: boolean;
 }
 
 // After typing "Paris", `{ text: Paris }` means a result that shows it, so the
 // text a field holds names it only when nothing else matches. An iOS field
-// shows its placeholder as its value, which `byFieldValue` lets name it.
+// with no focus can show its placeholder as its value, so it keeps that name
+// unless other text matches the selector whole.
 function pickBySelector(
   root: DescribeNode,
   selector: Selector,
-  byFieldValue: boolean
+  { web, byFieldValue }: PickOptions
 ): DescribeNode | undefined {
-  markTypedValues(root, !byFieldValue);
-  const pick = selectorToNode(root, selector);
-  if (pick || byFieldValue) return pick;
-  markTypedValues(root, false);
+  if (!byFieldValue) {
+    markTypedValues(root, () => true);
+    const pick = selectorToNode(root, selector);
+    const whole = pick && selector.text !== undefined && showsWhole(pick, selector.text);
+    if (pick && (web || whole)) return pick;
+    markTypedValues(root, (n) => web || n.focused === true);
+    const native = selectorToNode(root, selector);
+    if (native) return native;
+  }
+  markTypedValues(root, () => false);
   return selectorToNode(root, selector);
 }
 
@@ -219,10 +237,10 @@ function isNamedFirst(n: DescribeNode, text: string | undefined): boolean {
 function findBySelector(
   root: DescribeNode,
   selector: Selector,
-  byFieldValue: boolean
+  options: PickOptions
 ): DescribeNode {
   const named = JSON.stringify(selector);
-  const pick = pickBySelector(root, selector, byFieldValue);
+  const pick = pickBySelector(root, selector, options);
   if (!pick) {
     throw targetError(
       "ELEMENT_SELECTOR_NO_MATCH",
@@ -374,7 +392,10 @@ function findTarget(
   const items = layoutDescribeTree(data.tree, { source: data.source });
   const found = target.ref
     ? locateElementRef(deviceId, target.ref, layoutNodes(items), data.source)
-    : findBySelector(data.tree, target.selector!, byFieldValue);
+    : findBySelector(data.tree, target.selector!, {
+        web: data.source.includes("cdp"),
+        byFieldValue,
+      });
   const node = switchInside(found) ?? found;
   const point = tapPointOf(node, target);
   assertAboveKeyboard(data.tree, node, point, items, target);
