@@ -569,6 +569,33 @@ describe("gesture-tap element targets", () => {
     expect(sent[0]).toMatchObject({ type: "Down", y: expect.closeTo(0.325) });
   });
 
+  it("taps an iOS field whose placeholder repeats the label above it", async () => {
+    screen = {
+      source: "ax-service",
+      tree: {
+        role: "AXGroup",
+        frame: { x: 0, y: 0, width: 1, height: 1 },
+        children: [
+          {
+            role: "AXStaticText",
+            label: "Email",
+            frame: { x: 0.1, y: 0.2, width: 0.8, height: 0.05 },
+            children: [],
+          },
+          {
+            role: "AXTextField",
+            value: "Email",
+            frame: { x: 0.1, y: 0.3, width: 0.8, height: 0.05 },
+            children: [],
+          },
+        ],
+      },
+    };
+
+    await tool.execute(services, { udid: UDID, selector: { text: "Email" } });
+    expect(sent[0]).toMatchObject({ type: "Down", y: expect.closeTo(0.325) });
+  });
+
   it("taps an iOS search result that shows the text a field holds", async () => {
     screen = {
       source: "ax-service",

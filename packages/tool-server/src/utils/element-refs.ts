@@ -98,6 +98,10 @@ const WEB_SOURCES: ReadonlySet<DescribeSource> = new Set([
 
 const VALUE_HOLDING_ROLE = /^(ax)?(combobox|popupbutton|slider|spinbutton)$/i;
 
+export function isWebSource(source: DescribeSource): boolean {
+  return WEB_SOURCES.has(source);
+}
+
 function shownLabel(n: DescribeNode, source: DescribeSource): string {
   if (n.label || !WEB_SOURCES.has(source)) return n.label ?? "";
   const holdsValue = isTextInput(n) || n.adjustable || VALUE_HOLDING_ROLE.test(n.role);
