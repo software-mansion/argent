@@ -147,32 +147,41 @@ async function tapHarmony(
   );
 }
 
-const zodSchema = z.object({
-  udid: z.string().describe("Target device id from `list-devices`."),
-  x: z.number().min(0).max(1).optional().describe("Horizontal screen fraction [0,1]."),
-  y: z.number().min(0).max(1).optional().describe("Vertical screen fraction [0,1]."),
-  ...elementTargetFields,
-  clickCount: z
-    .number()
-    .int()
-    .min(1)
-    .max(10)
-    .optional()
-    .describe(
-      "Tap/click count as one OS gesture (2 = double-tap; default 1). On physical iOS, higher counts loop single taps, which a double-tap recognizer may pair."
-    ),
-  button: z
-    .enum(["left", "right"])
-    .optional()
-    .describe('Mac app only: mouse button ("left" default, or "right").')
-    .meta({ [FLAG_META_KEY]: MACOS_APPS_FLAG }),
-  modifiers: z
-    .array(z.enum(MACOS_MODIFIERS))
-    .max(MACOS_MODIFIERS.length)
-    .optional()
-    .describe("Mac app only: modifier keys held during click.")
-    .meta({ [FLAG_META_KEY]: MACOS_APPS_FLAG }),
-});
+const zodSchema = z
+  .object({
+    udid: z.string().describe("Target device id from `list-devices`."),
+    x: z.number().min(0).max(1).optional().describe("Horizontal screen fraction [0,1]."),
+    y: z.number().min(0).max(1).optional().describe("Vertical screen fraction [0,1]."),
+    ...elementTargetFields,
+    clickCount: z
+      .number()
+      .int()
+      .min(1)
+      .max(10)
+      .optional()
+      .describe(
+        "Tap/click count as one OS gesture (2 = double-tap; default 1). On physical iOS, higher counts loop single taps, which a double-tap recognizer may pair."
+      ),
+    button: z
+      .enum(["left", "right"])
+      .optional()
+      .describe('Mac app only: mouse button ("left" default, or "right").')
+      .meta({ [FLAG_META_KEY]: MACOS_APPS_FLAG }),
+    modifiers: z
+      .array(z.enum(MACOS_MODIFIERS))
+      .max(MACOS_MODIFIERS.length)
+      .optional()
+      .describe("Mac app only: modifier keys held during click.")
+      .meta({ [FLAG_META_KEY]: MACOS_APPS_FLAG }),
+  })
+  .superRefine((params, ctx) => {
+    if (params.ref !== undefined || params.selector !== undefined) return;
+    for (const axis of ["x", "y"] as const) {
+      if (params[axis] === undefined) {
+        ctx.addIssue({ code: "invalid_type", expected: "number", path: [axis], input: undefined });
+      }
+    }
+  });
 
 type Params = z.infer<typeof zodSchema>;
 
