@@ -23,7 +23,7 @@ import { describeHarmony } from "../tools/describe/platforms/harmony";
 import { describeMacos } from "../tools/describe/platforms/macos";
 import { InvalidToolInputError } from "./capability";
 import { harmonyConnectKey } from "./device-info";
-import { isActionable, isTextInput, locateElementRef } from "./element-refs";
+import { isActionable, isTextInput, isWebSource, locateElementRef } from "./element-refs";
 import {
   androidTapPoint,
   ownCovers,
@@ -177,10 +177,11 @@ function controlOf(root: DescribeNode, selector: Selector, n: DescribeNode): Des
   return isActionable(n) ? n : (actionableHolder(root, selector, n) ?? n);
 }
 
-// The text a field holds is no name of it: after typing "Paris", `{ text: Paris }`
-// means a result that shows it.
-function markTypedValues(root: DescribeNode): void {
-  for (const n of allNodes(root)) {
+// The text a web field holds is no name of it: after typing "Paris", `{ text: Paris }`
+// means a result that shows it. An iOS field can show its placeholder as its value.
+function markTypedValues(data: DescribeTreeData): void {
+  if (!isWebSource(data.source)) return;
+  for (const n of allNodes(data.tree)) {
     if (isTextInput(n) && n.value !== undefined && !n.password) n.typedValue = true;
   }
 }
@@ -189,12 +190,19 @@ function controlsOf(root: DescribeNode, selector: Selector, nodes: DescribeNode[
   return [...new Set(nodes.map((n) => controlOf(root, selector, n)))].filter(isActionable);
 }
 
+// A control's label can say more after its name, such as a tab button
+// "Search, tab, 2 of 3".
+function isNamedFirst(n: DescribeNode, text: string | undefined): boolean {
+  return text !== undefined && (n.label ?? "").toLowerCase().startsWith(`${text.toLowerCase()},`);
+}
+
 // A control's text often shows again in a title or a label beside it; the
 // control is the one meant, also when its label says more, such as a tab
 // button "Search, tab, 2 of 3" beside the heading "Search".
-function findBySelector(root: DescribeNode, selector: Selector): DescribeNode {
+function findBySelector(data: DescribeTreeData, selector: Selector): DescribeNode {
+  const root = data.tree;
   const named = JSON.stringify(selector);
-  markTypedValues(root);
+  markTypedValues(data);
   const pick = selectorToNode(root, selector);
   if (!pick) {
     throw targetError(
@@ -205,7 +213,10 @@ function findBySelector(root: DescribeNode, selector: Selector): DescribeNode {
   const counted = countedMatches(root, selector, pick);
   const exactControls = controlsOf(root, selector, counted);
   const others = findAll(root, selector).filter((n) => isVisible(n) && !centerIn(n, pick));
-  const controls = exactControls.length > 0 ? exactControls : controlsOf(root, selector, others);
+  const namedFirst = controlsOf(root, selector, others).filter((n) =>
+    isNamedFirst(n, selector.text)
+  );
+  const controls = exactControls.length > 0 ? exactControls : namedFirst;
   const candidates = controls.length > 0 ? controls : [...new Set(counted)];
   if (candidates.length > 1) {
     throw targetError(
@@ -329,7 +340,7 @@ function findTarget(
   const items = layoutDescribeTree(data.tree, { source: data.source });
   const found = target.ref
     ? locateElementRef(deviceId, target.ref, layoutNodes(items), data.source)
-    : findBySelector(data.tree, target.selector!);
+    : findBySelector(data, target.selector!);
   const node = switchInside(found) ?? found;
   const point = tapPointOf(node, target);
   assertAboveKeyboard(data.tree, node, point, items, target);

@@ -33,10 +33,6 @@ function overlaps(a: DescribeFrame, b: DescribeFrame): boolean {
   return a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
 }
 
-function sameFrame(a: DescribeFrame, b: DescribeFrame): boolean {
-  return a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height;
-}
-
 function center(f: DescribeFrame): Point {
   return { x: f.x + f.width / 2, y: f.y + f.height / 2 };
 }
@@ -75,16 +71,23 @@ function stripsAround(target: DescribeFrame, cover: DescribeFrame): DescribeFram
   return strips.filter((s) => s.width >= MIN_STRIP && s.height >= MIN_STRIP);
 }
 
+const MOSTLY_FILLS = 0.8;
+
 /**
  * The controls inside `node` that take a tap meant for it: a child is drawn
  * over its parent, so a card's "Cancel" button takes a tap at the card's
- * middle.
+ * middle. A control that fills most of `node`, such as a button inside a
+ * link, is what `node` shows, so it takes the tap as `node`.
  */
 export function ownCovers(node: DescribeNode): DescribeNode[] {
+  const area = node.frame.width * node.frame.height;
   return preorder(node)
     .slice(1)
     .filter(
-      (n) => takesTouches(n) && overlaps(n.frame, node.frame) && !sameFrame(n.frame, node.frame)
+      (n) =>
+        takesTouches(n) &&
+        overlaps(n.frame, node.frame) &&
+        n.frame.width * n.frame.height < MOSTLY_FILLS * area
     );
 }
 

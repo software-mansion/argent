@@ -470,6 +470,89 @@ describe("gesture-tap element targets", () => {
     expect(sent[0]).toMatchObject({ type: "Down", y: expect.closeTo(0.225) });
   });
 
+  it("taps an iOS field by the placeholder it shows as its value", async () => {
+    screen = {
+      source: "ax-service",
+      tree: {
+        role: "AXGroup",
+        frame: { x: 0, y: 0, width: 1, height: 1 },
+        children: [
+          {
+            role: "AXTextField",
+            value: "Email",
+            frame: { x: 0.1, y: 0.3, width: 0.8, height: 0.05 },
+            children: [],
+          },
+        ],
+      },
+    };
+
+    await tool.execute(services, { udid: UDID, selector: { text: "Email" } });
+    expect(sent[0]).toMatchObject({ type: "Down", y: expect.closeTo(0.325) });
+  });
+
+  it("taps the text that matches, not a control elsewhere whose label only contains it", async () => {
+    screen = {
+      source: "cdp-dom",
+      tree: {
+        role: "RootWebArea",
+        frame: { x: 0, y: 0, width: 1, height: 1 },
+        children: [
+          {
+            role: "columnheader",
+            label: "Price",
+            frame: { x: 0.1, y: 0.2, width: 0.2, height: 0.05 },
+            children: [],
+          },
+          {
+            role: "button",
+            label: "Price alerts",
+            clickable: true,
+            frame: { x: 0.6, y: 0.8, width: 0.3, height: 0.05 },
+            children: [],
+          },
+        ],
+      },
+    };
+
+    await tool.execute(services, { udid: UDID, selector: { text: "Price" } });
+    expect(sent[0]).toMatchObject({ type: "Down", y: expect.closeTo(0.225) });
+  });
+
+  it("taps a link through the button that fills it", async () => {
+    screen = {
+      source: "cdp-dom",
+      tree: {
+        role: "RootWebArea",
+        frame: { x: 0, y: 0, width: 1, height: 1 },
+        children: [
+          {
+            role: "link",
+            label: "Docs",
+            clickable: true,
+            frame: { x: 0.1, y: 0.2, width: 0.3, height: 0.05 },
+            children: [
+              {
+                role: "button",
+                label: "Open",
+                clickable: true,
+                frame: { x: 0.102, y: 0.202, width: 0.296, height: 0.046 },
+                children: [],
+              },
+            ],
+          },
+        ],
+      },
+    };
+
+    await tool.execute(services, { udid: UDID, selector: { text: "Docs" } });
+    expect(sent[0]).toMatchObject({
+      type: "Down",
+      x: expect.closeTo(0.25),
+      y: expect.closeTo(0.225),
+    });
+  });
+
   it("takes exactly one target", async () => {
     show(button("Save", 0.1));
 
