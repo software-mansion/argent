@@ -97,8 +97,15 @@ export interface WebDriverProvider {
    * `invalid session id`. Argent then opens a new session, as for that error.
    */
   isSessionGone?(answer: WebDriverHubError): boolean;
-  /** Links to the session's page, video and logs, when the hub has them. */
-  sessionLinks?(hub: WebDriverHub, sessionId: string): Promise<WebDriverSessionLinks>;
+  /**
+   * Links to the session's page, video and logs, when the hub has them.
+   * `capabilities` are the ones the hub answered the new session with.
+   */
+  sessionLinks?(
+    hub: WebDriverHub,
+    sessionId: string,
+    capabilities: Capabilities
+  ): Promise<WebDriverSessionLinks>;
   /** Called before Argent ends a session, e.g. to mark its status. Errors are ignored. */
   beforeRelease?(hub: WebDriverHub, sessionId: string): Promise<void>;
 }

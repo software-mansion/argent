@@ -241,6 +241,19 @@ export const CONFIG_SCHEMA: readonly ConfigDefinition[] = [
     example: '{"platformName":"Android","appium:automationName":"UiAutomator2"}',
   },
   {
+    key: "kobiton.capabilities",
+    description:
+      "Capabilities sent with every `webdriver:kobiton` session, such as `platformName`, " +
+      "`appium:deviceName`, and `kobiton:deviceGroup`. The capabilities `boot-device` passes " +
+      "win key by key. Credentials come from `KOBITON_USER` and `KOBITON_API_KEY` in the " +
+      "tool-server's environment.",
+    scopes: ["project", "global"],
+    parse: asPlainObject,
+    expected: "a JSON object",
+    merge: "prioritize-local",
+    example: '{"platformName":"Android","appium:deviceName":"Galaxy*"}',
+  },
+  {
     key: "recordings.directory",
     description:
       "Directory where finished screen recordings (mp4) are saved on the client host. " +

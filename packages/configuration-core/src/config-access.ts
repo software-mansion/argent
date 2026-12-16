@@ -312,6 +312,28 @@ export function getAppiumCapabilities(
   return typeof value === "object" && value !== null ? (value as Record<string, unknown>) : null;
 }
 
+const KOBITON_DEFAULT_PORTAL = "https://api.kobiton.com";
+
+/**
+ * Kobiton credentials from `KOBITON_USER` and `KOBITON_API_KEY`, with the host from
+ * `KOBITON_PORTAL` (a standalone installation), or null when either is unset.
+ */
+export function getKobitonCredentials(): { user: string; apiKey: string; portal: string } | null {
+  const user = process.env.KOBITON_USER?.trim();
+  const apiKey = process.env.KOBITON_API_KEY?.trim();
+  if (!user || !apiKey) return null;
+  const portal = process.env.KOBITON_PORTAL?.trim() || KOBITON_DEFAULT_PORTAL;
+  return { user, apiKey, portal: portal.replace(/\/+$/, "") };
+}
+
+/** The `kobiton.capabilities` object, or null when unset. */
+export function getKobitonCapabilities(
+  options: ConfigPathOptions = {}
+): Record<string, unknown> | null {
+  const value = getConfigValueByKey("kobiton.capabilities", options);
+  return typeof value === "object" && value !== null ? (value as Record<string, unknown>) : null;
+}
+
 const E2E_BASELINES_DIRECTORY_KEY = "e2e.baselinesDirectory";
 
 /**
