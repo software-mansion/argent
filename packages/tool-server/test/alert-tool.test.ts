@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Registry } from "@argent/registry";
-import { handleAlert } from "../src/tools/alert/index";
+import { handleAlert, nonEmptyTree } from "../src/tools/alert/index";
+import type { UiTree } from "../src/tools/ui-tree/index";
 import type { FoundAlert } from "../src/tools/alert/find-alert";
 
 const frame = { x: 0.1, y: 0.5, width: 0.4, height: 0.05 };
@@ -52,10 +53,46 @@ describe("handleAlert", () => {
     expect(await result).toMatchObject({ pressed: "Cancel", closed: false });
   });
 
+  it("presses Android back when that is how the dialog is dismissed", async () => {
+    const { registry, invokeTool } = fakeRegistry();
+    const back = {
+      label: "back",
+      key: "back" as const,
+      frame: { x: 0, y: 0, width: 0, height: 0 },
+    };
+    const list: FoundAlert = { title: "Choose a color", buttons: [], source: "app", cancel: back };
+    const read = vi.fn().mockResolvedValueOnce(list).mockResolvedValue(undefined);
+    const result = await handleAlert(registry, { udid: "emulator-5554", action: "dismiss" }, read);
+    expect(invokeTool).toHaveBeenCalledWith("button", { udid: "emulator-5554", button: "back" });
+    expect(result).toMatchObject({ pressed: "back", closed: true });
+  });
+
+  it("keeps checking when one read after the tap fails", async () => {
+    vi.useFakeTimers();
+    const { registry } = fakeRegistry();
+    const read = vi
+      .fn()
+      .mockResolvedValueOnce(dialog)
+      .mockRejectedValueOnce(new Error("empty tree"))
+      .mockResolvedValue(undefined);
+    const result = handleAlert(registry, { udid: "sim", button: "Cancel" }, read);
+    await vi.advanceTimersByTimeAsync(400);
+    await vi.advanceTimersByTimeAsync(400);
+    expect(await result).toMatchObject({ pressed: "Cancel", closed: true });
+  });
+
+  it("refuses to answer from an empty accessibility tree", () => {
+    const tree = { schemaVersion: 1, source: "ax-service", roots: [], truncated: false };
+    expect(() => nonEmptyTree(tree as unknown as UiTree)).toThrow(/tree is empty/);
+  });
+
   it("leaves out closed when the screen cannot be read after the tap", async () => {
+    vi.useFakeTimers();
     const { registry } = fakeRegistry();
     const read = vi.fn().mockResolvedValueOnce(dialog).mockRejectedValue(new Error("no tree"));
-    const result = await handleAlert(registry, { udid: "sim", button: "Cancel" }, read);
+    const pending = handleAlert(registry, { udid: "sim", button: "Cancel" }, read);
+    await vi.advanceTimersByTimeAsync(3_000);
+    const result = await pending;
     expect(result.pressed).toBe("Cancel");
     expect(result).not.toHaveProperty("closed");
   });

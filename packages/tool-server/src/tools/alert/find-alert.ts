@@ -8,6 +8,7 @@ export interface AlertButton {
   identifier?: string;
   frame: DescribeFrame;
   disabled?: boolean;
+  key?: "back";
 }
 
 export interface FoundAlert {
@@ -15,7 +16,8 @@ export interface FoundAlert {
   message?: string;
   buttons: AlertButton[];
   source: "system" | "app";
-  outside?: AlertButton;
+  /** Closes the dialog without pressing any of its buttons. */
+  cancel?: AlertButton;
 }
 
 export type AlertAction = "accept" | "dismiss";
@@ -83,9 +85,8 @@ function collect(nodes: UiTreeNode[]): { buttons: AlertButton[]; texts: string[]
   return { buttons, texts };
 }
 
-function toAlert(nodes: UiTreeNode[], source: FoundAlert["source"]): FoundAlert | undefined {
+function readAlert(nodes: UiTreeNode[], source: FoundAlert["source"]): FoundAlert {
   const { buttons, texts } = collect(nodes);
-  if (buttons.length === 0) return undefined;
   const [title, message] = texts;
   return {
     ...(title !== undefined ? { title } : {}),
@@ -93,6 +94,11 @@ function toAlert(nodes: UiTreeNode[], source: FoundAlert["source"]): FoundAlert 
     buttons,
     source,
   };
+}
+
+function toAlert(nodes: UiTreeNode[], source: FoundAlert["source"]): FoundAlert | undefined {
+  const alert = readAlert(nodes, source);
+  return alert.buttons.length > 0 ? alert : undefined;
 }
 
 function findNode(nodes: UiTreeNode[], test: (n: UiTreeNode) => boolean): UiTreeNode | undefined {
@@ -199,8 +205,8 @@ function dialogIn(root: UiTreeNode): FoundAlert | undefined {
   const dialog = findDialog(root);
   const alert = dialog && toAlert([dialog.node], sourceOf(root));
   if (!dialog || !alert) return undefined;
-  const outside = dialog.popover && outsideTap(root, dialog.popover);
-  return outside ? { ...alert, outside } : alert;
+  const cancel = dialog.popover && outsideTap(root, dialog.popover);
+  return cancel ? { ...alert, cancel } : alert;
 }
 
 /**
@@ -237,12 +243,28 @@ const ANDROID_DIALOG_IDS = new Set([
   "android:id/alertTitle",
 ]);
 
-function holdsDialogId(node: UiTreeNode): boolean {
-  return Boolean(findNode([node], (n) => n.identifier !== undefined && isDialogId(n.identifier)));
+const ANDROID_BUTTONLESS_DIALOG_ID =
+  /^android:id\/progress$|:id\/(alertTitle|select_dialog_listview)$/;
+
+const ANDROID_BACK_KEY: AlertButton = {
+  label: "back",
+  key: "back",
+  frame: { x: 0, y: 0, width: 0, height: 0 },
+};
+
+function holdsId(node: UiTreeNode, test: (id: string) => boolean): boolean {
+  return Boolean(findNode([node], (n) => n.identifier !== undefined && test(n.identifier)));
 }
 
 function isDialogId(id: string): boolean {
-  return ANDROID_DIALOG_IDS.has(id) || /:id\/permission_(allow|deny)/.test(id);
+  return (
+    ANDROID_DIALOG_IDS.has(id) ||
+    /:id\/permission_(allow|deny)|:id\/(alertTitle|select_dialog_listview)$/.test(id)
+  );
+}
+
+function isButtonlessDialogId(id: string): boolean {
+  return ANDROID_BUTTONLESS_DIALOG_ID.test(id);
 }
 
 /** A window that floats in the middle of the screen: it neither starts at the top nor ends at the bottom. */
@@ -259,14 +281,16 @@ export function findAndroidAlert(tree: UiTree): FoundAlert | undefined {
   for (const root of tree.roots) {
     if (root.covered) continue;
     const system = !!root.bundleId && isSystemDialogWindow(root.bundleId, root.frame);
-    if (!system && !holdsDialogId(root) && !floats(root.frame)) continue;
-    const alert = toAlert([root], system ? "system" : "app");
-    if (alert) return withAndroidTexts(alert, root);
+    const dialog = system || holdsId(root, isDialogId);
+    if (!dialog && !floats(root.frame)) continue;
+    const alert = withAndroidTexts(readAlert([root], system ? "system" : "app"), root);
+    if (alert.buttons.length > 0) return dialog ? { ...alert, cancel: ANDROID_BACK_KEY } : alert;
+    if (holdsId(root, isButtonlessDialogId)) return { ...alert, cancel: ANDROID_BACK_KEY };
   }
   return undefined;
 }
 
-const ANDROID_TITLE_ID = /^android:id\/alertTitle$|:id\/permission_message$/;
+const ANDROID_TITLE_ID = /:id\/(alertTitle|permission_message)$/;
 const ANDROID_MESSAGE_ID = "android:id/message";
 
 function labelOf(root: UiTreeNode, test: (id: string) => boolean): string | undefined {
@@ -338,8 +362,10 @@ const PREFERRED: Record<AlertAction, { ids: RegExp[]; labels: string[] }> = {
   },
 };
 
+const ACKNOWLEDGE_LABELS = ["ok", "okay", "got it", "done"];
+
 function buttonList(alert: FoundAlert): string {
-  return alert.buttons.map((b) => `"${b.label}"`).join(", ");
+  return alert.buttons.length > 0 ? alert.buttons.map((b) => `"${b.label}"`).join(", ") : "none";
 }
 
 function assertEnabled(button: AlertButton): AlertButton {
@@ -349,9 +375,17 @@ function assertEnabled(button: AlertButton): AlertButton {
   return button;
 }
 
+function onlyButton(alert: FoundAlert, action: AlertAction): AlertButton | undefined {
+  const [only] = alert.buttons;
+  if (!only || alert.buttons.length > 1) return undefined;
+  if (action === "accept") return only;
+  const outsidePopover = alert.cancel !== undefined && !alert.cancel.key;
+  return !outsidePopover && ACKNOWLEDGE_LABELS.includes(normalize(only.label)) ? only : undefined;
+}
+
 export function pickButton(alert: FoundAlert, action: AlertAction): AlertButton {
-  const dismissOutside = action === "dismiss" && alert.outside !== undefined;
-  if (alert.buttons.length === 1 && !dismissOutside) return assertEnabled(alert.buttons[0]!);
+  const only = onlyButton(alert, action);
+  if (only) return assertEnabled(only);
   const { ids, labels } = PREFERRED[action];
   for (const id of ids) {
     const match = alert.buttons.find((b) => b.identifier !== undefined && id.test(b.identifier));
@@ -361,10 +395,10 @@ export function pickButton(alert: FoundAlert, action: AlertAction): AlertButton 
     const match = alert.buttons.find((b) => normalize(b.label) === label);
     if (match) return assertEnabled(match);
   }
-  if (action === "dismiss" && alert.outside) return alert.outside;
+  if (action === "dismiss" && alert.cancel) return alert.cancel;
+  const next = alert.buttons.length > 0 ? ' Use action "press" with one of them.' : "";
   throw new InvalidToolInputError(
-    `No button of the alert reads as "${action}". Buttons: ${buttonList(alert)}. ` +
-      `Use action "press" with one of them.`
+    `No button of the alert reads as "${action}". Buttons: ${buttonList(alert)}.${next}`
   );
 }
 

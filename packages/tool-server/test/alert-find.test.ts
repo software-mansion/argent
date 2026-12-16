@@ -120,6 +120,71 @@ describe("findAndroidAlert", () => {
   it("finds nothing on a plain app screen", () => {
     expect(findAndroidAlert(android(appWindow))).toBeUndefined();
   });
+
+  it("finds a list dialog without buttons and dismisses it with back", () => {
+    const listDialog = node(
+      {
+        "class": "android.widget.FrameLayout",
+        "window-type": "1",
+        "package": "com.example",
+        "bounds": "[72,900][1008,1500]",
+      },
+      text("android:id/alertTitle", "Choose a color", "[130,950][950,1020]") +
+        text("android:id/text1", "Red", "[130,1060][950,1180]") +
+        text("android:id/text1", "Green", "[130,1180][950,1300]")
+    );
+    const alert = findAndroidAlert(android(listDialog, appWindow))!;
+    expect(alert).toMatchObject({ title: "Choose a color", buttons: [], source: "app" });
+    expect(pickButton(alert, "dismiss")).toMatchObject({ label: "back", key: "back" });
+    expect(() => pickButton(alert, "accept")).toThrow("Buttons: none.");
+  });
+
+  it("finds an androidx list dialog that does not float by its title id", () => {
+    const listDialog = node(
+      {
+        "class": "android.widget.FrameLayout",
+        "window-type": "1",
+        "package": "com.example",
+        "bounds": "[72,150][1008,2250]",
+      },
+      text("com.example:id/alertTitle", "Choose a color", "[130,200][950,270]") +
+        text("android:id/text1", "Red", "[130,300][950,420]")
+    );
+    const alert = findAndroidAlert(android(listDialog, appWindow))!;
+    expect(alert).toMatchObject({ title: "Choose a color", buttons: [] });
+    expect(pickButton(alert, "dismiss").label).toBe("back");
+  });
+
+  it("does not press back for a floating window that is not a dialog", () => {
+    const overlay = node(
+      {
+        "class": "android.widget.FrameLayout",
+        "window-type": "1",
+        "package": "com.example",
+        "bounds": "[600,1200][1000,1500]",
+      },
+      button("com.example:id/expand", "Expand", "[620,1300][980,1400]")
+    );
+    const alert = findAndroidAlert(android(overlay, appWindow))!;
+    expect(alert.cancel).toBeUndefined();
+    expect(() => pickButton(alert, "dismiss")).toThrow('Buttons: "Expand".');
+  });
+
+  it("dismisses a one-button destructive dialog with back, not its button", () => {
+    const deleteDialog = node(
+      {
+        "class": "android.widget.FrameLayout",
+        "window-type": "1",
+        "package": "com.example",
+        "bounds": "[72,900][1008,1500]",
+      },
+      text("android:id/alertTitle", "Delete account?", "[130,950][950,1020]") +
+        button("android:id/button1", "DELETE", "[780,1380][980,1480]")
+    );
+    const alert = findAndroidAlert(android(deleteDialog, appWindow))!;
+    expect(pickButton(alert, "dismiss").label).toBe("back");
+    expect(pickButton(alert, "accept").label).toBe("DELETE");
+  });
 });
 
 function ax(
@@ -340,6 +405,10 @@ describe("findIosAlert", () => {
       ax("Group", { label: "Photo", frame: sheetFrame }, [ax("Button", { label: "Delete photo" })]),
     ]);
     expect(pickButton(findIosAlert(app(oneOption))!, "dismiss").label).toBe("outside the popover");
+    const oneDone = ax("Popover", { frame: sheetFrame }, [
+      ax("Group", { label: "Export", frame: sheetFrame }, [ax("Button", { label: "Done" })]),
+    ]);
+    expect(pickButton(findIosAlert(app(oneDone))!, "dismiss").label).toBe("outside the popover");
 
     const tip = ax("Popover", { frame: { x: 0.18, y: 0.68, width: 0.8, height: 0.23 } }, [
       ax("StaticText", { role: "AXHeading", label: "View Bookmarks" }),
@@ -382,7 +451,7 @@ describe("findIosAlert", () => {
       ]),
     ]);
     expect(findIosAlert(tree)).toMatchObject({ title: "Saved", buttons: [{ label: "Got it" }] });
-    expect(findIosAlert(tree)?.outside).toBeUndefined();
+    expect(findIosAlert(tree)?.cancel).toBeUndefined();
   });
 
   it("refuses to press a disabled button", () => {
@@ -417,6 +486,13 @@ describe("pickButton", () => {
   it("presses the only button of a one-button alert for either action", () => {
     expect(pickButton(found(["Close"]), "accept").label).toBe("Close");
     expect(pickButton(found(["Close"]), "dismiss").label).toBe("Close");
+    expect(pickButton(found(["Got it"]), "dismiss").label).toBe("Got it");
+  });
+
+  it("does not dismiss with the only button when it acts, such as Delete", () => {
+    expect(() => pickButton(found(["Delete"]), "dismiss")).toThrow(
+      'No button of the alert reads as "dismiss". Buttons: "Delete".'
+    );
   });
 
   it("refuses a disabled preferred button instead of pressing another one", () => {

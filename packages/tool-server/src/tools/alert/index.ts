@@ -1,6 +1,7 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import { z } from "zod";
 import type { DeviceInfo, Registry, ToolCapability, ToolDefinition } from "@argent/registry";
+import type { UiTree } from "../ui-tree/index";
 import { dispatchByPlatform } from "../../utils/cross-platform-tool";
 import { InvalidToolInputError, UnsupportedOperationError } from "../../utils/capability";
 import { isTvOsSimulator } from "../../utils/ios-devices";
@@ -44,7 +45,7 @@ const zodSchema = z.object({
     .enum(["get", "accept", "dismiss", "press"])
     .optional()
     .describe(
-      'get: read the dialog. accept: press its affirmative button (Allow While Using App, Allow, OK). dismiss: press its negative button (Don\'t Allow, Deny, Cancel). press: press `button`. Default "press" with `button`, else "get".'
+      'get: read the dialog. accept: press its affirmative button (Allow While Using App, Allow, OK). dismiss: press its negative button (Don\'t Allow, Deny, Cancel), else a lone OK, else Android back; never a lone Delete or other action. press: press `button`. Default "press" with `button`, else "get".'
     ),
   button: z.string().min(1).optional().describe('Button label to press with action "press".'),
 });
@@ -89,20 +90,48 @@ function sameAlert(a: FoundAlert, b: FoundAlert | undefined): boolean {
   return a.title === b.title && a.message === b.message && labels(a) === labels(b);
 }
 
+async function pressButton(registry: Registry, udid: string, button: AlertButton): Promise<void> {
+  if (button.key) {
+    await registry.invokeTool("button", { udid, button: button.key });
+    return;
+  }
+  await registry.invokeTool("gesture-tap", { udid, ...getDescribeTapPoint(button.frame) });
+}
+
+export function nonEmptyTree(tree: UiTree): UiTree {
+  if (tree.roots.length === 0) {
+    throw new Error(
+      "The accessibility tree is empty, so it is unknown whether a dialog shows. Call alert again in a moment."
+    );
+  }
+  return tree;
+}
+
+async function readOrSkip(
+  read: () => Promise<FoundAlert | undefined>
+): Promise<{ alert: FoundAlert | undefined } | undefined> {
+  try {
+    return { alert: await read() };
+  } catch {
+    return undefined;
+  }
+}
+
 async function closedAfterPress(
   alert: FoundAlert,
   read: () => Promise<FoundAlert | undefined>
 ): Promise<boolean | undefined> {
   const deadline = Date.now() + CLOSE_CHECK_MS;
-  try {
-    do {
-      await sleep(CLOSE_POLL_MS);
-      if (!sameAlert(alert, await read())) return true;
-    } while (Date.now() < deadline);
-    return false;
-  } catch {
-    return undefined;
-  }
+  let readOnce = false;
+  do {
+    await sleep(CLOSE_POLL_MS);
+    const after = await readOrSkip(read);
+    if (after) {
+      readOnce = true;
+      if (!sameAlert(alert, after.alert)) return true;
+    }
+  } while (Date.now() < deadline);
+  return readOnce ? false : undefined;
 }
 
 export async function handleAlert(
@@ -119,10 +148,7 @@ export async function handleAlert(
     );
   }
   const button = chooseButton(alert, action, params.button);
-  await registry.invokeTool("gesture-tap", {
-    udid: params.udid,
-    ...getDescribeTapPoint(button.frame),
-  });
+  await pressButton(registry, params.udid, button);
   const closed = await closedAfterPress(alert, read);
   return { ...present(alert), pressed: button.label, ...(closed !== undefined ? { closed } : {}) };
 }
@@ -132,7 +158,7 @@ export function createAlertTool(registry: Registry): ToolDefinition<Params, Resu
     id: "alert",
     description: `Read or answer the dialog on screen: a permission prompt, a system alert, or an app alert.
 Use when a dialog blocks the app, instead of describe + gesture-tap.
-Returns { present, title, message, buttons, source, pressed, closed }. closed: false means the same dialog still showed after the tap; check it with get before pressing again. accept, dismiss, and press fail when no dialog shows; accept and dismiss fail with the button list when no button matches.`,
+Returns { present, title, message, buttons, source, pressed, closed }. closed: false means the same dialog still showed after the tap; check it with get before pressing again. accept, dismiss, and press fail when no dialog shows; accept fails with the button list when no button matches.`,
     zodSchema,
     searchHint: "alert dialog permission prompt allow deny dismiss accept popup system",
     interaction: {
@@ -152,14 +178,16 @@ Returns { present, title, message, buttons, source, pressed, closed }. closed: f
           if (await isTvOsSimulator(device.id)) {
             throw new UnsupportedOperationError("alert", device, "tvOS");
           }
-          const read = async () => findIosAlert(await readIosUiTree(registry, device));
+          const read = async () =>
+            findIosAlert(nonEmptyTree(await readIosUiTree(registry, device)));
           return handleAlert(registry, params, read);
         },
       },
       android: {
         requires: androidRequires,
         handler: async (_services, params, device) => {
-          const read = async () => findAndroidAlert(await readAndroidUiTree(registry, device));
+          const read = async () =>
+            findAndroidAlert(nonEmptyTree(await readAndroidUiTree(registry, device)));
           return handleAlert(registry, params, read);
         },
       },
