@@ -525,27 +525,58 @@ export async function readIosHit(
   return { covers, controls: addedControls(walked, placed, orientation) };
 }
 
+/** A point a step presses, and the element it means to press there, if any. */
+export interface Press {
+  x: number;
+  y: number;
+  identifier?: string;
+  label?: string;
+}
+
 /**
- * Whether the app is presenting, dismissing, pushing or popping a view
- * controller. While a presentation or a dismissal runs, UIKit drops a touch
- * before the app sees it, yet the accessibility tree already reports the final
- * frames, so a tree that stopped changing is not yet a screen that takes a
- * tap. Asks the injected library (`ViewHierarchy.transitionInFlight`). False
- * whenever it cannot answer: a device that is not an iOS simulator, an app
- * that is not injectable or not connected, an older library, or a call that
- * fails or takes over 1 s. The runner then acts as it did without the check.
+ * Whether UIKit would drop a touch now, though the tree already shows the
+ * screen the step acts on. Two cases:
+ * - The app is presenting, dismissing, pushing or popping a view controller.
+ *   UIKit drops a touch before the app sees it while that runs, yet the
+ *   accessibility tree already reports the final frames.
+ * - An animation at one of `points` (where the step presses, normalized in
+ *   the upright space of the tree `read`, which names the app) makes UIKit
+ *   drop a touch there, or send it to another view than the one that takes it
+ *   once the screen is still. The tree reports the state the animation ends
+ *   in. A point that names the element the step presses (`identifier`,
+ *   `label`) is not held while the touch reaches that element.
+ *
+ * Asks the injected library (`ViewHierarchy.touchesDropped`). False whenever
+ * it cannot answer: a device that is not an iOS simulator, an app that is not
+ * injectable or not connected, or a call that fails or takes over 1 s. The
+ * runner then acts as it did without the check.
  */
-export async function iosTransitionInFlight(
+export async function iosTouchesDropped(
   registry: Registry,
   device: DeviceInfo,
-  app: string | undefined
+  read: { foregroundApp?: string; interfaceOrientation?: UiOrientation },
+  points: readonly Press[] = []
 ): Promise<boolean> {
+  const app = read.foregroundApp;
   if (!isIosSimulator(device) || !app || !isInjectableBundleId(app)) return false;
   const api = await connectedApi(registry, device, app);
   if (typeof api !== "object") return false;
+  // Without the orientation, the points cannot be put in the library's space.
+  const orientation = points.length > 0 ? read.interfaceOrientation : undefined;
   try {
-    const answer = await api.queryViewHierarchy(app, "ViewHierarchy.transitionInFlight");
-    return (answer as { inFlight?: unknown } | null)?.inFlight === true;
+    const answer = (await api.queryViewHierarchy(
+      app,
+      "ViewHierarchy.touchesDropped",
+      orientation === undefined
+        ? undefined
+        : {
+            points: points.map((p) => {
+              const fixed = uiPointToNative(p, orientation);
+              return [fixed.x, fixed.y, p.identifier ?? null, p.label ?? null];
+            }),
+          }
+    )) as { dropped?: unknown } | null;
+    return answer?.dropped === true;
   } catch {
     return false;
   }

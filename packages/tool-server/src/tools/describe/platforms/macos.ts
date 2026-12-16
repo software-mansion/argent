@@ -16,8 +16,10 @@ import {
  *
  * The in-app library answers `Accessibility.getTree` (the app's accessibility
  * tree, plus `extraViews`: identified views that accessibility does not expose,
- * which is where React Native `Text` and `View` testIDs are) and `Web.tree` for
- * each web view in that tree.
+ * which is where React Native `Text` and `View` testIDs are, and `textViews`:
+ * the text that views without an identifier draw and accessibility does not
+ * expose, which is where React Native `Text` without a testID is) and
+ * `Web.tree` for each web view in that tree.
  *
  * Frames arrive as fractions of the app window, title bar included, grown to
  * hold its sheets, popovers, the app-modal alert and open menus. They are not
@@ -223,7 +225,7 @@ export interface MacosTreeRead {
   /** A web view's items were cut at `limits.maxItems`. */
   webTruncated: boolean;
   limits: MacosReadLimits;
-  /** The app's elements, clipped: window roots, then open menus, then identified views. */
+  /** The app's elements, clipped: window roots, then open menus, then identified views, then text views. */
   nodes: MacosNode[];
 }
 
@@ -553,6 +555,20 @@ const KIND_LAYERS = new Map([
 ]);
 const ATTACHED_ROLES = new Set(["AXSheet", "AXPopover"]);
 
+/** The `layer` of a root of `kind` (KIND_LAYERS), 0 in a plain window. */
+function kindLayer(kind: unknown): number {
+  return KIND_LAYERS.get(str(kind) ?? "") ?? 0;
+}
+
+/**
+ * The `layer` of a library view entry: that of the root window above its window, one more in
+ * each sheet or popover between them, as the accessibility tree nests them.
+ */
+function viewLayer(v: Record<string, unknown>): number {
+  const attached = typeof v.attached === "number" && v.attached > 0 ? Math.floor(v.attached) : 0;
+  return kindLayer(v.kind) + attached;
+}
+
 function axNode(
   r: Record<string, unknown>,
   build: TreeBuild,
@@ -646,12 +662,30 @@ function extraViewNode(v: Record<string, unknown>): MacosNode | null {
       identifier,
       password: secure,
       label,
+      layer: viewLayer(v),
       ...macosCover(v.coveredBy),
     },
     visible
   );
   node.subtreeText = subtreeText;
   return node;
+}
+
+/**
+ * Text that a view without an identifier draws and accessibility does not
+ * expose (React Native `Text` without a testID), read as static text.
+ */
+function textViewNode(v: Record<string, unknown>): MacosNode | null {
+  const visible = asRect(v.visibleNormalizedFrame);
+  // Never the text of a secure field: it is the secret.
+  const label = isSecure(v)
+    ? undefined
+    : cap(str(typeof v.text === "string" ? v.text.trim() : undefined));
+  if (!visible || !label) return null;
+  return newNode(
+    { role: "AXStaticText", label, layer: viewLayer(v), ...macosCover(v.coveredBy) },
+    visible
+  );
 }
 
 const WINDOW_SQUARE: NormRect = { x: 0, y: 0, width: 1, height: 1 };
@@ -765,7 +799,7 @@ export async function readMacosTree(
   const nodes: MacosNode[] = [];
   for (const entry of raw.windows as unknown[]) {
     if (!isRecord(entry) || !isRecord(entry.root)) continue;
-    const root = axNode(entry.root, build, KIND_LAYERS.get(str(entry.kind) ?? "") ?? 0);
+    const root = axNode(entry.root, build, kindLayer(entry.kind));
     if (!root) continue;
     // An open context menu comes as a root of kind "menu": it floats like an
     // open popup menu.
@@ -781,6 +815,10 @@ export async function readMacosTree(
   nodes.push(...build.menus);
   for (const v of Array.isArray(raw.extraViews) ? raw.extraViews : []) {
     const node = isRecord(v) ? extraViewNode(v) : null;
+    if (node) nodes.push(node);
+  }
+  for (const v of Array.isArray(raw.textViews) ? raw.textViews : []) {
+    const node = isRecord(v) ? textViewNode(v) : null;
     if (node) nodes.push(node);
   }
 

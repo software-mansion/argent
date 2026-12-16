@@ -6,9 +6,25 @@ import styles from "./styles.module.css";
 
 const COPY_LABELS = { idle: "Copy", copied: "Copied", failed: "Copy failed" } as const;
 
+function textOf(node: React.ReactNode): string {
+  if (typeof node === "string") {
+    return node;
+  }
+  if (Array.isArray(node)) {
+    return node.map(textOf).join("");
+  }
+  if (React.isValidElement<{ children?: React.ReactNode }>(node)) {
+    return textOf(node.props.children);
+  }
+  return "";
+}
+
 type Props = {
-  /* The prompt text. Leading and trailing blank lines are removed. */
-  children: string;
+  /*
+   * The prompt as a fenced code block, so the Markdown copy of the page keeps it.
+   * Leading and trailing blank lines are removed.
+   */
+  children: React.ReactNode;
   /* The label in the header. */
   label?: string;
   /* Height of the collapsed panel in pixels. */
@@ -25,7 +41,7 @@ export default function Prompt({
   label = "Quick start with an AI agent",
   collapsedHeight = 160,
 }: Props): React.ReactElement {
-  const text = children.replace(/^\n+|\n+$/g, "");
+  const text = textOf(children).replace(/^\n+|\n+$/g, "");
   const [expanded, setExpanded] = React.useState(false);
   const [copyState, setCopyState] = React.useState<"idle" | "copied" | "failed">("idle");
   /* Short prompts fit in the collapsed panel, so they get no toggle. */

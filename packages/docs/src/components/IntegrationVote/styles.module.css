@@ -1,0 +1,68 @@
+.vote {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px 16px;
+}
+
+.button,
+:global(.markdown) .button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 14px;
+  border: 1px solid var(--swm-border);
+  border-radius: var(--swm-radius);
+  background-color: var(--swm-background);
+  color: var(--ifm-font-color-base);
+  font-family: var(--swm-body-font);
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 1;
+  text-decoration: none;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color 0.15s,
+    border-color 0.15s;
+}
+
+.button:hover,
+:global(.markdown) .button:hover {
+  border-color: var(--swm-sidebar-icon-color);
+  background-color: var(--swm-off-background);
+  color: var(--ifm-font-color-base);
+  text-decoration: none;
+}
+
+.button:focus-visible {
+  outline: 2px solid var(--swm-sidebar-icon-color);
+  outline-offset: 2px;
+}
+
+.button svg {
+  color: var(--swm-sidebar-icon-color);
+}
+
+.count {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 14px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  color: var(--swm-navy-light-60);
+}
+
+:root[data-theme="dark"] .count {
+  color: var(--swm-navy-dark-40);
+}
+
+.visuallyHidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}

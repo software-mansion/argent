@@ -9,43 +9,57 @@ sidebar_custom_props:
 
 # Telemetry and privacy
 
-Argent collects opt-out usage and diagnostic telemetry to help prioritize features and fix what breaks.
+Argent collects usage and diagnostic telemetry by default, to help prioritize features and fix what breaks. You can turn it off for one computer, for one repository, or for one process.
 
-You can opt out at any time:
+| Command                                     | Effect                                                                       |
+| ------------------------------------------- | ---------------------------------------------------------------------------- |
+| `argent telemetry status`                   | Show whether telemetry is on, the setting that decided it, and the device ID |
+| `argent telemetry disable`                  | Write `telemetry.enabled: false` to `<argent-home>/config.json`              |
+| `argent telemetry disable --scope project`  | Write `telemetry.enabled: false` to `<project-root>/.argent/config.json`     |
+| `argent telemetry enable [--scope project]` | Write `telemetry.enabled: true` to the same file                             |
 
-```bash
-argent telemetry disable   # check status with: argent telemetry status
-```
-
-This writes `telemetry.enabled: false` to `~/.argent/config.json` and applies to every project on this machine. The opt-out also applies to an install that sets [`ARGENT_HOME_DIR`](/docs/reference/configuration#argent-home). With `ARGENT_HOME_DIR` set, the command writes `$ARGENT_HOME_DIR/config.json` instead, and the opt-out applies only to that directory.
+`<argent-home>` is `~/.argent`, or the directory that [`ARGENT_HOME_DIR`](/docs/reference/configuration#argent-home) names. The global opt-out applies to every project that uses that Argent home. An opt-out in `~/.argent/config.json` also applies when `ARGENT_HOME_DIR` names a different directory. With `ARGENT_HOME_DIR` set, `argent telemetry disable` writes `$ARGENT_HOME_DIR/config.json`, and that opt-out applies only to that directory.
 
 ## Opt out for a whole repository
 
-A team that must not send usage data can commit the opt-out with the project, so it holds on every clone without each developer running a command:
+A team that must not send usage data can commit the opt-out with the project. Then the opt-out applies on every clone, and no developer has to run a command:
 
 ```bash
 argent telemetry disable --scope project
 ```
 
-This writes `telemetry.enabled: false` to `<project-root>/.argent/config.json`. Commit that file. The [local install mode](/docs/fundamentals/installation#share-argent-with-your-team) writes it for you when you pass `--no-telemetry`:
+Commit the `.argent/config.json` file that the command writes. The [local install mode](/docs/fundamentals/installation#share-argent-with-your-team) writes the same file when you pass `--no-telemetry`:
 
 ```bash
 npx argent@latest init --local --no-telemetry
 ```
 
-The two files merge restrictively: `false` in either one turns telemetry off. A project file can therefore never re-enable telemetry that a developer turned off globally, and `argent telemetry enable` on one machine does not override a committed project opt-out. `argent telemetry status` names the file that made the decision.
+`false` in either file turns telemetry off. Thus a project file cannot turn on telemetry that a developer turned off globally, and `argent telemetry enable` on one computer does not override a committed project opt-out.
 
-The project file is found from the working directory of the process, at the nearest parent that contains `.argent`, `.git`, or `package.json`. Editors start the MCP server in the workspace root, so the MCP server reads the project file of that workspace.
+Argent finds the project file from the working directory of the process. The project root is the nearest parent directory that contains `.argent`, `.git`, or `package.json`. An editor starts the MCP server in the workspace root, so the MCP server reads the project file of that workspace.
 
-The environment variable `DO_NOT_TRACK=1` still turns telemetry off regardless of either file.
+## Environment variables
+
+These variables turn telemetry off for one process, whatever the files say:
+
+| Variable           | Value that turns telemetry off                           |
+| ------------------ | -------------------------------------------------------- |
+| `DO_NOT_TRACK`     | Any value other than empty, `0`, `false`, `no`, or `off` |
+| `ARGENT_TELEMETRY` | `0`, `false`, `no`, or `off`                             |
+
+`argent telemetry status` shows the variable that made the decision.
 
 ## Opt-out and a shared tool-server
 
-Every editor that uses the same Argent installation and [Argent home](/docs/reference/configuration#argent-home) shares one tool-server. A tool-server on another computer that you reach through `argent link` is also shared. The Argent client sends your opt-out with each tool call. The tool-server then records no telemetry for that call or for the tool calls it makes as part of it, such as the steps of an e2e test.
+Every editor that uses the same Argent installation and [Argent home](/docs/reference/configuration#argent-home) shares one tool-server. A tool-server on another computer that you reach through `argent link` is also shared.
 
-Calls without the opt-out follow the tool-server’s own setting. These include calls from other clients and calls from an older Argent client, which does not send the opt-out. A tool-server from an older Argent release ignores the opt-out. To turn telemetry off for it, change the setting on the computer that runs it.
+The Argent client sends your opt-out with each tool call. The tool-server then records no telemetry for that call, or for the tool calls that it makes as part of it (for example, the steps of an e2e test). A call without the opt-out follows the setting of the tool-server:
 
-The tool-server also records events of its own, for example its start and stop and the events of an Argent Lens window. For these events, the tool-server uses the setting of its own machine and of the workspace that started it.
+- A call from another client that has telemetry on.
+- A call from an older Argent client, which does not send the opt-out.
+- Any call to a tool-server from an older Argent release, which ignores the opt-out. To turn telemetry off there, change the setting on the computer that runs that tool-server.
+
+The tool-server also records events of its own (for example, its start and stop, and the events of an Argent Lens window). For these events, the tool-server uses the setting of its own computer and of the workspace that started it.
 
 For the full details, see the [Argent Privacy Notice (Telemetry)](https://github.com/software-mansion/argent/blob/main/Telemetry.md).
 

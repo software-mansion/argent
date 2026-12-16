@@ -106,6 +106,10 @@ export interface DescribeNode {
   // the e2e conditions do not see it. Set by the e2e runner's tree adapters only; the
   // describe tool leaves it unset.
   keyboard?: boolean;
+  // An element of a notification banner over the app (iOS simulator). An e2e
+  // action takes an app element before it, also when it matches more exactly;
+  // the e2e conditions see it. Set by the e2e runner's tree adapters only.
+  banner?: boolean;
   // A cut of the walk (a size limit) left out text that this element's flow
   // text holds: its `subtreeText` holds only what came before the cut. A cut
   // only inside a descendant with an id or a password does not count, since
@@ -178,6 +182,7 @@ export const describeNodeSchema: z.ZodType<DescribeNode> = z.lazy(() =>
       selected: z.boolean().optional(),
       layer: z.number().int().nonnegative().optional(),
       keyboard: z.boolean().optional(),
+      banner: z.boolean().optional(),
       cutInside: z.boolean().optional(),
       coveredBy: z.string().min(1).optional(),
       coverWindow: z.boolean().optional(),
@@ -254,9 +259,11 @@ export interface DescribeTreeData {
   // and the region `scroll-to` swipes in under an app's dialog: never matched,
   // never quoted. Set by the Android flow tree (see `FlowCover`).
   cover?: FlowCover;
-  // The foreground app the iOS simulator flow tree was read from, so that a
-  // settle can ask its injected library whether a transition is in flight.
+  // The foreground app the iOS simulator flow tree was read from, and the
+  // orientation its frames are upright in, so that a settle can ask its
+  // injected library whether it would drop a touch at a point of the tree.
   foregroundApp?: string;
+  interfaceOrientation?: UiOrientation;
   // The iOS simulator flow tree would have asked the app's injected library
   // what covers its elements, and the library could not answer: the read has
   // the keyboard's covers only. A runner gate waits on it, then reports

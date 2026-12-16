@@ -92,36 +92,96 @@ export async function readApkNativeAbis(apkPath: string): Promise<string[]> {
 
 const RES_STRING_POOL_TYPE = 0x0001;
 const RES_XML_START_ELEMENT_TYPE = 0x0102;
+const RES_XML_END_ELEMENT_TYPE = 0x0103;
 const UTF8_FLAG = 1 << 8;
+const NO_STRING = 0xffffffff;
+const TYPE_STRING = 0x03;
 
-/** Package attribute of the root `<manifest>` element of a binary AndroidManifest.xml. */
-export function parseManifestPackage(xml: Buffer): string {
+interface XmlElement {
+  kind: "start" | "end";
+  name: string;
+  attrs: Record<string, string>;
+}
+
+/** The start and end elements of a binary XML file, in document order. */
+function* xmlElements(xml: Buffer): Generator<XmlElement> {
   let strings: string[] = [];
   // Skip the 8-byte RES_XML_TYPE file header, then walk the chunks.
   for (let p = xml.readUInt16LE(2); p + 8 <= xml.length;) {
     const type = xml.readUInt16LE(p);
     const chunkSize = xml.readUInt32LE(p + 4);
     if (chunkSize < 8) break;
+    const ext = p + xml.readUInt16LE(p + 2);
     if (type === RES_STRING_POOL_TYPE) {
       strings = readStringPool(xml, p);
     } else if (type === RES_XML_START_ELEMENT_TYPE) {
-      const ext = p + xml.readUInt16LE(p + 2);
-      const attrStart = ext + xml.readUInt16LE(ext + 8);
-      const attrSize = xml.readUInt16LE(ext + 10);
-      const attrCount = xml.readUInt16LE(ext + 12);
-      for (let i = 0; i < attrCount; i++) {
-        const attr = attrStart + i * attrSize;
-        if (strings[xml.readUInt32LE(attr + 4)] === "package") {
-          const value = strings[xml.readUInt32LE(attr + 8)];
-          if (value) return value;
-        }
-      }
-      // Only the root element carries the package.
-      break;
+      yield {
+        kind: "start",
+        name: strings[xml.readUInt32LE(ext + 4)] ?? "",
+        attrs: readAttrs(xml, ext, strings),
+      };
+    } else if (type === RES_XML_END_ELEMENT_TYPE) {
+      yield { kind: "end", name: strings[xml.readUInt32LE(ext + 4)] ?? "", attrs: {} };
     }
     p += chunkSize;
   }
+}
+
+function readAttrs(xml: Buffer, ext: number, strings: string[]): Record<string, string> {
+  const attrStart = ext + xml.readUInt16LE(ext + 8);
+  const attrSize = xml.readUInt16LE(ext + 10);
+  const attrCount = xml.readUInt16LE(ext + 12);
+  const attrs: Record<string, string> = {};
+  for (let i = 0; i < attrCount; i++) {
+    const attr = attrStart + i * attrSize;
+    const name = strings[xml.readUInt32LE(attr + 4)];
+    const raw = xml.readUInt32LE(attr + 8);
+    const index =
+      raw !== NO_STRING
+        ? raw
+        : xml[attr + 15] === TYPE_STRING
+          ? xml.readUInt32LE(attr + 16)
+          : NO_STRING;
+    const value = strings[index];
+    if (name && value !== undefined) attrs[name] = value;
+  }
+  return attrs;
+}
+
+/** Package attribute of the root `<manifest>` element of a binary AndroidManifest.xml. */
+export function parseManifestPackage(xml: Buffer): string {
+  for (const element of xmlElements(xml)) {
+    // Only the root element carries the package.
+    if (element.attrs.package) return element.attrs.package;
+    break;
+  }
   throw new Error("no package attribute in AndroidManifest.xml");
+}
+
+const MAIN_ACTION = "android.intent.action.MAIN";
+const LAUNCHER_CATEGORY = "android.intent.category.LAUNCHER";
+
+/**
+ * The `android:name` of the first activity or activity-alias with a MAIN /
+ * LAUNCHER intent filter, as the manifest spells it, or null when none has one.
+ */
+export function parseManifestLauncherActivity(xml: Buffer): string | null {
+  let activity: string | null = null;
+  let main = false;
+  let launcher = false;
+  for (const { kind, name, attrs } of xmlElements(xml)) {
+    if (kind === "start") {
+      if (name === "activity" || name === "activity-alias") activity = attrs.name ?? null;
+      if (name === "intent-filter") main = launcher = false;
+      if (name === "action" && attrs.name === MAIN_ACTION) main = true;
+      if (name === "category" && attrs.name === LAUNCHER_CATEGORY) launcher = true;
+    } else if (name === "intent-filter" && main && launcher && activity) {
+      return activity;
+    } else if (name === "activity" || name === "activity-alias") {
+      activity = null;
+    }
+  }
+  return null;
 }
 
 function readStringPool(xml: Buffer, chunk: number): string[] {

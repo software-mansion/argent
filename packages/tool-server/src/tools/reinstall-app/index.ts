@@ -3,13 +3,15 @@ import type { ToolCapability, ToolDefinition } from "@argent/registry";
 import { dispatchByPlatform } from "../../utils/cross-platform-tool";
 import { forgettingUiOrientation } from "../../utils/ios-ui-orientation";
 import { BUNDLE_ID_MESSAGE, BUNDLE_ID_PATTERN } from "../../utils/bundle-id";
-import type { ReinstallAppResult, ReinstallAppServices } from "./types";
+import type { ReinstallAppParams, ReinstallAppResult, ReinstallAppServices } from "./types";
 import { iosImpl } from "./platforms/ios";
 import { androidImpl } from "./platforms/android";
 import { iosDeviceImpl } from "./platforms/ios-device";
 import { iosRemoteImpl } from "./platforms/ios-remote";
 import { vegaImpl } from "./platforms/vega";
 import { harmonyImpl } from "./platforms/harmony";
+import { reinstallFromUrl } from "./platforms/android-url";
+import { InvalidToolInputError } from "../../utils/capability";
 
 const capability: ToolCapability = {
   apple: { simulator: true, device: true },
@@ -34,12 +36,45 @@ const zodSchema = z.object({
     ),
   appPath: z
     .string()
+    .optional()
     .describe(
-      "Path to `.app` (iOS), `.apk` (Android), `.vpkg` (Vega)<flag:harmonyos>, or `.hap` (HarmonyOS)</flag:harmonyos>."
+      "Path to `.app` (iOS), `.apk` (Android), `.vpkg` (Vega)<flag:harmonyos>, or `.hap` (HarmonyOS)</flag:harmonyos>. Required unless `appUrl` is set."
     ),
+  appUrl: z
+    .string()
+    .optional()
+    .describe(
+      "Instead of `appPath`, on a running Argent Cloud Android emulator only: `https://` URL of an `.apk` that needs no login (public or presigned). The emulator downloads it."
+    ),
+  sha256: z
+    .string()
+    .regex(/^[0-9a-fA-F]{64}$/, "sha256 takes 64 hex digits")
+    .optional()
+    .describe("With `appUrl`: SHA-256 the download must have."),
 });
 
 type Params = z.infer<typeof zodSchema>;
+
+const byPath = dispatchByPlatform<
+  ReinstallAppServices,
+  ReinstallAppServices,
+  ReinstallAppParams,
+  ReinstallAppResult,
+  // No chromium branch; placeholder so the vega/ios-remote slots line up.
+  Record<string, unknown>,
+  ReinstallAppServices,
+  ReinstallAppServices,
+  ReinstallAppServices
+>({
+  toolId: "reinstall-app",
+  capability,
+  ios: forgettingUiOrientation(iosImpl),
+  android: androidImpl,
+  iosDevice: iosDeviceImpl,
+  iosRemote: forgettingUiOrientation(iosRemoteImpl),
+  vega: vegaImpl,
+  harmony: harmonyImpl,
+});
 
 export const reinstallAppTool: ToolDefinition<Params, ReinstallAppResult> = {
   id: "reinstall-app",
@@ -57,26 +92,28 @@ Returns \`{ reinstalled, bundleId }\`, plus \`warning\` on Android when the APK 
       `Failed to reinstall ${params.bundleId}: ${failureSignal.error_code}`,
   },
   capability,
-  fileInputs: [{ target: "appPath", path: "${appPath}", kind: "tar-upload" }],
+  fileInputs: [
+    { target: "appPath", path: "${appPath}", kind: "tar-upload", unwrapWhenSet: "appUrl" },
+  ],
   services: () => ({}),
-  execute: dispatchByPlatform<
-    ReinstallAppServices,
-    ReinstallAppServices,
-    Params,
-    ReinstallAppResult,
-    // No chromium branch; placeholder so the vega/ios-remote slots line up.
-    Record<string, unknown>,
-    ReinstallAppServices,
-    ReinstallAppServices,
-    ReinstallAppServices
-  >({
-    toolId: "reinstall-app",
-    capability,
-    ios: forgettingUiOrientation(iosImpl),
-    android: androidImpl,
-    iosDevice: iosDeviceImpl,
-    iosRemote: forgettingUiOrientation(iosRemoteImpl),
-    vega: vegaImpl,
-    harmony: harmonyImpl,
-  }),
+  execute: async (services, params, options) => {
+    const { udid, bundleId, appPath, appUrl, sha256 } = params;
+    if (appUrl !== undefined) {
+      if (appPath !== undefined) {
+        throw new InvalidToolInputError(
+          "Pass `appPath` or `appUrl`, not both. Nothing was uninstalled."
+        );
+      }
+      return reinstallFromUrl({ udid, bundleId, appUrl, sha256 }, options);
+    }
+    if (appPath === undefined) {
+      throw new InvalidToolInputError("`appPath` is required. Nothing was uninstalled.");
+    }
+    if (sha256 !== undefined) {
+      throw new InvalidToolInputError(
+        "`sha256` goes with `appUrl`: Argent does not check the hash of a file at `appPath`. Nothing was uninstalled."
+      );
+    }
+    return byPath(services, { udid, bundleId, appPath }, options);
+  },
 };

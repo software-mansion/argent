@@ -65,10 +65,12 @@ import {
   readIosSimulatorUiTree,
 } from "../../src/tools/flows/flow-ios-tree";
 import {
+  countedMatches,
   evaluateCondition,
   findAll,
   nodeText,
   selectorToFrame,
+  selectorToNode,
 } from "../../src/utils/ui-tree-match";
 import {
   __resetTypedSecretsForTesting,
@@ -1002,6 +1004,8 @@ describe("queryIosSimulatorFlowTree", () => {
     expect(data.screen).toEqual({ width: 874, height: 402 });
     // Nothing downstream turns the frames again.
     expect(data).not.toHaveProperty("uiOrientation");
+    // A settle turns the points it asks about back with it.
+    expect(data.interfaceOrientation).toBe("landscapeRight");
   });
 
   it("notes the interface orientation it read, so the next touch need not ask", async () => {
@@ -1584,6 +1588,88 @@ describe("covers in the runner tree", () => {
       expect(points.map((p) => p[3])).not.toContain("q");
     }
   });
+
+  // A notification banner over a UIKit button: the service lists it under a
+  // last root of the system app. The app's hit test names the button at the
+  // banner's center, as it does on a simulator.
+  const bannerScreen = () =>
+    reply([
+      { index: 0, label: "App", bundleId: "com.example.app" },
+      { index: 1, parentIndex: 0, elementType: 4, frame: frame(0, 0, 1, 1) },
+      {
+        index: 2,
+        parentIndex: 1,
+        identifier: "top",
+        label: "Top",
+        traits: ["button"],
+        frame: frame(0, 0.07, 1, 0.1),
+      },
+      { index: 3, bundleId: "com.apple.springboard" },
+      {
+        index: 4,
+        parentIndex: 3,
+        identifier: "NotificationShortLookView",
+        label: "APP, now, Banner title",
+        frame: frame(0.02, 0.067, 0.96, 0.076),
+      },
+      {
+        index: 5,
+        parentIndex: 4,
+        identifier: "NotificationTitle",
+        label: "Banner title",
+        traits: ["staticText"],
+        frame: frame(0.18, 0.083, 0.67, 0.021),
+      },
+    ]);
+  const topAnswer = () => ({
+    view: { cls: "UIButton" },
+    owner: { cls: "UIButton", id: "top", ax: true, f: [0, 0.07, 1, 0.1] },
+  });
+
+  it("covers an app element under a notification banner, and leaves the banner free", async () => {
+    for (const { registry, points } of [
+      { registry: registryWith(bannerScreen()), points: [] },
+      registryWithHit(bannerScreen(), topAnswer),
+    ]) {
+      const data = await queryIosSimulatorFlowTree(registry, device);
+      const title = findAll(data.tree, { text: "Banner title" });
+      expect(title.length).toBeGreaterThan(0);
+      expect(title.map((n) => n.coveredBy)).toEqual(title.map(() => undefined));
+      expect(evaluateCondition("visible", undefined, title)).toBe(true);
+      expect(findAll(data.tree, { identifier: "top" })[0]!.coveredBy).toBe(
+        'AXGroup "APP, now, Banner title" id=NotificationShortLookView'
+      );
+      expect(points.map((p) => p[2])).not.toContain("NotificationTitle");
+    }
+  });
+
+  it("takes an app element before a banner element that matches more exactly", async () => {
+    const response = bannerScreen();
+    response.nodes.push({
+      index: 6,
+      parentIndex: 1,
+      identifier: "row",
+      label: "Banner title, 2 new",
+      traits: ["button"],
+      frame: frame(0, 0.5, 1, 0.1),
+    });
+    const { tree } = await queryIosSimulatorFlowTree(registryWith(response), device);
+    const pick = selectorToNode(tree, { text: "Banner title" });
+    expect(pick?.identifier).toBe("row");
+    expect(countedMatches(tree, { text: "Banner title" }, pick!)).toEqual([pick]);
+    // With no app element to take, the banner's own text selects it.
+    const { tree: alone } = await queryIosSimulatorFlowTree(registryWith(bannerScreen()), device);
+    expect(selectorToNode(alone, { text: "Banner title" })?.identifier).toBe("NotificationTitle");
+  });
+
+  it("is a blind read when the app serves nothing under a banner", async () => {
+    const response = bannerScreen();
+    response.nodes = response.nodes.filter((n) => n.index === 0 || n.index >= 3);
+    await expect(queryIosSimulatorFlowTree(registryWith(response), device)).rejects.toThrow(
+      /the accessibility tree of .* is empty/
+    );
+  });
+
   describe("the controls the accessibility tree leaves out", () => {
     const app = () =>
       reply([
@@ -1660,6 +1746,15 @@ describe("covers in the runner tree", () => {
       const { registry } = registryWithHit(screen, () => ({ self: true }), [under]);
       const data = await queryIosSimulatorFlowTree(registry, device);
       expect(findAll(data.tree, { identifier: "send" })[0]!.coveredBy).toBe("the keyboard");
+    });
+
+    it("are covered by a notification banner where it draws", async () => {
+      const under = { kind: "absent", id: "navAdd", label: "Add", f: [0.8, 0.09, 0.1, 0.04] };
+      const { registry } = registryWithHit(bannerScreen(), topAnswer, [under]);
+      const data = await queryIosSimulatorFlowTree(registry, device);
+      expect(findAll(data.tree, { identifier: "navAdd" })[0]!.coveredBy).toBe(
+        'AXGroup "APP, now, Banner title" id=NotificationShortLookView'
+      );
     });
 
     it("are none, with the record, when the library is not connected", async () => {
