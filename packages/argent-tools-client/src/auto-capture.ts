@@ -700,6 +700,12 @@ export function describedTree(result: unknown): string | undefined {
   return `${hintLine}${description}`;
 }
 
+/** The `changes` lines of a `describe` result, when it has them. */
+export function describedChanges(result: unknown): string[] | undefined {
+  const changes = (result as { changes?: unknown } | null | undefined)?.changes;
+  return Array.isArray(changes) ? changes.map(String) : undefined;
+}
+
 export type CaptureToolCall = (
   name: string,
   args: Record<string, unknown>,

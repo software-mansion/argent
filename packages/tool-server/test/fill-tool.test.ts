@@ -845,8 +845,4 @@ describe("fill: secrets and leaks", () => {
     const completed = tool.interaction?.completedMsg?.({ params } as any);
     expect(`${started} ${completed}`).not.toContain(params.text);
   });
-
-  it("is hidden from MCP", () => {
-    expect(createFillTool(registryWith({})).hideFromMcp).toBe(true);
-  });
 });

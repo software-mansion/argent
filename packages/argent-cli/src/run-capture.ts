@@ -11,6 +11,7 @@ import {
   captureSettledScreen,
   containsSecretPlaceholder,
   describedTree,
+  describedChanges,
   getUdidFromArgs,
   materializeArtifacts,
   shouldAutoDescribe,
@@ -152,11 +153,6 @@ interface TreeRead {
   changes?: string[];
 }
 
-function changesOf(data: unknown): string[] | undefined {
-  const changes = (data as { changes?: unknown } | null)?.changes;
-  return Array.isArray(changes) ? changes.map(String) : undefined;
-}
-
 async function readTree(
   client: Pick<ToolsClient, "callTool">,
   udid: string,
@@ -170,7 +166,7 @@ async function readTree(
       { signal, headers: { [REUSE_SETTLED_TREE_HEADER]: "1" } }
     );
     const tree = describedTree(data);
-    return tree === undefined ? undefined : { tree, changes: changesOf(data) };
+    return tree === undefined ? undefined : { tree, changes: describedChanges(data) };
   } catch {
     return undefined;
   }

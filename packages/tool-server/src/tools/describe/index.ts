@@ -31,7 +31,8 @@ import { consumeSettledTree } from "../../utils/settled-tree-cache";
 function withDescription(
   deviceId: string,
   data: DescribeTreeData,
-  params: Pick<Params, "raw" | "changes">
+  params: Pick<Params, "raw" | "changes">,
+  options?: InvokeToolOptions
 ): DescribeResult {
   const raw = params.raw;
   const opts = { source: data.source, raw };
@@ -42,7 +43,7 @@ function withDescription(
       : assignElementRefs(deviceId, layoutNodes(items), data.source);
   const changes = raw
     ? undefined
-    : recordScreenChanges(deviceId, layoutNodes(items), refs, data.source);
+    : recordScreenChanges(deviceId, layoutNodes(items), refs, data.source, options?.session);
   const withChanges = params.changes === true && changes !== undefined ? { changes } : {};
   const out: DescribeResult = {
     description: formatDescribeTree(data.tree, { ...opts, refs }, items),
@@ -120,7 +121,8 @@ function makeDescribeExecute(
                 tryCached(device.id, params, options) ??
                   (await describeIos(registry, device, params, { isTvOs: false }))
               ),
-              params
+              params,
+              options
             ),
     },
     iosDevice: {
@@ -129,7 +131,8 @@ function makeDescribeExecute(
         withDescription(
           device.id,
           tryCached(device.id, params, options) ?? (await describeIosDevice(registry, device)),
-          params
+          params,
+          options
         ),
     },
     iosRemote: {
@@ -145,7 +148,8 @@ function makeDescribeExecute(
             tryCached(device.id, params, options) ??
               (await describeIos(registry, device, params, { isTvOs: false }))
           ),
-          params
+          params,
+          options
         ),
     },
     android: {
@@ -159,7 +163,8 @@ function makeDescribeExecute(
               device.id,
               tryCached(device.id, params, options) ??
                 (await describeAndroid(registry, params.udid, params.bundleId, false)),
-              params
+              params,
+              options
             ),
     },
     chromium: {
@@ -167,7 +172,8 @@ function makeDescribeExecute(
         withDescription(
           device.id,
           tryCached(device.id, params, options) ?? (await describeChromium(services.chromium)),
-          params
+          params,
+          options
         ),
     },
     vega: {
@@ -176,7 +182,8 @@ function makeDescribeExecute(
         withDescription(
           device.id,
           tryCached(device.id, params, options) ?? (await describeVega(params.udid)),
-          params
+          params,
+          options
         ),
     },
     harmony: {
@@ -186,14 +193,15 @@ function makeDescribeExecute(
           device.id,
           tryCached(device.id, params, options) ??
             (await describeHarmony(harmonyConnectKey(device.id))),
-          params
+          params,
+          options
         ),
     },
     // The in-app library's connection resolves through the closed-over
     // registry, after the macos-apps flag check, as the iOS services do.
     macos: {
-      handler: async (_services, params, device) =>
-        withDescription(device.id, await describeMacos(registry, device), params),
+      handler: async (_services, params, device, options) =>
+        withDescription(device.id, await describeMacos(registry, device), params, options),
     },
   });
 }
@@ -216,7 +224,7 @@ const zodSchema = z.object({
     .boolean()
     .optional()
     .describe(
-      "Also return `changes`: what appeared (+), went (-), or changed value, state, or label (~) since this device's last describe (not raw), at most 12 lines. Absent without an earlier describe."
+      "Also return `changes`: what appeared (+), went (-), or changed value, state, or label (~) since your last describe of this device (not raw), at most 12 lines. Absent without an earlier describe."
     ),
 });
 

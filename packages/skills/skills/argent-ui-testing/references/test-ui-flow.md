@@ -11,7 +11,7 @@ For implementation tasks that modify visible UI, this workflow also serves as a 
 1. **Baseline screenshot**: call `screenshot` to see the current UI state. For visual regression comparison or UI change verification, capture the baseline at `scale: 1.0` with `includeImageInContext: false` and a run-unique absolute `out` path before editing whenever feasible.
 2. **Find target**: get element coordinates from a discovery tool before tapping:
    - **App screens (React Native included), in-app modals and system dialogs**: `describe`. Fall back to `screenshot` only if an overlay is not exposed reliably. When the app raises its own permission dialog, answer it here; that's the real flow under test. To take a prompt _out_ of the flow, read [Settings permissions](settings-permissions.md) during setup.
-3. **Interact**: perform the action (`gesture-tap`, `gesture-swipe`, `keyboard`, `button`, ...); you receive the element tree automatically (an identical or slightly changed tree references the earlier `Tree id` with a note or `-`/`+` line diff instead of repeating it), plus a screenshot automatically when the screen needs visual inspection (unsettled, sparse/unlabeled, degraded, visual-spatial, or unchanged after an action; an unchanged screenshot references the earlier `Screenshot id`).
+3. **Interact**: perform the action (`gesture-tap`, `gesture-swipe`, `keyboard`, `button`, ...); you receive the element tree automatically (an identical or slightly changed tree references the earlier `Tree id` with a note, `+`/`-`/`~` changes, or a `-`/`+` line diff instead of repeating it), plus a screenshot automatically when the screen needs visual inspection (unsettled, sparse/unlabeled, degraded, visual-spatial, or unchanged after an action; an unchanged screenshot references the earlier `Screenshot id`).
 4. **Verify**: check the returned element tree (and screenshot when attached; call `screenshot` explicitly when checking pixels on a rich tree). If it shows a loading/transitional state, block with `await-ui-element` (expected element `visible`, or a spinner `hidden`) rather than a guessed delay (its result carries the new element tree, plus a screenshot when needed), but only with a selector you can trust (`text`/`identifier`/`role`) that the screen is known to have or that you saw in a prior `describe`; a guessed one just times out. Otherwise use a short fixed wait. Pick evidence by what's being asserted:
    - **Visual** (layout, spacing, color, typography, image/icon rendering, clipping, overflow, text rendering): prefer `screenshot-diff` against the step 1 baseline: it surfaces pixel-visible changes an auto-screenshot might miss. Fall back to calling `screenshot` (or inspecting an attached auto-screenshot) only when a stable baseline isn't available.
    - **Structural** (navigation state, element existence, accessibility labels/values, selection, hierarchy, route): verify with `describe` or `debugger-component-tree`.
@@ -24,11 +24,10 @@ For implementation tasks that modify visible UI, this workflow also serves as a 
 
 ```
 1. describe → login screen
-2. gesture-tap email field (frame centre from the tree)
-3. keyboard { text: "user@example.com" }
-4. gesture-tap password field (from the returned tree)
-5. run-sequence: keyboard { text: "{{secret:APP_PASSWORD}}" }, gesture-tap Login button
-6. await-ui-element → home screen appeared
+2. fill { ref: <email field ref>, text: "user@example.com" }
+3. gesture-tap password field (from the tree)
+4. run-sequence: keyboard { text: "{{secret:APP_PASSWORD}}" }, gesture-tap Login button
+5. await-ui-element → home screen appeared
 ```
 
 > **Credentials:** never type plaintext credentials; use a `{{secret:<NAME>}}` placeholder (`keyboard`'s `text` parameter lists where it is read from and what to do when a name is missing). Never invent credentials or echo secret values into reports or saved files.

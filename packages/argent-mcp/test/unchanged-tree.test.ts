@@ -4,6 +4,7 @@ import {
   UNCHANGED_MAX_AGE_MS,
   createTreeMemory,
   formatTreeDiff,
+  treeChangesHeader,
   treeDiffHeader,
   treeIdLine,
   unchangedTreeNote,
@@ -60,116 +61,104 @@ describe("createTreeMemory", () => {
     expect(second.text).not.toContain(TREE_A);
   });
 
-  it("sends a cumulative diff against the last full tree when only a few lines change", () => {
+  it("sends describe's changes under a new id that names the tree they change", () => {
     const { trees } = memoryWithClock();
     trees.afterAction("u", LONG_TREE, "gesture-tap");
+    const toggled = LONG_TREE.replace('"Row 2"', '"Row 2" value="on"');
+    const changes = ['~ [e3] AXButton "Row 2" value="on" (was no value or state)'];
 
-    const afterOne = LONG_TREE.replace('"Row 2"', '"Row 2" value="on"');
-    const first = trees.afterAction("u", afterOne, "gesture-tap");
-    expect(first).toEqual({
-      mode: "diff",
+    expect(trees.afterAction("u", toggled, "gesture-tap", changes)).toEqual({
+      mode: "changes",
       identical: false,
       unchangedFromPrevious: false,
       note: false,
-      text: [
-        treeDiffHeader("t-1", "gesture-tap"),
-        '    AXButton "Row 1" (0.000,0.040,1.000,0.040)',
-        '-   AXButton "Row 2" (0.000,0.080,1.000,0.040)',
-        '+   AXButton "Row 2" value="on" (0.000,0.080,1.000,0.040)',
-        '    AXButton "Row 3" (0.000,0.120,1.000,0.040)',
-      ].join("\n"),
+      text: `${treeChangesHeader("t-2", "t-1")}\n${changes[0]}`,
     });
+    expect(trees.afterAction("u", toggled, "await-ui-element").text).toBe(
+      unchangedTreeNote("t-2", "gesture-tap")
+    );
+  });
 
-    // A second monotonic edit diffs against the same full tree `t-1`, never chaining diffs.
-    const afterTwo = afterOne + '\n  AXStaticText "Saved" (0.100,0.900,0.200,0.050)';
-    const second = trees.afterAction("u", afterTwo, "keyboard");
-    expect(second).toEqual({
+  it("chains changes, so turning a switch back off is a change too", () => {
+    const { trees } = memoryWithClock();
+    trees.afterAction("u", LONG_TREE, "describe");
+    const toggled = LONG_TREE.replace('"Row 2"', '"Row 2" value="on"');
+
+    trees.afterAction("u", toggled, "gesture-tap", ['~ AXButton "Row 2" value="on"']);
+    const back = trees.afterAction("u", LONG_TREE, "gesture-tap", [
+      '~ AXButton "Row 2" (was value="on")',
+    ]);
+
+    expect(back.mode).toBe("changes");
+    expect(back.identical).toBe(false);
+    expect(back.text).toBe(
+      `${treeChangesHeader("t-3", "t-2")}\n~ AXButton "Row 2" (was value="on")`
+    );
+  });
+
+  it.each([
+    ["were capped", ['+ AXButton "A"', "… 30 more changes; call describe for the tree"]],
+    [
+      "leave moved elements out",
+      ['+ AXButton "A"', "… 3 elements moved; call describe for their places"],
+    ],
+    ["are missing", undefined],
+    ["are empty", []],
+  ])("sends a line diff when describe's changes %s", (_case, changes) => {
+    const { trees } = memoryWithClock();
+    trees.afterAction("u", LONG_TREE, "gesture-tap");
+    const toggled = LONG_TREE.replace('"Row 2"', '"Row 2" value="on"');
+
+    expect(trees.afterAction("u", toggled, "gesture-tap", changes)).toEqual({
       mode: "diff",
       identical: false,
       unchangedFromPrevious: false,
       note: false,
       text: [
-        treeDiffHeader("t-1", "gesture-tap"),
+        treeDiffHeader("t-2", "t-1"),
         '    AXButton "Row 1" (0.000,0.040,1.000,0.040)',
         '-   AXButton "Row 2" (0.000,0.080,1.000,0.040)',
         '+   AXButton "Row 2" value="on" (0.000,0.080,1.000,0.040)',
         '    AXButton "Row 3" (0.000,0.120,1.000,0.040)',
-        "...",
-        '    AXButton "Row 19" (0.000,0.760,1.000,0.040)',
-        '+   AXStaticText "Saved" (0.100,0.900,0.200,0.050)',
       ].join("\n"),
     });
   });
 
-  it("reports unchangedFromPrevious when an action right after a diff produces the same tree", () => {
+  it("sends the full tree when the changes are nearly as long as it", () => {
+    const { trees } = memoryWithClock();
+    trees.afterAction("u", TREE_A, "gesture-tap");
+
+    expect(
+      trees.afterAction("u", TREE_B, "gesture-tap", ['+ button "Save"', '- button "Done"']).text
+    ).toBe(full("t-2", TREE_B));
+  });
+
+  it("reports unchangedFromPrevious when an action right after changes produces the same tree", () => {
     const { trees } = memoryWithClock();
     trees.afterAction("u", LONG_TREE, "describe");
 
     const edited = LONG_TREE.replace('"Row 2"', '"Row 2" value="on"');
-    const step1 = trees.afterAction("u", edited, "gesture-tap");
-    expect(step1.mode).toBe("diff");
+    const step1 = trees.afterAction("u", edited, "gesture-tap", ['~ AXButton "Row 2" value="on"']);
     expect(step1.unchangedFromPrevious).toBe(false);
 
-    // Repeating the same post-diff tree: not identical to base LONG_TREE, but
-    // unchanged from the immediately preceding turn.
-    const step2 = trees.afterAction("u", edited, "gesture-tap");
-    expect(step2.mode).toBe("diff");
-    expect(step2.identical).toBe(false);
+    const step2 = trees.afterAction("u", edited, "gesture-tap", []);
+    expect(step2.mode).toBe("unchanged");
     expect(step2.unchangedFromPrevious).toBe(true);
   });
 
-  it("falls back to a full tree when a prior diff reverts back to the base tree", () => {
-    const { trees } = memoryWithClock();
-    trees.afterAction("u", LONG_TREE, "describe");
-
-    // Step 1: Row 2 changes from base -> diff.
-    const step1 = LONG_TREE.replace('"Row 2"', '"Row 2" value="on"');
-    expect(trees.afterAction("u", step1, "gesture-tap").mode).toBe("diff");
-
-    // Step 2: Row 2 reverts back to base while Row 5 changes -> fresh full tree (no chaining).
-    const step2 = LONG_TREE.replace('"Row 5"', '"Row 5" value="on"');
-    const second = trees.afterAction("u", step2, "gesture-tap");
-    expect(second).toEqual({
-      mode: "full",
-      identical: false,
-      unchangedFromPrevious: false,
-      note: false,
-      text: full("t-2", step2),
-    });
-  });
-
-  it("sends a full tree when the screen returns to the base tree after a diff", () => {
-    const { trees } = memoryWithClock();
-    trees.afterAction("u", LONG_TREE, "describe");
-
-    const toggledOn = LONG_TREE.replace('"Row 2"', '"Row 2" value="on"');
-    expect(trees.afterAction("u", toggledOn, "gesture-tap").mode).toBe("diff");
-
-    // Toggling back off returns to LONG_TREE; sending a plain unchanged note
-    // would not tell the agent that the previous diff no longer applies.
-    const toggledOff = trees.afterAction("u", LONG_TREE, "gesture-tap");
-    expect(toggledOff).toEqual({
-      mode: "full",
-      identical: true,
-      unchangedFromPrevious: false,
-      note: false,
-      text: full("t-2", LONG_TREE),
-    });
-  });
-
-  it("counts diffs and unchanged notes together toward the consecutive cap", () => {
+  it("counts changes, diffs, and unchanged notes together toward the consecutive cap", () => {
     const { trees } = memoryWithClock();
     trees.afterAction("u", LONG_TREE, "gesture-tap");
     const edited1 = LONG_TREE.replace('"Row 2"', '"Row 2" value="on"');
     const edited2 = edited1.replace('"Row 5"', '"Row 5" value="on"');
 
     expect(trees.afterAction("u", LONG_TREE, "await-ui-element").mode).toBe("unchanged");
-    expect(trees.afterAction("u", edited1, "gesture-tap").mode).toBe("diff");
+    expect(trees.afterAction("u", edited1, "gesture-tap", ["~ Row 2"]).mode).toBe("changes");
     expect(trees.afterAction("u", edited2, "gesture-tap").mode).toBe("diff");
     // Fourth non-full result in a row refreshes the full tree under a new id.
     const refreshed = trees.afterAction("u", edited2, "gesture-tap");
     expect(refreshed.mode).toBe("full");
-    expect(refreshed.text).toBe(full("t-2", edited2));
+    expect(refreshed.text).toBe(full("t-4", edited2));
   });
 
   it("falls back to the full tree when most of the tree changed", () => {
@@ -384,18 +373,15 @@ describe("formatTreeDiff", () => {
       shortBefore,
       ...Array.from(
         { length: 12 },
-        (_, i) => `Row ${i + 3}:\n  Featured Episode ${i + 3} — Season 1\n  Trending Now ${i + 3}`
+        (_, i) => `Row ${i + 3}:\n  Featured Episode ${i + 3}, Season 1\n  Trending Now ${i + 3}`
       ),
     ].join("\n");
     const longAfter = longBefore
       .replace("→ See all", "  See all")
       .replace("  Delta\n  See all", "  Delta\n→ See all");
 
-    const diff = formatTreeDiff(longBefore, longAfter, "yf1-1", "describe");
-    expect(diff).toEqual({
-      mode: "diff",
-      text: [
-        treeDiffHeader("yf1-1", "describe"),
+    expect(formatTreeDiff(longBefore, longAfter)).toBe(
+      [
         "    Bravo",
         "- → See all",
         "+   See all",
@@ -405,8 +391,8 @@ describe("formatTreeDiff", () => {
         "-   See all",
         "+ → See all",
         "  Row 3:",
-      ].join("\n"),
-    });
+      ].join("\n")
+    );
   });
 
   it("detects pure line reordering such as swapped DOM siblings", () => {
@@ -417,12 +403,10 @@ describe("formatTreeDiff", () => {
     const before = lines.join("\n");
     const swapped = [...lines];
     [swapped[5], swapped[6]] = [swapped[6]!, swapped[5]!];
-    const after = swapped.join("\n");
 
-    const diff = formatTreeDiff(before, after, "c1-1", "describe");
-    expect(diff?.mode).toBe("diff");
-    expect(diff?.text).toContain('-   button "Item 5"');
-    expect(diff?.text).toContain('+   button "Item 5"');
+    const diff = formatTreeDiff(before, swapped.join("\n"));
+    expect(diff).toContain('-   button "Item 5"');
+    expect(diff).toContain('+   button "Item 5"');
   });
 
   it("counts repeated lines by multiset multiplicity with surrounding context", () => {
@@ -430,21 +414,12 @@ describe("formatTreeDiff", () => {
     const before = `${LONG_TREE}\n${dup}\n${dup}`;
     const after = `${LONG_TREE}\n${dup}`;
 
-    expect(formatTreeDiff(before, after, "t-1", "gesture-tap")).toEqual({
-      mode: "diff",
-      text: `${treeDiffHeader("t-1", "gesture-tap")}\n  ${dup}\n- ${dup}`,
-    });
-    expect(formatTreeDiff(after, before, "t-1", "gesture-tap")).toEqual({
-      mode: "diff",
-      text: `${treeDiffHeader("t-1", "gesture-tap")}\n  ${dup}\n+ ${dup}`,
-    });
+    expect(formatTreeDiff(before, after)).toBe(`  ${dup}\n- ${dup}`);
+    expect(formatTreeDiff(after, before)).toBe(`  ${dup}\n+ ${dup}`);
   });
 
-  it("treats a single trailing newline difference as unchanged", () => {
-    expect(formatTreeDiff(LONG_TREE, `${LONG_TREE}\n`, "t-1", "gesture-tap")).toEqual({
-      mode: "unchanged",
-      text: unchangedTreeNote("t-1", "gesture-tap"),
-    });
+  it("finds no diff when only a single trailing newline differs", () => {
+    expect(formatTreeDiff(LONG_TREE, `${LONG_TREE}\n`)).toBeNull();
   });
 });
 

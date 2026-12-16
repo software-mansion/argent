@@ -1,21 +1,15 @@
 /**
  * Shrinks or omits an element tree the agent already has. The tree appended
- * after an interaction is often identical to, or differs by only a few lines
- * from, the last full tree (a wait, a toggle, typing into a field, a swipe at
- * the end of a list), and every full copy stays in context for the rest of the
- * session. An identical tree is replaced by a note; a slightly changed tree is
- * replaced by an order-preserving cumulative `-` / `+` line diff against the
- * last full tree.
- *
- * The id is what makes both notes and diffs safe. This process cannot tell
- * which agent on the connection received a tree (a parent and its subagents
- * share one), nor whether a client still holds an old result. Every diff is
- * computed purely against one named full tree rather than chained across turns,
- * so an agent only ever applies one diff on top of the id it holds — and if it
- * does not find that id in its context, it knows to call `describe`. When a
- * later tree reverts or drops lines from a prior diff (including returning to
- * the base tree after a diff), we send a fresh full tree instead of expecting
- * the agent to notice the silence or chaining off the previous turn.
+ * after an interaction often matches, or differs in a few elements from, the
+ * tree the agent read last (a wait, a toggle, typing into a field), and every
+ * full copy stays in context for the rest of the session. An identical tree is
+ * replaced by a note. A changed tree is replaced by the element changes
+ * `describe` reports since this session's last read of the device, or, when
+ * those are missing or incomplete, by a `-` / `+` line diff. Each shortened
+ * tree gets its own id and names the id it changes, so an agent that lacks that
+ * id knows to call `describe`. This process cannot tell which agent on the
+ * connection received a tree (a parent and its subagents share one), nor
+ * whether a client still holds an old result.
  */
 
 import { randomInt } from "node:crypto";
@@ -37,10 +31,10 @@ export const MAX_UNCHANGED_IN_A_ROW = 3;
 export const UNCHANGED_MAX_AGE_MS = 5 * 60_000;
 
 /**
- * A diff is sent only when it is at most this fraction of the full tree's
- * length (at least a 40% reduction). Larger changes (navigation, scroll, big
- * modals) fall back to the full tree so the agent never has to reconstruct a
- * mostly-replaced screen from a long diff.
+ * Changes or a diff are sent only when at most this fraction of the full
+ * tree's length (at least a 40% reduction). Larger changes (navigation, big
+ * modals) send the full tree, so the agent never rebuilds a mostly replaced
+ * screen from a long list.
  */
 const MAX_DIFF_RATIO = 0.6;
 
@@ -50,38 +44,32 @@ const MAX_EDIT_DISTANCE = 256;
 /** Unchanged lines shown before and after each diff hunk to disambiguate duplicates/order. */
 const CONTEXT_LINES = 1;
 
-type TreeRenderMode = "full" | "diff" | "unchanged";
+/**
+ * Starts the line `describe` adds when it caps its changes or elements moved:
+ * the changes then leave out what the agent needs, such as new places to tap.
+ */
+const INCOMPLETE_CHANGES_PREFIX = "… ";
 
-interface PriorDiffLines {
-  removed: string[];
-  added: string[];
-}
+type TreeRenderMode = "full" | "changes" | "diff" | "unchanged";
 
 interface SentTree {
+  /** The id of the tree the agent read last: a full tree, or one changed by a short result. */
   id: string;
   tree: string;
-  /** The exact tree observed on the immediately previous turn for this device. */
-  lastTree: string;
-  /** The tool whose result carried the full tree. */
+  /** The tool whose result carried that tree. */
   tool: string;
+  /** When the last full tree was sent. */
   sentAt: number;
-  /** Non-full results (notes or diffs) sent in place of this tree since. */
+  /** Short results (notes, changes, or diffs) sent since the last full tree. */
   shortResults: number;
-  /**
-   * Removed/added lines of the last diff emitted against `tree`, or `null` if
-   * no diff has been emitted since `tree` was sent in full. Used solely as a
-   * monotonicity guard: if a later step reverts or drops any of these lines
-   * (including returning to `tree` itself), we fall back to a fresh full tree.
-   */
-  priorDiff: PriorDiffLines | null;
 }
 
 interface AfterAction {
-  /** The text to append: the full tree under its id line, a diff, or a note. */
+  /** The text to append: the full tree under its id line, changes, a diff, or a note. */
   text: string;
   /** How the tree was rendered. */
   mode: TreeRenderMode;
-  /** The tree is the one last sent in full for the device, whether or not a note replaced it. */
+  /** The tree is the one the agent read last for the device, whether or not a note replaced it. */
   identical: boolean;
   /** The tree matched the immediately previous turn's tree (ignoring a single trailing newline). */
   unchangedFromPrevious: boolean;
@@ -95,8 +83,16 @@ export interface TreeMemory {
    * call. Returns the id to send with it.
    */
   sent(udid: string, tree: string, toolName: string): string;
-  /** What to append after an action: the full tree, a diff, or a note. */
-  afterAction(udid: string, tree: string, toolName: string): AfterAction;
+  /**
+   * What to append after an action: the full tree, `changes` from `describe`,
+   * a diff, or a note.
+   */
+  afterAction(
+    udid: string,
+    tree: string,
+    toolName: string,
+    changes?: readonly string[]
+  ): AfterAction;
   /** Drops the tree of a device: the result that carried it did not reach the agent. */
   forget(udid: string): void;
 }
@@ -116,28 +112,14 @@ export function unchangedTreeNote(id: string, tool: string): string {
   return `Element tree matches \`${id}\` from an earlier \`${tool}\` result. Actions may have effects the tree omits. Call \`describe\` if you lack that tree.`;
 }
 
-/** Header line that introduces a cumulative diff against full tree `id`. */
-export function treeDiffHeader(id: string, tool: string): string {
-  return `Diff against \`${id}\` (\`${tool}\`) — all other lines match \`${id}\` (- gone, + new; call \`describe\` if you lack \`${id}\`):`;
+/** Header line of element changes that turn tree `base` into tree `id`. */
+export function treeChangesHeader(id: string, base: string): string {
+  return `Tree id: ${id}, \`${base}\` with these changes (+ new, - gone, ~ changed; call \`describe\` if you lack \`${base}\`):`;
 }
 
-function countLines(lines: readonly string[]): Map<string, number> {
-  const counts = new Map<string, number>();
-  for (const line of lines) counts.set(line, (counts.get(line) ?? 0) + 1);
-  return counts;
-}
-
-/** True when every line in `subset` appears at least as many times in `superset`. */
-function isMultisetSubset(subset: readonly string[], superset: readonly string[]): boolean {
-  if (subset.length === 0) return true;
-  if (subset.length > superset.length) return false;
-  const counts = countLines(superset);
-  for (const line of subset) {
-    const left = counts.get(line) ?? 0;
-    if (left === 0) return false;
-    counts.set(line, left - 1);
-  }
-  return true;
+/** Header line of a line diff that turns tree `base` into tree `id`. */
+export function treeDiffHeader(id: string, base: string): string {
+  return `Tree id: ${id}, \`${base}\` with these lines (- gone, + new; call \`describe\` if you lack \`${base}\`):`;
 }
 
 /**
@@ -295,57 +277,28 @@ function splitTreeLines(tree: string): string[] {
   return stripTrailingNewline(tree).split("\n");
 }
 
-interface TreeDiffResult {
-  mode: "unchanged" | "diff";
-  text: string;
-  removed: string[];
-  added: string[];
-}
-
-function computeTreeDiff(
-  base: string,
-  next: string,
-  id: string,
-  tool: string
-): TreeDiffResult | null {
-  if (treeMetaSignature(base) !== treeMetaSignature(next)) return null;
-  if (base === next) {
-    return { mode: "unchanged", text: unchangedTreeNote(id, tool), removed: [], added: [] };
-  }
-  const before = splitTreeLines(base);
-  const after = splitTreeLines(next);
-  const ops = diffLines(before, after);
-  if (ops === null) return null;
-
-  const removed: string[] = [];
-  const added: string[] = [];
-  for (const op of ops) {
-    if (op.kind === "del") removed.push(op.line);
-    else if (op.kind === "ins") added.push(op.line);
-  }
-  if (removed.length === 0 && added.length === 0) {
-    // Only trailing-newline formatting differed (not line content or order).
-    return { mode: "unchanged", text: unchangedTreeNote(id, tool), removed, added };
-  }
-
-  const text = [treeDiffHeader(id, tool), ...renderHunks(ops)].join("\n");
-  if (text.length > Math.floor(next.length * MAX_DIFF_RATIO)) return null;
-  return { mode: "diff", text, removed, added };
-}
-
 /**
- * Computes an order-preserving `-` / `+` line diff (with surrounding context)
- * from `base` to `next`. Returns `null` when metadata changed, when line edits
- * exceed the bound, or when the diff exceeds `MAX_DIFF_RATIO` of `next`.
+ * An order-preserving `-` / `+` line diff (with surrounding context) from
+ * `base` to `next`, without a header. Null when the trees are identical, when
+ * line edits exceed the bound, or when the diff exceeds `MAX_DIFF_RATIO` of
+ * `next`.
  */
-export function formatTreeDiff(
-  base: string,
-  next: string,
-  id: string,
-  tool: string
-): { mode: "unchanged" | "diff"; text: string } | null {
-  const diff = computeTreeDiff(base, next, id, tool);
-  return diff ? { mode: diff.mode, text: diff.text } : null;
+export function formatTreeDiff(base: string, next: string): string | null {
+  const ops = diffLines(splitTreeLines(base), splitTreeLines(next));
+  if (ops === null || ops.every((op) => op.kind === "eq")) return null;
+  const text = renderHunks(ops).join("\n");
+  return fitsRatio(text, next) ? text : null;
+}
+
+function fitsRatio(text: string, tree: string): boolean {
+  return text.length <= Math.floor(tree.length * MAX_DIFF_RATIO);
+}
+
+function usableChanges(changes: readonly string[] | undefined, tree: string): string | null {
+  if (!changes || changes.length === 0) return null;
+  if (changes.some((line) => line.startsWith(INCOMPLETE_CHANGES_PREFIX))) return null;
+  const text = changes.join("\n");
+  return fitsRatio(text, tree) ? text : null;
 }
 
 /** Tells the ids of this process from those of an earlier one in the same conversation. */
@@ -356,8 +309,8 @@ function randomTag(): string {
 }
 
 /**
- * One per MCP session. It holds the last full tree per device, a few kB each.
- * An exact equality check runs first so identical trees skip diffing.
+ * One per MCP session. It holds the tree the agent read last per device, a few
+ * kB each. An exact equality check runs first so identical trees skip diffing.
  */
 export function createTreeMemory(
   now: () => number = Date.now,
@@ -365,83 +318,69 @@ export function createTreeMemory(
 ): TreeMemory {
   const lastSent = new Map<string, SentTree>();
   let count = 0;
+  const nextId = () => `${tag}-${++count}`;
 
   const sent = (udid: string, tree: string, toolName: string): string => {
-    const id = `${tag}-${++count}`;
+    const id = nextId();
     lastSent.set(udid, {
       id,
       tree,
-      lastTree: tree,
       tool: normalizeToolName(toolName),
       sentAt: now(),
       shortResults: 0,
-      priorDiff: null,
     });
     return id;
   };
 
+  const canShorten = (last: SentTree | undefined, tree: string): last is SentTree =>
+    last !== undefined &&
+    last.shortResults < MAX_UNCHANGED_IN_A_ROW &&
+    now() - last.sentAt <= UNCHANGED_MAX_AGE_MS &&
+    treeMetaSignature(last.tree) === treeMetaSignature(tree);
+
+  const shortened = (
+    last: SentTree,
+    tree: string,
+    toolName: string,
+    changes: readonly string[] | undefined
+  ): { text: string; mode: TreeRenderMode } | null => {
+    const changeText = usableChanges(changes, tree);
+    const diff = changeText === null ? formatTreeDiff(last.tree, tree) : null;
+    if (changeText === null && diff === null) return null;
+    const id = nextId();
+    const text =
+      changeText !== null
+        ? `${treeChangesHeader(id, last.id)}\n${changeText}`
+        : `${treeDiffHeader(id, last.id)}\n${diff}`;
+    last.id = id;
+    last.tree = tree;
+    last.tool = normalizeToolName(toolName);
+    last.shortResults += 1;
+    return { text, mode: changeText !== null ? "changes" : "diff" };
+  };
+
   return {
     sent,
-    afterAction(udid, tree, toolName) {
+    afterAction(udid, tree, toolName, changes) {
       const last = lastSent.get(udid);
       const identical =
         last !== undefined && stripTrailingNewline(last.tree) === stripTrailingNewline(tree);
-      const unchangedFromPrevious = isEffectivelyUnchangedTree(last?.lastTree, tree);
-      const canShorten =
-        last !== undefined &&
-        last.shortResults < MAX_UNCHANGED_IN_A_ROW &&
-        now() - last.sentAt <= UNCHANGED_MAX_AGE_MS;
+      const unchangedFromPrevious = isEffectivelyUnchangedTree(last?.tree, tree);
 
-      if (canShorten) {
+      if (canShorten(last, tree)) {
         if (identical) {
-          // Returning to the base tree after a diff is a revert (e.g. toggling
-          // a switch on then off): send the full tree instead of an unchanged
-          // note so the agent never assumes the earlier diff still applies.
-          if (last.priorDiff === null) {
-            last.shortResults += 1;
-            last.lastTree = tree;
-            return {
-              text: unchangedTreeNote(last.id, last.tool),
-              mode: "unchanged",
-              identical: true,
-              unchangedFromPrevious,
-              note: true,
-            };
-          }
-        } else {
-          const diff = computeTreeDiff(last.tree, tree, last.id, last.tool);
-          if (diff !== null) {
-            if (diff.mode === "unchanged") {
-              if (last.priorDiff === null) {
-                last.shortResults += 1;
-                last.lastTree = tree;
-                return {
-                  text: diff.text,
-                  mode: "unchanged",
-                  identical: true,
-                  unchangedFromPrevious,
-                  note: true,
-                };
-              }
-            } else {
-              const monotonic =
-                last.priorDiff === null ||
-                (isMultisetSubset(last.priorDiff.removed, diff.removed) &&
-                  isMultisetSubset(last.priorDiff.added, diff.added));
-              if (monotonic) {
-                last.shortResults += 1;
-                last.lastTree = tree;
-                last.priorDiff = { removed: diff.removed, added: diff.added };
-                return {
-                  text: diff.text,
-                  mode: "diff",
-                  identical: false,
-                  unchangedFromPrevious,
-                  note: false,
-                };
-              }
-            }
-          }
+          last.shortResults += 1;
+          return {
+            text: unchangedTreeNote(last.id, last.tool),
+            mode: "unchanged",
+            identical,
+            unchangedFromPrevious,
+            note: true,
+          };
+        }
+        const short = shortened(last, tree, toolName, changes);
+        if (short !== null) {
+          return { ...short, identical, unchangedFromPrevious, note: false };
         }
       }
 

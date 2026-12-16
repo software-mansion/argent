@@ -22,6 +22,7 @@ import {
   isVisualActionTool,
   evaluateAdaptiveScreenshot,
   describedTree,
+  describedChanges,
   awaitScreenSettled,
   captureSettledScreen,
   AUTO_DESCRIBE_HEADER,
@@ -269,8 +270,8 @@ export async function startMcpServer(options: StartMcpServerOptions): Promise<vo
    * The element tree the agent would otherwise have to fetch with a `describe`
    * round-trip before its next tap. Measured on Sonnet over 70 runs: −21%
    * turns, −23% wall time, −17% cost at equal task success (see PR #958). The
-   * tree is a few hundred tokens per action. A tree identical to the last one
-   * sent for the device is replaced by a note (unchanged-tree.ts).
+   * tree is a few hundred tokens per action. A tree the agent already has is
+   * replaced by a note, and a changed one by what changed (unchanged-tree.ts).
    */
   async function captureTreeBlocks(
     udid: string,
@@ -282,11 +283,14 @@ export async function startMcpServer(options: StartMcpServerOptions): Promise<vo
     try {
       const d = await callTool(
         "describe",
-        { udid },
+        { udid, changes: true },
         { signal, headers: { [REUSE_SETTLED_TREE_HEADER]: "1" } }
       );
       const tree = describedTree(d.result);
-      const shown = tree === undefined ? undefined : trees.afterAction(udid, tree, toolName);
+      const shown =
+        tree === undefined
+          ? undefined
+          : trees.afterAction(udid, tree, toolName, describedChanges(d.result));
       onOutcome?.({
         describeResult: d.result,
         treeText: tree,
@@ -308,6 +312,7 @@ export async function startMcpServer(options: StartMcpServerOptions): Promise<vo
       const text = `${AUTO_DESCRIBE_HEADER}\n${escapeControlChars(shown.text)}`;
       return [{ type: "text" as const, text }];
     } catch (e) {
+      trees.forget(udid);
       onOutcome?.({
         describeResult: undefined,
         treeText: undefined,

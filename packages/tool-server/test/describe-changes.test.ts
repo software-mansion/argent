@@ -15,7 +15,7 @@ describe("describe changes", () => {
     ).toBeUndefined();
   });
 
-  it("lists elements that came, went, or changed state, and ignores moves", () => {
+  it("lists elements that came, went, or changed state, and counts moves", () => {
     const wifiOff = el("AXSwitch", "Wi-Fi", 0.2, { value: "0" });
     recordScreenChanges(
       "d",
@@ -41,6 +41,7 @@ describe("describe changes", () => {
       '+ [e4] AXButton "Done"',
       '~ [e2] AXSwitch "Wi-Fi" value="1" (was value="0")',
       '- AXButton "Edit"',
+      "… 1 element moved; call describe for its place",
     ]);
   });
 
@@ -113,7 +114,10 @@ describe("describe changes", () => {
       undefined,
       "ax-service"
     );
-    expect(lines).toEqual(['+ AXTextField "Middle name"']);
+    expect(lines).toEqual([
+      '+ AXTextField "Middle name"',
+      "… 1 element moved; call describe for its place",
+    ]);
   });
 
   it("shows a scrolled Android form without changes to its fields", () => {
@@ -126,7 +130,11 @@ describe("describe changes", () => {
       undefined,
       "uiautomator"
     );
-    expect(lines).toEqual(['+ TextField "Phone"', '- TextField "First"']);
+    expect(lines).toEqual([
+      '+ TextField "Phone"',
+      '- TextField "First"',
+      "… 2 elements moved; call describe for their places",
+    ]);
   });
 
   it("names the row a Mac app lost, whose texts are values and whose buttons look alike", () => {
@@ -151,7 +159,11 @@ describe("describe changes", () => {
       new Map(after.map((r) => r.ref)),
       "macos-fallback"
     );
-    expect(lines).toEqual(['- AXStaticText value="Eggs"', '- [e2] AXButton "Delete"']);
+    expect(lines).toEqual([
+      '- AXStaticText value="Eggs"',
+      '- AXButton "Delete"',
+      "… 2 elements moved; call describe for their places",
+    ]);
   });
 
   it("pairs a Mac app's texts by place, not by an empty label", () => {
@@ -171,7 +183,39 @@ describe("describe changes", () => {
     expect(lines).toEqual([
       '~ AXStaticText value="Total: 1" (was value="Total: 2")',
       '- AXStaticText value="Milk"',
+      "… 1 element moved; call describe for its place",
     ]);
+  });
+
+  it("names an element's new ref and leaves a gone element's ref out", () => {
+    const save = el("AXButton", "Save", 0.1);
+    const close = el("AXButton", "Close", 0.2);
+    recordScreenChanges(
+      "d",
+      [save, close],
+      new Map([
+        [save, "e1"],
+        [close, "e2"],
+      ]),
+      "ax-service"
+    );
+    const saveAgain = el("AXButton", "Save", 0.1);
+    const lines = recordScreenChanges("d", [saveAgain], new Map([[saveAgain, "e7"]]), "ax-service");
+    expect(lines).toEqual(['~ [e7] AXButton "Save" (was [e1])', '- AXButton "Close"']);
+  });
+
+  it("compares a session's describe with that session's last one", () => {
+    const off = el("AXSwitch", "Wi-Fi", 0.2, { value: "0" });
+    const on = el("AXSwitch", "Wi-Fi", 0.2, { value: "1" });
+    recordScreenChanges("d", [off], undefined, "ax-service", "agent");
+    recordScreenChanges("d", [on], undefined, "ax-service", "other");
+    recordScreenChanges("d", [on], undefined, "ax-service");
+
+    expect(recordScreenChanges("d", [on], undefined, "ax-service", "agent")).toEqual([
+      '~ AXSwitch "Wi-Fi" value="1" (was value="0")',
+    ]);
+    expect(recordScreenChanges("d", [on], undefined, "ax-service")).toEqual([]);
+    expect(recordScreenChanges("d", [on], undefined, "ax-service", "new")).toBeUndefined();
   });
 
   it("keeps removals in view when it caps a large change", () => {

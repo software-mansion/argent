@@ -118,6 +118,7 @@ export {
   normalizeToolName,
   getAutoScreenshotDelayMs,
   describedTree,
+  describedChanges,
   awaitScreenSettled,
   captureSettledScreen,
   withDeadline,

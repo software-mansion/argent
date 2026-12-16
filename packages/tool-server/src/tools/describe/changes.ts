@@ -8,12 +8,14 @@ import { labelIsText } from "../../utils/element-refs";
  * is known by its role and its identifier when no other element has it, else
  * also by its label, unless the label is a text field's text. A
  * moved element is not a change, so a scroll shows only the rows that came in
- * and went out.
+ * and went out, and a count of the moved ones. A caller with a session gets
+ * the changes since its own last describe of the device.
  */
 interface ElementState {
   key: string;
   ref?: string;
   frame: DescribeFrame;
+  /** Its role, label and identifier, without its ref. */
   name: string;
   label?: string;
   /** No other element of the describe has its role and identifier. */
@@ -25,6 +27,7 @@ interface ElementState {
 
 const MAX_CHANGE_LINES = 12;
 const SAME_PLACE = 0.02;
+const MAX_BASELINES = 64;
 
 const lastSeen = new Map<string, ElementState[]>();
 
@@ -56,7 +59,7 @@ function elementState(
     key: `${n.role}${labelInKey ? label : ""}${id}`,
     ref,
     frame: n.frame,
-    name: `${ref ? `[${ref}] ` : ""}${n.role}${label}${id}`,
+    name: `${n.role}${label}${id}`,
     ...(labelInKey ? {} : { label: n.label ?? "" }),
     uniqueId,
     appId: !n.identifier?.startsWith("android:"),
@@ -82,7 +85,13 @@ function elementStates(
 }
 
 function withState(e: ElementState): string {
-  return e.state ? `${e.name} ${e.state}` : e.name;
+  const name = e.ref ? `[${e.ref}] ${e.name}` : e.name;
+  return e.state ? `${name} ${e.state}` : name;
+}
+
+/** A gone element's ref no longer names anything, so its line leaves it out. */
+function goneLine(e: ElementState): string {
+  return `- ${withState({ ...e, ref: undefined })}`;
 }
 
 function byKey(elements: readonly ElementState[]): Map<string, ElementState[]> {
@@ -99,6 +108,7 @@ function changeLine(previous: ElementState, e: ElementState): string | undefined
   if (previous.state !== e.state && (previous.state || was.length === 0)) {
     was.push(previous.state || "no value or state");
   }
+  if (previous.ref && e.ref && previous.ref !== e.ref) was.push(`[${previous.ref}]`);
   return was.length > 0 ? `~ ${withState(e)} (was ${was.join(" ")})` : undefined;
 }
 
@@ -106,6 +116,7 @@ interface ChangeLines {
   added: string[];
   changed: string[];
   removed: string[];
+  moved: number;
 }
 
 function samePlace(a: DescribeFrame, b: DescribeFrame): boolean {
@@ -146,16 +157,15 @@ function pairUp(
 
 function diffLines(before: readonly ElementState[], after: readonly ElementState[]): ChangeLines {
   const { previous, unpaired } = pairUp(before, after);
-  const lines: ChangeLines = { added: [], changed: [], removed: [] };
+  const lines: ChangeLines = { added: [], changed: [], removed: [], moved: 0 };
   for (const e of after) {
     const p = previous.get(e);
+    const line = p && changeLine(p, e);
     if (!p) lines.added.push(`+ ${withState(e)}`);
-    else {
-      const line = changeLine(p, e);
-      if (line) lines.changed.push(line);
-    }
+    else if (line) lines.changed.push(line);
+    else if (!samePlace(p.frame, e.frame)) lines.moved++;
   }
-  for (const e of [...unpaired.values()].flat()) lines.removed.push(`- ${withState(e)}`);
+  for (const e of [...unpaired.values()].flat()) lines.removed.push(goneLine(e));
   return lines;
 }
 
@@ -184,20 +194,40 @@ function capped({ added, changed, removed }: ChangeLines): string[] {
   return [...shown, `… ${total - shown.length} more changes; call describe for the tree`];
 }
 
+function movedLine(moved: number): string[] {
+  if (moved === 0) return [];
+  if (moved === 1) return ["… 1 element moved; call describe for its place"];
+  return [`… ${moved} elements moved; call describe for their places`];
+}
+
+function changeText(lines: ChangeLines): string[] {
+  return [...capped(lines), ...movedLine(lines.moved)];
+}
+
+function remember(key: string, states: ElementState[]): void {
+  lastSeen.delete(key);
+  lastSeen.set(key, states);
+  if (lastSeen.size > MAX_BASELINES) lastSeen.delete(lastSeen.keys().next().value!);
+}
+
 /**
  * Record the elements of a describe of `deviceId` and return the change lines
- * against the previous one, or `undefined` when there was none.
+ * against the previous one, or `undefined` when there was none. With a
+ * `session`, the previous one is that session's last describe of the device.
  */
 export function recordScreenChanges(
   deviceId: string,
   nodes: readonly DescribeNode[],
   refs: ReadonlyMap<DescribeNode, string> | undefined,
-  source: DescribeSource
+  source: DescribeSource,
+  session?: string
 ): string[] | undefined {
   const now = elementStates(nodes, refs, source);
-  const before = lastSeen.get(deviceId);
-  lastSeen.set(deviceId, now);
-  return before && capped(diffLines(before, now));
+  const sessionKey = session === undefined ? undefined : JSON.stringify([deviceId, session]);
+  const before = lastSeen.get(sessionKey ?? deviceId);
+  remember(deviceId, now);
+  if (sessionKey !== undefined) remember(sessionKey, now);
+  return before && changeText(diffLines(before, now));
 }
 
 /** Test helper: forgets every device's last describe. */

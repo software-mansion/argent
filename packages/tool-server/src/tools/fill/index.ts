@@ -152,11 +152,13 @@ export function createFillTool(registry: Registry): ToolDefinition<Params, FillR
 
   return {
     id: "fill",
-    description: `Set the text of the focused text field to exactly \`text\`, replacing what it holds; "" clears it. Tap the field first, or pass its \`ref\` or \`selector\` to tap it here.
-Returns { verified }, never the text: true when the field was read back holding the text, false on a physical iPhone, where nothing can read it back.
-Fails with FILL_TARGET_NOT_TEXT_FIELD when \`ref\` or \`selector\` names no text field, FILL_TARGET_NOT_FOCUSED when the field that had focus keeps it after the tap, the ELEMENT_* codes of \`gesture-tap\` for \`ref\` or \`selector\`, FILL_NO_FOCUSED_FIELD when nothing editable has focus, FILL_NOT_VERIFIED when the field does not read back the text or the device does not answer in time, FILL_UNSUPPORTED_FIELD for a field that cannot take the text (a date or time input, a newline in a single-line field; on Chromium also text over the field's maxlength, text a number input does not hold as a number, whitespace around an email address, or focus in a cross-origin frame, a closed shadow root or an <embed>; nothing is changed). Fails if the device's ax-service or devtools helper predates fill; update argent. Not supported on TV targets or Vega.`,
+    description: `Set a text field to exactly \`text\`, replacing what it holds; "" clears it. Pass the field's \`ref\` or \`selector\` to tap it first, or fill the focused field.
+Use when entering text into a field: one call instead of a tap and \`keyboard\`. Use \`keyboard\` for named keys such as enter.
+Returns { verified }, never the text: false on a physical iPhone, where nothing can read the field back.
+Fails with FILL_TARGET_NOT_TEXT_FIELD, FILL_TARGET_NOT_FOCUSED, the ELEMENT_* codes of \`gesture-tap\`, FILL_NO_FOCUSED_FIELD, FILL_NOT_VERIFIED (re-read the field), or FILL_UNSUPPORTED_FIELD (nothing changed; a date or time input, a newline in a single-line field, or text a web input rejects): then tap the field and use \`keyboard\`. Not supported on TV targets or Vega.`,
     zodSchema,
-    hideFromMcp: true,
+    alwaysLoad: true,
+    searchHint: "fill set replace clear text field input form ref selector",
     interaction: {
       // Never quote `text`: it may be a credential, and these messages reach
       // the event log.

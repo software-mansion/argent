@@ -560,6 +560,7 @@ The summary lists the overall status, the percentage of changed pixels, up to 10
 | `gesture-rotate`         | Two-finger circular arc that rotates on-screen content                                       |
 | `gesture-custom`         | Send an arbitrary sequence of touch events for complex gestures                              |
 | `keyboard`               | Type text, clear the focused field, or press special keys (with optional `repeat` for `key`) |
+| `fill`                   | Set the text of a text field, which it can tap first by `ref` or `selector`                  |
 | `paste`                  | Put text on the device clipboard and paste it (sim/emu), or insert it in a Mac app           |
 | `clipboard`              | Read the clipboard (iOS simulator, iPhone) or set it (sim/iPhone/emu) without a paste        |
 | `run-sequence`           | Execute several interaction steps in a single call                                           |
@@ -590,6 +591,19 @@ Argent rejects a `gesture-custom` call with an empty `events` list. To observe a
 - Stopping the simulator-server of the device lifts the finger if it can and then forgets it. If the simulator-server stops while a `gesture-custom` call runs, Argent forgets the finger that the call leaves down, so the next touch goes to the new simulator-server.
 
 A `keyboard` call must have `text`, `key`, or `clear: true`. Argent rejects a call without them, and a call with only an empty `text`. In `keyboard`, pass `repeat` with a named `key` to press that key from 1 to 100 times in one call. Argent rejects `repeat` when `key` is omitted. Pass `clear: true` to clear the focused text field before Argent types `text`, or pass `clear: true` alone to empty the field. Argent rejects `clear: true` with `key`. TV targets, Vega, and HarmonyOS do not support `clear: true`. On physical iPhones, `clear: true` deletes up to 100 characters before the caret without readback verification and omits `cleared: true`. On Mac apps, `clear: true` presses `command+a` and then `backspace`. It deletes nothing when `command+a` does not select all the text in the field, for example in an app without an Edit > Select All menu item.
+
+`keyboard` types at the cursor and keeps the text that the field holds. `fill` replaces that text. With no focused field, `keyboard` drops the text and succeeds, and `fill` fails with `FILL_NO_FOCUSED_FIELD`. `fill` reads the field back, except on a physical iPhone. `keyboard` reads the field back only on an iOS simulator, and only when the field is empty before it types. Then `verified: true` tells that the field contains the typed text. A capital that iOS put at the start of a word, and its smart punctuation (curly quotes, guillemets and apostrophes, a dash for two hyphens), still count as the typed text: Both are on by default. `verified` is left out when Argent does not check the field: The field contains text before typing, the text contains Return or Tab, focus moves to another field while typing (as on a code screen that advances one box per digit), or Argent cannot read the field in time (for example, because the app is busy). `verified: false` comes with a `warning`, and the tool does not fail. The field can contain different text for two reasons: The simulator dropped or repeated a key, or the app or iOS changed the text.
+
+`fill` also takes `ref` or `selector`, as `gesture-tap` does. `fill` then taps the field and waits up to 2 seconds for the field to get focus before it sets the text. It types nothing and fails with `FILL_TARGET_NOT_TEXT_FIELD` when the element is not a text field (on Chromium, when it is a button, a link, a select, an image, a checkbox, a radio button, or a slider), and with `FILL_TARGET_NOT_FOCUSED` when the field that had focus keeps it after the tap. A `ref` or `selector` fails as it does for `gesture-tap`.
+
+On Chromium, `fill` fails with `FILL_UNSUPPORTED_FIELD` and changes nothing for:
+
+- text longer than the `maxlength` of the field
+- text that a number input does not hold as a number
+- whitespace around an address in an email input
+- focus in a cross-origin frame, a closed shadow root, or an `<embed>`
+
+When a Chromium page does not answer for 10 seconds (for example, while it shows a JavaScript dialog), `fill` fails with `FILL_NOT_VERIFIED`. If the page does not answer before the edit, `fill` changes nothing.
 
 On an Apple TV simulator, `keyboard` types these characters:
 
@@ -644,22 +658,24 @@ Enable the `always-auto-screenshot` flag to capture an automatic screenshot afte
 - Argent waits at most 15 seconds for the screenshot and the element tree together. If a capture takes longer, the result does not include it.
 - Argent does not send a capture call again after a timeout.
 
-Argent does not repeat an element tree that the agent already has. Each full element tree starts with a `Tree id` line. Argent compares the element tree with the last full element tree that the MCP server returned for the same device. That element tree comes from an earlier action or from a `describe` call.
+Argent does not repeat an element tree that the agent already has. Each element tree has a `Tree id`. Argent compares the element tree with the last element tree that the MCP server returned for the same device. That element tree comes from an earlier action or from a `describe` call.
 
-- When the two are identical, the result contains a note in place of the element tree. The note gives the id of the full element tree and the tool that returned it.
-- When only a few lines change, the result contains a cumulative diff against that id: `-` lines for elements that are gone, and `+` lines for new elements. An element whose label, value, or frame changed appears as one `-` line and one `+` line.
+- When the two are identical, the result contains a note in place of the element tree. The note gives the id of the last element tree and the tool that returned it.
+- When some elements changed, the result contains the changes that `describe` returns with `changes: true`: `+` for an element that appeared, `-` for an element that went, and `~` for an element whose value, state, label, or ref changed. The changes have a new `Tree id` and name the id of the element tree they change.
+- When `describe` returns no changes, or its changes are cut short or leave out moved elements, the result contains a line diff against that id instead: `-` lines that are gone and `+` lines that are new.
 
 The note does not show that the action had no effect. The element tree does not contain all state. For example, text that the agent types in a field can be absent from it.
 
-All agents on one MCP connection share this comparison. An agent that does not have the element tree with the id in the note or diff calls `describe`.
+All agents on one MCP connection share this comparison. An agent that does not have the element tree with the id in the note, changes, or diff calls `describe`.
 
 Argent sends the full element tree again in these cases:
 
-- The diff is more than 60% of the length of the full element tree (for example, on a new screen or after a scroll).
+- The changes or the diff are more than 60% of the length of the full element tree (for example, on a new screen or after a scroll).
+- `describe` cut the changes short at 12 lines, or elements moved, and the line diff is too long.
 - The `Hint`, `Source`, or `Mode` header line of `describe` changed.
-- Argent sent 3 short results (notes or diffs) in a row.
+- Argent sent 3 short results (notes, changes, or diffs) in a row.
 - The last full element tree is more than 5 minutes old.
-- The client canceled the call that returned the last full element tree.
+- The client canceled the call that returned the last element tree, or the element tree read failed.
 
 A `describe` call always returns the full element tree, with its `Tree id`. With `raw: true` or the `disable-auto-describe` flag, a `describe` result has no `Tree id`.
 
@@ -1594,14 +1610,13 @@ Argent hides `update-argent`, `dismiss-update`, and the update reminder when `AR
 
 ## SDK-only tools
 
-Argent hides these tools from MCP, so the agent does not see them. Call them with the [Argent SDK](./node-client.mdx), `argent run <name>`, or a `tool:` step in an E2E test. The SDK exports the `UiTree`, `ForegroundApp`, and `FillResult` result types.
+Argent hides these tools from MCP, so the agent does not see them. Call them with the [Argent SDK](./node-client.mdx), `argent run <name>`, or a `tool:` step in an E2E test. The SDK exports the `UiTree` and `ForegroundApp` result types.
 
 | Tool                                     | Description                                                              | Tool for the agent                               |
 | ---------------------------------------- | ------------------------------------------------------------------------ | ------------------------------------------------ |
 | `terminate-app`                          | Stop an app without relaunching it                                       | `restart-app`                                    |
 | `ui-tree`                                | Get the raw accessibility tree as nested JSON, iOS simulator and Android | `describe`                                       |
 | `foreground-app`                         | Get the app in front, iOS simulator and Android                          | None                                             |
-| `fill`                                   | Set the text of the focused text field                                   | `keyboard`                                       |
 | `e2e-check`                              | Check an E2E test without a device. Use `argent e2e check` instead       | `e2e-execute`                                    |
 | `native-devtools-status`                 | Check whether native devtools are connected and injection is prepared    | Any other `native-*` tool                        |
 | `native-describe-screen`                 | Read the app’s native accessibility screen description                   | `describe`                                       |
@@ -1617,7 +1632,6 @@ Some agent tools do not always give the same result as the hidden tool:
 
 - `restart-app` always relaunches the app. No agent tool leaves an app stopped. When the app is not installed, `restart-app` fails and `terminate-app` succeeds.
 - `describe` returns pruned text with one line for each element, not the raw tree. On an iOS simulator, the text does not show which element contains which. `describe` does not give the `hidden`, `covered`, `alertVisible`, `keyboardVisible`, or `foregroundApp` fields.
-- `keyboard` types at the cursor and keeps the text that the field holds. `fill` replaces that text. With no focused field, `keyboard` drops the text and succeeds, and `fill` fails with `FILL_NO_FOCUSED_FIELD`. `fill` reads the field back, except on a physical iPhone. `keyboard` reads the field back only on an iOS simulator, and only when the field is empty before it types. Then `verified: true` tells that the field contains the typed text. A capital that iOS put at the start of a word, and its smart punctuation (curly quotes, guillemets and apostrophes, a dash for two hyphens), still count as the typed text: Both are on by default. `verified` is left out when Argent does not check the field: The field contains text before typing, the text contains Return or Tab, focus moves to another field while typing (as on a code screen that advances one box per digit), or Argent cannot read the field in time (for example, because the app is busy). `verified: false` comes with a `warning`, and the tool does not fail. The field can contain different text for two reasons: The simulator dropped or repeated a key, or the app or iOS changed the text.
 - `native-describe-screen`, `native-find-views`, `native-full-hierarchy`, `native-view-at-point`, `native-user-interactable-view-at-point` and, on iOS after `network-capture-start`, `native-network-logs` return the same `message` as `native-devtools-status` when native devtools are not connected. Their `status` names the remedy, where `native-devtools-status` gives `state`. They fail instead for an Apple system app and for an app that a device provider did not lend. `native-profiler-*` do not use native devtools.
 - `describe` shows the disabled and selected states and the VoiceOver hint on an iOS simulator. `describe` does not show the frames in points, the view class, or some traits, such as `toggleButton`. `native-describe-screen` returns them.
 - `chromium-storage` with no key returns every entry. Through `debugger-evaluate`, a bare `localStorage` returns `{}`, so use `Object.fromEntries(Object.entries(localStorage))`.
@@ -1626,17 +1640,6 @@ Some agent tools do not always give the same result as the hidden tool:
 - `react-profiler-component-source` fails when `project_root` is not on the computer of the tool-server. `react-profiler-analyze` returns the report with a `warning`. When no component in the report table is in `project_root`, the `warning` says so. This can mean that all components in the table are library components, or that `project_root` is wrong. When `project_root` holds no components, `react-profiler-analyze` uses the project root that Metro reports, and the `warning` says so.
 - `react-profiler-renders` reads only the top 30 levels of the React fiber tree and counts the mounted components, not the re-renders. For render counts, use `profiler-commit-query` with `mode: "render_counts"` after a profiling session.
 - `e2e-execute` without `prerequisiteAcknowledged` returns the execution prerequisite and runs no step only when the E2E test has a prerequisite. When the E2E test has no prerequisite, `e2e-execute` runs the E2E test.
-
-`fill` also takes `ref` or `selector`, as `gesture-tap` does. `fill` then taps the field and waits up to 2 seconds for the field to get focus before it sets the text. It types nothing and fails with `FILL_TARGET_NOT_TEXT_FIELD` when the element is not a text field (on Chromium, when it is a button, a link, a select, an image, a checkbox, a radio button, or a slider), and with `FILL_TARGET_NOT_FOCUSED` when the field that had focus keeps it after the tap. A `ref` or `selector` fails as it does for `gesture-tap`.
-
-On Chromium, `fill` fails with `FILL_UNSUPPORTED_FIELD` and changes nothing for:
-
-- text longer than the `maxlength` of the field
-- text that a number input does not hold as a number
-- whitespace around an address in an email input
-- focus in a cross-origin frame, a closed shadow root, or an `<embed>`
-
-When a Chromium page does not answer for 10 seconds (for example, while it shows a JavaScript dialog), `fill` fails with `FILL_NOT_VERIFIED`. If the page does not answer before the edit, `fill` changes nothing.
 
 `terminate-app` works on iOS and tvOS simulators, Android emulators and devices, and Vega Virtual Devices. On an iOS simulator it succeeds with `terminated: false` when the app is not running or not installed. Android and Vega always report `terminated: true`. Physical iPhones and Mac apps are not supported yet.
 

@@ -19,7 +19,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import type { ToolsServerPaths } from "@argent/tools-client";
 import { AUTO_DESCRIBE_HEADER, getAutoScreenshotDelayMs } from "@argent/tools-client";
-import { treeDiffHeader, unchangedTreeNote } from "../src/unchanged-tree.js";
+import { treeChangesHeader, treeDiffHeader, unchangedTreeNote } from "../src/unchanged-tree.js";
 import { screenshotIdLine, unchangedScreenshotNote } from "../src/unchanged-screenshot.js";
 import {
   getWhatsNewSeenVersion,
@@ -940,6 +940,7 @@ describe("startMcpServer screen capture after an interaction", () => {
   let screenshotStatus: number;
   let describeHint: string | undefined;
   let describeText: string;
+  let describeChanges: string[] | undefined;
   let waitResult: Record<string, unknown>;
   let waitFailure: string | undefined;
   // A hanging route never answers, as a read of a frozen device's tree.
@@ -969,6 +970,7 @@ describe("startMcpServer screen capture after an interaction", () => {
     screenshotStatus = 200;
     describeHint = undefined;
     describeText = "button Done (0.1,0.2,0.3,0.1)";
+    describeChanges = undefined;
     waitResult = { success: true, elapsed: 120 };
     waitFailure = undefined;
     idleHangs = false;
@@ -977,7 +979,7 @@ describe("startMcpServer screen capture after an interaction", () => {
     screenshotPng = PNG;
     const describeRoute = slow("describe", (res) =>
       send(res, 200, {
-        data: { description: describeText, hint: describeHint },
+        data: { description: describeText, hint: describeHint, changes: describeChanges },
       })
     );
     stub = await startStub({
@@ -1071,7 +1073,7 @@ describe("startMcpServer screen capture after an interaction", () => {
   };
   /** The id the result gives its full tree, as the agent reads it. */
   const treeId = (result: Result) => {
-    const id = /^Tree id: (\S+)$/m.exec(textOf(result))?.[1];
+    const id = /^Tree id: ([^\s,]+)/m.exec(textOf(result))?.[1];
     expect(id).toMatch(/^[0-9a-z]{3}-\d+$/);
     return id!;
   };
@@ -1269,22 +1271,43 @@ describe("startMcpServer screen capture after an interaction", () => {
     expect(treeId(second)).not.toBe(treeId(first));
   });
 
-  it("sends a cumulative diff against the last full tree when only a few lines change", async () => {
-    const list = Array.from(
-      { length: 20 },
-      (_, i) => `  AXButton "Row ${i}" (0.000,${(i * 0.04).toFixed(3)},1.000,0.040)`
-    ).join("\n");
-    describeText = list;
+  const rows = Array.from(
+    { length: 20 },
+    (_, i) => `  AXButton "Row ${i}" (0.000,${(i * 0.04).toFixed(3)},1.000,0.040)`
+  ).join("\n");
+
+  it("asks describe for its changes and sends them in place of a changed tree", async () => {
+    describeText = rows;
     const first = await tap();
     const id = treeId(first);
 
-    describeText = list.replace('"Row 2"', '"Row 2" value="on"');
+    describeText = rows.replace('"Row 2"', '"Row 2" value="on"');
+    describeChanges = ['~ [e3] AXButton "Row 2" value="on" (was no value or state)'];
+    const second = await tap();
+
+    expect(lastText(second)).toBe(
+      [AUTO_DESCRIBE_HEADER, treeChangesHeader(treeId(second), id), describeChanges[0]].join("\n")
+    );
+    const describeCalls = stub.requests.filter((r) => r.url === "/tools/describe");
+    expect(describeCalls.map((r) => JSON.parse(r.body))).toEqual([
+      { udid: "u", changes: true },
+      { udid: "u", changes: true },
+    ]);
+    expect(loggedTrees().at(-1)).toMatchObject({ mode: "changes", identical: false, note: false });
+  });
+
+  it("sends a line diff against the last tree when describe has no changes", async () => {
+    describeText = rows;
+    const first = await tap();
+    const id = treeId(first);
+
+    describeText = rows.replace('"Row 2"', '"Row 2" value="on"');
     const second = await tap();
 
     expect(lastText(second)).toBe(
       [
         AUTO_DESCRIBE_HEADER,
-        treeDiffHeader(id, "gesture-tap"),
+        treeDiffHeader(treeId(second), id),
         '    AXButton "Row 1" (0.000,0.040,1.000,0.040)',
         '-   AXButton "Row 2" (0.000,0.080,1.000,0.040)',
         '+   AXButton "Row 2" value="on" (0.000,0.080,1.000,0.040)',
@@ -1292,6 +1315,20 @@ describe("startMcpServer screen capture after an interaction", () => {
       ].join("\n")
     );
     expect(loggedTrees().at(-1)).toMatchObject({ mode: "diff", identical: false, note: false });
+  });
+
+  it("sends the full tree after a read whose result did not arrive", async () => {
+    describeText = rows;
+    await tap();
+    describeHangs = true;
+    await tap();
+    describeHangs = false;
+
+    describeText = rows.replace('"Row 2"', '"Row 2" value="on"');
+    describeChanges = ['~ [e3] AXButton "Row 2" value="on" (was no value or state)'];
+    const third = await tap();
+
+    expect(lastText(third)).toBe(fullTree(third, describeText));
   });
 
   it("gives the tree of the agent's describe call an id, and names it in the next note", async () => {
