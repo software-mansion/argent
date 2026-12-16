@@ -145,7 +145,7 @@ describe("gesture-tap element targets", () => {
     expect(sent).toEqual([]);
   });
 
-  it("refuses a selector that names one line of a switch row's two-line label", async () => {
+  it("refuses a selector that names one line of a switch row's label, even beside a link", async () => {
     const line = (label: string, y: number): DescribeNode => ({
       role: "AXStaticText",
       label,
@@ -160,7 +160,8 @@ describe("gesture-tap element targets", () => {
         children: [],
       },
       line("Dark mode", 0.322),
-      line("Use dark colors", 0.342)
+      line("Use dark colors", 0.342),
+      { ...button("Learn more", 0.322), frame: { x: 0.5, y: 0.322, width: 0.2, height: 0.02 } }
     );
 
     for (const text of ["Dark mode", "Use dark colors"]) {
@@ -169,6 +170,13 @@ describe("gesture-tap element targets", () => {
       );
     }
     expect(sent).toEqual([]);
+
+    await tool.execute(services, { udid: UDID, selector: { text: "Learn more" } });
+    expect(sent[0]).toMatchObject({
+      type: "Down",
+      x: expect.closeTo(0.6),
+      y: expect.closeTo(0.332),
+    });
   });
 
   it("taps a button whose icon and text match the selector", async () => {

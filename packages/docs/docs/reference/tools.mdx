@@ -480,7 +480,7 @@ The summary lists the overall status, the percentage of changed pixels, up to 10
 - `ELEMENT_REF_AMBIGUOUS` when the screen shows more than one element with the role, label, and identifier of the ref, and Argent cannot find the one at the position of the ref. Call `describe` again.
 - `ELEMENT_SELECTOR_NO_MATCH` when no visible element matches `selector`.
 - `ELEMENT_SELECTOR_AMBIGUOUS` when more than one visible element matches `selector`. When one of the matches is a control and the others are text, such as a title with the same words, Argent taps the control. Add fields to the selector, or use a ref.
-- `ELEMENT_SWITCH_NO_POINT` when the element is a wide switch row, such as a SwiftUI `Toggle`, and Argent does not know where its switch is, also when `selector` names text in the row, such as one line of its label. The middle of such a row can be its label, which toggles nothing. Tap the switch with `x` and `y`.
+- `ELEMENT_SWITCH_NO_POINT` when the element is a wide switch row, such as a SwiftUI `Toggle`, and Argent does not know where its switch is. The middle of such a row can be its label, which toggles nothing. This also happens when `selector` names text in the row, such as one line of its label. Tap the switch with `x` and `y`.
 - `ELEMENT_UNDER_KEYBOARD` when the iOS software keyboard covers the element. Dismiss the keyboard or scroll the element into view.
 - `ELEMENT_COVERED` when views drawn over the element on Android leave no part of it free. Scroll it into view or close what covers it.
 
