@@ -424,7 +424,8 @@ function drawnTexts(parsed: ParsedXmlNode): string[] {
 
 /**
  * A text field's placeholder: its hint, else the first text a Compose field
- * draws inside it, its label, which stays while its own text changes.
+ * draws inside it, its label, which stays while its own text changes. `drawn`
+ * tells the second, which can change with focus.
  */
 function fieldHint(parsed: ParsedXmlNode): { hint: string; drawn: boolean } {
   const hint = (parsed.attrs.hint ?? "").trim();
