@@ -204,17 +204,12 @@ function isSameDrawnField(a: FieldKind | undefined, b: FieldKind | undefined): b
 }
 
 // An element that alone has its identity also stays itself while look-alikes
-// of it come or go, as long as its row's text stays.
-// Look-alikes resolve only by place on an unchanged screen, which a label
-// passing between them changes.
-function isSameIdentityEntry(entry: ElementRefEntry, id: Identity): boolean {
-  if (entry.identity !== id.identity) return false;
-  return entry.lookAlikes > 1 || isSameDrawnField(entry.field, id.field);
-}
-
+// of it come or go, as long as its row's text stays. Look-alikes resolve only
+// by place on an unchanged screen, which a label passing between them changes.
 function isEntryOf(entry: ElementRefEntry, id: Identity): boolean {
   if (entry.identity === id.identity) {
-    return entry.lookAlikes === id.count && isSameIdentityEntry(entry, id);
+    const lookAlike = id.count > 1;
+    return entry.lookAlikes === id.count && (lookAlike || isSameDrawnField(entry.field, id.field));
   }
   if (isOnlyField(entry.field, id.field)) return true;
   return (
@@ -306,10 +301,9 @@ export function locateElementRef(
     throw refError("ELEMENT_REF_STALE", `Ref ${ref} is not in the last describe of this device.`);
   }
   const found = [...identities(nodes, source)];
-  const matches = found.filter(([, id]) => isEntryOf(entry, id));
-  const sameIdentity = found.filter(([, id]) => isSameIdentityEntry(entry, id));
-  const candidates = (matches.length > 0 ? matches : sameIdentity).map(([n]) => n);
-  if (candidates.length === 0) {
+  const candidates = found.filter(([, id]) => isEntryOf(entry, id)).map(([n]) => n);
+  const sameIdentity = found.some(([, id]) => id.identity === entry.identity);
+  if (candidates.length === 0 && !sameIdentity) {
     throw refError(
       "ELEMENT_REF_STALE",
       `The element of ref ${ref}, or the text on its row, is no longer on screen.`
