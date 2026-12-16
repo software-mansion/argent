@@ -4918,12 +4918,25 @@ function fromYamlStep(
     } catch (err) {
       badEntry(raw, err instanceof Error ? err.message : String(err));
     }
+    if (namesElementRef(args)) {
+      badEntry(
+        raw,
+        "`ref` names an element of the last `describe` in one tool-server's memory, so a saved step cannot replay it; pass a `selector` instead"
+      );
+    }
     const step: FlowStep = { kind: "tool", name: r.tool, args };
     if (r.delayMs !== undefined) step.delayMs = r.delayMs as number;
     return step;
   }
 
   return badEntry(raw, "unrecognized step kind");
+}
+
+/** Whether a `tool:` step's args, or those of a `run-sequence` step in them, carry a `ref`. */
+function namesElementRef(args: Record<string, unknown>): boolean {
+  if (args.ref !== undefined) return true;
+  const steps = Array.isArray(args.steps) ? args.steps : [];
+  return steps.some((s) => isPlainMapping(s) && isPlainMapping(s.args) && s.args.ref !== undefined);
 }
 
 /**

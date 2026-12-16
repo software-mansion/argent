@@ -46,9 +46,15 @@ function centerInside(inner: DescribeNode, outer: DescribeNode): boolean {
   return cx >= f.x && cx <= f.x + f.width && cy >= f.y && cy <= f.y + f.height;
 }
 
+// A Compose field can draw another label with focus, so a drawn label is no
+// part of what the field is.
+function fieldIdentity(n: DescribeNode, data: DescribeTreeData): string {
+  return ownIdentity(n.hintDrawn ? { ...n, hint: undefined } : n, data.source);
+}
+
 function lookAlikesOf(n: DescribeNode, data: DescribeTreeData): DescribeNode[] {
-  const identity = ownIdentity(n, data.source);
-  return nodes(data.tree).filter((o) => ownIdentity(o, data.source) === identity);
+  const identity = fieldIdentity(n, data);
+  return nodes(data.tree).filter((o) => fieldIdentity(o, data) === identity);
 }
 
 function hasOnlyLabel(n: DescribeNode, lookAlikes: readonly DescribeNode[]): boolean {
@@ -68,10 +74,10 @@ function isTargetField(
 ): boolean {
   if (centerInside(focused, node)) return true;
   if (isWebTree(data) && centerInside(node, focused)) return true;
-  const identity = ownIdentity(focused, data.source);
-  const isNew = !nodes(data.tree).some((n) => ownIdentity(n, data.source) === identity);
+  const identity = fieldIdentity(focused, after);
+  const isNew = !nodes(data.tree).some((n) => fieldIdentity(n, data) === identity);
   if (isNew) return true;
-  if (identity !== ownIdentity(node, data.source)) return false;
+  if (identity !== fieldIdentity(node, data)) return false;
   const before = lookAlikesOf(node, data);
   const now = lookAlikesOf(focused, after);
   if (focused.label === node.label && hasOnlyLabel(node, before) && hasOnlyLabel(focused, now)) {
@@ -127,6 +133,12 @@ export async function focusTarget(
       `${targetLabel(target)} (${node.role}) is not a text field. Nothing was tapped or typed.`
     );
   }
+  if (node.disabled) {
+    throw fillTargetError(
+      "FILL_TARGET_NOT_TEXT_FIELD",
+      `${targetLabel(target)} is a disabled text field. Nothing was tapped or typed.`
+    );
+  }
   const before = focusedField(data);
   await registry.invokeTool("gesture-tap", { udid: device.id, ...point }, options);
   const targetHadFocus =
@@ -139,6 +151,14 @@ export async function focusTarget(
     ownIdentity(focused, data.source) === ownIdentity(before, data.source) &&
     centerInside(focused, before);
   const { focused, after } = await awaitFocusMoved(registry, device, services, stillOnBefore);
+  // A field that had focus keeps it when the tap gives no field focus, also
+  // once it scrolls away.
+  if (!focused && before !== undefined && !targetHadFocus) {
+    throw fillTargetError(
+      "FILL_TARGET_NOT_FOCUSED",
+      `The tap on ${targetLabel(target)} gave no field on the screen focus. Nothing was typed.`
+    );
+  }
   if (focused && (stillOnBefore(focused) || !isTargetField(focused, after, node, data))) {
     throw fillTargetError(
       "FILL_TARGET_NOT_FOCUSED",
