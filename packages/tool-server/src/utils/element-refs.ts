@@ -154,9 +154,10 @@ function identities(
   const fields = actionable.filter((n) => labelIsText(n, source));
   const kindCounts = countBy(fields, kindOf);
   const fieldsAround = (n: DescribeNode) => {
-    const ofKind = fields.filter((f) => kindOf(f) === kindOf(n)).map((f) => ownOf.get(f)!);
-    const i = fields.filter((f) => kindOf(f) === kindOf(n)).indexOf(n);
-    return { above: ofKind.slice(0, i), below: ofKind.slice(i + 1) };
+    const ofKind = fields.filter((f) => kindOf(f) === kindOf(n));
+    const i = ofKind.indexOf(n);
+    const owns = ofKind.map((f) => ownOf.get(f)!);
+    return { above: owns.slice(0, i), below: owns.slice(i + 1) };
   };
   const fieldOf = (n: DescribeNode): FieldKind | undefined =>
     labelIsText(n, source)
@@ -197,16 +198,23 @@ function sameAsFarAsBoth(a: readonly string[], b: readonly string[]): boolean {
 // with the same fields above it and below it, as far as the keyboard leaves
 // those below on screen.
 function isSameDrawnField(a: FieldKind | undefined, b: FieldKind | undefined): boolean {
-  if (!a || !b) return !a?.hintDrawn && !b?.hintDrawn;
+  if (!a || !b) return !a && !b;
   if (!(a.hintDrawn || b.hintDrawn) || !(a.focused || b.focused)) return true;
   return sameList(a.above, b.above) && sameAsFarAsBoth(a.below, b.below);
 }
 
 // An element that alone has its identity also stays itself while look-alikes
 // of it come or go, as long as its row's text stays.
+// Look-alikes resolve only by place on an unchanged screen, which a label
+// passing between them changes.
+function isSameIdentityEntry(entry: ElementRefEntry, id: Identity): boolean {
+  if (entry.identity !== id.identity) return false;
+  return entry.lookAlikes > 1 || isSameDrawnField(entry.field, id.field);
+}
+
 function isEntryOf(entry: ElementRefEntry, id: Identity): boolean {
   if (entry.identity === id.identity) {
-    return entry.lookAlikes === id.count && isSameDrawnField(entry.field, id.field);
+    return entry.lookAlikes === id.count && isSameIdentityEntry(entry, id);
   }
   if (isOnlyField(entry.field, id.field)) return true;
   return (
@@ -299,9 +307,7 @@ export function locateElementRef(
   }
   const found = [...identities(nodes, source)];
   const matches = found.filter(([, id]) => isEntryOf(entry, id));
-  const sameIdentity = found.filter(
-    ([, id]) => id.identity === entry.identity && isSameDrawnField(entry.field, id.field)
-  );
+  const sameIdentity = found.filter(([, id]) => isSameIdentityEntry(entry, id));
   const candidates = (matches.length > 0 ? matches : sameIdentity).map(([n]) => n);
   if (candidates.length === 0) {
     throw refError(
