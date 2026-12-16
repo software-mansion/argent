@@ -137,6 +137,16 @@ describe("uninstall-app on Android", () => {
     expect(result.note).toContain("versionCode 61000000, was 74001498). Its data was deleted.");
   });
 
+  it("reports a removed update when the device lists no version codes", async () => {
+    vi.mocked(adbShell).mockResolvedValue(`package:${CLOCK}\n`);
+    vi.mocked(runAdb).mockResolvedValue({ stdout: "Success\r\n", stderr: "" });
+
+    const result = await uninstallAppTool.execute({}, { udid: SERIAL, bundleId: CLOCK });
+
+    expect(result).toMatchObject({ uninstalled: false, updateRemoved: true });
+    expect(result.note).toContain("Android deletes its data when the update was a newer version.");
+  });
+
   it("fails when adb could not uninstall the app", async () => {
     deviceLists(74001498, 74001498);
     vi.mocked(runAdb).mockResolvedValue({
