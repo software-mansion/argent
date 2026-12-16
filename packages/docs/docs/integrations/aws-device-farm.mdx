@@ -55,4 +55,4 @@ Set `appium:app` to the absolute path of an `.apk` file or a signed `.ipa` file 
 
 The agent uses the same tools as on an [Appium server](/docs/integrations/appium#what-the-agent-can-do), with the same limits.
 
-Ask the agent to release the device, or stop the tool-server. Device Farm counts device minutes until then. If `release-device` reports that Device Farm did not stop the session, stop it in the Device Farm console.
+Ask the agent to release the device, or stop the tool-server. Device Farm counts device minutes until then. If the tool-server stops without releasing the device, for example after a crash, Device Farm ends the session after 5 minutes without activity and counts those minutes. If `release-device` reports that Device Farm did not stop the session, stop it in the Device Farm console.
