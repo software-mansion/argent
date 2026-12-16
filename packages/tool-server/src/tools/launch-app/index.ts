@@ -62,7 +62,7 @@ const zodSchema = z.object({
     .min(1)
     .optional()
     .describe(
-      "Deep link to open in the app (iOS, tvOS, Android): its launch URL if stopped, else delivered to the running app. Supports {{secret:NAME}}."
+      "Deep link to open in the app (iOS, tvOS, Android): its launch URL if stopped, else delivered to the running app. Supports {{secret:NAME}}. Same delivery as `open-url` with `bundleId`; use this to add `launchArgs` or `activity`."
     ),
 });
 
