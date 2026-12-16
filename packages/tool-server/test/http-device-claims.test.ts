@@ -26,6 +26,7 @@ vi.mock("../src/utils/emulator-console", async (importOriginal) => ({
 }));
 
 let finishHold = (): void => {};
+let holdRuns = 0;
 
 function app() {
   const registry = new Registry();
@@ -34,6 +35,7 @@ function app() {
     zodSchema: z.object({ udid: z.string() }),
     services: () => ({}),
     async execute() {
+      holdRuns += 1;
       await new Promise<void>((resolve) => (finishHold = resolve));
       return {};
     },
@@ -233,6 +235,46 @@ describe("device claims over HTTP", () => {
     finishHold();
     await vi.waitFor(async () => expect((await tap(server, SIM, "b")).status).toBe(200));
     server.close();
+  });
+
+  it("runs no tool for a caller without a session that hung up while other tool-servers were asked", async () => {
+    let asking = (): void => {};
+    const asked = new Promise<void>((resolve) => (asking = resolve));
+    let finishAsking = (): void => {};
+    const endCall = vi.fn();
+    const spy = vi.spyOn(deviceClaims, "callWithoutSession").mockImplementation(async () => {
+      asking();
+      await new Promise<void>((resolve) => (finishAsking = resolve));
+      return endCall;
+    });
+    const server = app().listen(0, "127.0.0.1");
+    try {
+      await new Promise((resolve) => server.once("listening", resolve));
+      const hungUp = new Promise<void>((resolve) =>
+        server.once("connection", (socket) => socket.once("close", () => resolve()))
+      );
+      const { port } = server.address() as AddressInfo;
+      const abort = new AbortController();
+      const call = fetch(`http://127.0.0.1:${port}/tools/hold`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ udid: SIM }),
+        signal: abort.signal,
+      }).catch(() => undefined);
+      await asked;
+      abort.abort();
+      await Promise.all([call, hungUp]);
+      const runsBefore = holdRuns;
+      finishAsking();
+      await vi.waitFor(() =>
+        expect(endCall.mock.calls.length + holdRuns).toBeGreaterThan(runsBefore)
+      );
+      expect(holdRuns).toBe(runsBefore);
+    } finally {
+      finishHold();
+      spy.mockRestore();
+      server.close();
+    }
   });
 
   it("refuses release-device with an unknown key and keeps every claim", async () => {
