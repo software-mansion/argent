@@ -159,6 +159,7 @@ export const describeNodeSchema: z.ZodType<DescribeNode> = z.lazy(() =>
       children: z.array(describeNodeSchema),
       label: z.string().optional(),
       hint: z.string().optional(),
+      hintDrawn: z.boolean().optional(),
       identifier: z.string().optional(),
       value: z.string().optional(),
       subtreeText: z.string().optional(),

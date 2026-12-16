@@ -240,6 +240,23 @@ describe("element refs", () => {
     expect(locateElementRef(DEVICE, "e2", scrolled, "android-devtools").hint).toBe("Last name");
   });
 
+  it("keeps a focused Compose field's ref while the keyboard hides the fields below it", () => {
+    const field = (label: string, top: number, focused = false) =>
+      `<node class="android.widget.EditText" text="" focused="${focused}" clickable="true" bounds="[100,${top}][900,${top + 100}]"><node class="android.widget.TextView" text="${label}" bounds="[120,${top}][400,${top + 40}]"/></node>`;
+    const dump = (...fields: string[]) =>
+      parseUiAutomatorDump(`<hierarchy>${fields.join("")}</hierarchy>`, 1000, 2000);
+    describeText(
+      dump(field("Name", 600), field("Company", 800), field("Notes", 1800)),
+      "android-devtools"
+    );
+    const typing = layoutNodes(
+      layoutDescribeTree(dump(field("Name", 500), field("Company", 700, true)), {
+        source: "android-devtools",
+      })
+    );
+    expect(locateElementRef(DEVICE, "e2", typing, "android-devtools").hint).toBe("Company");
+  });
+
   it("keeps a lone Android field's ref when the placeholder it draws goes", () => {
     const message = (text: string, inside: string) =>
       `<hierarchy><node class="android.widget.EditText" text="${text}" clickable="true" bounds="[100,1800][900,1900]">${inside}</node></hierarchy>`;
