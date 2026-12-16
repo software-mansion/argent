@@ -301,8 +301,10 @@ async function putFile(url: string, localPath: string, signal?: AbortSignal): Pr
     }
   );
   if (response.status < 200 || response.status >= 300) {
+    const reason = /<Message>([^<]*)<\/Message>/.exec(response.text)?.[1];
     throw failure(
-      `Uploading the app to AWS Device Farm failed with HTTP ${response.status}.`,
+      `Uploading the app to AWS Device Farm failed with HTTP ${response.status}` +
+        `${reason ? ` (${reason.replace(/\.$/, "")})` : ""}. Call boot-device again.`,
       FAILURE_CODES.WEBDRIVER_APP_UPLOAD_FAILED,
       "devicefarm_upload_put"
     );
