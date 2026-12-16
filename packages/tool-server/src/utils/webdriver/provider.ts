@@ -63,6 +63,12 @@ export interface WebDriverProvider {
    */
   readonly appFileTypes?: readonly string[];
   /**
+   * Whether an error from opening a session says the hub no longer has the
+   * uploaded app (deleted, or past its retention), when it names neither the
+   * app nor its capability. The next boot-device then uploads the file again.
+   */
+  isAppRefused?(message: string): boolean;
+  /**
    * Whether the hub gives each new session a free device, as a cloud does.
    * Defaults to true. Set false for a server that may open a session on a busy
    * device: boot-device then needs `appium:udid` while another session is open.

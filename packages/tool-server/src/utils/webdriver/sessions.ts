@@ -575,10 +575,12 @@ function credentialsRejected(
 }
 
 /**
- * Whether the hub's refusal names the uploaded app (its reference, its id, or
- * an app capability): the hub may have deleted the upload or let it expire.
+ * Whether the provider recognizes the refusal as a missing app, or the hub's
+ * refusal names the uploaded app (its reference, its id, or an app
+ * capability): the hub may have deleted the upload or let it expire.
  */
 function refusesApp(provider: WebDriverProvider, app: Capabilities, err: unknown): boolean {
+  if (provider.isAppRefused?.(errorMessage(err))) return true;
   const message = hubError(err)?.message;
   if (!message) return false;
   const uploaded = stringCapability(app, APP_CAPABILITY);

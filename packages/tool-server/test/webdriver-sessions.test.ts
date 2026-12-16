@@ -277,6 +277,32 @@ describe("WebDriver app upload", () => {
     expect(sentCapabilities()["appium:app"]).toBe("cloud://2");
   });
 
+  it("uploads again when the provider recognizes the hub's refusal of the app", async () => {
+    const app = join(dir, "deleted.apk");
+    writeFileSync(app, "apk");
+    let uploads = 0;
+    const uploadApp = vi.fn(async () => `cloud://${++uploads}`);
+    const message = "[CLOUD_INVALID_APP_CAP] The app capability is invalid.";
+    wire.newSession.mockRejectedValueOnce(
+      Object.assign(new Error(message), {
+        answer: { status: 500, error: "session not created", message },
+      })
+    );
+    const boot = () =>
+      openWebDriverSession({
+        provider: provider({
+          uploadApp,
+          isAppRefused: (refusal) => refusal.includes("CLOUD_INVALID_APP_CAP"),
+        }),
+        capabilities: { "appium:app": app },
+      });
+
+    await expect(boot()).rejects.toThrow(message);
+    await boot();
+
+    expect(sentCapabilities()["appium:app"]).toBe("cloud://2");
+  });
+
   it("keeps the upload when the hub refuses the session for another reason", async () => {
     const app = join(dir, "kept.apk");
     writeFileSync(app, "apk");
