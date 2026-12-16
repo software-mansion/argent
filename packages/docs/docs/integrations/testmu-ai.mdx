@@ -43,7 +43,7 @@ Ask the agent to open a phone on TestMu AI. The agent can give capabilities that
 }
 ```
 
-To install your app, set `appium:app` to the path of the `.apk`, `.aab`, or `.ipa` file on your computer. Argent uploads the file to TestMu AI. To use an app that is already on TestMu AI, set `appium:app` to its `lt://` app URL.
+To install your app, set `appium:app` to the path of the `.apk`, `.aab`, or `.ipa` file on your computer. For an iPhone, use an `.ipa` built for real iPhones. A simulator build does not install. Argent uploads the file to TestMu AI. To use an app that is already on TestMu AI, set `appium:app` to its `lt://` app URL.
 
 To change how long TestMu AI keeps an unused session, set `idleTimeout` in `LT:Options`, in seconds. The default is 120 seconds.
 

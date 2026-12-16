@@ -114,6 +114,8 @@ export const testMuAiProvider: WebDriverProvider = {
   },
   uploadApp,
   appFileTypes: [".apk", ".aab", ".ipa"],
+  appFileHint:
+    "TestMu AI runs real iPhones: pass an `.ipa` built for real iPhones (not a simulator build).",
   idleTimeoutSeconds(capabilities: Capabilities) {
     const value = asObject(capabilities[VENDOR_OPTIONS]).idleTimeout;
     return typeof value === "number" && value > 0 ? value : DEFAULT_IDLE_TIMEOUT_S;
