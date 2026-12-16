@@ -100,6 +100,9 @@ describe("argent run input validation", () => {
     expect(stderr()).toContain("Error: missing required flags --udid, --x, --y");
     expect(stdout()).toContain("argent run gesture-tap [flags]");
     expect(stdout()).toContain("--udid <value>");
+    expect(Math.min(...errorSpy.mock.invocationCallOrder)).toBeGreaterThan(
+      Math.max(...logSpy.mock.invocationCallOrder)
+    );
     expect(telemetryMock.track).toHaveBeenCalledWith(
       "cli:run_fail",
       expect.objectContaining({

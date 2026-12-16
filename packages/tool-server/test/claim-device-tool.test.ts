@@ -62,4 +62,11 @@ describe("claim-device", () => {
     await call({ udid: SIM, hold: true });
     await expect(call({ udid: SIM }, "other")).rejects.toThrow(/held by another Argent session/);
   });
+
+  it("says how long it waited when the device stays busy", async () => {
+    await call({ udid: SIM, hold: true });
+    await expect(call({ udid: SIM, waitSeconds: 1 }, "other")).rejects.toThrow(
+      /^Still in use after waiting \d+ s\. Device .* is held by another Argent session/
+    );
+  });
 });
