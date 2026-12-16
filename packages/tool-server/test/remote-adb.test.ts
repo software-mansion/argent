@@ -281,7 +281,7 @@ describe("remote-adb leases", () => {
     cloud.live.clear();
     await until(() => endedRemoteAdbReason(device!.serial) !== undefined);
     expect(endedRemoteAdbReason(device!.serial)).toBe(
-      "Fake Cloud stopped it at its run limit, 0.001 minutes after its boot. Set FAKE_LIMIT to change it"
+      "Fake Cloud stopped it at its run limit, 0.001 min after its boot. Set FAKE_LIMIT to change it"
     );
   });
 

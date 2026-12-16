@@ -272,7 +272,7 @@ function cloudStopReason(lease: Lease): string {
   const { cloud, instance, startedAt } = lease;
   const limit = instance.runLimitMinutes;
   if (!limit || Date.now() - startedAt < limit * 60_000) return `${cloud.label} stopped it`;
-  return `${cloud.label} stopped it at its run limit, ${limit} minutes after its boot. ${cloud.runLimitHint}`;
+  return `${cloud.label} stopped it at its run limit, ${limit} min after its boot. ${cloud.runLimitHint}`;
 }
 
 async function checkLeases(): Promise<void> {

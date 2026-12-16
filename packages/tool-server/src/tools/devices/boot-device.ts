@@ -2927,7 +2927,7 @@ async function bootRemoteAdb(
         : "") +
       `Drive it by serial \`${device.serial}\`, a network adb device (\`kind: 'device'\`). ${REMOTE_ADB_IDLE_NOTE}` +
       (device.runLimitMinutes
-        ? ` ${device.cloud} stops it ${device.runLimitMinutes} minutes after its boot.`
+        ? ` ${device.cloud} stops it ${device.runLimitMinutes} min after its boot.`
         : ""),
   };
 }
