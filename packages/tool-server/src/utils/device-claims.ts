@@ -444,6 +444,7 @@ export class DeviceClaims implements LeaseHolder {
   holdOf(device: string): Hold | undefined {
     const claim = this.liveClaim(device);
     if (!claim) return this.withoutSession.has(device) ? { until: "call" } : undefined;
+    if (claim.released) return { until: "call" };
     if (claim.untilRelease) {
       const inMs = this.endOf(claim) - this.now();
       return {
@@ -680,17 +681,18 @@ function heldHereMessage(
   waiter: string | undefined
 ): string {
   const by = `Device ${device} has been claimed by Argent session ${session} since ${isoSeconds(since)}`;
-  const claim =
-    hold.until === "idle" && hold.untilRelease
-      ? `${by}, held with claim-device. It lapses in ${duration(hold.inMs)} unless that session calls release-device sooner or uses the device again.`
-      : `${by} through its tool calls. ${holdEnd(hold)}`;
+  const held = hold.until === "idle" && hold.untilRelease === true;
+  const claim = held
+    ? `${by}, held with claim-device. It lapses in ${duration(hold.inMs)} unless that session calls release-device sooner or uses the device again.`
+    : `${by} through its tool calls. ${holdEnd(hold)}`;
   if (waiter !== undefined) {
     return (
       `${claim} Argent session ${waiter} is waiting for it and gets it next. ` +
       `Pick another device from list-devices or ask the user.`
     );
   }
-  return `${claim} Pick another device from list-devices, wait, or ask the user.`;
+  if (held) return `${claim} Pick another device from list-devices or ask the user.`;
+  return `${claim} Pick another device from list-devices, retry then, or ask the user.`;
 }
 
 function isoSeconds(ms: number): string {

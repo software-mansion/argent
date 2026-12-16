@@ -659,6 +659,7 @@ describe("deviceInUseMessage", () => {
       const taken = await waiting;
       if (taken.ok) taken.done(true);
       deviceClaims.release("w1");
+      vi.useRealTimers();
     }
   });
 });
