@@ -66,6 +66,10 @@ function failure(message: string, code: FailureCode, stage: string): FailureErro
   });
 }
 
+function errorMessage(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
 async function deviceFarm<T>(
   hub: WebDriverHub,
   action: string,
@@ -262,22 +266,43 @@ function hasEnded(session: RemoteAccessSession): boolean {
   return session.status === "COMPLETED" || session.status === "STOPPING";
 }
 
-function stopSession(hub: WebDriverHub, arn: string): Promise<unknown> {
-  return deviceFarm(
-    hub,
-    "StopRemoteAccessSession",
-    { arn },
-    FAILURE_CODES.WEBDRIVER_COMMAND_FAILED
-  );
+async function stopSession(hub: WebDriverHub, arn: string): Promise<void> {
+  try {
+    await deviceFarm(
+      hub,
+      "StopRemoteAccessSession",
+      { arn },
+      FAILURE_CODES.WEBDRIVER_COMMAND_FAILED
+    );
+  } catch (err) {
+    if (await getSession(hub, arn).then(hasEnded, () => false)) return;
+    throw failure(
+      `${errorMessage(err).replace(/\.$/, "")}. Remote access session ${arn} may still count ` +
+        "device minutes: stop it in the Device Farm console, or with " +
+        `\`aws devicefarm stop-remote-access-session --arn ${arn}\``,
+      FAILURE_CODES.WEBDRIVER_COMMAND_FAILED,
+      "devicefarm_session_stop"
+    );
+  }
+}
+
+/** Stops the session once; a failed stop can be tried again. */
+function stopOnce(hub: WebDriverHub, arn: string): () => Promise<void> {
+  let stopped: Promise<void> | undefined;
+  return () =>
+    (stopped ??= stopSession(hub, arn).catch((err: unknown) => {
+      stopped = undefined;
+      throw err;
+    }));
 }
 
 async function waitUntilRunning(
   hub: WebDriverHub,
   arn: string,
-  signal?: AbortSignal
+  signal: AbortSignal
 ): Promise<RemoteAccessSession> {
   const deadline = Date.now() + SESSION_START_TIMEOUT_MS;
-  while (Date.now() < deadline) {
+  while (Date.now() < deadline && !signal.aborted) {
     const session = await getSession(hub, arn, signal);
     if (session.status === "RUNNING" && session.endpoints?.remoteDriverEndpoint) return session;
     if (hasEnded(session)) {
@@ -291,7 +316,7 @@ async function waitUntilRunning(
     if (!(await sleepOrAbort(POLL_INTERVAL_MS, signal))) break;
   }
   throw failure(
-    signal?.aborted
+    signal.aborted
       ? "Opening the AWS Device Farm session was canceled."
       : "AWS Device Farm did not start the remote access session within 15 minutes.",
     FAILURE_CODES.WEBDRIVER_SESSION_START_FAILED,
@@ -379,13 +404,13 @@ export const awsDeviceFarmProvider: WebDriverProvider = {
   async reserveDevice(
     hub: WebDriverHub,
     capabilities: Capabilities,
-    signal?: AbortSignal
+    signal: AbortSignal
   ): Promise<WebDriverReservation> {
     const deviceArn = await pickDevice(hub, capabilities, signal);
     const app = stringCapability(capabilities, APP);
     const appArn = app?.startsWith(ARN_PREFIX) ? app : undefined;
     const arn = await createSession(hub, deviceArn, appArn);
-    const release = () => stopSession(hub, arn).then(() => undefined);
+    const release = stopOnce(hub, arn);
     let session: RemoteAccessSession;
     try {
       session = await waitUntilRunning(hub, arn, signal);

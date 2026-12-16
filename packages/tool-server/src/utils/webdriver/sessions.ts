@@ -632,7 +632,11 @@ async function openSession(
     return { hub: providerHub, session: await requestSession(provider, providerHub, request) };
   }
   const untilStopped = signal ? AbortSignal.any([signal, shutdown.signal]) : shutdown.signal;
-  const reservation = await provider.reserveDevice(providerHub, request, untilStopped);
+  const reservation = await provider
+    .reserveDevice(providerHub, request, untilStopped)
+    .catch((err: unknown) => {
+      throw shutdown.signal.aborted ? stoppingFailure() : err;
+    });
   return { hub: reservation.hub, session: await sessionOn(provider, reservation), reservation };
 }
 
