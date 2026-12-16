@@ -127,17 +127,24 @@ describe("WebDriver app upload", () => {
     );
   });
 
-  it("gives the provider's own hint for an .app folder", async () => {
-    const app = join(dir, "Device.app");
-    mkdirSync(app, { recursive: true });
-    const appFolderHint = "Pass a .zip of an .app built for real iPhones, or an .ipa.";
-
-    await expect(
+  it("adds the provider's hint to the folder and file type refusals", async () => {
+    const folder = join(dir, "Device.app");
+    mkdirSync(folder, { recursive: true });
+    const zip = join(dir, "Device.zip");
+    writeFileSync(zip, "zip");
+    const appFileHint = "Pass an .ipa built for real iPhones (not a simulator build).";
+    const boot = (app: string) =>
       openWebDriverSession({
-        provider: provider({ uploadApp: vi.fn(), appFileTypes: [".ipa", ".zip"], appFolderHint }),
+        provider: provider({ uploadApp: vi.fn(), appFileTypes: [".apk", ".ipa"], appFileHint }),
         capabilities: { "appium:app": app },
-      })
-    ).rejects.toThrow(`is a folder (${app}). ${appFolderHint}`);
+      });
+
+    await expect(boot(folder)).rejects.toThrow(
+      `is a folder (${folder}). Pass a .apk or .ipa file, or the id of an app already uploaded to the hub. ${appFileHint}`
+    );
+    await expect(boot(zip)).rejects.toThrow(
+      `Test cloud installs .apk or .ipa files, not Device.zip. ${appFileHint}`
+    );
   });
 
   it("refuses a missing local file instead of sending it as an app id", async () => {

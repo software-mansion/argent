@@ -193,16 +193,20 @@ async function resolveAppPath(capabilities: Capabilities): Promise<Capabilities>
 
 const FILE_TYPE_LIST = new Intl.ListFormat("en", { type: "disjunction" });
 
+function withFileHint(provider: WebDriverProvider, message: string): string {
+  return provider.appFileHint ? `${message} ${provider.appFileHint}` : message;
+}
+
 function folderAdvice(provider: WebDriverProvider): string {
-  if (provider.appFolderHint) return provider.appFolderHint;
   const accepted = provider.appFileTypes;
-  if (!accepted || accepted.includes(".zip")) {
+  if (!provider.appFileHint && (!accepted || accepted.includes(".zip"))) {
     return (
       "Pass the `.ipa` file, a `.zip` of the `.app` folder where the hub takes simulator builds, " +
       "or the id of an app already uploaded to the hub."
     );
   }
-  return `Pass a ${FILE_TYPE_LIST.format(accepted)} file, or the id of an app already uploaded to the hub.`;
+  const file = accepted ? `a ${FILE_TYPE_LIST.format(accepted)} file` : "an app file";
+  return withFileHint(provider, `Pass ${file}, or the id of an app already uploaded to the hub.`);
 }
 
 /** Refuses what the provider cannot upload: a missing path, a folder, or an unreadable file. */
@@ -304,7 +308,10 @@ function refuseFileType(provider: WebDriverProvider, path: string): void {
   const accepted = provider.appFileTypes;
   if (!accepted || accepted.includes(extname(path).toLowerCase())) return;
   throw appPathFailure(
-    `${provider.name} installs ${FILE_TYPE_LIST.format(accepted)} files, not ${basename(path)}.`,
+    withFileHint(
+      provider,
+      `${provider.name} installs ${FILE_TYPE_LIST.format(accepted)} files, not ${basename(path)}.`
+    ),
     "validation"
   );
 }
