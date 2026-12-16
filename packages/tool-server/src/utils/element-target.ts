@@ -177,9 +177,14 @@ function controlOf(root: DescribeNode, selector: Selector, n: DescribeNode): Des
   return isActionable(n) ? n : (actionableHolder(root, selector, n) ?? n);
 }
 
+// A web page names a field by its tag.
+function holdsText(n: DescribeNode): boolean {
+  return isTextInput(n) || (/^(input|textarea)$/i.test(n.role) && !n.checkable && !n.adjustable);
+}
+
 function markTypedValues(root: DescribeNode, typed: boolean): void {
   for (const n of allNodes(root)) {
-    if (isTextInput(n) && n.value !== undefined && !n.password) n.typedValue = typed;
+    if (holdsText(n) && n.value !== undefined && !n.password) n.typedValue = typed;
   }
 }
 
