@@ -563,6 +563,7 @@ The summary lists the overall status, the percentage of changed pixels, up to 10
 | `paste`                  | Put text on the device clipboard and paste it (sim/emu), or insert it in a Mac app           |
 | `clipboard`              | Read the clipboard (iOS simulator, iPhone) or set it (sim/iPhone/emu) without a paste        |
 | `run-sequence`           | Execute several interaction steps in a single call                                           |
+| `alert`                  | [Read or answer the dialog on the screen](#alerts-and-permission-prompts)                    |
 | `screen-recording-start` | Start recording the screen to an h264 mp4                                                    |
 | `screen-recording-stop`  | Stop the recording and retrieve the video                                                    |
 
@@ -596,6 +597,20 @@ On an iOS simulator, `paste` reads the field back in the same way as `keyboard`.
 On apksim, `paste` enters the text in the focused field and leaves the clipboard unchanged.
 
 On Chromium, `keyboard` inserts a character outside ASCII, such as `Ż` or an emoji, as text. The page receives an `input` event for it, but no `keydown` or `keyup`.
+
+### Alerts and permission prompts
+
+`alert` reads the dialog on the screen of an iOS simulator or an Android emulator or device. The dialog can be a permission prompt, a system alert, or an alert of the app. With `action: "get"` (the default), the result has `present`, `title`, `message`, `buttons`, and `source` (`system` or `app`). A dialog with one text reports it as `title`.
+
+- `accept` taps the button that grants or confirms, for example Allow While Using App, Allow, or OK.
+- `dismiss` taps the button that denies or cancels, for example Don’t Allow, Deny, or Cancel.
+- `press` taps the button with the label in `button`. Case and the apostrophe style do not matter. A call with `button` and without `action` presses that button.
+
+After a tap, the result has `pressed` and `closed`. `closed: false` means that the same dialog still showed after the tap. Check it with `action: "get"` before you press again. When Argent cannot read the screen after the tap, the result has no `closed`. Argent does not press a disabled button.
+
+When a dialog has one button, `accept` taps it. `dismiss` taps a lone button only when it cancels or acknowledges the dialog, such as Cancel or OK, so it never presses a lone Delete. In a popover, it taps outside unless that button is Cancel or similar.
+
+On iOS, an action sheet in a popover counts as a dialog. When none of its buttons dismisses it, `dismiss` taps outside the popover. A sheet and a popover without an alert, such as a tip, do not count. On Android, Argent first uses the button IDs of the permission prompt and of `AlertDialog`. A dialog without buttons, such as a list of choices or a progress dialog, also counts. When no button of an `AlertDialog`, a permission prompt, or a system dialog dismisses it, `dismiss` presses back. In other cases, when no button matches, Argent taps nothing and the error lists the buttons. When no dialog shows, `accept`, `dismiss`, and `press` fail and tap nothing. When the accessibility tree is still empty, for example right after an app launches, `alert` fails and asks you to call it again.
 
 In `run-sequence`, Argent waits for the element tree to stop changing after some steps:
 
