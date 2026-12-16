@@ -73,6 +73,23 @@ function failure(message: string, code: FailureCode, stage: string): FailureErro
   });
 }
 
+/** A failed Device Farm call. `reason` is the cause alone, without what to do about it. */
+class DeviceFarmError extends FailureError {
+  constructor(
+    message: string,
+    readonly reason: string,
+    code: FailureCode,
+    stage: string
+  ) {
+    super(message, {
+      error_code: code,
+      failure_stage: stage,
+      failure_area: "tool_server",
+      error_kind: "unknown",
+    });
+  }
+}
+
 function errorMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
@@ -86,14 +103,19 @@ async function signingCredentials(): Promise<AwsCredentials> {
   try {
     return await awsCredentials(refresh);
   } catch (err) {
-    throw failure(
-      `No AWS credentials found (${errorMessage(err)}). Set AWS_PROFILE, or AWS_ACCESS_KEY_ID ` +
-        "and AWS_SECRET_ACCESS_KEY, in the environment of the tool-server. For an IAM Identity " +
-        `Center profile, run \`aws sso login\` first. ${RESTART_HINT}`,
-      FAILURE_CODES.WEBDRIVER_NOT_CONFIGURED,
-      "devicefarm_credentials"
-    );
+    throw credentialsMissing(errorMessage(err));
   }
+}
+
+function credentialsMissing(reason: string): DeviceFarmError {
+  return new DeviceFarmError(
+    `No AWS credentials found (${reason}). Set AWS_PROFILE, or AWS_ACCESS_KEY_ID ` +
+      "and AWS_SECRET_ACCESS_KEY, in the environment of the tool-server. For an IAM Identity " +
+      `Center profile, run \`aws sso login\` first. ${RESTART_HINT}`,
+    reason,
+    FAILURE_CODES.WEBDRIVER_NOT_CONFIGURED,
+    "devicefarm_credentials"
+  );
 }
 
 async function deviceFarm<T>(
@@ -123,8 +145,9 @@ async function deviceFarm<T>(
     });
   } catch (err) {
     const reason = ((err as Error).cause as Error | undefined)?.message ?? (err as Error).message;
-    throw failure(
+    throw new DeviceFarmError(
       `Cannot reach AWS Device Farm (${action}): ${reason}`,
+      reason,
       FAILURE_CODES.WEBDRIVER_HUB_UNREACHABLE,
       "devicefarm_fetch"
     );
@@ -137,16 +160,23 @@ async function deviceFarm<T>(
   if (!response.ok) {
     const type = (json.__type ?? `HTTP ${response.status}`).split("#").pop();
     const message = (json.message ?? json.Message ?? response.statusText).replace(/\.$/, "");
+    const reason = `${type}: ${message}`;
     if (type && REJECTED_CREDENTIALS.has(type)) {
       credentialsRejected = true;
-      throw failure(
+      throw new DeviceFarmError(
         `AWS Device Farm rejected the credentials (${type}): ${message}. Renew them (for IAM ` +
           `Identity Center, \`aws sso login\`) and call again. ${RESTART_HINT}`,
+        reason,
         FAILURE_CODES.WEBDRIVER_NOT_CONFIGURED,
         "devicefarm_credentials"
       );
     }
-    throw failure(`AWS Device Farm ${action} failed (${type}): ${message}`, code, "devicefarm_api");
+    throw new DeviceFarmError(
+      `AWS Device Farm ${action} failed (${type}): ${message}`,
+      reason,
+      code,
+      "devicefarm_api"
+    );
   }
   return json as T;
 }
@@ -326,10 +356,11 @@ async function stopSession(hub: WebDriverHub, arn: string): Promise<void> {
     );
   } catch (err) {
     if (await getSession(hub, arn).then(hasEnded, () => false)) return;
+    const reason = err instanceof DeviceFarmError ? err.reason : errorMessage(err);
     throw failure(
-      `${errorMessage(err).replace(/\.$/, "")}. Remote access session ${arn} may still count ` +
-        "device minutes: stop it in the Device Farm console, or with " +
-        `\`aws devicefarm stop-remote-access-session --arn ${arn}\``,
+      `AWS Device Farm did not stop remote access session ${arn} (${reason.replace(/\.$/, "")}). ` +
+        "It counts device minutes until it ends the session after 5 minutes without activity. " +
+        `To stop it now, run \`aws devicefarm stop-remote-access-session --arn ${arn}\`.`,
       FAILURE_CODES.WEBDRIVER_COMMAND_FAILED,
       "devicefarm_session_stop"
     );

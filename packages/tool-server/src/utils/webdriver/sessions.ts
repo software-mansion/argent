@@ -854,9 +854,10 @@ export async function releaseWebDriverDevice(id: string): Promise<WebDriverRelea
     if (!sessionGone(device, err)) errors.push(errorMessage(err));
   });
   if (errors.length === 0) return { id };
-  const problem =
-    `Ending session ${device.sessionId} of ${id} on ${device.provider.name} failed: ` +
-    `${errors.join("; ")}. It may keep the device until the hub's idle timeout ends it.`;
+  const problem = device.reservation
+    ? `Released ${id} in Argent. ${errors.join(" ")}`
+    : `Ending session ${device.sessionId} of ${id} on ${device.provider.name} failed: ` +
+      `${errors.join("; ")}. It may keep the device until the hub's idle timeout ends it.`;
   process.stderr.write(`[webdriver] ${problem}\n`);
   return { id, problem };
 }
