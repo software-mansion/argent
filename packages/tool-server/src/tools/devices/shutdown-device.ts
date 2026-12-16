@@ -136,7 +136,8 @@ Returns \`{ shutDown: true }\`. Fails on physical devices.`,
     async execute(services, params, ctx) {
       await registry.invokeTool("stop-all-simulator-servers", { devices: [params.udid] });
       const result = await dispatch(services, params, ctx);
-      if (ctx?.session) deviceClaims.release(ctx.session, claimKey(params.udid), { keepHeld: true });
+      if (ctx?.session)
+        deviceClaims.release(ctx.session, claimKey(params.udid), { keepHeld: true });
       return result;
     },
   };
