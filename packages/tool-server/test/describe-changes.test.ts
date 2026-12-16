@@ -1,12 +1,20 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import type { DescribeNode } from "../src/tools/describe/contract";
+import type { DescribeNode, DescribeSource } from "../src/tools/describe/contract";
 import {
   describeFingerprint,
   recordScreenChanges as record,
   resetScreenChanges,
 } from "../src/tools/describe/changes";
 
-const recordScreenChanges = (...args: Parameters<typeof record>) => record(...args)?.lines;
+function recordScreenChanges(
+  deviceId: string,
+  nodes: DescribeNode[],
+  refs: ReadonlyMap<DescribeNode, string> | undefined,
+  source: DescribeSource,
+  session?: string
+) {
+  return record({ deviceId, nodes, refs, source, session, description: "" })?.lines;
+}
 
 function el(role: string, label: string, y: number, extra: Partial<DescribeNode> = {}) {
   return { role, label, frame: { x: 0, y, width: 1, height: 0.05 }, children: [], ...extra };
@@ -170,7 +178,7 @@ describe("describe changes", () => {
     );
     expect(lines).toEqual([
       '- AXStaticText value="Eggs"',
-      '- AXButton "Delete"',
+      '- AXButton "Delete" (was [e2])',
       "… 2 elements moved; call describe for their places",
     ]);
   });
@@ -196,7 +204,7 @@ describe("describe changes", () => {
     ]);
   });
 
-  it("names an element's new ref and leaves a gone element's ref out", () => {
+  it("names an element's new ref and the ref a gone element had", () => {
     const save = el("AXButton", "Save", 0.1);
     const close = el("AXButton", "Close", 0.2);
     recordScreenChanges(
@@ -210,7 +218,7 @@ describe("describe changes", () => {
     );
     const saveAgain = el("AXButton", "Save", 0.1);
     const lines = recordScreenChanges("d", [saveAgain], new Map([[saveAgain, "e7"]]), "ax-service");
-    expect(lines).toEqual(['~ [e7] AXButton "Save" (was [e1])', '- AXButton "Close"']);
+    expect(lines).toEqual(['~ [e7] AXButton "Save" (was [e1])', '- AXButton "Close" (was [e2])']);
   });
 
   it("compares a session's describe with that session's last one", () => {
@@ -286,10 +294,37 @@ describe("describe changes", () => {
 
   it("names the describe its changes compare against", () => {
     const a = el("AXButton", "A", 0.1);
-    expect(record("d", [a], undefined, "ax-service", "s", "tree one")).toBeUndefined();
-    expect(record("d", [a], undefined, "ax-service", "s", "tree two")?.since).toBe(
+    const read = { deviceId: "d", nodes: [a], source: "ax-service" as const };
+    expect(record({ ...read, description: "tree one" })).toBeUndefined();
+    expect(record({ ...read, description: "tree two" })?.since).toBe(
       describeFingerprint("tree one")
     );
+  });
+
+  it("sends the caller to describe for a difference its lines do not show", () => {
+    const field = el("AXTextField", "Search", 0.1);
+    const go = el("AXButton", "Continue", 0.8, { hint: "Opens the next step" });
+    const read = { deviceId: "d", source: "ax-service" as const, description: "" };
+    record({ ...read, nodes: [field, go] });
+
+    const keyboard = { x: 0, y: 0.67, width: 1, height: 0.25 };
+    const focused = el("AXTextField", "Search", 0.1, { focused: true });
+    expect(record({ ...read, nodes: [focused, go], keyboard })?.lines).toEqual([
+      '~ AXTextField "Search" [focused] (was no value or state)',
+      "… other details changed; call describe for them",
+    ]);
+    const hintless = el("AXButton", "Continue", 0.8);
+    expect(record({ ...read, nodes: [focused, hintless], keyboard })?.lines).toEqual([
+      "… other details changed; call describe for them",
+    ]);
+  });
+
+  it("names the ref an element gained", () => {
+    const label = el("AXStaticText", "Continue", 0.4);
+    recordScreenChanges("d", [label], undefined, "ax-service");
+    expect(recordScreenChanges("d", [label], new Map([[label, "e3"]]), "ax-service")).toEqual([
+      '~ [e3] AXStaticText "Continue" (was no ref)',
+    ]);
   });
 
   it("keeps removals in view when it caps a large change", () => {

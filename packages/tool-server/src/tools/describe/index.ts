@@ -49,14 +49,16 @@ function withDescription(
   const changes =
     raw || automatic
       ? undefined
-      : recordScreenChanges(
+      : recordScreenChanges({
           deviceId,
-          layoutNodes(items),
+          nodes: layoutNodes(items),
           refs,
-          data.source,
-          options?.session,
-          description
-        );
+          source: data.source,
+          session: options?.session,
+          description,
+          keyboard: items.find((item) => "keyboard" in item)?.keyboard,
+          root: data.tree,
+        });
   const since = options?.reuseSettledTree === true ? { changesSince: changes?.since } : {};
   const withChanges =
     params.changes === true && changes !== undefined ? { changes: changes.lines, ...since } : {};
@@ -235,7 +237,7 @@ const zodSchema = z.object({
     .boolean()
     .optional()
     .describe(
-      "Also return `changes`: what appeared (+), went (-), or changed value, state, or label (~) since your last describe of this device (not raw; the read after an action counts over MCP and with `argent run --diff`), at most 12 lines and a count of moved elements. Absent without an earlier describe."
+      "Also return `changes`: what appeared (+), went (-), or changed value, state, or label (~) since the last describe of this device, in your session if you have one (not raw; the read after an action counts over MCP and with `argent run --diff`), at most 12 lines, then a line for moved elements or other differences. Absent without an earlier describe."
     ),
 });
 

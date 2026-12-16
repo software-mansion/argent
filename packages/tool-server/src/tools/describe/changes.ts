@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import type { DescribeFrame, DescribeNode, DescribeSource } from "./contract";
-import { escapeForLine } from "./format-tree";
+import { escapeForLine, fmtFrame } from "./format-tree";
 import { labelIsText } from "../../utils/element-refs";
 
 /**
@@ -9,8 +9,10 @@ import { labelIsText } from "../../utils/element-refs";
  * is known by its role and its identifier when no other element has it, else
  * also by its label, unless the label is a text field's text. A
  * moved element is not a change, so a scroll shows only the rows that came in
- * and went out, and a count of the moved ones. A caller with a session gets
- * the changes since its own last describe of the device.
+ * and went out, and a count of the moved ones. Other differences the tree
+ * prints (flags, hints, tap points, the keyboard) get one line that sends the
+ * caller to describe. A caller with a session gets the changes since its own
+ * last describe of the device.
  */
 interface ElementState {
   key: string;
@@ -24,6 +26,8 @@ interface ElementState {
   /** Its identifier is the app's own, not one Android gives views of every kind. */
   appId: boolean;
   state: string;
+  /** What the tree prints of it that its change line does not show. */
+  details: string;
 }
 
 const MAX_CHANGE_LINES = 12;
@@ -33,6 +37,7 @@ const MAX_BASELINES = 64;
 interface Baseline {
   states: ElementState[];
   fingerprint: string;
+  screen: string;
 }
 
 const lastSeen = new Map<string, Baseline>();
@@ -46,6 +51,19 @@ function stateOf(n: DescribeNode): string {
   ].filter(Boolean);
   const value = n.value && n.value !== n.label ? `value="${escapeForLine(n.value)}"` : "";
   return [value, flags.length > 0 ? `[${flags.join(",")}]` : ""].filter(Boolean).join(" ");
+}
+
+function detailsOf(n: DescribeNode): string {
+  return JSON.stringify([
+    n.hint && n.hint !== n.label ? n.hint : "",
+    Boolean(n.clickable),
+    Boolean(n.longClickable),
+    Boolean(n.scrollable),
+    Boolean(n.checkable),
+    Boolean(n.password),
+    n.scrollHidden ?? 0,
+    n.tapPoint ? [n.tapPoint.x, n.tapPoint.y] : null,
+  ]);
 }
 
 function quoted(text: string | undefined): string {
@@ -70,6 +88,7 @@ function elementState(
     uniqueId,
     appId: !n.identifier?.startsWith("android:"),
     state: stateOf(n),
+    details: detailsOf(n),
   };
 }
 
@@ -97,7 +116,8 @@ function withState(e: ElementState): string {
 
 /** A gone element's ref no longer names anything, so its line leaves it out. */
 function goneLine(e: ElementState): string {
-  return `- ${withState({ ...e, ref: undefined })}`;
+  const was = e.ref ? ` (was [${e.ref}])` : "";
+  return `- ${withState({ ...e, ref: undefined })}${was}`;
 }
 
 function byKey(elements: readonly ElementState[]): Map<string, ElementState[]> {
@@ -114,7 +134,9 @@ function changeLine(previous: ElementState, e: ElementState): string | undefined
   if (previous.state !== e.state && (previous.state || was.length === 0)) {
     was.push(previous.state || "no value or state");
   }
-  if (previous.ref && previous.ref !== e.ref) was.push(`[${previous.ref}]`);
+  if (previous.ref) {
+    if (previous.ref !== e.ref) was.push(`[${previous.ref}]`);
+  } else if (e.ref && was.length === 0) was.push("no ref");
   return was.length > 0 ? `~ ${withState(e)} (was ${was.join(" ")})` : undefined;
 }
 
@@ -123,6 +145,7 @@ interface ChangeLines {
   changed: string[];
   removed: string[];
   moved: number;
+  other: number;
 }
 
 function samePlace(a: DescribeFrame, b: DescribeFrame): boolean {
@@ -185,7 +208,7 @@ function pairUp(
 
 function diffLines(before: readonly ElementState[], after: readonly ElementState[]): ChangeLines {
   const { previous, unpaired } = pairUp(before, after);
-  const lines: ChangeLines = { added: [], changed: [], removed: [], moved: 0 };
+  const lines: ChangeLines = { added: [], changed: [], removed: [], moved: 0, other: 0 };
   for (const e of after) {
     const p = previous.get(e);
     if (!p) {
@@ -195,6 +218,7 @@ function diffLines(before: readonly ElementState[], after: readonly ElementState
     const line = changeLine(p, e);
     if (line) lines.changed.push(line);
     if (!sameBounds(p.frame, e.frame)) lines.moved++;
+    if (p.details !== e.details) lines.other++;
   }
   for (const e of [...unpaired.values()].flat()) lines.removed.push(goneLine(e));
   return lines;
@@ -231,8 +255,12 @@ function movedLine(moved: number): string[] {
   return [`… ${moved} elements moved; call describe for their places`];
 }
 
+function otherLine(other: number): string[] {
+  return other > 0 ? ["… other details changed; call describe for them"] : [];
+}
+
 function changeText(lines: ChangeLines): string[] {
-  return [...capped(lines), ...movedLine(lines.moved)];
+  return [...capped(lines), ...movedLine(lines.moved), ...otherLine(lines.other)];
 }
 
 function remember(key: string, baseline: Baseline): void {
@@ -255,30 +283,44 @@ export interface ScreenChanges {
   since: string;
 }
 
+export interface ScreenRead {
+  deviceId: string;
+  nodes: readonly DescribeNode[];
+  refs?: ReadonlyMap<DescribeNode, string>;
+  source: DescribeSource;
+  session?: string;
+  /** The tree text, which the fingerprint identifies. */
+  description: string;
+  /** The software keyboard's frame, when the tree shows one. */
+  keyboard?: DescribeFrame;
+  root?: DescribeNode;
+}
+
+function screenOf(read: ScreenRead): string {
+  const root = read.root ? `${read.root.role} ${fmtFrame(read.root.frame)}` : "";
+  return `${root}|${read.keyboard ? fmtFrame(read.keyboard) : ""}`;
+}
+
 /**
- * Record the elements of a describe of `deviceId` and return the change lines
- * against the previous one, or `undefined` when there was none. With a
- * `session`, the previous one is that session's last describe of the device.
+ * Record the elements of a describe and return the change lines against the
+ * device's previous one, or `undefined` when there was none. With a `session`,
+ * the previous one is that session's last describe of the device.
  */
-export function recordScreenChanges(
-  deviceId: string,
-  nodes: readonly DescribeNode[],
-  refs: ReadonlyMap<DescribeNode, string> | undefined,
-  source: DescribeSource,
-  session?: string,
-  description = ""
-): ScreenChanges | undefined {
-  const now = {
-    states: elementStates(nodes, refs, source),
-    fingerprint: describeFingerprint(description),
+export function recordScreenChanges(read: ScreenRead): ScreenChanges | undefined {
+  const now: Baseline = {
+    states: elementStates(read.nodes, read.refs, read.source),
+    fingerprint: describeFingerprint(read.description),
+    screen: screenOf(read),
   };
-  const sessionKey = session === undefined ? undefined : JSON.stringify([deviceId, session]);
-  const before = lastSeen.get(sessionKey ?? deviceId);
-  remember(deviceId, now);
+  const sessionKey =
+    read.session === undefined ? undefined : JSON.stringify([read.deviceId, read.session]);
+  const before = lastSeen.get(sessionKey ?? read.deviceId);
+  remember(read.deviceId, now);
   if (sessionKey !== undefined) remember(sessionKey, now);
-  return (
-    before && { lines: changeText(diffLines(before.states, now.states)), since: before.fingerprint }
-  );
+  if (!before) return undefined;
+  const lines = diffLines(before.states, now.states);
+  if (before.screen !== now.screen) lines.other++;
+  return { lines: changeText(lines), since: before.fingerprint };
 }
 
 /** Test helper: forgets every device's last describe. */

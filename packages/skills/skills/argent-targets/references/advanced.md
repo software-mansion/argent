@@ -62,7 +62,7 @@ Fill a form with one `fill` call per field, by `ref`, then tap submit. Use `awai
 
 - Tap the field first; typing or pasting with no focused field is a silent no-op.
 - `paste` is **not** a faster `keyboard`. Keep `fill` or `keyboard` as the default; use `paste` only where a real user would paste (OTP/2FA codes, long links/tokens, or testing paste handling). Platform text limitations alone are not a reason to switch to `paste`.
-- **Credentials:** pass `{{secret:<NAME>}}` placeholders in `text` (`fill`, `keyboard`, `paste`, `run-sequence` keyboard steps, e2e `type` steps), never plaintext, and never ask the user for the value. Do **not** `describe` or `screenshot` a non-secure field you just filled with a secret: submit or navigate away first, then verify the resulting screen.
+- **Credentials:** pass `{{secret:<NAME>}}` placeholders in `text` (`keyboard`, `paste`, `run-sequence` keyboard steps, e2e `type` steps), never plaintext, and never ask the user for the value. Do **not** `describe` or `screenshot` a non-secure field you just filled with a secret: submit or navigate away first, then verify the resulting screen.
 
 ## Screenshots & Android Notes
 

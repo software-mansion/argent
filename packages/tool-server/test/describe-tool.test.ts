@@ -7,6 +7,7 @@ import type { NativeDevtoolsApi, NativeDevtoolsAppState } from "../src/blueprint
 import { NON_INJECTABLE_NATIVE_WARNING } from "../src/blueprints/native-devtools";
 import { createAwaitUiElementTool } from "../src/tools/await-ui-element";
 import { createDescribeTool } from "../src/tools/describe";
+import { describeFingerprint } from "../src/tools/describe/changes";
 import { describeIos, __resetBootCaveatStateForTests } from "../src/tools/describe/platforms/ios";
 import { __primeDepCacheForTests, __resetDepCacheForTests } from "../src/utils/check-deps";
 import { isTvOsSimulator } from "../src/utils/ios-devices";
@@ -212,6 +213,40 @@ describe("describe tool", () => {
     const result = await tool.execute({}, { udid, changes: true });
 
     expect(result.changes).toEqual([expect.stringMatching(/^\+ \[e\d+\] AXButton "Call mom"$/)]);
+  });
+
+  it("names the describe a session's read after an action compares against", async () => {
+    const button = (label: string, y: number) => ({
+      label,
+      frame: { x: 0.1, y, width: 0.8, height: 0.05 },
+      traits: ["button"],
+    });
+    const response: AXDescribeResponse = {
+      alertVisible: false,
+      screenFrame: { width: 440, height: 956 },
+      elements: [button("Add", 0.1)],
+    };
+    const tool = createDescribeTool(makeMockRegistry({ axService: makeAXServiceApi(response) }));
+    const udid = "DDDDDDDD-AAAA-AAAA-AAAA-AAAAAAAAAAAA";
+    const afterAction = { artifacts: new ArtifactStore(), reuseSettledTree: true, session: "s" };
+
+    const first = await tool.execute(
+      {},
+      { udid },
+      { artifacts: new ArtifactStore(), session: "s" }
+    );
+    response.elements = [button("Add", 0.1), button("Call mom", 0.2)];
+    const read = await tool.execute({}, { udid, changes: true }, afterAction);
+
+    expect(read.changes).toEqual([expect.stringMatching(/^\+ \[e\d+\] AXButton "Call mom"$/)]);
+    expect(read.changesSince).toBe(describeFingerprint(first.description));
+    const agentCall = await tool.execute(
+      {},
+      { udid, changes: true },
+      { artifacts: new ArtifactStore(), session: "s" }
+    );
+    expect(agentCall.changes).toEqual([]);
+    expect(agentCall.changesSince).toBeUndefined();
   });
 
   it("returns dialog elements when alertVisible is true", async () => {

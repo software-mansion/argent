@@ -119,7 +119,7 @@ export function createKeyboardTool(registry: Registry): ToolDefinition<Params, K
   return {
     id: "keyboard",
     description: `Type text or press a named key on the focused field (tap/focus first; unfocused input is dropped).
-Use when pressing named keys (enter, escape, backspace, arrows) or typing key by key; to set a field's text, use \`fill\` with the field's \`ref\`.
+Use when pressing named keys (enter, escape, backspace, arrows) or typing key by key; to set a field's text on iOS, Android, or Chromium, use \`fill\` with the field's \`ref\`.
 Returns { typed, keys, cleared?, verified?, warning?, reactivated? }. Fails if a key/character is unsupported or the input backend is unreachable (partial typing is not rolled back; re-read before retrying). On iOS sim, typing into an empty field verifies readback (\`verified: false\` warns). React Native: a tap outside may only dismiss the keyboard; on fields that submit on return, \`key: "enter"\` submits without an extra tap.`,
     zodSchema,
     alwaysLoad: true,

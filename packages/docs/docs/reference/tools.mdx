@@ -642,7 +642,7 @@ On iOS and Chromium, movement that JavaScript does usually changes the element t
 
 On a screen that keeps changing, each wait adds up to 1 second. Set the top-level `settle: false` parameter of `run-sequence` to send the steps without this wait.
 
-Through the MCP server and `argent run` with `--capture`, an interaction tool and `await-ui-element` return the element tree after the screen stops changing. `argent run` with `--capture` or `--out` also saves a screenshot. `argent run` with `--out` alone does not read the element tree. Through MCP, Argent attaches a screenshot adaptively when the screen needs visual inspection:
+Through the MCP server and `argent run` with `--capture`, an interaction tool other than `fill`, and `await-ui-element`, return the element tree after the screen stops changing. `argent run` with `--capture` or `--out` also saves a screenshot. `argent run` with `--out` alone does not read the element tree. Through MCP, Argent attaches a screenshot adaptively when the screen needs visual inspection:
 
 - The screen did not settle before the timeout.
 - Auto-describe is disabled or returned no tree.
@@ -662,7 +662,10 @@ Argent does not repeat an element tree that the agent already has. Each element 
 
 - When the two are identical, the result contains a note in place of the element tree. The note gives the id of the last element tree and the tool that returned it.
 - When some elements changed, the result contains the changes that `describe` returns with `changes: true`: `+` for an element that appeared, `-` for an element that went, and `~` for an element whose value, state, label, or ref changed. The changes have a new `Tree id` and name the id of the element tree they change.
-- When `describe` returns no changes, its changes are cut short or leave out elements that moved or changed size, or they compare against another element tree (for example, after a parallel call on the same device), the result contains a line diff against that id instead: `-` lines that are gone and `+` lines that are new.
+- In these cases, the result contains a line diff against that id instead, with `-` lines that are gone and `+` lines that are new:
+  - `describe` returns no changes.
+  - `describe` cut its changes short, or elements moved, changed size, or changed in a way the changes do not show (a flag, a hint, or the software keyboard).
+  - The changes compare against another element tree, for example after a parallel call on the same device.
 
 The note does not show that the action had no effect. The element tree does not contain all state. For example, text that the agent types in a field can be absent from it.
 
@@ -671,7 +674,7 @@ All agents on one MCP connection share this comparison. An agent that does not h
 Argent sends the full element tree again in these cases:
 
 - The changes or the diff are more than 60% of the length of the full element tree (for example, on a new screen or after a scroll).
-- `describe` cut the changes short at 12 lines, elements moved or changed size, or the changes compare against another element tree, and the line diff is too long.
+- The changes cannot be used, as above, and the line diff is too long.
 - The `Hint`, `Source`, or `Mode` header line of `describe` changed.
 - Argent sent 3 short results (notes, changes, or diffs) in a row.
 - The last full element tree is more than 5 minutes old.
