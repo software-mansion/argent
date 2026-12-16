@@ -257,6 +257,51 @@ describe("element refs", () => {
     expect(locateElementRef(DEVICE, "e2", typing, "android-devtools").hint).toBe("Company");
   });
 
+  it("gives no focused Compose field the ref of a field it looks like in another group or at the top", () => {
+    const field = (label: string, top: number, focused = false) =>
+      `<node class="android.widget.EditText" text="" focused="${focused}" clickable="true" bounds="[100,${top}][900,${top + 100}]"><node class="android.widget.TextView" text="${label}" bounds="[120,${top}][400,${top + 40}]"/></node>`;
+    const dump = (...fields: string[]) =>
+      layoutNodes(
+        layoutDescribeTree(
+          parseUiAutomatorDump(`<hierarchy>${fields.join("")}</hierarchy>`, 1000, 2000),
+          { source: "android-devtools" }
+        )
+      );
+    const stale = (ref: string, nodes: DescribeNode[]) =>
+      failureCode(() => locateElementRef(DEVICE, ref, nodes, "android-devtools"));
+
+    assignElementRefs(
+      DEVICE,
+      dump(
+        field("Email (Home)", 200),
+        field("Label", 300),
+        field("Email", 400, true),
+        field("Label", 500)
+      ),
+      "android-devtools"
+    );
+    const homeFocused = dump(
+      field("Phone (Home)", 0),
+      field("Label", 100),
+      field("Email", 200, true),
+      field("Label", 300),
+      field("Email (Work)", 400)
+    );
+    expect(stale("e3", homeFocused)).toBe(FAILURE_CODES.ELEMENT_REF_STALE);
+
+    assignElementRefs(
+      DEVICE,
+      dump(field("Phone", 200, true), field("Phone (Home)", 400)),
+      "android-devtools"
+    );
+    const scrolled = dump(
+      field("Phone", 200, true),
+      field("Phone (Work)", 400),
+      field("Notes", 600)
+    );
+    expect(stale("e5", scrolled)).toBe(FAILURE_CODES.ELEMENT_REF_STALE);
+  });
+
   it("keeps a lone Android field's ref when the placeholder it draws goes", () => {
     const message = (text: string, inside: string) =>
       `<hierarchy><node class="android.widget.EditText" text="${text}" clickable="true" bounds="[100,1800][900,1900]">${inside}</node></hierarchy>`;
