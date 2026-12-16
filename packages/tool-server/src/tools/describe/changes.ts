@@ -136,8 +136,10 @@ function pairUp(
       return;
     }
   };
+  const beforeByRef = new Map(before.filter((p) => p.ref !== undefined).map((p) => [p.ref, p]));
   for (const e of after) {
-    if (e.ref !== undefined) take(e, unpaired.values(), (p) => p.ref === e.ref);
+    const p = e.ref === undefined ? undefined : beforeByRef.get(e.ref);
+    if (p) take(e, [unpaired.get(p.key) ?? []], (q) => q === p);
   }
   const rules: ((p: ElementState, e: ElementState) => boolean)[] = [
     (p, e) => p.label === e.label && p.state === e.state,
