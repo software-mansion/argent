@@ -139,6 +139,51 @@ describe("findAndroidAlert", () => {
     expect(() => pickButton(alert, "accept")).toThrow("Buttons: none.");
   });
 
+  it("finds a progress dialog and a list dialog without titles by their ids", () => {
+    const progress = node(
+      {
+        "class": "android.widget.FrameLayout",
+        "window-type": "1",
+        "package": "com.example",
+        "bounds": "[72,1000][1008,1300]",
+      },
+      node({
+        "class": "android.widget.ProgressBar",
+        "resource-id": "android:id/progress",
+        "bounds": "[130,1050][250,1170]",
+      }) +
+        text("android:id/message", "Loading…", "[300,1080][950,1140]") +
+        text("android:id/progress_percent", "45%", "[130,1200][300,1260]")
+    );
+    expect(findAndroidAlert(android(progress, appWindow))).toMatchObject({
+      title: "Loading…",
+      buttons: [],
+      cancel: { key: "back" },
+    });
+    expect(findAndroidAlert(android(progress, appWindow))?.message).toBeUndefined();
+
+    const list = node(
+      {
+        "class": "android.widget.FrameLayout",
+        "window-type": "1",
+        "package": "com.example",
+        "bounds": "[72,150][1008,2250]",
+      },
+      node(
+        {
+          "class": "android.widget.ListView",
+          "resource-id": "android:id/select_dialog_listview",
+          "bounds": "[72,150][1008,2250]",
+        },
+        text("android:id/text1", "Red", "[130,200][950,320]") +
+          text("android:id/text1", "Green", "[130,320][950,440]")
+      )
+    );
+    const alert = findAndroidAlert(android(list, appWindow))!;
+    expect(alert).toMatchObject({ buttons: [], cancel: { key: "back" } });
+    expect(alert.title).toBeUndefined();
+  });
+
   it("finds an androidx list dialog that does not float by its title id", () => {
     const listDialog = node(
       {

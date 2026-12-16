@@ -240,11 +240,10 @@ const ANDROID_DIALOG_IDS = new Set([
   "android:id/button1",
   "android:id/button2",
   "android:id/button3",
-  "android:id/alertTitle",
 ]);
 
-const ANDROID_BUTTONLESS_DIALOG_ID =
-  /^android:id\/progress$|:id\/(alertTitle|select_dialog_listview)$/;
+const ANDROID_DIALOG_PANEL_ID = /:id\/(alertTitle|select_dialog_listview)$/;
+const ANDROID_PROGRESS_ID = "android:id/progress";
 
 const ANDROID_BACK_KEY: AlertButton = {
   label: "back",
@@ -259,12 +258,13 @@ function holdsId(node: UiTreeNode, test: (id: string) => boolean): boolean {
 function isDialogId(id: string): boolean {
   return (
     ANDROID_DIALOG_IDS.has(id) ||
-    /:id\/permission_(allow|deny)|:id\/(alertTitle|select_dialog_listview)$/.test(id)
+    ANDROID_DIALOG_PANEL_ID.test(id) ||
+    /:id\/permission_(allow|deny)/.test(id)
   );
 }
 
 function isButtonlessDialogId(id: string): boolean {
-  return ANDROID_BUTTONLESS_DIALOG_ID.test(id);
+  return id === ANDROID_PROGRESS_ID || ANDROID_DIALOG_PANEL_ID.test(id);
 }
 
 /** A window that floats in the middle of the screen: it neither starts at the top nor ends at the bottom. */
@@ -274,8 +274,9 @@ function floats(frame: DescribeFrame | undefined): boolean {
 
 /**
  * The dialog on Android: the topmost window that is a system dialog, holds the
- * ids of an AlertDialog or a permission prompt, or floats mid-screen with a button.
- * Roots are in z-order, topmost first.
+ * ids of an AlertDialog or a permission prompt, or floats mid-screen with a button,
+ * or a list or progress dialog without buttons. Back dismisses all but the floating
+ * windows without dialog ids. Roots are in z-order, topmost first.
  */
 export function findAndroidAlert(tree: UiTree): FoundAlert | undefined {
   for (const root of tree.roots) {
@@ -283,9 +284,10 @@ export function findAndroidAlert(tree: UiTree): FoundAlert | undefined {
     const system = !!root.bundleId && isSystemDialogWindow(root.bundleId, root.frame);
     const dialog = system || holdsId(root, isDialogId);
     if (!dialog && !floats(root.frame)) continue;
-    const alert = withAndroidTexts(readAlert([root], system ? "system" : "app"), root);
+    const source = system ? "system" : "app";
+    const alert = withAndroidTexts(readAlert([root], source), root);
     if (alert.buttons.length > 0) return dialog ? { ...alert, cancel: ANDROID_BACK_KEY } : alert;
-    if (holdsId(root, isButtonlessDialogId)) return { ...alert, cancel: ANDROID_BACK_KEY };
+    if (holdsId(root, isButtonlessDialogId)) return buttonlessDialog(root, source);
   }
   return undefined;
 }
@@ -296,6 +298,22 @@ const ANDROID_MESSAGE_ID = "android:id/message";
 function labelOf(root: UiTreeNode, test: (id: string) => boolean): string | undefined {
   const node = findNode([root], (n) => n.identifier !== undefined && test(n.identifier));
   return node && readable(node.label);
+}
+
+/** Only the texts with dialog ids: the other texts are list choices or a changing percentage. */
+function buttonlessDialog(root: UiTreeNode, source: FoundAlert["source"]): FoundAlert {
+  const texts = [
+    labelOf(root, (id) => ANDROID_TITLE_ID.test(id)),
+    labelOf(root, (id) => id === ANDROID_MESSAGE_ID),
+  ].filter((text) => text !== undefined);
+  const [title, message] = texts;
+  return {
+    ...(title !== undefined ? { title } : {}),
+    ...(message !== undefined ? { message } : {}),
+    buttons: [],
+    source,
+    cancel: ANDROID_BACK_KEY,
+  };
 }
 
 /**
@@ -375,12 +393,17 @@ function assertEnabled(button: AlertButton): AlertButton {
   return button;
 }
 
+function tapsOutsidePopover(alert: FoundAlert): boolean {
+  return alert.cancel !== undefined && alert.cancel.key === undefined;
+}
+
 function onlyButton(alert: FoundAlert, action: AlertAction): AlertButton | undefined {
   const [only] = alert.buttons;
   if (!only || alert.buttons.length > 1) return undefined;
   if (action === "accept") return only;
-  const outsidePopover = alert.cancel !== undefined && !alert.cancel.key;
-  return !outsidePopover && ACKNOWLEDGE_LABELS.includes(normalize(only.label)) ? only : undefined;
+  return !tapsOutsidePopover(alert) && ACKNOWLEDGE_LABELS.includes(normalize(only.label))
+    ? only
+    : undefined;
 }
 
 export function pickButton(alert: FoundAlert, action: AlertAction): AlertButton {
