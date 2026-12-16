@@ -298,6 +298,20 @@ describe("element refs", () => {
     expect(stale("e5", scrolled)).toBe(FAILURE_CODES.ELEMENT_REF_STALE);
   });
 
+  it("keeps the refs of look-alike Compose fields, one focused, on an unchanged screen", () => {
+    const field = (top: number, focused = false) =>
+      `<node class="android.widget.EditText" text="" focused="${focused}" clickable="true" bounds="[100,${top}][900,${top + 100}]"><node class="android.widget.TextView" text="Item" bounds="[120,${top}][400,${top + 40}]"/></node>`;
+    const nodes = layoutNodes(
+      layoutDescribeTree(
+        parseUiAutomatorDump(`<hierarchy>${field(200)}${field(400, true)}</hierarchy>`, 1000, 2000),
+        { source: "android-devtools" }
+      )
+    );
+    assignElementRefs(DEVICE, nodes, "android-devtools");
+    expect(locateElementRef(DEVICE, "e1", nodes, "android-devtools")).toBe(nodes[0]);
+    expect(locateElementRef(DEVICE, "e2", nodes, "android-devtools")).toBe(nodes[1]);
+  });
+
   it("keeps a lone Android field's ref when the placeholder it draws goes", () => {
     const message = (text: string, inside: string) =>
       `<hierarchy><node class="android.widget.EditText" text="${text}" clickable="true" bounds="[100,1800][900,1900]">${inside}</node></hierarchy>`;
