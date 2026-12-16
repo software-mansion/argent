@@ -99,6 +99,12 @@ interface PendingBoot {
   session: string | undefined;
   lease: Promise<Lease>;
   cancel: AbortController;
+  progress: BootProgress;
+}
+
+interface BootProgress {
+  /** Argent asked the cloud to start the device. */
+  startSent: boolean;
 }
 
 /** Boots by target and session, which run on when their caller gives up. */
@@ -192,13 +198,14 @@ function parseOwnName(name: string): { pid: number; tag: string } | null {
 /**
  * A device of this host and Argent home that no tool server drives: one a
  * stopped tool server left running, or one this process started without
- * learning it, after a lost or failed start answer.
+ * learning it, after a lost or failed start answer. Once the tool server
+ * stops, also one whose start still runs, since no boot can finish then.
  */
 function isStray(instance: RemoteAdbInstance, stopping: ReadonlySet<string>): boolean {
   const owner = parseOwnName(instance.name);
   if (!owner) return false;
   if (owner.pid !== process.pid) return !isProcessAlive(owner.pid);
-  if (starting.has(owner.tag) || stopping.has(instance.id)) return false;
+  if ((starting.has(owner.tag) && !closing) || stopping.has(instance.id)) return false;
   return ![...leases.values()].some((lease) => lease.instance.id === instance.id);
 }
 
@@ -331,10 +338,12 @@ function track(
   return lease;
 }
 
-/** The session's devices for `target`, then those booted without a session. */
+/** The session's devices for `target`, last used first, then those booted without a session. */
 function leasesFor(cloud: RemoteAdbCloud, target: string, session: string | undefined): Lease[] {
   const forTarget = [...leases.values()].filter((l) => l.cloud === cloud && l.target === target);
-  const own = forTarget.filter((l) => l.session === session);
+  const own = forTarget
+    .filter((l) => l.session === session)
+    .sort((a, b) => b.lastUsed - a.lastUsed);
   const sessionless = session === undefined ? [] : forTarget.filter((l) => l.session === undefined);
   return [...own, ...sessionless];
 }
@@ -404,13 +413,15 @@ async function startDevice(
   target: string,
   deadline: number,
   signal: AbortSignal,
-  session: string | undefined
+  session: string | undefined,
+  progress: BootProgress
 ): Promise<Lease> {
   usedClouds.add(cloud);
   await stopStrays(cloud);
   signal.throwIfAborted();
   const tag = randomBytes(3).toString("hex");
   starting.add(tag);
+  progress.startSent = true;
   try {
     return await startTagged(cloud, target, instanceName(tag), deadline, signal, session);
   } finally {
@@ -556,8 +567,9 @@ function startPendingBoot(
     cancel.signal,
     AbortSignal.timeout(Math.max(0, deadline - Date.now())),
   ]);
-  const lease = inBackground(startDevice(cloud, target, deadline, signal, session));
-  const boot: PendingBoot = { udid, session, lease, cancel };
+  const progress: BootProgress = { startSent: false };
+  const lease = inBackground(startDevice(cloud, target, deadline, signal, session, progress));
+  const boot: PendingBoot = { udid, session, lease, cancel, progress };
   pendingBoots.set(key, boot);
   void lease
     .catch(() => {})
@@ -570,18 +582,19 @@ function startPendingBoot(
 /**
  * Cancels the session's boots that still run, the one `device` names or
  * every one, and waits until each has stopped the device it started.
- * Returns their `<cloud id>:<target>` ids.
+ * Returns their `<cloud id>:<target>` ids, and whether each had asked the
+ * cloud to start a device.
  */
 export async function cancelRemoteAdbBoots(
   session: string | undefined,
   device: string | undefined
-): Promise<string[]> {
+): Promise<Array<{ udid: string; startSent: boolean }>> {
   const cancelled = [...pendingBoots.values()].filter(
     (boot) => boot.session === session && (device === undefined || boot.udid === device)
   );
   for (const boot of cancelled) boot.cancel.abort(new Error("release-device cancelled the boot"));
   await Promise.all(cancelled.map((boot) => boot.lease.catch(() => {})));
-  return cancelled.map((boot) => boot.udid);
+  return cancelled.map((boot) => ({ udid: boot.udid, startSent: boot.progress.startSent }));
 }
 
 function bootWithin(
@@ -693,11 +706,17 @@ export function noteRemoteAdbCall(serial: string): () => void {
   };
 }
 
-/** The serials `device` names: itself, or the session's devices of the `<cloud id>:<target>` it is. */
+/**
+ * The serials `device` names: itself, or the session's devices of the
+ * `<cloud id>:<target>` it is, or those booted without a session when the
+ * session has none.
+ */
 function heldSerials(device: string, session: string | undefined): string[] {
   const parsed = parseRemoteAdbDeviceId(device);
   if (!parsed) return [device];
-  return leasesFor(parsed.cloud, parsed.target, session).map((lease) => lease.serial);
+  const candidates = leasesFor(parsed.cloud, parsed.target, session);
+  const own = candidates.filter((lease) => lease.session === session);
+  return (own.length > 0 ? own : candidates).map((lease) => lease.serial);
 }
 
 /**

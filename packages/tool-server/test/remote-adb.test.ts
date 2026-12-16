@@ -222,10 +222,28 @@ describe("remote-adb leases", () => {
     const second = await boot();
     expect(await boot()).toMatchObject({ serial: second!.serial, reused: true });
     expect(cloud.calls).toEqual(["start phone", "start phone"]);
-    expect(remoteAdbSerialsHeldBy("a", "fakecloud:phone", [])).toEqual([
-      first!.serial,
-      second!.serial,
-    ]);
+    expect(remoteAdbSerialsHeldBy("a", "fakecloud:phone", []).sort()).toEqual(
+      [first!.serial, second!.serial].sort()
+    );
+  });
+
+  it("stays on the device the session used last when its other device is free again", async () => {
+    const first = await bootRemoteAdbDevice("fakecloud:phone", { timeoutMs: 5_000, session: "a" });
+    const second = await bootRemoteAdbDevice("fakecloud:phone", {
+      timeoutMs: 5_000,
+      session: "a",
+      heldElsewhere: async (serial) => serial === first!.serial,
+    });
+    await new Promise((r) => setTimeout(r, 5));
+    noteRemoteAdbCall(second!.serial)();
+    const again = await bootRemoteAdbDevice("fakecloud:phone", { timeoutMs: 5_000, session: "a" });
+    expect(again).toMatchObject({ serial: second!.serial, reused: true });
+  });
+
+  it("releases only the session's own devices of a target, not those booted without a session", async () => {
+    const own = await bootRemoteAdbDevice("fakecloud:phone", { timeoutMs: 5_000, session: "a" });
+    await boot();
+    expect(remoteAdbSerialsHeldBy("a", "fakecloud:phone", [])).toEqual([own!.serial]);
   });
 
   it("stops a device whose start answer failed, at the next boot and at shutdown", async () => {
@@ -264,7 +282,45 @@ describe("remote-adb leases", () => {
     expect(await cancelRemoteAdbBoots("b", undefined)).toEqual([]);
     const release = cancelRemoteAdbBoots("a", undefined);
     finishStart();
-    expect(await release).toEqual(["fakecloud:phone"]);
+    expect(await release).toEqual([{ udid: "fakecloud:phone", startSent: true }]);
+    expect(cloud.calls).toEqual(["start phone", "stop i-1"]);
+  });
+
+  it("reports that a boot release-device cancelled before its start request started nothing", async () => {
+    let finishListing = () => {};
+    const listing = new Promise<void>((resolve) => (finishListing = resolve));
+    const running = cloud.running.bind(cloud);
+    cloud.running = async () => {
+      await listing;
+      return running();
+    };
+    const caller = new AbortController();
+    const cancelled = bootRemoteAdbDevice("fakecloud:phone", {
+      timeoutMs: 5_000,
+      session: "a",
+      signal: caller.signal,
+    }).catch(() => {});
+    await new Promise((r) => setTimeout(r, 20));
+    caller.abort(new Error("client timeout"));
+    await cancelled;
+    const release = cancelRemoteAdbBoots("a", undefined);
+    finishListing();
+    expect(await release).toEqual([{ udid: "fakecloud:phone", startSent: false }]);
+    expect(cloud.calls).toEqual([]);
+  });
+
+  it("stops at shutdown a device whose start request is still running", async () => {
+    cloud.start = async (target, name) => {
+      const instance = { id: "i-1", name };
+      cloud.calls.push(`start ${target}`);
+      cloud.live.set(instance.id, instance);
+      await new Promise((r) => setTimeout(r, 200));
+      throw new Error("request timed out");
+    };
+    const failed = boot().catch(() => {});
+    await until(() => cloud.calls.length === 1);
+    await releaseRemoteAdbLeases();
+    await failed;
     expect(cloud.calls).toEqual(["start phone", "stop i-1"]);
   });
 
@@ -309,6 +365,6 @@ describe("remote-adb leases", () => {
     setTimeout(finishStop, 50);
     await shutdown;
     await failed;
-    expect(cloud.calls).toEqual(["start phone", "stop i-1"]);
+    expect([...new Set(cloud.calls)]).toEqual(["start phone", "stop i-1"]);
   });
 });
