@@ -51,6 +51,7 @@ const PHYSICAL_IOS_PORTED_TOOLS: readonly string[] = [
   "restart-app",
   "reinstall-app",
   "uninstall-app",
+  "clipboard",
   "screenshot",
   "describe",
   "keyboard",

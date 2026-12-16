@@ -337,6 +337,37 @@ export async function findInstalledApp(
   return app ? { removable: app.removable !== false } : null;
 }
 
+/**
+ * The text on the device's general pasteboard, empty when it holds no text.
+ * Needs a devicectl that has `device pasteboard`.
+ */
+export async function readPasteboardText(udid: string): Promise<string> {
+  const { stdout, json } = await runDevicectl(
+    ["device", "pasteboard", "paste", "--device", udid],
+    "read the pasteboard",
+    { json: true }
+  );
+  // With no text on the pasteboard, devicectl exits 0 and prints a notice to stdout.
+  const size = (json as { result?: { contentSize?: number } } | null)?.result?.contentSize;
+  if (typeof size !== "number") throw new Error("devicectl returned no pasteboard result.");
+  return size === 0 ? "" : stdout;
+}
+
+/** Put text on the device's general pasteboard. Needs a devicectl that has `device pasteboard`. */
+export async function setPasteboardText(udid: string, text: string): Promise<void> {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "argent-pasteboard-"));
+  const file = path.join(dir, "text.txt");
+  try {
+    await fs.writeFile(file, text);
+    await runDevicectl(
+      ["device", "pasteboard", "copy", "--device", udid, "--file", file],
+      "set the pasteboard"
+    );
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+}
+
 /** An app a developer installed on the device. */
 export interface DeveloperApp {
   bundleId: string;

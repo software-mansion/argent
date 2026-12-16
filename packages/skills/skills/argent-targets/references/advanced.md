@@ -18,6 +18,7 @@
 | Fold device                 | `fold`                                   | Foldables only (`references/foldables.md`)                                 |
 | Type text / press named key | `keyboard`                               | Every platform; text or one key per call                                   |
 | Paste text                  | `paste`                                  | Only where a user would paste; sim/emu, Mac app                            |
+| Read / set clipboard        | `clipboard`                              | Check a copy button; read on iOS sim/iPhone, set on sim/iPhone/emu         |
 | Slow or offline network     | `network-conditions`                     | iOS sim app, Android emu, or Chromium tab                                  |
 | Dark mode or text size      | `system-settings`                        | Device-wide settings on local iOS simulators and Android, excluding TVs    |
 | Shut down device            | `shutdown-device`                        | sim/emu; only devices you booted                                           |
