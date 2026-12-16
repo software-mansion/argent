@@ -19,7 +19,7 @@ A session is one of the four isolated parts of a dedicated simulator host. See [
 | Acquire      | `argent cloud acquire --platform ios`         | The server reserves an available session for you from your team’s allocation                                                       |
 | Attach       | `argent cloud attach <MACHINE_ID>`            | The daemon switches to another session that you already hold. The daemon releases its previous session and closes the open tunnels |
 | Release      | `argent cloud release`                        | The daemon releases the session. You stay logged in                                                                                |
-| Logout       | `argent cloud logout`                         | The CLI releases the sessions and deletes the saved sign-in                                                                        |
+| Logout       | `argent cloud logout`                         | The CLI releases the sessions and deletes the saved sign-in for this server, even after an API-key login                           |
 | Stop         | `argent cloud daemon stop`                    | The daemon releases its sessions. An API-key login ends. The CLI keeps the saved account sign-in                                   |
 | Idle release | No command runs during the idle timeout       | The daemon automatically releases the session. You stay logged in                                                                  |
 | Lifetime cap | You hold the session for the maximum lifetime | The server releases the session                                                                                                    |
@@ -56,14 +56,17 @@ With more than two booted simulators, the session can stop starting new processe
 
 The CLI runs a background daemon on your computer. The daemon holds the login token in memory, sends heartbeats to the server, and keeps the tunnels open.
 
-With CLI 1.9.0 or later, a terminal sign-in and the `status`, `list`, and `configs` commands can work without a daemon. Background sign-in and API-key login start the daemon. Commands that start it include `acquire`, `attach`, `keepalive`, `simctl`, `reverse`, and `forward`.
+With CLI 1.9.0 or later, a terminal sign-in and the `status`, `list`, and `configs` commands can work without a daemon. Background sign-in and API-key login start the daemon. The `acquire`, `attach`, `keepalive`, and `simctl` commands can start the daemon and restore a saved sign-in.
+
+The `reverse start` and `forward start` commands start the daemon but cannot restore a saved sign-in. After a restart, run `argent cloud acquire --platform ios` before you start a tunnel.
 
 After a minute without a client connection, the daemon can stop if it has no sessions, tunnels, or pending work. For an API-key login, the daemon stays running to keep the login token.
 
-After a restart, the CLI restores the account that you selected with `login` for the current daemon name. If you use an API key, follow these steps.
+After a restart, the CLI restores the account that you selected with `login` for the current daemon name. These settings affect which login the CLI can use.
 
 - With `ARGENT_CLOUD_API_KEY` set and no daemon, `status` and `acquire` report `not logged in`. Run `argent cloud login` to use the key.
-- An API-key login clears the account selection for that daemon name. To reuse a saved sign-in, unset `ARGENT_CLOUD_API_KEY` and run `argent cloud login` again.
+- To switch from an API key to your account, [remove the key from your shell profile](/docs/cloud/fundamentals/installation#log-in-with-an-api-key). Unset `ARGENT_CLOUD_API_KEY` and run `argent cloud login` again. Switching in either direction releases the sessions that the daemon holds.
+- A nonempty `CI` variable blocks automatic restoration and browser sign-in, even with `CI=false`. In CI, supply a credential. Outside CI, unset `CI` to use your account.
 
 | Item             | Value                                                                                                                                                                                                                                                                                                                                                                              |
 | ---------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -84,11 +87,11 @@ argent cloud acquire --platform ios
 
 Commands that run with the same value share one daemon. Commands that run without the variable use the default daemon.
 
-| Rule       | Value                                                                                                                 |
-| ---------- | --------------------------------------------------------------------------------------------------------------------- |
-| Characters | Lowercase letters, digits, `.`, `_`, and `-`. No leading `.`                                                          |
-| Length     | 1 to 32 characters                                                                                                    |
-| Scope      | `daemon stop` and `logout` act only on the named daemon, but `logout` also ends the saved sign-in for the same server |
+| Rule       | Value                                                                                                                        |
+| ---------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| Characters | Lowercase letters, digits, `.`, `_`, and `-`. No leading `.`                                                                 |
+| Length     | 1 to 32 characters                                                                                                           |
+| Scope      | `daemon stop` affects only the named daemon. `logout` also deletes the saved sign-in that all names share on the same server |
 
 Every process reads the variable from its own environment. Set `ARGENT_CLOUD_SESSION` in the shell or agent that runs the commands. Every shim and tool that it starts inherits the same value.
 

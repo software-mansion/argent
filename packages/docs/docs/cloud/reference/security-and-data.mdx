@@ -37,6 +37,6 @@ When you sign in with your account, the CLI shows a confirmation code and a dash
 
 The CLI and daemon keep the account login token only in memory. The CLI saves the sign-in in one file per server in `~/.config/argent-cloud/sessions/`. If you set `XDG_CONFIG_HOME`, the CLI uses `$XDG_CONFIG_HOME/argent-cloud/sessions/`. Only your user account can read the file. `login` refuses a file that other users can read. The CLI saves only the refresh token as a credential. A separate file for each daemon name identifies the server, account, and organization to use after a restart.
 
-The server checks an account login on every request. The server ends the login within seconds when you leave the organization or [sign out of all computers](/docs/cloud/fundamentals/installation#sign-in-with-your-account). `argent cloud logout` ends the login on the server and deletes the file. If your computer is offline, `logout` still deletes the file. The server then ends the saved sign-in after 30 days without renewal.
+The server checks an account login on every request. The server ends the login within seconds when you leave the organization or [sign out of all computers](/docs/cloud/fundamentals/installation#reuse-or-end-a-saved-sign-in). `argent cloud logout` ends the login on the server and deletes the file. If your computer is offline, `logout` still deletes the file. The server then ends the saved sign-in after 30 days without renewal.
 
 [GitHub Actions](/docs/cloud/integrations/ci-providers/github-actions#the-api-key) describes how the actions handle the key in a job.
