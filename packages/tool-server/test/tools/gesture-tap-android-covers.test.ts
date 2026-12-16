@@ -27,10 +27,6 @@ vi.mock("../../src/tools/describe/platforms/android", async (importOriginal) => 
     }),
   };
 });
-vi.mock("../../src/utils/uncovered-point", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../../src/utils/uncovered-point")>();
-  return { ...actual, readAndroidStacking: async () => actual.androidStackingOf(xml, W, H) };
-});
 
 import { FAILURE_CODES, getFailureSignal, type Registry } from "@argent/registry";
 import { createGestureTapTool } from "../../src/tools/gesture-tap";
@@ -38,7 +34,11 @@ import { resetElementRefs } from "../../src/utils/element-refs";
 
 const UDID = "emulator-5554";
 const services = { simulatorServer: {} } as never;
-const tool = createGestureTapTool({} as Registry);
+const devtools = {
+  getHierarchy: async () => ({ xml }),
+  getScreenSize: async () => ({ width: W, height: H }),
+};
+const tool = createGestureTapTool({ resolveService: async () => devtools } as unknown as Registry);
 
 function node(attrs: Record<string, string>, ...children: string[]): string {
   const a = Object.entries({ package: "com.acme.app", ...attrs })
