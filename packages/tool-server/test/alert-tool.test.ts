@@ -82,8 +82,10 @@ describe("handleAlert", () => {
   });
 
   it("refuses to answer from an empty accessibility tree", () => {
-    const tree = { schemaVersion: 1, source: "ax-service", roots: [], truncated: false };
-    expect(() => nonEmptyTree(tree as unknown as UiTree)).toThrow(/tree is empty/);
+    const tree = (roots: unknown[]) =>
+      ({ schemaVersion: 1, source: "ax-service", roots, truncated: false }) as unknown as UiTree;
+    expect(() => nonEmptyTree(tree([]))).toThrow(/tree is empty/);
+    expect(() => nonEmptyTree(tree([{ role: "AXGroup", children: [] }]))).toThrow(/tree is empty/);
   });
 
   it("leaves out closed when the screen cannot be read after the tap", async () => {

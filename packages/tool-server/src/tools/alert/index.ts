@@ -99,7 +99,7 @@ async function pressButton(registry: Registry, udid: string, button: AlertButton
 }
 
 export function nonEmptyTree(tree: UiTree): UiTree {
-  if (tree.roots.length === 0) {
+  if (tree.roots.every((root) => root.children.length === 0)) {
     throw new Error(
       "The accessibility tree is empty, so it is unknown whether a dialog shows. Call alert again in a moment."
     );
