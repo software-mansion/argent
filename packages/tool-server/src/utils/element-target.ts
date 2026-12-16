@@ -134,7 +134,8 @@ function holdsOtherControl(root: DescribeNode, holder: DescribeNode): boolean {
   return allNodes(root).some((n) => centerIn(holder, n) && takesTap(n) && isVisible(n));
 }
 
-// A switch row's label toggles nothing, whatever else the label holds.
+// A control the text names: one with the same label, a switch row, whose label
+// toggles nothing, or one with no other control inside it.
 function namesHolder(root: DescribeNode, holder: DescribeNode, inner: DescribeNode): boolean {
   return (
     holder.label === inner.label ||
