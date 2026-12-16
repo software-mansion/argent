@@ -318,6 +318,15 @@ export function getSauceLabsRegion(options: ConfigPathOptions = {}): SauceLabsRe
   return getConfigValueByKey("sauceLabs.region", options) as SauceLabsRegion;
 }
 
+/** The stored `sauceLabs.region` when it names no data center, else undefined. */
+export function getInvalidSauceLabsRegion(options: ConfigPathOptions = {}): unknown {
+  const def = requireDefinition("sauceLabs.region");
+  const stored = (["project", "global"] as const)
+    .map((scope) => getAtPath(readConfigObject(scope, options), def.key))
+    .find((value) => value !== undefined);
+  return stored !== undefined && def.parse(stored) === undefined ? stored : undefined;
+}
+
 /** The `sauceLabs.capabilities` object, or null when unset. */
 export function getSauceLabsCapabilities(
   options: ConfigPathOptions = {}

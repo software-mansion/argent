@@ -95,7 +95,12 @@ function asPlainObject(raw: unknown): Record<string, unknown> | undefined {
 }
 
 /** Sauce Labs data centers, the default first. */
-const SAUCE_LABS_REGIONS = ["us-west-1", "eu-central-1", "us-east-4", "asia-south-2"] as const;
+export const SAUCE_LABS_REGIONS = [
+  "us-west-1",
+  "eu-central-1",
+  "us-east-4",
+  "asia-south-2",
+] as const;
 
 export type SauceLabsRegion = (typeof SAUCE_LABS_REGIONS)[number];
 
@@ -266,7 +271,7 @@ export const CONFIG_SCHEMA: readonly ConfigDefinition[] = [
     description:
       "Appium capabilities sent with every `webdriver:saucelabs` session, such as " +
       "`platformName`, `appium:deviceName`, and `sauce:options`. The capabilities " +
-      "`boot-device` passes win key by key.",
+      "`boot-device` passes win key by key, also inside `sauce:options`.",
     scopes: ["project", "global"],
     parse: asPlainObject,
     expected: "a JSON object",

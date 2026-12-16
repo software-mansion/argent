@@ -1,18 +1,31 @@
-import { readFile, stat } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import { basename } from "node:path";
-import { getSauceLabsCapabilities, getSauceLabsRegion } from "@argent/configuration-core";
+import {
+  getInvalidSauceLabsRegion,
+  getSauceLabsCapabilities,
+  getSauceLabsRegion,
+  SAUCE_LABS_REGIONS,
+} from "@argent/configuration-core";
 import { FAILURE_CODES, FailureError } from "@argent/registry";
 import type { WebDriverProvider } from "../provider";
 import { basicAuth, networkReason, type Capabilities, type WebDriverHub } from "../wire";
 
 const OPTIONS = "sauce:options";
 const NEW_COMMAND_TIMEOUT = "appium:newCommandTimeout";
+const DEVICE_NAME = "appium:deviceName";
 /** Virtual devices end a session after `sauce:options.idleTimeout` seconds without a command. */
 const DEFAULT_IDLE_TIMEOUT_S = 90;
 /** Real devices end it after `appium:newCommandTimeout` seconds instead. */
 const DEFAULT_NEW_COMMAND_TIMEOUT_S = 60;
+/** Sauce Labs ends a virtual-device session after `maxDuration` (default 1800 s); this is its maximum. */
+const VIRTUAL_MAX_DURATION_S = 10_800;
 const UPLOAD_TIMEOUT_MS = 30 * 60_000;
 const JOB_LOOKUP_TIMEOUT_MS = 10_000;
+
+function isVirtualDevice(capabilities: Capabilities): boolean {
+  const name = capabilities[DEVICE_NAME];
+  return typeof name === "string" && /\b(Emulator|Simulator)\b/i.test(name);
+}
 
 function sauceOptions(capabilities: Capabilities): Record<string, unknown> {
   const options = capabilities[OPTIONS];
@@ -40,20 +53,29 @@ function dashboardBase(hub: WebDriverHub): string {
     : `https://app.${region}.saucelabs.com`;
 }
 
-function uploadFailure(
-  message: string,
-  cause?: unknown,
-  kind: "network" | "validation" = "network"
-): FailureError {
+function uploadFailure(message: string, cause?: unknown): FailureError {
   return new FailureError(
     message,
     {
       error_code: FAILURE_CODES.WEBDRIVER_APP_UPLOAD_FAILED,
       failure_stage: "webdriver_app_upload",
       failure_area: "tool_server",
-      error_kind: kind,
+      error_kind: "network",
     },
     cause instanceof Error ? { cause } : undefined
+  );
+}
+
+function invalidRegion(value: unknown): FailureError {
+  return new FailureError(
+    `sauceLabs.region ${JSON.stringify(value)} names no Sauce Labs data center. Set one of ` +
+      `${SAUCE_LABS_REGIONS.join(", ")} with \`argent config set sauceLabs.region <region>\`.`,
+    {
+      error_code: FAILURE_CODES.WEBDRIVER_NOT_CONFIGURED,
+      failure_stage: "webdriver_hub_config",
+      failure_area: "tool_server",
+      error_kind: "validation",
+    }
   );
 }
 
@@ -65,23 +87,6 @@ function storageId(text: string): unknown {
   }
 }
 
-async function readApp(localPath: string, name: string): Promise<Blob> {
-  try {
-    if (!(await stat(localPath)).isFile()) {
-      throw uploadFailure(
-        `${name} is a directory. Sauce Labs takes a .zip that holds the .app bundle for iOS ` +
-          "simulators, an .ipa for iOS devices, and an .apk or .aab for Android.",
-        undefined,
-        "validation"
-      );
-    }
-    return new Blob([await readFile(localPath)]);
-  } catch (err) {
-    if (err instanceof FailureError) throw err;
-    throw uploadFailure(`Cannot read ${localPath}: ${(err as Error).message}`, err, "validation");
-  }
-}
-
 async function uploadToAppStorage(
   hub: WebDriverHub,
   localPath: string,
@@ -89,7 +94,7 @@ async function uploadToAppStorage(
 ): Promise<string> {
   const name = basename(localPath);
   const form = new FormData();
-  form.append("payload", await readApp(localPath, name), name);
+  form.append("payload", new Blob([await readFile(localPath)]), name);
   form.append("name", name);
   const timeout = AbortSignal.timeout(UPLOAD_TIMEOUT_MS);
   let response: Response;
@@ -142,6 +147,8 @@ export const sauceLabsProvider: WebDriverProvider = {
     const username = process.env.SAUCE_USERNAME?.trim();
     const accessKey = process.env.SAUCE_ACCESS_KEY?.trim();
     if (!username || !accessKey) return null;
+    const invalid = getInvalidSauceLabsRegion();
+    if (invalid !== undefined) throw invalidRegion(invalid);
     return {
       url: `https://ondemand.${getSauceLabsRegion()}.saucelabs.com/wd/hub`,
       headers: { Authorization: basicAuth(username, accessKey) },
@@ -151,7 +158,10 @@ export const sauceLabsProvider: WebDriverProvider = {
     return getSauceLabsCapabilities() ?? {};
   },
   prepareCapabilities(capabilities: Capabilities) {
-    return { ...capabilities, [OPTIONS]: { name: "Argent", ...sauceOptions(capabilities) } };
+    const defaults = isVirtualDevice(capabilities)
+      ? { name: "Argent", maxDuration: VIRTUAL_MAX_DURATION_S }
+      : { name: "Argent" };
+    return { ...capabilities, [OPTIONS]: { ...defaults, ...sauceOptions(capabilities) } };
   },
   uploadApp: uploadToAppStorage,
   idleTimeoutSeconds(capabilities: Capabilities) {
