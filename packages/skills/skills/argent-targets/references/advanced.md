@@ -9,6 +9,7 @@
 | Find an app's bundle id     | `list-apps`                              | Installed apps; `includeSystem: true` adds OS apps; no TVs                 |
 | Uninstall app               | `uninstall-app`                          | iOS sim, iPhone, Android; iOS keychain stays; install with `reinstall-app` |
 | Open URL / deep link        | `open-url`                               | Web pages, deep links, URL schemes                                         |
+| Fresh first launch          | `clear-app-data`                         | Keeps the install; `resetKeychain` (iOS sim) also signs the app out        |
 | Tap / swipe                 | `gesture-tap` / `gesture-swipe`          | Touch targets; not Chromium for swipe                                      |
 | Scroll / drag (Chromium)    | `gesture-scroll` / `gesture-drag`        | Mouse wheel; sliders, drag-and-drop, text selection                        |
 | Long press, drag & drop     | `gesture-custom`                         | Also any non-linear touch sequence                                         |
