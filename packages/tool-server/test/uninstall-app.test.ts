@@ -16,7 +16,14 @@ vi.mock("../src/utils/ios-device/devicectl", () => ({
   uninstallApp: vi.fn(async () => {}),
 }));
 
+vi.mock("../src/utils/adb", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../src/utils/adb")>()),
+  adbShell: vi.fn(),
+  runAdb: vi.fn(),
+}));
+
 import { execFile } from "node:child_process";
+import { adbShell, runAdb } from "../src/utils/adb";
 import { uninstallAppTool } from "../src/tools/uninstall-app";
 import { findInstalledApp, uninstallApp } from "../src/utils/ios-device/devicectl";
 
@@ -105,5 +112,45 @@ describe("uninstall-app on an iPhone", () => {
       failure_stage: "ios_device_uninstall_app_verify",
     });
     expect(uninstallApp).toHaveBeenCalledWith(IPHONE_UDID, BUNDLE_ID);
+  });
+});
+
+describe("uninstall-app on Android", () => {
+  const SERIAL = "emulator-5554";
+  const CLOCK = "com.google.android.deskclock";
+
+  function deviceLists(...versionCodes: number[]): void {
+    vi.mocked(adbShell).mockImplementation(async (_serial, command) =>
+      command.includes("--show-versioncode")
+        ? `package:${CLOCK} versionCode:${versionCodes.shift()}\n`
+        : `package:${CLOCK}\n`
+    );
+  }
+
+  it("reports a removed update of a system app, and its deleted data, instead of failing", async () => {
+    deviceLists(74001498, 61000000);
+    vi.mocked(runAdb).mockResolvedValue({ stdout: "Success\n", stderr: "" });
+
+    const result = await uninstallAppTool.execute({}, { udid: SERIAL, bundleId: CLOCK });
+
+    expect(result).toMatchObject({ uninstalled: false, updateRemoved: true });
+    expect(result.note).toContain("versionCode 61000000, was 74001498). Its data was deleted.");
+  });
+
+  it("fails when adb could not uninstall the app", async () => {
+    deviceLists(74001498, 74001498);
+    vi.mocked(runAdb).mockResolvedValue({
+      stdout: "Failure [DELETE_FAILED_INTERNAL_ERROR]\n",
+      stderr: "",
+    });
+
+    const err = await uninstallAppTool
+      .execute({}, { udid: SERIAL, bundleId: CLOCK })
+      .catch((e: unknown) => e);
+
+    expect(getFailureSignal(err)).toMatchObject({
+      error_code: FAILURE_CODES.ANDROID_UNINSTALL_APP_FAILED,
+      failure_stage: "android_uninstall_app_adb",
+    });
   });
 });
