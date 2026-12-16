@@ -17,7 +17,7 @@ const SIMCTL_LISTAPPS_JSON = JSON.stringify({
 });
 
 function idleStdin() {
-  return Object.assign(new EventEmitter(), { end: () => undefined });
+  return Object.assign(new EventEmitter(), { end: (): void => undefined });
 }
 
 const execFileMock = vi.fn((cmd: string) =>
@@ -126,7 +126,7 @@ describe("list-apps", () => {
         })
       )
       .mockImplementationOnce(() =>
-        Object.assign(new Promise((_, reject) => setTimeout(() => reject(exited), 10)), {
+        Object.assign(new Promise<never>((_, reject) => setTimeout(() => reject(exited), 10)), {
           child: { stdin },
         })
       );
