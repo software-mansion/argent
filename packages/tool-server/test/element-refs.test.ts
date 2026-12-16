@@ -223,6 +223,23 @@ describe("element refs", () => {
     );
   });
 
+  it("keeps an unfocused Compose field's ref while another field scrolls out", () => {
+    const field = (label: string, top: number, focused = false) =>
+      `<node class="android.widget.EditText" text="" focused="${focused}" clickable="true" bounds="[100,${top}][900,${top + 100}]"><node class="android.widget.TextView" text="${label}" bounds="[120,${top}][400,${top + 40}]"/></node>`;
+    const dump = (...fields: string[]) =>
+      parseUiAutomatorDump(`<hierarchy>${fields.join("")}</hierarchy>`, 1000, 2000);
+    describeText(
+      dump(field("First name", 600), field("Last name", 800), field("Notes", 1800)),
+      "android-devtools"
+    );
+    const scrolled = layoutNodes(
+      layoutDescribeTree(dump(field("First name", 300, true), field("Last name", 500)), {
+        source: "android-devtools",
+      })
+    );
+    expect(locateElementRef(DEVICE, "e2", scrolled, "android-devtools").hint).toBe("Last name");
+  });
+
   it("keeps a lone Android field's ref when the placeholder it draws goes", () => {
     const message = (text: string, inside: string) =>
       `<hierarchy><node class="android.widget.EditText" text="${text}" clickable="true" bounds="[100,1800][900,1900]">${inside}</node></hierarchy>`;
