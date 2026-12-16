@@ -830,9 +830,9 @@ const SENSITIVE_TEXT_REFUSED = "refused to set sensitive text";
 export async function setSimulatorClipboardText(
   api: SimulatorServerApi,
   text: string,
-  options: { sensitive?: boolean; signal?: AbortSignal } = {}
+  options: { sensitive?: boolean; signal?: AbortSignal; toolLabel?: string } = {}
 ): Promise<"set" | "refused"> {
-  const { sensitive = false, signal } = options;
+  const { sensitive = false, signal, toolLabel = "Paste" } = options;
   if (api.external) assertAllowedSimServerEndpoint("/api/clipboard/text");
 
   let res: Response;
@@ -844,7 +844,7 @@ export async function setSimulatorClipboardText(
       signal,
     });
   } catch (err) {
-    throw toSimulatorNetworkError("Paste", err, api.apiUrl);
+    throw toSimulatorNetworkError(toolLabel, err, api.apiUrl);
   }
   if (res.status === 404) {
     /**
@@ -857,7 +857,7 @@ export async function setSimulatorClipboardText(
       : "Update argent so its bundled simulator-server includes clipboard support, " +
         "or type the text with the keyboard tool instead.";
     throw new FailureError(
-      "Paste failed: this simulator-server build has no clipboard endpoint. " + fix,
+      `${toolLabel} failed: this simulator-server build has no clipboard endpoint. ${fix}`,
       {
         error_code: FAILURE_CODES.PASTE_CLIPBOARD_UNSUPPORTED,
         failure_stage: "simulator_clipboard_endpoint_missing",
@@ -872,7 +872,7 @@ export async function setSimulatorClipboardText(
   if (sensitive && body?.error?.includes(SENSITIVE_TEXT_REFUSED)) return "refused";
   if (!res.ok || body?.status !== "ok") {
     throw new FailureError(
-      `Paste failed: could not set the device clipboard (${body?.error ?? `HTTP ${res.status}`}).`,
+      `${toolLabel} failed: could not set the device clipboard (${body?.error ?? `HTTP ${res.status}`}).`,
       {
         error_code: FAILURE_CODES.PASTE_CLIPBOARD_SET_FAILED,
         failure_stage: "simulator_clipboard_set",

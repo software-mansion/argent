@@ -183,7 +183,7 @@ const config = {
       "@docusaurus/plugin-content-docs",
       { ...docsOptions, id: product.id, path: product.dir, routeBasePath: product.routeBasePath },
     ]),
-    // Pages moved by renames (Argent flows to Argent e2e, Argent Cloud machines to sessions,
+    // Pages moved by renames (Argent flows to Argent E2E, Argent Cloud machines to sessions,
     // physical iOS devices to physical devices, iOS launch performance into Profiling,
     // Argent Cloud integrations into groups, WebdriverIO into Appium), and the docs roots,
     // which have no page of their own.
