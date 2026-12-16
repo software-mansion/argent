@@ -11,7 +11,7 @@ const execFileAsync = promisify(execFile);
 // `simctl bootstatus` answers at once on a booted simulator and waits while it boots.
 const BOOTSTATUS_WAIT_MS = 5_000;
 
-export function screenNotReadyError(stage: string): FailureError {
+function screenNotReadyError(stage: string): FailureError {
   return new FailureError(
     "The screen cannot be read yet: the device is still starting and its accessibility tree is " +
       "empty. Call describe again in a moment.",
@@ -24,7 +24,7 @@ export function screenNotReadyError(stage: string): FailureError {
   );
 }
 
-export function deviceNotBootedError(udid: string, stage: string): FailureError {
+function deviceNotBootedError(udid: string, stage: string): FailureError {
   return new FailureError(
     `Device ${udid} is not connected or not booted. Reconnect it or boot it with boot-device, ` +
       "or pick another device from list-devices.",
