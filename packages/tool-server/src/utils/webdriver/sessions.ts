@@ -155,21 +155,18 @@ function mergeCapabilities(
   return merged;
 }
 
-const APP_FILE_EXTENSION = /\.(apk|aab|xapk|ipa|zip|app)$/i;
-
 /** Absolute here or on a Windows Appium server (`C:\apps\my.apk`, `\\server\apps\my.apk`). */
 function isAbsolutePath(app: string): boolean {
   return isAbsolute(app) || win32.isAbsolute(app);
 }
 
 /**
- * A file path, as opposed to a hub reference (`bs://<id>`, `storage:<id>`, an
- * http(s) URL) or a bare app id some clouds take (`MyApp`).
+ * A file path, as opposed to a hub reference (`bs://<id>`, an http(s) URL) or
+ * an app id some clouds take (`MyApp`, `user/MyApp`, `MyApp.apk`).
  */
-function isAppPath(app: string): boolean {
-  if (isAbsolutePath(app)) return true;
-  if (/^[a-z][a-z0-9+.-]+:/i.test(app)) return false;
-  return app === "~" || /[/\\]/.test(app) || APP_FILE_EXTENSION.test(app);
+async function isAppPath(app: string): Promise<boolean> {
+  if (isAbsolutePath(app) || /^(~|\.\.?[/\\])/.test(app)) return true;
+  return (await stat(app).catch(() => null)) !== null;
 }
 
 function appPathFailure(message: string, kind: "not_found" | "validation"): FailureError {
@@ -180,9 +177,11 @@ function appPathFailure(message: string, kind: "not_found" | "validation"): Fail
  * `appium:app` with `~` expanded. A relative path is refused: one tool-server
  * serves every project, so it cannot tell which directory the path is relative to.
  */
-function resolveAppPath(capabilities: Capabilities): Capabilities {
+async function resolveAppPath(capabilities: Capabilities): Promise<Capabilities> {
   const app = capabilities[APP_CAPABILITY];
-  if (typeof app !== "string" || isAbsolutePath(app) || !isAppPath(app)) return capabilities;
+  if (typeof app !== "string" || isAbsolutePath(app) || !(await isAppPath(app))) {
+    return capabilities;
+  }
   if (app === "~" || app.startsWith("~/")) {
     return { ...capabilities, [APP_CAPABILITY]: join(homedir(), app.slice(1)) };
   }
@@ -324,7 +323,7 @@ async function uploadLocalApp(
 ): Promise<LocalApp> {
   const app = capabilities[APP_CAPABILITY];
   const uploadApp = provider.uploadApp?.bind(provider);
-  if (!uploadApp || typeof app !== "string" || !isAppPath(app)) return { capabilities };
+  if (!uploadApp || typeof app !== "string" || !isAbsolutePath(app)) return { capabilities };
   const file = await uploadableFile(provider, app);
   refuseFileType(provider, app);
   const key = uploadKey(provider, hub, app, file);
@@ -515,7 +514,7 @@ export async function openWebDriverSession({
       "validation"
     );
   }
-  const merged = resolveAppPath(
+  const merged = await resolveAppPath(
     mergeCapabilities(provider.defaultCapabilities?.() ?? {}, capabilities, [
       APP_CAPABILITY,
       ...(provider.appCapabilities ?? []),

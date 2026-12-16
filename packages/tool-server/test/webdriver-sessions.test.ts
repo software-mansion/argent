@@ -205,7 +205,10 @@ describe("WebDriver app upload", () => {
     });
 
     await expect(
-      openWebDriverSession({ provider: provider({ uploadApp }), capabilities: { "appium:app": app } })
+      openWebDriverSession({
+        provider: provider({ uploadApp }),
+        capabilities: { "appium:app": app },
+      })
     ).rejects.toThrow(
       'Test cloud rejected the credentials (app upload, HTTP 401: {"message":"Unauthorized"}). ' +
         "Set TEST_CLOUD_KEY. After you change"
@@ -229,22 +232,25 @@ describe("WebDriver app upload", () => {
     expect(sentCapabilities()["appium:app"]).toBe("cloud://once");
   });
 
-  it("sends a bare cloud app id as is", async () => {
+  it.each(["MyApp", "user/MyApp", "MyApp.apk"])("sends the cloud app id %s as is", async (app) => {
     const uploadApp = vi.fn();
     await openWebDriverSession({
       provider: provider({ uploadApp }),
-      capabilities: { "appium:app": "MyApp" },
+      capabilities: { "appium:app": app },
     });
 
     expect(uploadApp).not.toHaveBeenCalled();
-    expect(sentCapabilities()["appium:app"]).toBe("MyApp");
+    expect(sentCapabilities()["appium:app"]).toBe(app);
   });
 
-  it.each(["./app.apk", "game.xapk"])("refuses the relative path %s", async (app) => {
-    await expect(
-      openWebDriverSession({ provider: provider(), capabilities: { "appium:app": app } })
-    ).rejects.toThrow(/relative path/);
-  });
+  it.each(["./app.apk", "..\\build\\app.apk", "package.json"])(
+    "refuses the relative path %s",
+    async (app) => {
+      await expect(
+        openWebDriverSession({ provider: provider(), capabilities: { "appium:app": app } })
+      ).rejects.toThrow(/relative path/);
+    }
+  );
 
   it("waits for a queued session as long as the provider allows", async () => {
     await openWebDriverSession({
