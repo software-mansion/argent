@@ -26,7 +26,7 @@ interface ElementRefEntry {
 
 /**
  * A text field's role and identifier, how many fields share them, its hint,
- * whether it has focus, and the own identity of the field of its kind before it.
+ * whether it has focus, and the own identities of the fields of its kind above it.
  */
 interface FieldKind {
   kind: string;
@@ -151,10 +151,9 @@ function identities(
   const kindOf = (n: DescribeNode) => JSON.stringify([n.role, n.identifier ?? ""]);
   const fields = actionable.filter((n) => labelIsText(n, source));
   const kindCounts = countBy(fields, kindOf);
-  const fieldBefore = (n: DescribeNode) => {
+  const fieldsBefore = (n: DescribeNode) => {
     const ofKind = fields.filter((f) => kindOf(f) === kindOf(n));
-    const previous = ofKind[ofKind.indexOf(n) - 1];
-    return previous ? ownOf.get(previous)! : "";
+    return JSON.stringify(ofKind.slice(0, ofKind.indexOf(n)).map((f) => ownOf.get(f)));
   };
   const fieldOf = (n: DescribeNode): FieldKind | undefined =>
     labelIsText(n, source)
@@ -164,7 +163,7 @@ function identities(
           hint: n.hint ?? "",
           hintDrawn: Boolean(n.hintDrawn),
           focused: Boolean(n.focused),
-          before: fieldBefore(n),
+          before: fieldsBefore(n),
         }
       : undefined;
   return new Map(
@@ -183,11 +182,12 @@ function isOnlyField(a: FieldKind | undefined, b: FieldKind | undefined): boolea
 
 // A label a field draws can pass from one field to another as focus moves, so
 // a match on it that a focused field takes part in holds only for the field
-// that follows the same field.
+// below the same fields, or the top one of as many fields.
 function isSameDrawnField(a: FieldKind | undefined, b: FieldKind | undefined): boolean {
   const drawn = Boolean(a?.hintDrawn || b?.hintDrawn);
   if (!drawn || !(a?.focused || b?.focused)) return true;
-  return a?.before === b?.before;
+  if (a?.before !== b?.before) return false;
+  return a?.before !== "[]" || a?.count === b?.count;
 }
 
 // An element that alone has its identity also stays itself while look-alikes
