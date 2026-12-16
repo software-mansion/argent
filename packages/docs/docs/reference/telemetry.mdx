@@ -53,7 +53,7 @@ These variables turn telemetry off for one process, whatever the files say:
 
 Every editor that uses the same Argent installation and [Argent home](/docs/reference/configuration#argent-home) shares one tool-server. A tool-server on another computer that you reach through `argent link` is also shared.
 
-The Argent client sends your opt-out with each tool call. The tool-server then records no telemetry for that call, or for the tool calls that it makes as part of it (for example, the steps of an e2e test). A call without the opt-out follows the setting of the tool-server:
+The Argent client sends your opt-out with each tool call. The tool-server then records no telemetry for that call, or for the tool calls that it makes as part of it (for example, the steps of an E2E test). A call without the opt-out follows the setting of the tool-server:
 
 - A call from another client that has telemetry on.
 - A call from an older Argent client, which does not send the opt-out.
