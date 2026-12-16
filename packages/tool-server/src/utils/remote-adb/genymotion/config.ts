@@ -3,17 +3,16 @@ export const GENYMOTION_TOKEN_ENV = "GENYMOTION_API_TOKEN";
 const GENYMOTION_URL_ENV = "ARGENT_GENYMOTION_API_URL";
 export const MAX_RUN_ENV = "ARGENT_GENYMOTION_MAX_RUN_MINUTES";
 const DEFAULT_URL = "https://api.geny.io/cloud";
+/** Also when unset, so a device Argent lost stops in an organization without a maximum run duration. */
+const DEFAULT_MAX_RUN_MINUTES = 120;
 /** The range gmsaas accepts for `--max-run-duration`; 0 turns the limit off. */
 const MAX_RUN_LIMIT = 28_800;
 
 export interface GenymotionConfig {
   token: string;
   baseUrl: string;
-  /**
-   * Genymotion SaaS stops a device this many minutes after its boot. Null
-   * keeps the organization's maximum run duration, which the API cannot read.
-   */
-  maxRunMinutes: number | null;
+  /** Genymotion SaaS stops a device this many minutes after its boot; 0 for no limit. */
+  maxRunMinutes: number;
   /** Why `boot-device` refuses to start a device: the run limit set is not valid. */
   maxRunError: string | null;
 }
@@ -27,12 +26,12 @@ function parseMaxRunMinutes(
   raw: string | undefined
 ): Pick<GenymotionConfig, "maxRunMinutes" | "maxRunError"> {
   const value = raw?.trim();
-  if (!value) return { maxRunMinutes: null, maxRunError: null };
+  if (!value) return { maxRunMinutes: DEFAULT_MAX_RUN_MINUTES, maxRunError: null };
   if (/^\d+$/.test(value) && Number(value) <= MAX_RUN_LIMIT) {
     return { maxRunMinutes: Number(value), maxRunError: null };
   }
   return {
-    maxRunMinutes: null,
+    maxRunMinutes: DEFAULT_MAX_RUN_MINUTES,
     maxRunError: `${MAX_RUN_ENV} is '${value}'. Set whole minutes from 0 to ${MAX_RUN_LIMIT}, or unset it, then restart the tool server (\`argent server stop\`)`,
   };
 }

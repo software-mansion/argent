@@ -3,6 +3,7 @@ import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it } from "vitest";
 import { genymotion } from "../src/utils/remote-adb/genymotion";
 import { startInstance } from "../src/utils/remote-adb/genymotion/api";
+import { genymotionConfig } from "../src/utils/remote-adb/genymotion/config";
 
 const ENV = [
   "GENYMOTION_API_TOKEN",
@@ -35,7 +36,7 @@ describe("Genymotion SaaS run limit", () => {
     }
   );
 
-  it("keeps the organization's run limit when none is set, and reads it from the answer", async () => {
+  it("sends a 120-minute run limit when none is set, and reads the limit from the answer", async () => {
     let sent: unknown;
     server = createServer((req, res) => {
       let body = "";
@@ -55,15 +56,12 @@ describe("Genymotion SaaS run limit", () => {
     });
     await new Promise<void>((resolve) => server!.listen(0, "127.0.0.1", resolve));
     const { port } = server.address() as AddressInfo;
-    const config = {
-      token: "t",
-      baseUrl: `http://127.0.0.1:${port}`,
-      maxRunMinutes: null,
-      maxRunError: null,
-    };
-    const instance = await startInstance(config, "recipe", "n");
-    expect(sent).toMatchObject({ timeouts: { inactivity: 0 } });
-    expect((sent as { timeouts: object }).timeouts).not.toHaveProperty("global");
+    process.env.GENYMOTION_API_TOKEN = "token";
+    process.env.ARGENT_GENYMOTION_API_URL = `http://127.0.0.1:${port}`;
+    delete process.env.ARGENT_GENYMOTION_MAX_RUN_MINUTES;
+    genymotion.capture();
+    const instance = await startInstance(genymotionConfig()!, "recipe", "n");
+    expect(sent).toMatchObject({ timeouts: { inactivity: 0, global: 120 } });
     expect(instance.maxRunMinutes).toBe(30);
   });
 });
