@@ -33,7 +33,8 @@ import {
  *
  * Each session gets its own device: a session never reuses or replaces one
  * that another session booted. A boot that its caller cancels still runs, and
- * the session's next `boot-device` for the same target gets its device.
+ * the session's next `boot-device` for the same target gets its device;
+ * `release-device` from the session cancels it.
  *
  * Argent stops a device:
  *
@@ -46,7 +47,9 @@ import {
  *
  * A device the cloud stopped on its own is noticed by the next status check.
  * One a crashed tool-server left running is stopped by the next tool-server
- * of the same host and Argent home that boots a device on that cloud.
+ * of the same host and Argent home that boots a device on that cloud. One
+ * whose start answer failed or came too late is stopped by the next boot on
+ * that cloud, or when the tool-server stops.
  */
 
 const STATUS_INTERVAL_MS = 30_000;
