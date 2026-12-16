@@ -8,7 +8,7 @@ import type { ReinstallAppParams, ReinstallAppResult, ReinstallAppServices } fro
 // `pm list packages <filter>` matches substrings, exits 0 either way and ends
 // lines with `\r\n` before API 24. `-u` adds packages that are hidden or
 // uninstalled for one user only, e.g. a system app removed for user 0.
-async function isInstalled(udid: string, bundleId: string): Promise<boolean> {
+export async function isInstalled(udid: string, bundleId: string): Promise<boolean> {
   const listing = await adbShell(udid, `pm list packages -u ${shellQuote(bundleId)}`, {
     timeoutMs: 15_000,
   });
