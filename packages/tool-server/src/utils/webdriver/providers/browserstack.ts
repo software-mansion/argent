@@ -15,6 +15,10 @@ const DEFAULT_IDLE_TIMEOUT_S = 90;
 const MAX_IDLE_TIMEOUT_S = 300;
 const UPLOAD_TIMEOUT_MS = 10 * 60_000;
 const API_TIMEOUT_MS = 15_000;
+/** How long BrowserStack queues a new session while all parallels are busy. */
+const QUEUE_LIMIT_S = 15 * 60;
+/** Device setup and app install, after the session leaves the queue. */
+const DEVICE_SETUP_S = 5 * 60;
 
 function vendorOptions(capabilities: Capabilities | null): Capabilities {
   const value = capabilities?.[VENDOR_OPTIONS];
@@ -73,6 +77,7 @@ export const browserStackProvider: WebDriverProvider = {
     return capabilities;
   },
   appFileTypes: [".apk", ".aab", ".xapk", ".ipa"],
+  newSessionTimeoutSeconds: QUEUE_LIMIT_S + DEVICE_SETUP_S,
   async uploadApp(hub: WebDriverHub, localPath: string, signal?: AbortSignal) {
     const timeout = AbortSignal.timeout(UPLOAD_TIMEOUT_MS);
     const response = await uploadMultipart(
