@@ -18,6 +18,7 @@ import {
 } from "./device-info";
 import { externalNativeId } from "./external-devices";
 import { isCloudAndroidDeviceId } from "./cloud-android/leases";
+import { parseWebDriverBootId } from "./webdriver/sessions";
 
 const CLAIM_IDLE_SECONDS = 60;
 const CLAIM_IDLE_TIMEOUT_MS = CLAIM_IDLE_SECONDS * 1_000;
@@ -332,6 +333,11 @@ export function claimKey(deviceId: string): string {
   return id.slice(0, id.length - udid.length) + udid.toUpperCase();
 }
 
+/** Ids that open a new device on each boot; boot-device claims the device it opened instead. */
+function opensNewDevice(id: string): boolean {
+  return isCloudAndroidDeviceId(id) || parseWebDriverBootId(id) !== null;
+}
+
 /** The devices a call acts on: `udid`, `device_id`, `devices`, and e2e-execute's `device`. */
 export function claimTargets(args: unknown): string[] {
   if (!args || typeof args !== "object") return [];
@@ -339,7 +345,7 @@ export function claimTargets(args: unknown): string[] {
   const ids = [record.udid, record.device_id, record.device];
   if (Array.isArray(record.devices)) ids.push(...record.devices);
   const named = ids.filter(
-    (id): id is string => typeof id === "string" && id.length > 0 && !isCloudAndroidDeviceId(id)
+    (id): id is string => typeof id === "string" && id.length > 0 && !opensNewDevice(id)
   );
   return [...new Set(named.map(claimKey))];
 }
