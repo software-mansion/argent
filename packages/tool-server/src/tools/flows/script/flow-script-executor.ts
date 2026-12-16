@@ -1274,8 +1274,10 @@ function buildChildEnv(overrides: Record<string, string> | undefined): NodeJS.Pr
 
   // The same holds for a Bun single-file executable (`bun build --compile`):
   // without BUN_BE_BUN, a `fork` from it starts the embedded program instead
-  // of running the script.
-  if (process.env.BUN_BE_BUN !== undefined) {
+  // of running the script. Only on Bun, because the launcher can pass the flag
+  // to a server on Node, where it would only turn each Bun-compiled CLI that
+  // the script starts into plain `bun`.
+  if (process.versions.bun && process.env.BUN_BE_BUN !== undefined) {
     env.BUN_BE_BUN = process.env.BUN_BE_BUN;
   }
 

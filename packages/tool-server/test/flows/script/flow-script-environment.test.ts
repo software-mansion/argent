@@ -27,6 +27,15 @@ function withEnv(name: string, value: string): void {
   process.env[name] = value;
 }
 
+function withBunVersion(version: string): void {
+  const before = Object.getOwnPropertyDescriptor(process.versions, "bun");
+  restoreEnv.push(() => {
+    if (before) Object.defineProperty(process.versions, "bun", before);
+    else delete (process.versions as Record<string, string>).bun;
+  });
+  Object.defineProperty(process.versions, "bun", { value: version, configurable: true });
+}
+
 async function asWindows<T>(body: () => Promise<T>): Promise<T> {
   const real = process.platform;
   Object.defineProperty(process, "platform", { value: "win32", configurable: true });
@@ -208,16 +217,29 @@ describe("flow script executor — the environment allowlist", () => {
     }
   );
 
-  it("keeps BUN_BE_BUN from the server's environment", async () => {
+  it("keeps BUN_BE_BUN when the server runs on Bun", async () => {
     // A tool server running on a Bun single-file executable has that binary as
     // `process.execPath`, and only this flag makes a forked child run the
     // script rather than the embedded program.
+    withBunVersion("1.3.0");
     withEnv("BUN_BE_BUN", "1");
     const ws = workspace();
     const script = ws.write("env.mjs", reporter(["BUN_BE_BUN"]));
     const result = await executor().execute({ scriptPath: script, projectRoot: ws.dir });
 
     expect((result.output?.env as Record<string, string>).BUN_BE_BUN).toBe("1");
+  });
+
+  it("drops BUN_BE_BUN when the server runs on Node", async () => {
+    // A Bun-compiled host can start the server on Node with the flag set. A
+    // script that got it could not run a Bun-compiled CLI: the CLI would act as
+    // plain `bun`.
+    withEnv("BUN_BE_BUN", "1");
+    const ws = workspace();
+    const script = ws.write("env.mjs", reporter(["BUN_BE_BUN"]));
+    const result = await executor().execute({ scriptPath: script, projectRoot: ws.dir });
+
+    expect((result.output?.env as Record<string, string | null>).BUN_BE_BUN).toBeNull();
   });
 
   it("copies an allowlisted name in non-canonical casing on Windows", async () => {
