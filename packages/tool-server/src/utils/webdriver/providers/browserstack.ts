@@ -1,4 +1,3 @@
-import { openAsBlob } from "node:fs";
 import { basename } from "node:path";
 import {
   getBrowserStackCapabilities,
@@ -6,6 +5,7 @@ import {
 } from "@argent/configuration-core";
 import { FAILURE_CODES, FailureError } from "@argent/registry";
 import type { WebDriverProvider, WebDriverSessionLinks } from "../provider";
+import { uploadMultipart } from "../upload-body";
 import { basicAuth, type Capabilities, type WebDriverHub } from "../wire";
 
 const HUB_URL = "https://hub-cloud.browserstack.com/wd/hub";
@@ -24,11 +24,10 @@ function vendorOptions(capabilities: Capabilities | null): Capabilities {
 }
 
 const FILE_TYPES_HINT = "BrowserStack takes .apk, .aab, .xapk, and .ipa files.";
-const CREDENTIALS_HINT = "Check BROWSERSTACK_USERNAME and BROWSERSTACK_ACCESS_KEY.";
 
-function uploadFailure(localPath: string, reason: string, hint: string): FailureError {
+function uploadFailure(localPath: string, reason: string): FailureError {
   return new FailureError(
-    `Uploading ${basename(localPath)} to BrowserStack failed: ${reason}. ${hint}`,
+    `Uploading ${basename(localPath)} to BrowserStack failed: ${reason}. ${FILE_TYPES_HINT}`,
     {
       error_code: FAILURE_CODES.WEBDRIVER_APP_UPLOAD_FAILED,
       failure_stage: "webdriver_app_upload",
@@ -36,22 +35,6 @@ function uploadFailure(localPath: string, reason: string, hint: string): Failure
       error_kind: "unknown",
     }
   );
-}
-
-async function postApp(
-  hub: WebDriverHub,
-  localPath: string,
-  signal?: AbortSignal
-): Promise<Response> {
-  const form = new FormData();
-  form.set("file", await openAsBlob(localPath), basename(localPath));
-  const timeout = AbortSignal.timeout(UPLOAD_TIMEOUT_MS);
-  return fetch(`${API_URL}/upload`, {
-    method: "POST",
-    headers: hub.headers,
-    body: form,
-    signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
-  });
 }
 
 function appUrlOf(body: string): string | undefined {
@@ -89,19 +72,24 @@ export const browserStackProvider: WebDriverProvider = {
   prepareCapabilities(capabilities: Capabilities) {
     return capabilities;
   },
+  appFileTypes: [".apk", ".aab", ".xapk", ".ipa"],
   async uploadApp(hub: WebDriverHub, localPath: string, signal?: AbortSignal) {
-    let response: Response;
-    try {
-      response = await postApp(hub, localPath, signal);
-    } catch (err) {
-      const reason = err instanceof Error ? err.message : String(err);
-      throw uploadFailure(localPath, reason, FILE_TYPES_HINT);
-    }
-    const text = await response.text();
-    const appUrl = response.ok ? appUrlOf(text) : undefined;
+    const timeout = AbortSignal.timeout(UPLOAD_TIMEOUT_MS);
+    const response = await uploadMultipart(
+      `${API_URL}/upload`,
+      localPath,
+      { fileField: "file" },
+      {
+        method: "POST",
+        headers: hub.headers,
+        signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+      }
+    );
+    const ok = response.status >= 200 && response.status < 300;
+    const appUrl = ok ? appUrlOf(response.text) : undefined;
     if (!appUrl) {
-      const hint = response.status === 401 ? CREDENTIALS_HINT : FILE_TYPES_HINT;
-      throw uploadFailure(localPath, `HTTP ${response.status} ${text.slice(0, 300)}`, hint);
+      const reason = `HTTP ${response.status} ${response.text.slice(0, 300)}`;
+      throw uploadFailure(localPath, reason);
     }
     return appUrl;
   },
