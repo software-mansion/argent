@@ -26,6 +26,7 @@ import { deviceLogCaptureBlueprint, LogBuffer } from "../src/blueprints/device-l
 import { createDeviceLogsStartTool } from "../src/tools/device-logs/device-logs-start";
 import { createDeviceLogsTool } from "../src/tools/device-logs/device-logs";
 import { createDeviceLogsStopTool } from "../src/tools/device-logs/device-logs-stop";
+import { __resetTypedSecretsForTesting, noteTypedSecrets } from "../src/utils/typed-secrets";
 
 class FakeLogProcess extends EventEmitter {
   stdout = new PassThrough();
@@ -75,7 +76,10 @@ beforeEach(() => {
   }) as never);
 });
 
-afterEach(() => vi.clearAllMocks());
+afterEach(() => {
+  vi.clearAllMocks();
+  __resetTypedSecretsForTesting();
+});
 
 describe("LogBuffer", () => {
   it("keeps cursors stable while it trims, and counts lines lost before `since`", () => {
@@ -172,6 +176,40 @@ describe("device-logs tools", () => {
     expect(second).toEqual({ lines: ["c"], cursor: 3 });
     const newest = await read.execute({}, { udid: UDID, limit: 2 });
     expect(newest).toEqual({ lines: ["b", "c"], cursor: 3, omitted: 1 });
+  });
+
+  it("shows a secret the client sent as its placeholder and does not match `grep` on its value", async () => {
+    const { start, read } = tools();
+    const ctx = { clientSecrets: new Map([["LOG_PW", "Hunter2-log"]]) } as never;
+
+    await startWithHeader(start);
+    processes[0]!.print("login password=Hunter2-log");
+    await flush();
+
+    await expect(read.execute({}, { udid: UDID, since: 0 }, ctx)).resolves.toEqual({
+      lines: ["login password={{secret:LOG_PW}}"],
+      cursor: 1,
+    });
+    await expect(read.execute({}, { udid: UDID, since: 0, grep: "Hunter2" }, ctx)).resolves.toEqual(
+      {
+        lines: [],
+        cursor: 1,
+      }
+    );
+  });
+
+  it("keeps a line by the start `grep` only where the placeholder matches", async () => {
+    const { start, read } = tools();
+    noteTypedSecrets(UDID, [{ name: "LOG_PW", value: "Hunter2-log" }]);
+
+    await startWithHeader(start, "password=H");
+    processes[0]!.print("login password=Hunter2-log");
+    await flush();
+
+    await expect(read.execute({}, { udid: UDID, since: 0 })).resolves.toEqual({
+      lines: [],
+      cursor: 0,
+    });
   });
 
   it("clears only the lines a paged read returned", async () => {

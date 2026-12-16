@@ -7,6 +7,7 @@ import {
   type ServiceEvents,
 } from "@argent/registry";
 import { adbArgv, adbShell } from "../utils/adb";
+import { createCachedAppSecretRedactor } from "../utils/app-secrets";
 import { resolveAndroidBinary } from "../utils/android-binary";
 import { simctlArgsForUdid } from "../utils/ios-device-sets";
 
@@ -179,6 +180,8 @@ export const deviceLogCaptureBlueprint: ServiceBlueprint<DeviceLogCaptureApi, st
     const device = options?.device as DeviceInfo;
     const filter = options?.filter as string | undefined;
     const pattern = filter === undefined ? undefined : new RegExp(filter, "i");
+    const redactor = createCachedAppSecretRedactor();
+    const keeps = (text: string) => pattern === undefined || pattern.test(redactor()(text));
     const { command, args, waitsForHeader } = await logCommand(device);
     if (signal?.aborted) throw new Error("The log capture was stopped while it started.");
 
@@ -193,7 +196,7 @@ export const deviceLogCaptureBlueprint: ServiceBlueprint<DeviceLogCaptureApi, st
     const lines = readline.createInterface({ input: child.stdout! });
     lines.on("line", (text: string) => {
       if (!text || LOGCAT_DIVIDER.test(text) || LOG_STREAM_HEADER.test(text)) return;
-      if (pattern?.test(text) ?? true) buffer.append(text);
+      if (keeps(text)) buffer.append(text);
     });
     child.stderr!.on("data", (chunk: Buffer) => {
       stderr = (stderr + chunk.toString()).slice(-2_000);
