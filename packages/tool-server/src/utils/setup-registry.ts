@@ -31,6 +31,7 @@ import { createLaunchAppTool } from "../tools/launch-app";
 import { createRestartAppTool } from "../tools/restart-app";
 import { terminateAppTool } from "../tools/terminate-app";
 import { reinstallAppTool } from "../tools/reinstall-app";
+import { uninstallAppTool } from "../tools/uninstall-app";
 import { settingsPermissionsTool } from "../tools/settings-permissions";
 import { systemSettingsTool } from "../tools/system-settings";
 import { openUrlTool } from "../tools/open-url";
@@ -172,6 +173,7 @@ export function createRegistry(): Registry {
   registry.registerTool(createRestartAppTool(registry));
   registry.registerTool(terminateAppTool);
   registry.registerTool(reinstallAppTool);
+  registry.registerTool(uninstallAppTool);
   registry.registerTool(settingsPermissionsTool);
   registry.registerTool(systemSettingsTool);
   registry.registerTool(openUrlTool);

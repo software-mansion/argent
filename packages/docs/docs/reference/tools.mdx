@@ -24,6 +24,7 @@ Run `argent tools` to list them from the terminal, `argent tools describe <name>
 | `launch-app`                 | Open an app by bundle id (iOS) or package name (Android)                                                                                                                                                           |
 | `restart-app`                | Terminate then relaunch an app                                                                                                                                                                                     |
 | `reinstall-app`              | Install or reinstall an app, clearing app data and runtime permissions                                                                                                                                             |
+| `uninstall-app`              | Uninstall an app and its data from an iOS simulator, iPhone, or Android device. On iOS, its keychain items stay                                                                                                    |
 | `open-url`                   | Open a URL or URL scheme on the device                                                                                                                                                                             |
 | `settings-permissions`       | Grant, deny, or reset a runtime permission without navigating the Settings UI                                                                                                                                      |
 | `system-settings`            | Read or change [device-wide settings](#system-settings)                                                                                                                                                            |
@@ -109,7 +110,7 @@ If the install after the uninstall fails (for example, the connection drops), th
 
 When the emulator installs the `.apk` with a warning, the result contains `warning`. An example is an `.apk` with only `arm64-v8a` native code on an `x86_64` emulator: the emulator runs that code through translation, and the app is slower.
 
-On a local iOS simulator, `boot-device`, `launch-app`, `restart-app`, `reinstall-app`, and `open-url` give `error_kind: "timeout"` when a `simctl` step does not finish within its time limit. The message names the step and the limit. On a remote simulator, `launch-app` and `restart-app` do the same for an Argent Cloud client step that does not finish within 30 seconds.
+On a local iOS simulator, `boot-device`, `launch-app`, `restart-app`, `reinstall-app`, `uninstall-app`, and `open-url` give `error_kind: "timeout"` when a `simctl` step does not finish within its time limit. The message names the step and the limit. On a remote simulator, `launch-app` and `restart-app` do the same for an Argent Cloud client step that does not finish within 30 seconds.
 
 On Android, `launch-app` and `restart-app` start the app with `am start -W`. Android waits until the app draws its first screen. On most devices, Android stops waiting after 10 seconds. A slow cold start can take longer. Then Android prints `Status: timeout`. Android started the app, but the app can still show a blank or splash screen. In this case, the tool succeeds and returns a `note`. Wait for the screen of the app before the next action. The tool fails when Android does not start the app (for example, when the activity does not exist).
 
@@ -1035,7 +1036,7 @@ All coordinates use the UI as the user sees it, also when the UI is landscape or
 - The tap points of `debugger-component-tree`
 - The coordinates of the gesture tools
 
-Argent reads the orientation of the UI from the device for each action. Argent uses a reading for at most one second, and reads again after `rotate`, `fold`, `button`, `launch-app`, `restart-app`, `open-url`, `terminate-app`, and `reinstall-app`. All touches of one gesture use one reading. The orientation follows the app, not the device. Thus a portrait-only app on a rotated device stays portrait.
+Argent reads the orientation of the UI from the device for each action. Argent uses a reading for at most one second, and reads again after `rotate`, `fold`, `button`, `launch-app`, `restart-app`, `open-url`, `terminate-app`, `reinstall-app`, and `uninstall-app`. All touches of one gesture use one reading. The orientation follows the app, not the device. Thus a portrait-only app on a rotated device stays portrait.
 
 On Android, `rotate` returns when the display reports the new orientation. If the display does not turn within 3 seconds, `rotate` returns with a note. The display keeps its orientation when the app on screen is locked to one orientation or auto-rotate is off.
 
