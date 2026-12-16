@@ -28,9 +28,9 @@ export function makeIosImpl(
     requires: ["xcrun"],
     handler: async (_services, params, device, options) => {
       if (params.bundleId !== undefined) {
-        // The path `launch-app` with `url` takes, without stopping the app: a
-        // running app receives the link in the scene, with no prompt, and an
-        // app that does not run starts as launch-app starts it.
+        // The path `launch-app` with `url` takes: a running app receives the
+        // link in the scene, with no prompt, and an app that does not run
+        // starts as launch-app starts it.
         const prepared = await prepareIosAppLaunch(registry, device, params.udid);
         if (prepared.blocked) return prepared.blocked;
         const opened = await launchIosSimulatorAppWithUrl({

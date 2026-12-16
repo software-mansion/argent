@@ -1,8 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 // `open-url` with `bundleId` on a local simulator and on Android: the URL goes
-// to that app the way `launch-app` with `url` sends it, without stopping it. An
-// app that does not take the URL is refused before anything reaches it.
+// to that app the way `launch-app` with `url` sends it, and a running app keeps
+// running. An app that does not take the URL is refused before anything
+// reaches it.
 // Without `bundleId` the tool keeps routing through the system.
 
 type ExecCallback = (err: Error | null, out: { stdout: string; stderr: string }) => void;
