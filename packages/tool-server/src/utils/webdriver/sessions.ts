@@ -784,7 +784,15 @@ function sessionGone(device: WebDriverDevice, err: unknown): boolean {
 /** The hub lost the session, or the cloud ended the reservation its endpoint belonged to. */
 async function sessionLost(device: WebDriverDevice, err: unknown): Promise<boolean> {
   if (sessionGone(device, err)) return true;
-  return (await device.reservation?.ended?.().catch(() => false)) ?? false;
+  const reservation = device.reservation;
+  if (!reservation?.ended || isW3cError(err)) return false;
+  return reservation.ended().catch(() => false);
+}
+
+/** A W3C error such as `no such element`: the session answered, so it still runs. */
+function isW3cError(err: unknown): boolean {
+  const error = hubError(err)?.error;
+  return error !== undefined && !error.startsWith("http ") && error !== "invalid response";
 }
 
 export interface CommandOptions {
