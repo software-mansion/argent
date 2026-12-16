@@ -54,7 +54,7 @@ When the MCP server starts, it starts the local tool-server, or it uses the tool
 
 `argent link` and the `ARGENT_TOOLS_URL` variable send the tool calls to a tool-server on another computer. The MCP server reads the link when it starts. After you run `argent link` or `argent unlink`, restart the editor.
 
-Over a link, the MCP server sends the files that a tool reads with the call, as the CLI does. Examples are the app of `reinstall-app`, the images of `screenshot-diff`, and the e2e test files of `e2e-execute` (see [Remote runs](/docs/reference/e2e-yaml#remote-runs)). Other path parameters reach the tool-server as a path only. The tool-server on the other computer must be able to read that path.
+Over a link, the MCP server sends the files that a tool reads with the call, as the CLI does. Examples are the app of `reinstall-app`, the images of `screenshot-diff`, and the E2E test files of `e2e-execute` (see [Remote runs](/docs/reference/e2e-yaml#remote-runs)). Other path parameters reach the tool-server as a path only. The tool-server on the other computer must be able to read that path.
 
 A single file, such as an image of `screenshot-diff`, travels with the call only when it is 32 MiB or less. For a larger file, the tool-server uses the file at the same path on its own computer, and only when that file has the same size and modification time. Otherwise, the call fails. The files of one call can be about 36 MiB in total. The tool-server refuses a larger call.
 
