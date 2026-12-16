@@ -294,11 +294,7 @@ describe("element refs", () => {
       dump(field("Phone", 200, true), field("Phone (Home)", 400)),
       "android-devtools"
     );
-    const scrolled = dump(
-      field("Phone", 200, true),
-      field("Phone (Work)", 400),
-      field("Notes", 600)
-    );
+    const scrolled = dump(field("Phone", 200, true), field("Phone (Work)", 400));
     expect(stale("e5", scrolled)).toBe(FAILURE_CODES.ELEMENT_REF_STALE);
   });
 
