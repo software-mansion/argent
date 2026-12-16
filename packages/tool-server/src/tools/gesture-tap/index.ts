@@ -175,17 +175,25 @@ const zodSchema = z
       .meta({ [FLAG_META_KEY]: MACOS_APPS_FLAG }),
   })
   .superRefine((params, ctx) => {
-    if (params.ref !== undefined || params.selector !== undefined) return;
-    if (params.x === undefined && params.y === undefined) {
+    const hasPoint = params.x !== undefined || params.y !== undefined;
+    const targets = [hasPoint, params.ref !== undefined, params.selector !== undefined];
+    if (targets.filter(Boolean).length !== 1) {
       ctx.addIssue({ code: "custom", message: "Pass exactly one of: x and y, ref, or selector." });
       return;
     }
-    for (const axis of ["x", "y"] as const) {
-      if (params[axis] === undefined) {
-        ctx.addIssue({ code: "invalid_type", expected: "number", path: [axis], input: undefined });
-      }
-    }
+    if (hasPoint && params.x === undefined) addMissingAxis(ctx, "x", "y");
+    if (hasPoint && params.y === undefined) addMissingAxis(ctx, "y", "x");
   });
+
+function addMissingAxis(ctx: z.RefinementCtx, axis: "x" | "y", other: "x" | "y"): void {
+  ctx.addIssue({
+    code: "invalid_type",
+    expected: "number",
+    path: [axis],
+    input: undefined,
+    message: `is required with ${other}`,
+  });
+}
 
 type Params = z.infer<typeof zodSchema>;
 
