@@ -11,14 +11,14 @@ sidebar_custom_props:
 
 Argent drives apps on the platforms in this table. The sections below give the requirements and the limits of each platform. For the tools to install, see [Prerequisites](/docs/fundamentals/installation#prerequisites).
 
-| Platform                              | Devices                                                          | Your computer                                              |
-| ------------------------------------- | ---------------------------------------------------------------- | ---------------------------------------------------------- |
-| [iOS](#ios)                           | Simulators, physical iPhones, and simulators on Argent Cloud     | macOS with Xcode. For Argent Cloud, macOS or Linux         |
-| [Android](#android)                   | Emulators, physical devices, and emulators on Argent Cloud       | macOS, Linux, or Windows. For Argent Cloud, macOS or Linux |
-| [TV](#tv)                             | Apple TV simulators, Android TV and Google TV, and Fire TV       | See [TV](#tv)                                              |
-| [Electron and web](#electron-and-web) | Electron apps, and web apps in Chrome or other Chromium browsers | macOS, Linux, or Windows                                   |
-| [Mac apps](#mac-apps)                 | Your own Mac apps                                                | macOS 14.4 or later                                        |
-| [HarmonyOS](#harmonyos)               | Phones and DevEco Studio emulators (experimental)                | A computer with DevEco Studio                              |
+| Platform                              | Devices                                                            | Your computer                                              |
+| ------------------------------------- | ------------------------------------------------------------------ | ---------------------------------------------------------- |
+| [iOS](#ios)                           | Simulators, physical iPhones, and simulators on Argent Cloud       | macOS with Xcode. For Argent Cloud, macOS or Linux         |
+| [Android](#android)                   | Emulators, physical devices, apksim, and emulators on Argent Cloud | macOS, Linux, or Windows. For Argent Cloud, macOS or Linux |
+| [TV](#tv)                             | Apple TV simulators, Android TV and Google TV, and Fire TV         | See [TV](#tv)                                              |
+| [Electron and web](#electron-and-web) | Electron apps, and web apps in Chrome or other Chromium browsers   | macOS, Linux, or Windows                                   |
+| [Mac apps](#mac-apps)                 | Your own Mac apps                                                  | macOS 14.4 or later                                        |
+| [HarmonyOS](#harmonyos)               | Phones and DevEco Studio emulators (experimental)                  | A computer with DevEco Studio                              |
 
 <Video
   src="/video/ios-android-web.mp4"
@@ -66,6 +66,23 @@ adb -s <serial> shell pkill -f 'screensharing[.]Main'
 This command also closes the device mirror in Android Studio.
 
 </details>
+
+### apksim
+
+Argent also drives apksim, the Android simulator that runs an app without an emulator image. Start apksim in adbd mode, then install your app with `adb install`:
+
+```bash
+ANDROID_CLI_APKSIM=1 android apksim -- adbd --headless
+```
+
+On apksim, the agent reads the screen, takes screenshots, taps, swipes, types, pastes, fills and clears text fields, and presses the back button. The agent also starts and restarts apps, and runs [Argent E2E](/docs/features/e2e) tests. These limits apply:
+
+- Other tools do not work (for example, pinching, rotation, opening URLs, screen recording, network inspection, profiling, and JavaScript debugging).
+- A paste on apksim enters the text in the field and leaves the clipboard unchanged.
+- apksim has no home screen. Until the agent starts an app, `describe` shows nothing, and screenshots, taps, and typing fail.
+- Every app that the agent starts keeps running on apksim. The agent works with the app that it started last. When that app stops, the agent works with the running app that started most recently.
+- apksim uses the serial of an Android emulator (for example, `emulator-5554`). Do not run apksim and an Android emulator on the same serial.
+- Release builds of React Native apps do not start on apksim.
 
 ## Foldable devices
 

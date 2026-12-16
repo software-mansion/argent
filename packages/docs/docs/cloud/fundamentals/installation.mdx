@@ -117,7 +117,7 @@ argent cloud acquire --platform ios
 
 ### Sign in with your account
 
-In a terminal, `argent cloud login` opens the [Argent Cloud dashboard](https://dashboard.argent.swmansion.com/) in your browser. Sign in with your dashboard account. If you belong to several organizations, select one. Click **Allow**. `login` waits up to 5 minutes. Press Ctrl-C to cancel it.
+In a terminal, `argent cloud login` opens the [Argent Cloud dashboard](https://dashboard.argent.swmansion.com/) in your browser. Sign in with your dashboard account. If you belong to several organizations, select one. Click **Allow** within 5 minutes. Press Ctrl-C to cancel `login`.
 
 Over SSH, `login` prints the address instead of opening a browser. Open it in a browser on any computer and click **Allow**. The browser then goes to an address that starts with `http://127.0.0.1:` and does not load. Copy that whole address and paste it into `login`.
 
@@ -145,7 +145,7 @@ Open a new terminal to load the key. Then run `argent cloud login`. The CLI alwa
 
 To keep the key out of your shell profile, skip the `export` line. Run `argent cloud login --api-key`. The CLI asks for the key and hides the input.
 
-In CI (`CI` set) or without a terminal (for example, in a script or an agent), `login` never opens the browser. Pass a credential such as an API key there. Do not commit the key to a repository. In CI, supply it as a secret. See [GitHub Actions](/docs/cloud/integrations/github-actions#the-api-key).
+In CI (`CI` set) or without a terminal (for example, in a script or an agent), `login` never opens the browser. Pass a credential such as an API key there. Do not commit the key to a repository. In CI, supply it as a secret. See [GitHub Actions](/docs/cloud/integrations/ci-providers/github-actions#the-api-key).
 
 ## Argent before 0.38.0
 

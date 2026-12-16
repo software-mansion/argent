@@ -5,6 +5,7 @@ import type {
   AndroidConfigRequest,
   AndroidFolded,
   CloudAndroidCli,
+  UrlInstall,
 } from "../../src/utils/cloud-android/leases";
 
 /**
@@ -33,6 +34,16 @@ export interface FakeCloudCli {
         target: string,
         signal?: AbortSignal
       ) => Promise<AndroidFolded> | AndroidFolded)
+    | null;
+  /** Whether the client's `install` takes a URL. */
+  installTakesUrl: boolean;
+  /** Answer for `cli.installUrl`; an install that succeeds when unset. */
+  installUrlHandler:
+    | ((
+        leaseId: string,
+        url: string,
+        options?: { sha256?: string }
+      ) => Promise<UrlInstall> | UrlInstall)
     | null;
   /** Every status call's failure, instead of the held leases. */
   statusError: Error | null;
@@ -69,6 +80,8 @@ export function fakeCloudCli(): FakeCloudCli {
     acquire: [],
     catalog: null,
     foldHandler: null,
+    installTakesUrl: true,
+    installUrlHandler: null,
     statusError: null,
     releaseError: null,
     lastAcquire: null,
@@ -116,6 +129,17 @@ export function fakeCloudCli(): FakeCloudCli {
       androidConfigs: async () => {
         fake.calls.push("configs");
         return fake.catalog;
+      },
+      installTakesUrl: async () => {
+        fake.calls.push("install --help");
+        return fake.installTakesUrl;
+      },
+      installUrl: async (_config, leaseId, url, options) => {
+        fake.calls.push(
+          `install ${leaseId} ${url}${options?.sha256 ? ` --sha256 ${options.sha256}` : ""}`
+        );
+        if (fake.installUrlHandler) return fake.installUrlHandler(leaseId, url, options);
+        return { installed: true, output: "Success", warnings: [] };
       },
       fold: async (_config, leaseId, target, options) => {
         fake.calls.push(`fold ${leaseId} ${target}`);
