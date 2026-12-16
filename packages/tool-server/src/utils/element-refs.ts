@@ -26,17 +26,18 @@ interface ElementRefEntry {
 
 /**
  * A text field's role and identifier, how many fields share them, its hint,
- * whether it has focus, and the own identities of the fields of its kind above
- * and below it.
+ * whether the field draws that hint, and the own identities of the screen's
+ * text fields in reading order, with its own index and the focused one's (-1
+ * if none).
  */
 interface FieldKind {
   kind: string;
   count: number;
   hint: string;
   hintDrawn: boolean;
-  focused: boolean;
-  above: string[];
-  below: string[];
+  fields: string[];
+  at: number;
+  focusAt: number;
 }
 
 interface DeviceRefs {
@@ -153,12 +154,8 @@ function identities(
   const kindOf = (n: DescribeNode) => JSON.stringify([n.role, n.identifier ?? ""]);
   const fields = actionable.filter((n) => labelIsText(n, source));
   const kindCounts = countBy(fields, kindOf);
-  const fieldsAround = (n: DescribeNode) => {
-    const ofKind = fields.filter((f) => kindOf(f) === kindOf(n));
-    const i = ofKind.indexOf(n);
-    const owns = ofKind.map((f) => ownOf.get(f)!);
-    return { above: owns.slice(0, i), below: owns.slice(i + 1) };
-  };
+  const fieldOwns = fields.map((f) => ownOf.get(f)!);
+  const focusAt = fields.findIndex((f) => f.focused);
   const fieldOf = (n: DescribeNode): FieldKind | undefined =>
     labelIsText(n, source)
       ? {
@@ -166,8 +163,9 @@ function identities(
           count: kindCounts.get(kindOf(n))!,
           hint: n.hint ?? "",
           hintDrawn: Boolean(n.hintDrawn),
-          focused: Boolean(n.focused),
-          ...fieldsAround(n),
+          fields: fieldOwns,
+          at: fields.indexOf(n),
+          focusAt,
         }
       : undefined;
   return new Map(
@@ -184,23 +182,77 @@ function isOnlyField(a: FieldKind | undefined, b: FieldKind | undefined): boolea
   return a.hint === "" || b.hint === "";
 }
 
-function sameList(a: readonly string[], b: readonly string[]): boolean {
-  return a.length === b.length && a.every((x, i) => x === b[i]);
+interface FieldSlot {
+  own: string;
+  self: boolean;
+  focused: boolean;
+  belowFocus: boolean;
 }
 
-function sameAsFarAsBoth(a: readonly string[], b: readonly string[]): boolean {
-  const shown = Math.min(a.length, b.length);
-  return sameList(a.slice(0, shown), b.slice(0, shown));
+function movesWithFocus(a: FieldKind): boolean {
+  return a.focusAt >= 0 && (a.at === a.focusAt || a.at === a.focusAt + 1);
+}
+
+/**
+ * The text fields of `a` in reading order. With `skipMenus`, a field right
+ * below the focused one, which can be a menu that focused field opens below
+ * itself, is left out when `b` lacks it, unless `b`'s focused field draws a
+ * label `a` lacks.
+ */
+function slotsOf(a: FieldKind, b: FieldKind, skipMenus: boolean): FieldSlot[] {
+  const bRelabeled = b.focusAt >= 0 && !a.fields.includes(b.fields[b.focusAt]!);
+  return a.fields.flatMap((own, i) => {
+    const slot = {
+      own,
+      self: i === a.at,
+      focused: i === a.focusAt,
+      belowFocus: a.focusAt >= 0 && i === a.focusAt + 1,
+    };
+    const opened = skipMenus && slot.belowFocus && !b.fields.includes(own) && !bRelabeled;
+    return opened && !slot.self ? [] : [slot];
+  });
+}
+
+/**
+ * Whether `b` keeps the place of `a` among the same text fields, as far as both
+ * reads show them.
+ *
+ * - A focused field can draw another label, so it neither matches nor differs.
+ * - Fields right below focus in both reads move with focus, so their match
+ *   proves nothing.
+ * - Menus below focus are left out only for a field that does not move with
+ *   focus itself.
+ * - A neighbor has to match once a field was left out, or once the field moves
+ *   with focus while fields came or went.
+ */
+function isSamePlace(a: FieldKind, b: FieldKind): boolean {
+  const skipMenus = !movesWithFocus(a) && !movesWithFocus(b);
+  const slotsA = slotsOf(a, b, skipMenus);
+  const slotsB = slotsOf(b, a, skipMenus);
+  const selfA = slotsA.find((s) => s.self)!;
+  const selfB = slotsB.find((s) => s.self)!;
+  if (slotsA.indexOf(selfA) !== slotsB.indexOf(selfB)) return false;
+  const leftOut = slotsA.length < a.fields.length || slotsB.length < b.fields.length;
+  const selfMoves = (selfA.focused && selfB.focused) || (selfA.belowFocus && selfB.belowFocus);
+  const sameFields = a.fields.length === b.fields.length;
+  let confirmed = !leftOut && (sameFields || !selfMoves);
+  for (const [i, slotB] of slotsB.entries()) {
+    const slotA = slotsA[i];
+    if (!slotA || slotB.self || slotA.focused || slotB.focused) continue;
+    if (slotA.own !== slotB.own) return false;
+    if (!(slotA.belowFocus && slotB.belowFocus)) confirmed = true;
+  }
+  return confirmed;
 }
 
 // A label a field draws can pass from one field to another as focus moves, so
-// a match on it that a focused field takes part in holds only for the field
-// with the same fields above it and below it, as far as the keyboard leaves
-// those below on screen.
+// a match on it, while a text field has focus in either read, holds only for
+// the field in the same place among the same fields.
 function isSameDrawnField(a: FieldKind | undefined, b: FieldKind | undefined): boolean {
   if (!a || !b) return !a && !b;
-  if (!(a.hintDrawn || b.hintDrawn) || !(a.focused || b.focused)) return true;
-  return sameList(a.above, b.above) && sameAsFarAsBoth(a.below, b.below);
+  const focusInPlay = a.focusAt >= 0 || b.focusAt >= 0;
+  if (!(a.hintDrawn || b.hintDrawn) || !focusInPlay) return true;
+  return isSamePlace(a, b);
 }
 
 // An element that alone has its identity also stays itself while look-alikes
