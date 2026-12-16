@@ -103,7 +103,7 @@ export function createClaimDeviceTool(
       ctx.signal?.throwIfAborted();
       const waitMs = Math.max(0, params.waitSeconds * 1_000 - (Date.now() - startedAt));
       const claim = await deviceClaims.claimWithin(ctx.session, [device], waitMs, ctx.signal);
-      if (!claim.ok) throw new DeviceInUseError(claim.device, ctx.session);
+      if (!claim.ok) throw new DeviceInUseError(claim.device, ctx.session, claim.hold);
       claim.done(true);
       if (params.hold) deviceClaims.holdUntilRelease(ctx.session, device);
       return { claimed: device, hold: deviceClaims.isHeldUntilRelease(device) };
