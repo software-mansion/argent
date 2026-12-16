@@ -19,8 +19,12 @@ sidebar_custom_props:
 
 ```sh
 pip3 install gmsaas
-gmsaas config set android-sdk-path "$ANDROID_HOME"
+gmsaas config set android-sdk-path ~/Library/Android/sdk
 ```
+
+The example shows the default path of the Android SDK on macOS. On another system, use the path of your Android SDK.
+
+If you saved a token with `gmsaas auth token`, gmsaas uses that token instead of the token that Argent gives it. To remove it, run `gmsaas auth reset`.
 
 ## Set up
 
@@ -49,9 +53,10 @@ To install your app, ask the agent to install the `.apk` file from your computer
 - The Lens preview does not show Genymotion SaaS devices.
 - The adb server must run on the computer of the tool-server.
 - When your plan has no free device, the agent cannot start a device.
+- A device can take a few minutes to start. If the MCP client stops waiting first, call `boot-device` again: Argent continues with the device that is starting.
 
 ## Stop a device
 
-Ask the agent to release the device, or stop the tool-server with `argent server stop`. Argent also stops a device after 15 minutes without a tool call.
+Ask the agent to release or shut down the device, or stop the tool-server with `argent server stop`. Argent also stops a device after 15 minutes without a tool call. Genymotion SaaS stops a device 120 minutes after it starts. To change this limit, set `ARGENT_GENYMOTION_MAX_RUN_MINUTES`.
 
 The environment variables are in the [configuration reference](/docs/reference/configuration#devices).
