@@ -418,6 +418,42 @@ describe("gesture-tap element targets", () => {
     expect(sent[0]).toMatchObject({ type: "Down" });
   });
 
+  it("refuses a button under the phone pad of an iOS 26 simulator", async () => {
+    const labels = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "Shift", "0", "Delete"];
+    const key = (label: string, i: number): DescribeNode => ({
+      role: "AXGroup",
+      label,
+      frame: {
+        x: 0.004 + (i % 3) * 0.331,
+        y: 0.675 + Math.floor(i / 3) * 0.062,
+        width: 0.331,
+        height: 0.062,
+      },
+      children: [],
+    });
+    screen = {
+      source: "ax-service",
+      tree: {
+        role: "AXGroup",
+        frame: { x: 0, y: 0, width: 1, height: 1 },
+        children: [
+          {
+            role: "AXButton",
+            label: "Pay now",
+            frame: { x: 0.391, y: 0.847, width: 0.217, height: 0.039 },
+            children: [],
+          },
+          ...labels.map(key),
+        ],
+      },
+    };
+
+    expect(
+      await errorCode(tool.execute(services, { udid: UDID, selector: { text: "Pay now" } }))
+    ).toBe(FAILURE_CODES.ELEMENT_UNDER_KEYBOARD);
+    expect(sent).toEqual([]);
+  });
+
   it("taps a tab whose label says more than a heading with the selector's text", async () => {
     show(
       {
