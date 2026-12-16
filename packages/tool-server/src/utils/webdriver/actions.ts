@@ -141,14 +141,22 @@ export function webDriverKeyValue(key: string): string {
   return value;
 }
 
-async function activeElementId(device: WebDriverDevice): Promise<string | null> {
+const W3C_ELEMENT_KEY = "element-6066-11e4-a52e-4f735466cecf";
+
+/** Android's focused element can be a launcher icon; only an EditText takes text. */
+const ANDROID_FOCUSED_FIELD = 'new UiSelector().focused(true).className("android.widget.EditText")';
+
+/** The focused text field, or null when none has focus. */
+async function focusedFieldId(device: WebDriverDevice): Promise<string | null> {
+  const lookup =
+    device.os === "android"
+      ? webDriverCommand(device, "POST", "/element", {
+          body: { using: "-android uiautomator", value: ANDROID_FOCUSED_FIELD },
+        })
+      : webDriverCommand(device, "GET", "/element/active");
   try {
-    const element = (await webDriverCommand(device, "GET", "/element/active")) as Record<
-      string,
-      string
-    > | null;
-    if (!element) return null;
-    return element["element-6066-11e4-a52e-4f8acc5d3cc2"] ?? element.ELEMENT ?? null;
+    const element = (await lookup) as Record<string, string> | null;
+    return element?.[W3C_ELEMENT_KEY] ?? element?.ELEMENT ?? null;
   } catch {
     return null;
   }
@@ -179,7 +187,7 @@ function isUnknownCommand(err: unknown): boolean {
  * non-ASCII characters. iOS (XCUITest) types only through the focused element.
  */
 export async function webDriverType(device: WebDriverDevice, text: string): Promise<void> {
-  const element = await activeElementId(device);
+  const element = await focusedFieldId(device);
   if (!element) throw noFocusedField();
   if (device.os === "ios") {
     await setElementValue(device, element, text);
@@ -208,7 +216,7 @@ export async function webDriverPressKey(device: WebDriverDevice, key: string): P
     await webDriverKeyActions(device, [value]);
     return;
   }
-  const element = await activeElementId(device);
+  const element = await focusedFieldId(device);
   if (!element) throw noFocusedField();
   await webDriverCommand(device, "POST", `/element/${element}/value`, {
     body: { text: value, value: [value] },
@@ -217,7 +225,7 @@ export async function webDriverPressKey(device: WebDriverDevice, key: string): P
 
 /** Empties the focused field. */
 export async function webDriverClearFocused(device: WebDriverDevice): Promise<void> {
-  const element = await activeElementId(device);
+  const element = await focusedFieldId(device);
   if (!element) throw noFocusedField();
   await webDriverCommand(device, "POST", `/element/${element}/clear`, { body: {} });
 }

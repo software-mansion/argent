@@ -63,7 +63,7 @@ describe("WebDriver iOS home button", () => {
 
 describe("WebDriver Android typing", () => {
   const android = { id: "webdriver-appium-def456", os: "android" } as WebDriverDevice;
-  const FIELD = { "element-6066-11e4-a52e-4f8acc5d3cc2": "field-1" };
+  const FIELD = { "element-6066-11e4-a52e-4f735466cecf": "field-1" };
 
   function hub(answers: Record<string, () => unknown>) {
     command.mockImplementation(async (_device, _method, path: string, options) => {
@@ -75,7 +75,7 @@ describe("WebDriver Android typing", () => {
   }
 
   it("types at the cursor: UiAutomator2's element value command replaces the field", async () => {
-    hub({ "/element/active": () => FIELD, "mobile: type": () => null });
+    hub({ "/element": () => FIELD, "mobile: type": () => null });
 
     await webDriverType(android, "zażółć");
 
@@ -86,7 +86,7 @@ describe("WebDriver Android typing", () => {
 
   it("refuses to type when no field has focus: mobile: type would type nowhere", async () => {
     hub({
-      "/element/active": () => {
+      "/element": () => {
         throw new Error("no such element");
       },
       "mobile: type": () => null,
@@ -98,7 +98,7 @@ describe("WebDriver Android typing", () => {
 
   it("types through the focused element on a driver without mobile: type", async () => {
     hub({
-      "/element/active": () => FIELD,
+      "/element": () => FIELD,
       "mobile: type": () => {
         throw Object.assign(new Error("Unknown mobile command"), {
           answer: { status: 404, error: "unknown command", message: "Unknown mobile command" },
