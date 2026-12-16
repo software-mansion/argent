@@ -346,6 +346,37 @@ describe("DeviceClaims hold until release", () => {
     expect((await claims.claim("b", [SIM])).ok).toBe(true);
   });
 
+  it("ends a held claim after 60 minutes without a call", async () => {
+    const time = clock();
+    const claims = new DeviceClaims(1_000, time.now, noBoot);
+    const call = await claims.claim("a", [SIM]);
+    if (call.ok) call.done(true);
+    claims.holdUntilRelease("a", SIM);
+
+    time.advance(59 * 60_000);
+    const again = await claims.claim("a", [SIM]);
+    if (again.ok) again.done(true);
+    time.advance(60 * 60_000);
+    expect(claims.hasHeld()).toBe(true);
+
+    time.advance(1);
+    expect(claims.hasHeld()).toBe(false);
+    expect((await claims.claim("b", [SIM])).ok).toBe(true);
+  });
+
+  it("keeps a held claim through a release with keepHeld, and ends a plain one", async () => {
+    const time = clock();
+    const claims = new DeviceClaims(1_000, time.now, noBoot);
+    const call = await claims.claim("a", [SIM, EMU]);
+    if (call.ok) call.done(true);
+    claims.holdUntilRelease("a", SIM);
+
+    expect(claims.release("a", SIM, { keepHeld: true })).toEqual([]);
+    expect(claims.release("a", EMU, { keepHeld: true })).toEqual([EMU]);
+    expect(await claims.claim("b", [SIM])).toEqual({ ok: false, device: SIM });
+    expect(claims.isHeldUntilRelease(SIM)).toBe(true);
+  });
+
   it("keeps the hold when the session claims the device again without hold", async () => {
     const time = clock();
     const claims = new DeviceClaims(1_000, time.now, noBoot);

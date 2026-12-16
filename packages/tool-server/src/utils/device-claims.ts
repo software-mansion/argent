@@ -22,6 +22,8 @@ import { isCloudAndroidDeviceId } from "./cloud-android/leases";
 
 const CLAIM_IDLE_SECONDS = 60;
 const CLAIM_IDLE_TIMEOUT_MS = CLAIM_IDLE_SECONDS * 1_000;
+const HELD_IDLE_MINUTES = 60;
+const HELD_IDLE_TIMEOUT_MS = HELD_IDLE_MINUTES * 60_000;
 const BOOT_PROBE_DEADLINE_MS = 3_000;
 const CLAIM_RETRY_MS = 500;
 const BOOT_RECHECK_MS = 5_000;
@@ -104,7 +106,7 @@ interface Claim {
   captures: Map<string, number>;
   /** Released while a call was in flight: the claim ends when the last call does. */
   released?: boolean;
-  /** Kept past the idle window until the session releases it. */
+  /** Kept past the idle window until the session releases it, or for {@link HELD_IDLE_TIMEOUT_MS} without a call. */
   untilRelease?: boolean;
 }
 
@@ -122,7 +124,8 @@ export type ClaimResult =
 /**
  * Which session drives each device. A claim lasts while its session keeps
  * calling: it ends on release, or once the device has had no call in flight
- * for {@link CLAIM_IDLE_TIMEOUT_MS} (unless held until release), or once its
+ * for {@link CLAIM_IDLE_TIMEOUT_MS} ({@link HELD_IDLE_TIMEOUT_MS} when held
+ * until release), or once its
  * id names another boot. Sessions that wait for a device get it in the order
  * they started waiting.
  */
@@ -240,15 +243,16 @@ export class DeviceClaims {
 
   /**
    * Releases `session`'s claim on `device`, or on every device it holds. A
-   * device with a call in flight stays claimed until that call ends. Returns
-   * the released devices.
+   * device with a call in flight stays claimed until that call ends. With
+   * `keepHeld`, a claim held until release stays. Returns the released devices.
    */
-  release(session: string, device?: string): string[] {
+  release(session: string, device?: string, { keepHeld = false } = {}): string[] {
     const released: string[] = [];
     for (const key of [...this.claims.keys()]) {
       const claim = this.liveClaim(key);
       if (!claim || claim.released || claim.session !== session) continue;
       if (device !== undefined && key !== foldCase(device)) continue;
+      if (keepHeld && claim.untilRelease) continue;
       claim.untilRelease = false;
       if (claim.activeCalls > 0) claim.released = true;
       else this.claims.delete(key);
@@ -373,8 +377,8 @@ export class DeviceClaims {
     const claim = this.claims.get(foldCase(device));
     if (!claim) return undefined;
     const idleSince = Math.max(claim.lastUsedAt, ...claim.captures.values());
-    const expired = this.now() - idleSince > this.idleTimeoutMs;
-    if (!claim.untilRelease && claim.activeCalls === 0 && expired) {
+    const timeoutMs = claim.untilRelease ? HELD_IDLE_TIMEOUT_MS : this.idleTimeoutMs;
+    if (claim.activeCalls === 0 && this.now() - idleSince > timeoutMs) {
       this.claims.delete(foldCase(device));
       return undefined;
     }
@@ -470,7 +474,7 @@ export function deviceInUseMessage(device: string, session?: string): string {
   const refusal = deviceClaims.refusal(device, session);
   if (refusal === "held") {
     return (
-      `Device ${device} is held by another Argent session until that session calls release-device. ` +
+      `Device ${device} is held by another Argent session until it calls release-device or leaves the device idle for ${HELD_IDLE_MINUTES} min. ` +
       `Pick another device from list-devices or ask the user.`
     );
   }
