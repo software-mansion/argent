@@ -52,7 +52,7 @@ const zodSchema = z.object({
     .min(1)
     .optional()
     .describe(
-      'Button label to press with action "press". The choices of an action sheet or an Android list dialog are buttons.'
+      'Button label to press with action "press". The choices of an action sheet or an Android list dialog are buttons, except check box and radio button choices in a dialog with buttons.'
     ),
 });
 

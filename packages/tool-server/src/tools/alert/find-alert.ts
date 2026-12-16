@@ -280,9 +280,8 @@ function floats(frame: DescribeFrame | undefined): boolean {
 /**
  * The dialog on Android: the topmost window that is a system dialog, holds the
  * ids of an AlertDialog or a permission prompt, or floats mid-screen with a button,
- * or a list or progress dialog without buttons, whose list choices count as buttons.
- * Back dismisses all but the floating windows without dialog ids. Roots are in
- * z-order, topmost first.
+ * or a list or progress dialog without buttons. Back dismisses all but the floating
+ * windows without dialog ids. Roots are in z-order, topmost first.
  */
 export function findAndroidAlert(tree: UiTree): FoundAlert | undefined {
   for (const root of tree.roots) {
@@ -292,7 +291,10 @@ export function findAndroidAlert(tree: UiTree): FoundAlert | undefined {
     if (!dialog && !floats(root.frame)) continue;
     const source = system ? "system" : "app";
     const alert = withAndroidTexts(readAlert([root], source), root);
-    if (alert.buttons.length > 0) return dialog ? { ...alert, cancel: ANDROID_BACK_KEY } : alert;
+    if (alert.buttons.length > 0) {
+      const buttons = [...listChoices(root, { checkable: false }), ...alert.buttons];
+      return dialog ? { ...alert, buttons, cancel: ANDROID_BACK_KEY } : { ...alert, buttons };
+    }
     if (holdsId(root, isButtonlessDialogId)) return buttonlessDialog(root, source);
   }
   return undefined;
@@ -306,11 +308,18 @@ function labelOf(root: UiTreeNode, test: (id: string) => boolean): string | unde
   return node && readable(node.label);
 }
 
+/** A row of a single-choice or multi-choice list: it holds a radio button or a check box. */
+function isCheckable(row: UiTreeNode): boolean {
+  return Boolean(findNode([row], (n) => n.checked !== undefined));
+}
+
 /**
- * The rows of a list dialog (setItems). Tapping one answers the dialog, as an
- * iOS action sheet's buttons do, so they count as its buttons.
+ * The rows of a list dialog. Tapping a row of a setItems list answers the
+ * dialog, as an iOS action sheet's buttons do, so the rows count as its buttons.
+ * With `checkable: false`, the rows of a single-choice or multi-choice list are
+ * left out: in a dialog with buttons they are form state, and a button answers.
  */
-function listChoices(root: UiTreeNode): AlertButton[] {
+function listChoices(root: UiTreeNode, { checkable }: { checkable: boolean }): AlertButton[] {
   const list = findNode(
     [root],
     (n) => n.identifier !== undefined && ANDROID_LIST_ID.test(n.identifier)
@@ -318,7 +327,7 @@ function listChoices(root: UiTreeNode): AlertButton[] {
   return (list?.children ?? []).flatMap((row) => {
     const frame = visibleFrame(row);
     const label = readable(row.label) ?? collect([row]).texts[0];
-    if (row.covered || !frame || !label) return [];
+    if (!frame || !label || (!checkable && isCheckable(row))) return [];
     return [{ label, frame, ...(row.disabled ? { disabled: true } : {}) }];
   });
 }
@@ -333,7 +342,7 @@ function buttonlessDialog(root: UiTreeNode, source: FoundAlert["source"]): Found
   return {
     ...(title !== undefined ? { title } : {}),
     ...(message !== undefined ? { message } : {}),
-    buttons: listChoices(root),
+    buttons: listChoices(root, { checkable: true }),
     source,
     cancel: ANDROID_BACK_KEY,
   };

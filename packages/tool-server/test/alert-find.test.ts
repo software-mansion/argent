@@ -78,6 +78,34 @@ const appDialog = node(
     button("android:id/button1", "DELETE", "[780,1380][980,1480]")
 );
 
+const choice = (label: string, i: number) =>
+  text("android:id/text1", label, `[72,${1060 + i * 120}][1008,${1180 + i * 120}]`);
+
+/** An AlertDialog with a list of choices (rows from `choice`, or other row nodes) and any buttons. */
+function listDialog(rows: string[], buttons = ""): string {
+  return node(
+    {
+      "class": "android.widget.FrameLayout",
+      "window-type": "1",
+      "package": "com.example",
+      "bounds": "[72,900][1008,1600]",
+    },
+    text("android:id/alertTitle", "Choose a color", "[130,950][950,1020]") +
+      node(
+        {
+          "class": "android.widget.ListView",
+          "resource-id": "android:id/select_dialog_listview",
+          "bounds": "[72,1040][1008,1440]",
+        },
+        rows.join("")
+      ) +
+      buttons
+  );
+}
+
+const CANCEL = button("android:id/button2", "Cancel", "[560,1480][760,1580]");
+const OK = button("android:id/button1", "OK", "[780,1480][980,1580]");
+
 function found(labels: string[]): FoundAlert {
   return {
     buttons: labels.map((label, i) => ({
@@ -122,25 +150,7 @@ describe("findAndroidAlert", () => {
   });
 
   it("reads the choices of a list dialog as buttons and dismisses it with back", () => {
-    const listDialog = node(
-      {
-        "class": "android.widget.FrameLayout",
-        "window-type": "1",
-        "package": "com.example",
-        "bounds": "[72,900][1008,1500]",
-      },
-      text("android:id/alertTitle", "Choose a color", "[130,950][950,1020]") +
-        node(
-          {
-            "class": "android.widget.ListView",
-            "resource-id": "android:id/select_dialog_listview",
-            "bounds": "[72,1040][1008,1320]",
-          },
-          text("android:id/text1", "Red", "[72,1060][1008,1180]") +
-            text("android:id/text1", "Green", "[72,1180][1008,1300]")
-        )
-    );
-    const alert = findAndroidAlert(android(listDialog, appWindow))!;
+    const alert = findAndroidAlert(android(listDialog(["Red", "Green"].map(choice)), appWindow))!;
     expect(alert).toMatchObject({
       title: "Choose a color",
       buttons: [{ label: "Red" }, { label: "Green" }],
@@ -149,9 +159,59 @@ describe("findAndroidAlert", () => {
     expect(alert.message).toBeUndefined();
     expect(findButtonByLabel(alert, "green").frame.y).toBeCloseTo(1180 / 2400);
     expect(pickButton(alert, "dismiss")).toMatchObject({ label: "back", key: "back" });
-    expect(() => pickButton(alert, "accept")).toThrow(
-      'No button of the alert reads as "accept". Buttons: "Red", "Green". Use action "press" with one of them.'
+    expect(() => pickButton(alert, "accept")).toThrow('Buttons: "Red", "Green".');
+  });
+
+  it("reads the choices of a list dialog with a Cancel button before the button", () => {
+    const alert = findAndroidAlert(
+      android(listDialog(["Red", "Green"].map(choice), CANCEL), appWindow)
+    )!;
+    expect(alert).toMatchObject({
+      title: "Choose a color",
+      buttons: [{ label: "Red" }, { label: "Green" }, { label: "Cancel" }],
+      cancel: { key: "back" },
+    });
+    expect(findButtonByLabel(alert, "green").frame.y).toBeCloseTo(1180 / 2400);
+    expect(pickButton(alert, "dismiss").label).toBe("Cancel");
+    expect(() => pickButton(alert, "accept")).toThrow('Buttons: "Red", "Green", "Cancel".');
+  });
+
+  it("treats the choices of a list dialog as buttons for accept and dismiss", () => {
+    const alert = (labels: string[], buttons?: string) =>
+      findAndroidAlert(android(listDialog(labels.map(choice), buttons), appWindow))!;
+    expect(pickButton(alert(["Camera", "Gallery", "Cancel"]), "dismiss").label).toBe("Cancel");
+    expect(pickButton(alert(["Delete conversation"]), "accept").label).toBe("Delete conversation");
+    expect(pickButton(alert(["Delete conversation"]), "dismiss").label).toBe("back");
+    const withOk = alert(["Red", "Green"], OK);
+    expect(pickButton(withOk, "accept").label).toBe("OK");
+    expect(pickButton(withOk, "dismiss").label).toBe("back");
+  });
+
+  it("reports only the buttons of a single-choice list dialog with buttons", () => {
+    const radio = (label: string, i: number) =>
+      node({
+        "class": "android.widget.CheckedTextView",
+        "resource-id": "android:id/text1",
+        "text": label,
+        "bounds": `[72,${1060 + i * 120}][1008,${1180 + i * 120}]`,
+        "checkable": "true",
+        "checked": String(i === 0),
+      });
+    const withCheckBox = node(
+      { class: "android.widget.LinearLayout", bounds: "[72,1300][1008,1420]" },
+      text("com.example:id/name", "Blue", "[100,1320][800,1400]") +
+        node({
+          class: "android.widget.CheckBox",
+          bounds: "[850,1320][990,1400]",
+          checkable: "true",
+        })
     );
+    const alert = findAndroidAlert(
+      android(listDialog([...["Red", "Green"].map(radio), withCheckBox], CANCEL + OK), appWindow)
+    )!;
+    expect(alert.buttons.map((b) => b.label)).toEqual(["Cancel", "OK"]);
+    expect(pickButton(alert, "accept").label).toBe("OK");
+    expect(pickButton(alert, "dismiss").label).toBe("Cancel");
   });
 
   it("finds a progress dialog and a list dialog without titles by their ids", () => {
@@ -194,14 +254,22 @@ describe("findAndroidAlert", () => {
           node(
             { class: "android.widget.LinearLayout", bounds: "[72,320][1008,440]" },
             text("com.example:id/name", "Green", "[200,340][950,420]")
-          )
+          ) +
+          node({
+            "class": "android.widget.TextView",
+            "resource-id": "android:id/text1",
+            "text": "Blue",
+            "bounds": "[130,440][950,560]",
+            "enabled": "false",
+          })
       )
     );
     const alert = findAndroidAlert(android(list, appWindow))!;
     expect(alert).toMatchObject({
-      buttons: [{ label: "Red" }, { label: "Green" }],
+      buttons: [{ label: "Red" }, { label: "Green" }, { label: "Blue", disabled: true }],
       cancel: { key: "back" },
     });
+    expect(() => findButtonByLabel(alert, "Blue")).toThrow('"Blue" is disabled');
     expect(alert.title).toBeUndefined();
   });
 
