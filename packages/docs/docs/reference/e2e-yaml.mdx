@@ -10,9 +10,7 @@ sidebar_custom_props:
 
 # E2E
 
-An end-to-end (E2E) test checks whether a user can complete a task in your app. For example, a test can search for Grace Hopper, add her to favorites, and check the status on her profile.
-
-Your agent records the actions and checks in a YAML file. [Replay the test](#stop-recording-and-replay) to reproduce a bug, compare builds, or catch regressions in CI.
+[Argent E2E](/docs/features/e2e) records a task in your app as a YAML file. Replay it to reproduce a bug, compare builds, or catch regressions in CI.
 
 <Video
   src="/video/e2e-yaml.mp4"
@@ -21,25 +19,19 @@ Your agent records the actions and checks in a YAML file. [Replay the test](#sto
   caption="Argent replays a test step by step on an iOS simulator"
 />
 
-## Prerequisites
-
-1. [Set up Argent](/docs/fundamentals/getting-started) and open the project in your editor.
-2. Make sure your agent can open the app on a [supported device](/docs/features/e2e#platform-support).
-3. Choose a starting state you can restore. Restarting the app does not clear its data.
+<a id="prerequisites" />
 
 ## Start recording
 
-Tell your agent what to do and how to check the result. Choose a new test name. Restarting a live recording discards its steps. A [linked client](#e2e-tests-over-a-link) can overwrite a saved file without warning.
+Follow the [setup instructions and example prompt](/docs/features/e2e#record-an-e2e-test). Your agent calls [`e2e-start-recording`](/docs/reference/tools#e2e) before the first action. For a native app, `launch` requires an installed app.
 
-> Record a test named team-favorite. Open the Team app, search for Grace Hopper, and add her to favorites. Check that her profile shows “In favorites” and take a snapshot.
-
-Argent saves successful steps to `.argent/e2e/team-favorite.yaml`. A failed step can still change the app. Ask the agent to check the screen before trying again.
+Choose a new test name. Restarting a live recording discards its steps. A [linked client](#e2e-tests-over-a-link) can overwrite a saved file without warning.
 
 <a id="example" />
 
 ## Interactive example {#explore-the-recorded-test}
 
-At the start of this test, Grace is not yet a favorite. Select a step to see how the screen changes. In the first `tap` step, change `Grace Hopper` to `Grace` to see which row still matches.
+At the start of this test, Grace is not yet a favorite. Select a step to see how the screen changes. In the first `tap` step, change `Grace Hopper` to `Hopper`. The shorter text still matches the name in the row.
 
 <E2EPlayground>
 
@@ -60,13 +52,21 @@ steps:
 
 The `assert` step after the last tap checks the status text. On replay, `snapshot` compares the profile with the saved image.
 
-To finish your first test, go to [Stop recording and replay](#stop-recording-and-replay).
+The example shows only the main steps. To replay it twice, add the [`shutdown` block](#shutdown) that removes Grace from favorites. Otherwise, “Add to favorites” is missing on the next run.
+
+## Stop recording and replay
+
+After recording cleanup, ask your agent to finish the recording. `e2e-finish-recording` runs pending fragment cleanup and releases the device. Argent refuses to replay an open recording.
+
+Review the [snapshot baseline](#snapshots), then ask for a replay or [run the E2E test from the CLI](#the-argent-e2e-command).
 
 <a id="file-shape" />
 
-## Test file structure
+## E2E test file structure {#test-file-structure}
 
-Argent runs the required `steps` list in order. It rejects unknown top-level keys. New recordings use `version: 3`. Without `version`, Argent reads the file as version 1.
+Only `steps` is required. Argent runs the list in order. The other top-level keys are `version`, [`requires`](#requires), [`executionPrerequisite`](#executionprerequisite), [`vars`](#vars), and [`shutdown`](#shutdown). Argent rejects unknown keys.
+
+Set `version: 3` when you write an E2E test by hand. New recordings use this version. Without `version`, Argent reads the file as [version 1](#repair-or-update-an-existing-test).
 
 A **standalone test** starts the app with [`launch`](#launch). A **fragment** starts from the current app state.
 
@@ -100,11 +100,11 @@ Argent rejects an empty `requires` block. If you specify both fields, the target
 
 Argent filters eligible devices before selection. An incompatible target fails a single test with `FLOW_REQUIREMENTS_UNMET`. A directory run skips that test. If Argent cannot determine a required runtime kind, device selection fails with `FLOW_DEVICE_RESOLUTION`. A fragment with unmet requirements fails its `run` step.
 
-Pass `requires` again when you replace a recording. Starting over replaces the entire file.
+A new recording replaces the entire file. To keep the restrictions, pass `requires` to `e2e-start-recording` again.
 
 ### `executionPrerequisite`
 
-When you record a fragment, describe the screen, account, and data it needs. For example, this fragment starts on a profile that already shows “In favorites.”
+Pass `executionPrerequisite` to `e2e-start-recording` to describe the screen, account, and data a fragment needs. For example, this fragment starts on a profile that already shows “In favorites.”
 
 ```yaml
 version: 3
@@ -114,7 +114,7 @@ steps:
   - await: { text: { in: { id: favorite-status }, equals: Not in favorites } }
 ```
 
-Omit `executionPrerequisite` when a leading `run` chain launches the app. Argent rejects that combination unless the run explicitly attaches to a Chromium instance.
+Argent rejects `executionPrerequisite` on standalone tests. A fragment whose leading `run` chain launches the app can declare it only when `--device` attaches to a running Chromium instance.
 
 - **CLI.** The CLI acknowledges prerequisites automatically. Prepare the app before you run the fragment.
 - **Agent.** The first `e2e-execute` call returns the prerequisite. Prepare the app and call again with `prerequisiteAcknowledged: true`. Without a prerequisite, the first call runs the test.
@@ -163,7 +163,7 @@ Argent accepts secret variables only in `type` text, tool arguments, and script 
 
 A non-script step with a secret placeholder suppresses its recording tree and failure screenshots from that step onward. The screenshot restriction also covers nested runs and their callers. A later test in a directory run can take screenshots again.
 
-In failed text checks, Argent replaces exact, case-sensitive copies of typed secrets with their placeholders. On iOS simulators, Argent also withholds field values from the quoted screen text after secret entry. Argent tracks typed values per device until the tool-server stops.
+In failed text checks, Argent replaces exact, case-sensitive copies of typed secrets with their placeholders. On iOS simulators, Argent also withholds field values from the quoted screen text after secret entry. This protection ends when the tool-server stops.
 
 A tool that reads the screen can still return a secret. Transformed text, such as a capitalized value, can also appear in reports. Leave fields that display secrets before inspecting the screen.
 
@@ -193,9 +193,11 @@ Set `shutdown: true` on `e2e-add-step`, `e2e-add-echo`, or `e2e-add-script`. Dur
 
 #### Fragments with shutdown steps
 
-On replay, Argent runs fragment cleanup in reverse load order before the main file’s cleanup. Each load adds a cleanup entry. A fragment loaded during cleanup finishes its own cleanup before the next entry.
+During local recording, later steps can use the state that a successful fragment creates. Argent runs its cleanup when you record the first cleanup step, finish the recording, or restart it.
 
-For a fragment in `steps`, the local recorder defers cleanup until the first shutdown call, finish, or restart. A failed fragment cleans up within its call. [Over a link](#e2e-tests-over-a-link), fragment cleanup also runs before the recording call returns. Later recording steps cannot rely on state that cleanup removes.
+[Over a link](#e2e-tests-over-a-link), Argent runs fragment cleanup before the recording call returns. The same applies if a local fragment fails. Later steps cannot rely on data that cleanup removes.
+
+On replay, Argent cleans up each fragment in reverse order, once per use, before the main file’s cleanup. A fragment called during cleanup runs its own cleanup immediately.
 
 Check `fragmentShutdown` before retrying a failed call. Cleanup can run even if the new step fails. If cancellation leaves cleanup pending at finish, the recording stays open. Call finish again.
 
@@ -220,7 +222,7 @@ IDs, roles, and literal text ignore case. IDs and literal text treat consecutive
 
 If a text check matches only part of a label, the recorder can suggest `equals`.
 
-During recording, Argent lists ambiguous action targets. Narrow the selector until it identifies one control. A covered duplicate can become the target when the cover disappears. On replay and inside `run`, Argent ranks matches. It favors app controls, visible elements, exact matches, uncovered centers, smaller frames, then reading order.
+During recording, Argent lists ambiguous action targets. Narrow the selector until it identifies one control. A covered duplicate can become the target when the cover disappears. On replay and inside `run`, Argent chooses one match automatically. Use an ID or a [scope](#relational-scopes) to avoid acting on the wrong control.
 
 ### State fields
 
@@ -234,14 +236,16 @@ Combine `selected`, `checked`, or `disabled` with a target. Each field takes `tr
 
 Argent finds the nearest switch first, then checks its state. Only an explicitly off control matches `checked: false`. A label beside a switch has no checked state. `disabled: false` and `selected: false` can match controls without those states.
 
-| Target          | State differences                                                                                                                    |
-| --------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
-| iOS simulator   | Switches and toggle buttons expose `checked`. Tabs and choice buttons expose `selected`.                                             |
-| Physical iPhone | No `checked` state                                                                                                                   |
-| Android         | Native switches, radio buttons, and checkboxes expose `checked`. Web controls lack it.                                               |
-| Chromium        | Checkboxes, radios, `aria-checked`, and `aria-pressed` expose `checked`. Add `role: input` to distinguish a checkbox from its label. |
-| Mac app         | A tab can expose `checked`. Rows, cells, and the highlighted menu item expose `selected`.                                            |
-| Vega            | Only `selected`, for D-pad focus                                                                                                     |
+To verify that a switch is off, check `visible` with `checked: false`. A `hidden` check with `checked: true` also passes if the switch is missing.
+
+| Target          | State differences                                                                                                                                                                        |
+| --------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| iOS simulator   | Switches and toggle buttons expose `checked`. Tabs and choice buttons expose `selected`.                                                                                                 |
+| Physical iPhone | No `checked` state                                                                                                                                                                       |
+| Android         | Native switches, radio buttons, and checkboxes expose `checked`. Web controls lack it.                                                                                                   |
+| Chromium        | Checkboxes, radios, `aria-checked`, and `aria-pressed` expose `checked`. Add `role: input` to distinguish a checkbox from its label.                                                     |
+| Mac app         | Checkboxes, SwiftUI toggles, and radio buttons expose `checked`. This includes tabs that the app exposes as radio buttons. Rows, cells, and the highlighted menu item expose `selected`. |
+| Vega            | Only `selected`, for D-pad focus                                                                                                                                                         |
 
 A mixed checkbox usually matches neither checked state. A Mac web view reports a mixed checkbox as off. Use `aria-selected` for web selection. Argent does not infer selection from `aria-current`.
 
@@ -289,17 +293,17 @@ Close large lists or reduce the content on screen. Repeat the check on a complet
 
 ### Covered controls
 
-A control marked `covered` cannot receive a tap at its center. It can satisfy both `exists` and `hidden`. Actions wait up to 7500 ms for the cover to clear. If the step fails, inspect the named cover. Dismiss a dialog, wait for a banner to disappear, or scroll past a fixed header.
+A control marked `covered` cannot receive a tap at its center. It can satisfy both `exists` and `hidden`. An action waits up to 7500 ms for its target to appear and for any cover to clear. If the step fails, inspect the named cover. Dismiss a dialog, wait for a banner to disappear, or scroll past a fixed header.
 
-| Target          | What can affect the result                                                                                                                                                                       |
-| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| iOS simulator   | Alerts, sheets, popovers, banners, the keyboard, and app hit tests. Hit tests miss covers inside SwiftUI, web, and Flutter content.                                                              |
-| Physical iPhone | Argent detects only the keyboard as a cover.                                                                                                                                                     |
-| Android         | Windows, system bars, the keyboard, and view order. A transparent overlay can cause a false match. Argent cannot determine all covers inside web or Flutter content.                             |
-| Chromium        | Browser hit tests can miss covers inside cross-origin frames, closed shadow roots, or crowded pages. Native disabled form controls reject actions. `aria-disabled` alone does not block a click. |
-| Mac app         | Menus, dialogs, windows, and overlapping controls. Argent can miss covers inside SwiftUI or Mac Catalyst content.                                                                                |
+| Target          | What can affect the result                                                                                                                                                                              |
+| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| iOS simulator   | Alerts, sheets, popovers, banners, the keyboard, and app hit tests. Hit tests miss covers inside SwiftUI, web, and Flutter content.                                                                     |
+| Physical iPhone | Argent detects only the keyboard as a cover.                                                                                                                                                            |
+| Android         | Windows, system bars, the keyboard, and view order. Argent can report a control as covered when a view above it lets touches through. Argent cannot determine all covers inside web or Flutter content. |
+| Chromium        | Browser hit tests can miss covers inside cross-origin frames, closed shadow roots, or crowded pages. Native disabled form controls reject actions. `aria-disabled` alone does not block a click.        |
+| Mac app         | Menus, dialogs, windows, and overlapping controls. Argent can miss covers inside SwiftUI or Mac Catalyst content.                                                                                       |
 
-On an iOS simulator, a check that depends on the Argent library can wait up to 15000 ms, or longer with a larger `timeout`. This also applies to short assertions and guards. If the library fails to connect, follow the step’s diagnostic. System apps do not load the library.
+On an iOS simulator, actions on elements and UI checks can wait up to 15000 ms for the [Argent library](/docs/reference/tools#native-devtools) to connect. This includes assertions and `when` conditions. A longer `await` timeout still applies. Restart the app if it started before Argent prepared the simulator. System apps do not load the library.
 
 ### On-screen keyboard
 
@@ -356,7 +360,7 @@ A platform key overrides `native`. A native launch fails if the map has neither 
 
 - `ios` and `macos` accept a bundle ID or `{ app, args }`.
 - `android` and `vega` take an app ID. For an Android activity other than the launcher, record `tool: restart-app` with `activity` in a fragment.
-- `chromium` accepts a path or `{ path, args }`. Argent resolves relative paths from the YAML file. [Over a link](#e2e-tests-over-a-link), starting Chromium requires an absolute path on the tool-server.
+- `chromium` accepts a path or `{ path, args }`. Argent resolves relative paths from the directory of the root test file, even for a `launch` inside a fragment. [Over a link](#e2e-tests-over-a-link), starting Chromium requires an absolute path on the tool-server.
 
 Each item in `args` must be a string. Quote numbers and booleans.
 
@@ -428,8 +432,8 @@ Move a finger across the screen. On Chromium and Mac apps, a swipe drags the mou
 Use exactly one of `direction`, `by`, or `to`. Travel must cover at least 0.03 of the screen.
 
 - `direction` gives finger travel, one of `up`, `down`, `left`, or `right`.
-- `by` takes `x`, `y`, or both as signed screen fractions from -1 to 1. Omit an axis instead of setting it to zero. A movement that leaves the screen fails.
-- `from` and `to` accept a selector or a point. Argent chooses the start when you omit `from`.
+- `by` takes `x`, `y`, or both as signed screen fractions from -1 to 1. Omit an axis instead of setting it to zero. With `from`, the step fails if the swipe would end off-screen. Without `from`, Argent shifts the start so the full swipe fits.
+- `from` and `to` accept a selector or a point.
 - `duration` ranges from 150 to 10000 ms and defaults to 300 ms. Use `momentum: false` to suppress the fling.
 
 <a id="scroll-to-a-control" />
@@ -537,6 +541,8 @@ Choose one UI condition for `await`, [`assert`](#assert), or [`when`](#when).
 
 For `text`, give `in` a selector and choose one comparator. `contains` and `equals` ignore case. `matches` uses a case-sensitive JavaScript regular expression. Anchor a pattern with `^` and `$` for a full match.
 
+In a `text` check, `matches` treats a visible element with no text as an empty string, except for password fields. Use `'^$'` to check for empty text. An optional pattern such as `'(Saved)?'` can pass even when “Saved” is missing.
+
 - On an iOS simulator, a field can include its accessibility label before its value. An empty field can show its placeholder.
 - On a Mac app, an empty field reads as empty. In Chromium, the check uses the capitalization that CSS displays.
 - For a password field, check the app’s response. A secure field does not expose its value.
@@ -552,7 +558,7 @@ Wait for a control unique to the destination. If the next action needs a still s
 - await: { idle: true, stableFor: 400, timeout: 9000 }
 ```
 
-Only `await` accepts `idle`. By default, Argent waits up to 7500 ms for the UI tree and pixels to settle. It needs at least three consistent readings, even with the default `stableFor` of 250 ms.
+Only `await` accepts `idle`. By default, Argent waits up to 7500 ms for the screen to stop changing. Increase `stableFor` from its default of 250 ms if an animation pauses before it ends.
 
 `stableFor` must be an integer from 0 to 600000 ms. `timeout` must be at least 600 ms and at least 200 ms longer than `stableFor`.
 
@@ -590,13 +596,13 @@ Argent ignores the top 6% of full-screen snapshots except on Mac apps. For a Mac
 
 - **Recording.** When Argent saves the step, it writes or replaces the baseline. A later snapshot with the same name and crop in that recording compares against the first image.
 - **Replay.** A missing baseline, a changed crop size, or a mismatch above `maxMismatch` fails the step. The limit is a percentage from 0 to 100. The default is 0.5%.
-- **Updates.** Use `argent e2e run team-favorite --update-baselines` only for a known good screen. Review the images, then replay without the flag to verify them.
+- **Updates.** On a known good screen, run `argent e2e run team-favorite --update-baselines` or call `e2e-execute` with `updateBaselines: true`. Review the images, then replay without the option to verify them.
 
 Argent stores images in `__baselines__/<test>/` beside the YAML file. Each baseline depends on the platform, capture size, and crop selector. Local and remote iOS simulators share matching baselines. Keep desktop window sizes consistent. Mac captures include attached menus and dialogs at one pixel per point.
 
 To change the directory, set [`e2e.baselinesDirectory`](/docs/reference/configuration#available-keys) relative to the project root. For example, `visuals` puts the baselines for `.argent/e2e/cart/checkout.yaml` in `visuals/cart/checkout/`. Move existing images yourself. The directory must stay inside the Git repository, or inside the project without Git. Tests outside the two test directories keep adjacent baselines.
 
-For full-screen captures on local iOS simulators and Android emulators, Argent compares screenshots 100 ms apart for up to 3 seconds. Other targets and cropped captures use the UI tree. HarmonyOS skips this wait. Argent pins supported status bars during recording and visual runs. On an iOS simulator, Argent preserves existing overrides and skips pinning if it cannot read them.
+Before a full-screen snapshot on a local iOS simulator or Android emulator, Argent waits up to 3 seconds for the screen to settle. The snapshot can still capture motion. On HarmonyOS, Argent skips this wait. Argent pins supported status bars during recording and visual runs. On an iOS simulator, Argent preserves existing overrides and skips pinning if it cannot read them.
 
 ### `echo`
 
@@ -710,7 +716,7 @@ With `argent link` or `ARGENT_TOOLS_URL`, Argent refuses to run or record script
 - script:
     path: ../../scripts/seed-order.mjs
     timeout: 60000
-    env: { ORDER_COUNT: "3" }
+    env: { API_URL: "http://127.0.0.1:8080" }
 - assert: { output: order.id, exists: true }
 ```
 
@@ -730,7 +736,7 @@ Argent copies test variables into `process.env`, except secrets, host variables 
 
 ```yaml
 - script:
-    path: ../../scripts/seed-order.mjs
+    path: ../../scripts/login.mjs
     env:
       API_TOKEN: "{{secret:API_TOKEN}}"
       USER_NAME: "{{var:USER_NAME ?? guest}}"
@@ -754,7 +760,18 @@ An unknown secret in `env` stops the script before it starts. An unknown secret 
 
 #### Output {#script-output}
 
-Scripts share a JSON object of up to 1 MiB per run. A successful script can set `output.order = { id: "order-7" }`. Assigning to `globalThis.output` replaces the whole object. A failed script leaves the previous output intact.
+Argent runs the script from top to bottom. Throw an error to fail the step. Store values in the global `output` object for later steps.
+
+The `seed-order.mjs` example expects a test server that returns an order ID from `POST /orders`.
+
+```js
+// scripts/seed-order.mjs
+const response = await fetch(`${process.env.API_URL}/orders`, { method: "POST" });
+if (!response.ok) throw new Error(`Could not create order (HTTP ${response.status})`);
+output.order = { id: (await response.json()).id };
+```
+
+Argent accepts up to 1 MiB of plain JSON per run. Convert a `Date` to a string with `toISOString()` before storing it. Assigning to `globalThis.output` replaces the whole object. A failed script leaves the previous output intact.
 
 <a id="record-a-script-output" />
 
@@ -821,51 +838,13 @@ To check scripts with TypeScript 5.8 or later, use these compiler options with `
 }
 ```
 
-## Stop recording and replay
-
-Ask your agent to finish the recording. Argent refuses to replay a test while its recording is open. If the app saves changes between runs, include [cleanup](#shutdown) so the next run starts in the same state.
-
-> Remove Grace from favorites as a cleanup step. Finish recording team-favorite, replay it, and show me whether the favorites check passed.
-
-Argent runs pending fragment cleanup and releases the device. Review the [baseline](#snapshots) that Argent saved during recording.
-
-You can also replay the test from the project root without an agent. The first command checks the file without a device. The second runs the test.
-
-```bash
-argent e2e check team-favorite
-argent e2e run team-favorite
-```
-
-If a main step fails, Argent skips the rest of `steps` and runs cleanup. The [report](#read-a-run-report) shows the first failure, its reason, and a screenshot when available.
-
-For the calls your agent makes during recording, see the [E2E tools](/docs/reference/tools#e2e).
-
-<a id="file-version" />
-
-### Repair or update an existing test
-
-If a selector no longer matches, inspect the current screen before changing it. If the app takes a different path, record the affected actions and checks again.
-
-Keep the original file and work on a copy in the same directory. To upgrade an older test, set `version: 3`. Selector states, `has`, `text: { equals: … }`, and `scroll-to.from` require version 3.
-
-1. Check selectors against `e2e-tree`. On iOS simulators, versions 1 and 2 use the native view hierarchy. The main file selects the runner for its `run` fragments.
-2. Recheck point gestures on rotated iOS simulators. Version 1 uses portrait coordinates. Later versions follow the visible screen.
-3. Review relative paths and [baselines](#snapshots), especially after renaming a file.
-4. Check the copy and replay it twice from the same starting state before replacing the original.
-
-#### Compatibility with Argent flows
-
-Earlier versions of Argent called E2E tests “flows.” You can still run tests from `.argent/flows/` without moving them.
-
-Argent saves new recordings in `.argent/e2e/` and searches that directory first. If both directories contain a test with the same name, Argent warns you and uses the file in `.argent/e2e/`. If you move a test, move its baselines with it.
-
-The `argent flow` command, older `flow-*` tool names, `flow_path`, `flow_file`, and `ARGENT_FLOW_FILES_LOG` still work. Current results include `e2eTest`, `e2eTestFile`, and `e2eTests` alongside the older `flow`, `flowFile`, and `flows` fields.
-
 <a id="the-argent-flow-command" />
 
 ## CLI reference {#the-argent-e2e-command}
 
-Run these commands from the project root. Use a test name for files directly in `.argent/e2e/` or `.argent/flows/`. Use a path for tests in subdirectories or elsewhere. Paths cannot contain `..` segments.
+Run `check` from the project root to validate the file without a device. Use `run` to replay it.
+
+Use a test name for files directly in `.argent/e2e/` or `.argent/flows/`. Use a path for tests in subdirectories or elsewhere. Paths cannot contain `..` segments.
 
 ```bash
 argent e2e list
@@ -908,7 +887,7 @@ Argent prints problems on stderr with locations such as `step 2 > run: login.yam
 
 With `--json`, stdout contains `ok` and an `e2eTests` array. Each entry has `path`, `ok`, and `problems`. A problem includes `file`, `message`, and, when available, `code` and `at`. Each `at` entry gives a `step` and can identify `shutdown`, `run`, `e2e`, or `when`.
 
-### List tests
+### List E2E tests {#list-tests}
 
 `argent e2e list` searches both project test directories. Use `argent e2e list <dir>` for a specific directory. The recursive option (`-r`) requires a directory argument. Recursive searches skip `__baselines__`, `node_modules`, and hidden directories except `.argent`.
 
@@ -921,6 +900,13 @@ The list follows suite order and prints runnable paths on stdout. Warnings go to
 Without a directory argument, entries also identify legacy files with `legacy` and can include `name` and `shadowedBy`. If neither project directory exists, the top-level `warning` is `no-e2e-directory`.
 
 ### Read a run report
+
+If a main step fails, Argent skips the remaining main steps and runs cleanup. The report shows the first failure, its reason, and a screenshot when available.
+
+- `pass` means the step succeeded. Check any `warning` before you rely on the result.
+- `fail` means the step did not meet its requirements. For example, an assertion did not match or a script file was missing.
+- `error` means Argent could not complete the step. Check the reason for a launch, device, or environment problem.
+- `skip` means the step did not run or was interrupted. Check the condition, earlier failures, or cancellation.
 
 For a single test, the CLI prints the result and duration of each step. For a directory, it highlights failures, warnings, and script output. The final failure list gives the first failed step or rejection, its reason, and a `re-run:` command.
 
@@ -944,13 +930,34 @@ A directory run continues after test failures, validation errors, and failed fra
 - A directory report includes `ok`, `total`, `passed`, `failed`, `skipped`, `durationMs`, and `e2eTests`. Each entry includes `path` and `status`. Look for `report`, `error`, or a skip `reason`. If all tests skip, `ok` is `false`.
 - When no report exists, `--json` writes an error object to stderr. `--json-stream` writes it to stdout. Check `event`, `error`, and any `error_code` and `error_kind`.
 
+<a id="file-version" />
+
+### Repair or update an E2E test {#repair-or-update-an-existing-test}
+
+If a selector no longer matches, inspect the current screen before changing it. If the app takes a different path, record the affected actions and checks again.
+
+Keep the original file and work on a copy in the same directory. To upgrade an older test, set `version: 3`. Selector states, `has`, `text: { equals: … }`, and `scroll-to.from` require version 3.
+
+1. Check selectors against `e2e-tree`. On iOS simulators, versions 1 and 2 use the native view hierarchy. The main file selects the runner for its `run` fragments.
+2. Recheck point gestures on rotated iOS simulators. Version 1 uses portrait coordinates. Later versions follow the visible screen.
+3. Review relative paths and [baselines](#snapshots), especially after renaming a file.
+4. Check the copy and replay it twice from the same starting state before replacing the original.
+
+#### Compatibility with Argent flows
+
+Earlier versions of Argent called E2E tests “flows.” You can still run tests from `.argent/flows/` without moving them.
+
+Argent saves new recordings in `.argent/e2e/` and searches that directory first. If both directories contain a test with the same name, Argent warns you and uses the file in `.argent/e2e/`. If you move a test, move its baselines with it.
+
+The `argent flow` command, older `flow-*` tool names, `flow_path`, `flow_file`, and `ARGENT_FLOW_FILES_LOG` still work. Current results include `e2eTest`, `e2eTestFile`, and `e2eTests` alongside the older `flow`, `flowFile`, and `flows` fields.
+
 <a id="flows-over-a-link" />
 
 ### E2E tests over a link
 
 `argent link` and `ARGENT_TOOLS_URL` direct calls to a tool-server. The CLI or MCP client keeps the test files and baselines on your computer, even for a link to localhost. Keep the client and tool-server versions in sync.
 
-The client sends the test, fragments, nested tests, required baselines, and supported file arguments. The server runs those copies. The same restrictions apply inside `when` and `shutdown` and at every level of nesting.
+Keep fragments, nested tests, baselines, and file inputs on the client. The restrictions below also apply to nested tests, fragments, `when` blocks, and `shutdown`.
 
 | Step                                                                                                                  | Requirement over a link                                                                                                                                      |
 | --------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |

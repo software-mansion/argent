@@ -24,13 +24,15 @@ Your agent records the actions and checks as it uses the app. You can replay the
 
 <a id="recording-an-e2e-test" />
 
-## Record a test
+## Record an E2E test
 
-[Set up Argent](/docs/fundamentals/getting-started) and prepare the app on a [supported device](#platform-support). Choose a starting state that you can restore. Use a test account if the task changes data. Restarting the app does not clear its data.
+[Set up Argent](/docs/fundamentals/getting-started) and choose a [supported device](#platform-support). Install the app on the device before recording a native app test. Argent restarts the app without installing it or clearing its data. For Chromium or Electron, open the app before recording.
+
+If several devices match, [specify the device](/docs/reference/e2e-yaml#the-argent-e2e-command). Always identify a physical iPhone explicitly. Choose a starting state you can restore. Use a test account if the task changes data.
 
 Tell the agent where to start, what to do, and how to tell that the task succeeded.
 
-> Record a test named team-favorite on the iOS simulator. Start the Team app and search for Grace Hopper. Add her to favorites. Check that the status changes to “In favorites” on her profile. Remove her from favorites during cleanup.
+> Record a test named team-favorite on the iOS simulator. Start the Team app and search for Grace Hopper. Add her to favorites. Check that her profile shows “In favorites” and take a snapshot. Remove her from favorites during cleanup.
 
 Argent records successful steps. A failed action can still change the app. Ask the agent to check the screen before trying again.
 
@@ -49,7 +51,7 @@ Argent records successful steps. A failed action can still change the app. Ask t
 
 Ask the agent to record cleanup last. Cleanup actions run as the agent records them. On replay, cleanup also runs after a failed check. For example, removing Grace lets the next run add her again.
 
-Ask the agent to finish the recording. Argent refuses to replay an open recording.
+Ask the agent to finish the recording. Argent refuses to replay an open recording. Review the saved snapshot, then ask the agent to replay the final E2E test twice without manual intervention.
 
 Argent saves the test as a YAML file in `.argent/e2e/` in your project. You can review the steps, edit the file, and commit it with the app. Try the [interactive example](/docs/reference/e2e-yaml#explore-the-recorded-test) to see how each step changes the screen.
 
@@ -57,7 +59,7 @@ Argent saves the test as a YAML file in `.argent/e2e/` in your project. You can 
 
 <a id="replaying-an-e2e-test" />
 
-## Replay a test
+## Replay an E2E test
 
 Ask the agent to run the test by name. You can also [run the test from a terminal or a CI job](/docs/reference/e2e-yaml#the-argent-e2e-command) without an agent.
 
