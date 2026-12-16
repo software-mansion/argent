@@ -11,7 +11,7 @@ sidebar_custom_props:
 
 Your agent looks inside the running app to find the cause of a bug. Your agent can:
 
-- [Read the console logs](#what-did-the-app-log) and [crash reports](#why-did-it-crash).
+- [Read the console logs](#what-did-the-app-log), [crash reports, and the native system log](#why-did-it-crash).
 - [Inspect the network requests](#what-did-the-network-do) and their responses.
 - [Run JavaScript in the app](#what-is-in-the-app-state) to read a store or call a function.
 - [Find the React component or native view](#what-is-on-screen) that renders an element.
@@ -34,6 +34,8 @@ A React Native app that uses React Native DevTools keeps up to 1000 logs from it
 ## Why did it crash?
 
 When the app crashes, the agent reads the last logs before the crash. For a crash in native code, the agent reads the crash reports of iOS simulators and the Android system log.
+
+On iOS simulators and Android devices, the agent can also capture the native system log during an action and read only the new lines. A filter keeps the lines that match (for example, the name of your app).
 
 ## What did the network do?
 
@@ -74,5 +76,6 @@ For a slow screen, a UI hang, or a slow launch, see [Profiling](/docs/features/p
 
 - The React component tree and the JavaScript reload are not available in Vega, Chromium, and Electron apps.
 - The native view tree is available on iOS simulators and in Mac apps that are not Mac Catalyst apps. In a Mac Catalyst app, the agent reads the elements on screen instead.
+- Argent keeps the newest 20,000 lines of the native system log. An iOS simulator logs a lot, so the agent filters the log there.
 
 The [tools reference](/docs/reference/tools#javascript-runtime-debugging) lists every debugging tool and its options. For Mac apps, see [Debug a React Native app](/docs/features/mac-apps#debug-a-react-native-app).

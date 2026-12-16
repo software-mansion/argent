@@ -2,7 +2,7 @@
 sidebar_position: 7
 sidebar_label: Visual regression
 title: Visual regression testing for mobile apps
-description: Compare a screen of your app with a stored baseline, through the agent or in an e2e test. Argent finds visual changes that you did not intend.
+description: Compare a screen of your app with a stored baseline, through the agent or in an E2E test. Argent finds visual changes that you did not intend.
 sidebar_custom_props:
   icon: images
 ---
@@ -18,7 +18,7 @@ Argent compares a screen of your app with a stored baseline and shows what chang
   caption="Argent compares the Everso home screen with a baseline. It finds the renamed heading and the card titles that turned gray."
 />
 
-Ask the agent to compare a screen before and after a change, or add a snapshot step to an e2e test that runs in CI.
+Ask the agent to compare a screen before and after a change, or add a snapshot step to an E2E test that runs in CI.
 
 ## Check a change with the agent
 
@@ -40,14 +40,14 @@ Example instructions:
 <a id="baselines-in-e2e-tests" />
 <a id="baselines-in-flows" />
 
-## Catch regressions in e2e tests
+## Catch regressions in E2E tests
 
-A `snapshot` step in an [e2e test](/docs/features/e2e) compares the screen with a baseline image that you commit with the project. The step fails when the difference is above a small tolerance, so a CI job finds a visual regression before you merge.
+A `snapshot` step in an [Argent E2E](/docs/features/e2e) test compares the screen with a baseline image that you commit with the project. The step fails when the difference is above a small tolerance, so a CI job finds a visual regression before you merge.
 
-1. Ask the agent to add the step: “Add a snapshot step to the checkout e2e test for the summary screen.”
-2. Bring the app to a known-good state. Run the e2e test with `--update-baselines` to write the baselines.
+1. Ask the agent to add the step: “Add a snapshot step to the checkout E2E test for the summary screen.”
+2. Bring the app to a known-good state. Run the E2E test with `--update-baselines` to write the baselines.
 3. Review the baselines and commit them.
-4. Run the e2e test in CI. With `--output`, Argent keeps the baseline, current, and diff images of each failed step.
+4. Run the E2E test in CI. With `--output`, Argent keeps the baseline, current, and diff images of each failed step.
 
 Argent keeps a baseline for each platform and screen size. A step can compare one element instead of the full screen. A missing baseline fails the step. The `snapshot` step compares pixels only, not text.
 

@@ -38,15 +38,19 @@ Give the agent a goal in your own words:
 - “Sign in, add an item to the cart, and check that the total updates.”
 - “Follow the steps in this bug report and tell me if the crash happens.”
 
-When a flow works, ask the agent to record it as an [e2e test](/docs/features/e2e) to replay later.
+When a flow works, ask the agent to record it as an E2E test with [Argent E2E](/docs/features/e2e) to replay later.
 
 ## Open apps and links
 
-The agent opens your app by its bundle ID or package name. It can also open a deep link, restart the app, or reinstall it with clean data to test the first run. On Apple simulators, physical iPhones, and Mac apps, it can give launch arguments (for example, to turn on a feature flag).
+The agent opens your app by its bundle ID or package name. It can also open a deep link, restart the app, or reinstall it with clean data to test the first run. On iOS simulators and Android, it lists the installed apps to find a bundle ID. On Apple simulators, physical iPhones, and Mac apps, it can give launch arguments (for example, to turn on a feature flag).
+
+To test a first install, the agent uninstalls the app from an iOS simulator, iPhone, or Android device. On iOS, the keychain items of the app stay.
 
 ## Type text and passwords
 
 The agent taps a text field and types into it, or presses keys such as enter or escape. On iOS simulators, Android emulators, and Mac apps, it can also paste text.
+
+The agent can read the clipboard of an iOS simulator or iPhone (for example, to check what a copy button copied). On iOS simulators, iPhones, and Android emulators, it can also set the clipboard before your app reads it. On an iPhone, the clipboard needs Xcode 27.1 or later. Argent does not fill in secret placeholders in clipboard text.
 
 To sign in, give the agent a placeholder for the password (for example, `{{secret:APP_PASSWORD}}`). Argent fills in the value, and the password stays out of the agent conversation. See [Secrets](/docs/reference/configuration#secrets) for where to store the value.
 
@@ -72,6 +76,9 @@ The agent also controls the device:
 - Press hardware buttons, such as home, back, and volume.
 - Shut down an iOS simulator or Android emulator, for example to test a cold start.
 - Shake the device (for example, to open a feedback sheet or the developer menu).
+- Ring an Android emulator with a phone call, or send it an SMS with a verification code.
+- Enroll Face ID or Touch ID, then pass or fail a biometric prompt.
+- Delete the data of an app to start it from its first launch without a reinstall. On an iOS simulator, the agent can also reset the keychain to sign the app out.
 - Turn on dark mode or a larger text size on local iOS simulators and on Android emulators and devices. The change stays after the test, so ask the agent to restore it.
 
 <Video
@@ -87,7 +94,8 @@ Each agent works on its own device, and another agent selects a different device
 
 ## Limits
 
-- Shake works only on iOS simulators and Android emulators.
+- Shake and biometrics work only on iOS simulators and Android emulators. On Android, enroll the fingerprint in Settings first.
+- Phone calls and SMS work only on Android emulators.
 - In Chromium, the agent uses the active tab.
 - On a physical iPhone, the agent controls one app at a time. See [Physical devices](/docs/features/physical-devices#physical-iphones).
 
