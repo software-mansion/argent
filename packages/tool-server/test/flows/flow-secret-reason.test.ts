@@ -233,6 +233,7 @@ async function writeTest(name: string, steps: Steps): Promise<void> {
 
 /** Longest a run may take in real time. Far more than one needs: they take milliseconds. */
 const RUN_BUDGET_MS = 4_000;
+const CLOCK_START = Date.UTC(2026, 0, 1);
 
 /**
  * Run an e2e test on a clock the test turns: a `type` step waits for focus to
@@ -243,12 +244,15 @@ const RUN_BUDGET_MS = 4_000;
  * time. A run also does work that no timer drives, such as reading its file,
  * and a count of turns would give up while a slow read is still out: the run
  * then parks on a timer that nobody advances, and the test times out.
+ *
+ * The clock starts at a fixed time: run timestamps land in the result, and a
+ * real clock can spell out a secret there.
  */
 async function execute(
   server: ReturnType<typeof toolServer>,
   name: string
 ): Promise<FlowRunResult> {
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+  vi.useFakeTimers({ now: CLOCK_START, toFake: ["setTimeout", "clearTimeout", "Date"] });
   try {
     const pending = server.execute({}, { name, project_root: tmpDir, device: DEVICE }, {
       clientSecrets: secrets,
