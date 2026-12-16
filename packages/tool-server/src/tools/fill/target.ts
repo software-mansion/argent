@@ -71,10 +71,7 @@ function holdsTargetPlace(
   data: DescribeTreeData,
   identityOf: IdentityOf
 ): boolean {
-  const identity = identityOf(focused, after);
-  const isNew = !nodes(data.tree).some((n) => identityOf(n, data) === identity);
-  if (isNew) return true;
-  if (identity !== identityOf(node, data)) return false;
+  if (identityOf(focused, after) !== identityOf(node, data)) return false;
   const before = lookAlikesOf(node, data, identityOf);
   const now = lookAlikesOf(focused, after, identityOf);
   if (focused.label === node.label && hasOnlyLabel(node, before) && hasOnlyLabel(focused, now)) {
@@ -96,7 +93,10 @@ function isTargetField(
 ): boolean {
   if (centerInside(focused, node)) return true;
   if (isWebTree(data) && centerInside(node, focused)) return true;
+  const identity = withoutDrawnHint(focused, after);
+  const isNew = !nodes(data.tree).some((n) => withoutDrawnHint(n, data) === identity);
   return (
+    isNew ||
     holdsTargetPlace(focused, after, node, data, withHint) ||
     holdsTargetPlace(focused, after, node, data, withoutDrawnHint)
   );

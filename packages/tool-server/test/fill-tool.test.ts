@@ -434,6 +434,23 @@ describe("fill: ref or selector", () => {
     ).resolves.toEqual({ verified: true });
   });
 
+  it("refuses a Compose field that took focus in the target's place and drew another label", async () => {
+    const drawn = (hint: string, y: number, focused = false): DescribeNode => ({
+      ...field("", y, focused),
+      hint,
+      hintDrawn: true,
+    });
+    assignElementRefs(ANDROID, show(drawn("Name", 0.2), drawn("Phone", 0.4)), "uiautomator");
+    const helper = helperAnswers({ focused: true, performed: true, verified: true });
+    const registry = targetRegistry({ helper }, () =>
+      show(drawn("Name", 0.2), drawn("Phone (Mobile)", 0.4, true))
+    );
+    const err = await createFillTool(registry)
+      .execute({}, { udid: ANDROID, text: "Ann", ref: "e1" })
+      .catch((e: unknown) => e);
+    expect(getFailureSignal(err)?.error_code).toBe(FAILURE_CODES.FILL_TARGET_NOT_FOCUSED);
+  });
+
   it("refuses a disabled field before any tap", async () => {
     show(field("Name", 0.1, true), { ...field("Promo code", 0.5), disabled: true });
     const helper = helperAnswers();
