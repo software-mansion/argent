@@ -622,6 +622,43 @@ describe("fill: ref or selector", () => {
     ).resolves.toEqual({ verified: true });
   });
 
+  it("fills a field whose text repeats the label above it", async () => {
+    const page = (focused: boolean) => {
+      screen = {
+        source: "android-devtools+cdp",
+        tree: {
+          role: "html",
+          frame: { x: 0, y: 0, width: 1, height: 1 },
+          children: [
+            {
+              role: "StaticText",
+              label: "Email",
+              frame: { x: 0.1, y: 0.2, width: 0.8, height: 0.05 },
+              children: [],
+            },
+            {
+              role: "textbox",
+              value: "Email",
+              clickable: true,
+              ...(focused ? { focused: true } : {}),
+              frame: { x: 0.1, y: 0.3, width: 0.8, height: 0.05 },
+              children: [],
+            },
+          ],
+        },
+      };
+    };
+    page(false);
+    const helper = helperAnswers({ focused: true, performed: true, verified: true });
+    const registry = targetRegistry({ helper }, () => page(true));
+    await expect(
+      createFillTool(registry).execute(
+        {},
+        { udid: ANDROID, text: "ann@x.io", selector: { text: "Email" } }
+      )
+    ).resolves.toEqual({ verified: true });
+  });
+
   it("fills a web editor that already has focus around the tapped paragraph", async () => {
     screen = {
       source: "android-devtools+cdp",

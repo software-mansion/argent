@@ -411,10 +411,11 @@ export async function readTarget(
   registry: Registry,
   device: DeviceInfo,
   services: Record<string, unknown>,
-  target: ElementTarget
+  target: ElementTarget,
+  byFieldValue = false
 ): Promise<{ node: DescribeNode; point: TapPoint; data: DescribeTreeData }> {
   const data = await readDescribeTree(registry, device, services);
-  const { node, point } = findTarget(device.id, data, target);
+  const { node, point } = findTarget(device.id, data, target, byFieldValue);
   if (!ANDROID_VIEW_SOURCES.has(data.source)) return { node, point, data };
   const hit = await readAndroidStacking(registry, device);
   return { node, point: hit ? androidPoint(hit, node, point, target) : point, data };
