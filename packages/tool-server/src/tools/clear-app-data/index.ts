@@ -14,7 +14,7 @@ const capability: ToolCapability = {
 export const clearAppDataTool: ToolDefinition<ClearAppDataParams, ClearAppDataResult> = {
   id: "clear-app-data",
   description: `Stop an app and delete its data without uninstalling it: files, preferences, caches, databases, and privacy permissions.
-Use to start an app from a clean first-launch state without an app build. Set \`resetKeychain\` on an iOS simulator to also sign out apps that keep tokens in the keychain.
+Use when an app must start from a clean first-launch state without an app build. Set \`resetKeychain\` on an iOS simulator to also sign out apps that keep tokens in the keychain.
 Returns { bundleId, cleared, keychainReset? }. Launch the app afterwards with launch-app. Fails when the app is not installed.`,
   zodSchema: clearAppDataZodSchema,
   searchHint:
