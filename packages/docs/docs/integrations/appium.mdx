@@ -59,4 +59,12 @@ The agent reads the screen, takes screenshots, taps, swipes, types, and presses 
 
 Ask the agent to release the device, or stop the tool-server.
 
+If an agent stopped without releasing its device, other agents cannot use that device. Release it in a terminal, with the device ID that `argent run list-devices` shows:
+
+```bash
+argent run release-device --udid <device id>
+```
+
+`argent server stop` also releases it, together with every other device.
+
 See the [tools reference](/docs/reference/tools#devices-and-apps) for the parameters of each tool.

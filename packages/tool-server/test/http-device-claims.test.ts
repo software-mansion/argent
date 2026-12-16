@@ -247,6 +247,7 @@ describe("device claims over HTTP", () => {
     expect(refused.status).toBe(409);
     expect(refused.body.error).toContain("was opened by another Argent session");
     expect(refused.body.error).not.toContain("retry");
+    expect(refused.body.error).toContain(`\`argent run release-device --udid ${device}\``);
     await tap(server, device, "b");
     expect((await release(server, "b")).body.data).toEqual({ released: [device] });
     expect(releaseWebDriver).not.toHaveBeenCalled();

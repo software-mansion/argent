@@ -3,6 +3,7 @@ import type { ToolDefinition } from "@argent/registry";
 import { InvalidToolInputError } from "../../utils/capability";
 import { WEBDRIVER_ID_PREFIX } from "../../utils/device-info";
 import {
+  endedSessionHint,
   listWebDriverDevices,
   releaseWebDriverDevice,
   requireWebDriverDevice,
@@ -58,7 +59,7 @@ async function refuseOthersWebDriverDevice(session: string | undefined, udid: st
     throw new DeviceInUseError(
       udid,
       `Device ${udid} was opened by another Argent session. Release only devices you opened. ` +
-        "Pick another device from list-devices, or ask the user."
+        `Pick another device from list-devices, or ask the user. ${endedSessionHint(udid)}`
     );
   }
   if (await heldByAnotherSession(session, udid)) throw new DeviceInUseError(udid);

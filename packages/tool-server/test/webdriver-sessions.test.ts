@@ -350,7 +350,7 @@ describe("WebDriver session lifecycle", () => {
     const first = await openWebDriverSession({ provider: provider(), capabilities });
 
     await expect(openWebDriverSession({ provider: provider(), capabilities })).rejects.toThrow(
-      `emulator-5554 already has a session: ${first.id}`
+      `You already have emulator-5554 open as ${first.id}`
     );
   });
 
@@ -360,17 +360,26 @@ describe("WebDriver session lifecycle", () => {
       sessionId: "first",
       capabilities: { deviceName: "emulator-5554", deviceUDID: "emulator-5554" },
     });
-    const first = await openWebDriverSession({ provider: server, capabilities: {} });
+    const first = await openWebDriverSession({
+      provider: server,
+      capabilities: {},
+      session: "agent-a",
+    });
+    const boot = (session: string, capabilities: Capabilities = {}) =>
+      openWebDriverSession({ provider: server, capabilities, session });
 
-    await expect(openWebDriverSession({ provider: server, capabilities: {} })).rejects.toThrow(
-      `Another session is open on the Test cloud (${first.id}), and a session without \`appium:udid\` may take its device. Pass \`appium:udid\` to pick another device.`
+    await expect(boot("agent-a")).rejects.toThrow(
+      `You already have ${first.id} open on the Test cloud. Drive it, or release it with release-device first.`
     );
-    await expect(
-      openWebDriverSession({ provider: server, capabilities: { "appium:udid": "emulator-5554" } })
-    ).rejects.toThrow(`emulator-5554 already has a session: ${first.id}`);
-    await expect(
-      openWebDriverSession({ provider: server, capabilities: { "appium:udid": "emulator-5556" } })
-    ).resolves.toMatchObject({ id: expect.any(String) });
+    await expect(boot("agent-b")).rejects.toThrow(
+      `Another Argent session has ${first.id} open on the Test cloud, and a session without \`appium:udid\` may take its device. Pass \`appium:udid\` to pick another device, or ask the user. If that session has ended, ask the user to run \`argent run release-device --udid ${first.id}\``
+    );
+    await expect(boot("agent-b", { "appium:udid": "emulator-5554" })).rejects.toThrow(
+      `emulator-5554 is open in another Argent session (${first.id})`
+    );
+    await expect(boot("agent-b", { "appium:udid": "emulator-5556" })).resolves.toMatchObject({
+      id: expect.any(String),
+    });
     await expect(
       openWebDriverSession({ provider: provider(), capabilities: {} })
     ).resolves.toMatchObject({ id: expect.any(String) });

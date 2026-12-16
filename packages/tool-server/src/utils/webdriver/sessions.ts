@@ -371,14 +371,33 @@ function openingKey(provider: WebDriverProvider, udid: string | undefined): stri
   return `${provider.id}:${udid ?? ""}`;
 }
 
+/** For a device another Argent session opened: how the user frees it once that session has ended. */
+export function endedSessionHint(id: string): string {
+  return (
+    "If that session has ended, ask the user to run " +
+    `\`argent run release-device --udid ${id}\` in a terminal without ARGENT_SESSION.`
+  );
+}
+
 /** A second session on the same device stops the first one's automation server. */
-function refuseBusyDevice(provider: WebDriverProvider, udid: string): void {
+function refuseBusyDevice(
+  provider: WebDriverProvider,
+  udid: string,
+  session: string | undefined
+): void {
   const open = [...devices.values()].find(
     (device) => device.provider.id === provider.id && sessionUdid(device) === udid
   );
+  if (open && open.openedBy !== session) {
+    throw deviceBusy(
+      `${udid} is open in another Argent session (${open.id}). Pick another device, ` +
+        `or ask the user. ${endedSessionHint(open.id)}`
+    );
+  }
   if (open) {
     throw deviceBusy(
-      `${udid} already has a session: ${open.id}. Drive ${open.id}, or release it with release-device first.`
+      `You already have ${udid} open as ${open.id}. Drive ${open.id}, ` +
+        "or release it with release-device first."
     );
   }
   if (opening.has(openingKey(provider, udid))) {
@@ -389,19 +408,34 @@ function refuseBusyDevice(provider: WebDriverProvider, udid: string): void {
 }
 
 /** On a hub that does not allocate devices, a session without `appium:udid` may land on a busy device. */
-function refuseBusyServer(provider: WebDriverProvider, hub: WebDriverHub): void {
-  const open = [...devices.values()].find(
+function refuseBusyServer(
+  provider: WebDriverProvider,
+  hub: WebDriverHub,
+  session: string | undefined
+): void {
+  const open = [...devices.values()].filter(
     (device) => device.provider.id === provider.id && device.hub.url === hub.url
   );
-  const pending = [...opening].some((key) => key.startsWith(openingKey(provider, undefined)));
-  if (!open && !pending) return;
-  const other = open
-    ? `is open on the ${provider.name} (${open.id})`
-    : `is opening on the ${provider.name}`;
-  throw deviceBusy(
-    `Another session ${other}, and a session without \`${UDID_CAPABILITY}\` may take its ` +
-      `device. Pass \`${UDID_CAPABILITY}\` to pick another device.`
-  );
+  const own = open.find((device) => device.openedBy === session);
+  if (own) {
+    throw deviceBusy(
+      `You already have ${own.id} open on the ${provider.name}. Drive it, or release it with ` +
+        `release-device first. To open another device as well, pass \`${UDID_CAPABILITY}\`.`
+    );
+  }
+  const takes = `a session without \`${UDID_CAPABILITY}\` may take its device`;
+  if (open[0]) {
+    throw deviceBusy(
+      `Another Argent session has ${open[0].id} open on the ${provider.name}, and ${takes}. ` +
+        `Pass \`${UDID_CAPABILITY}\` to pick another device, or ask the user. ${endedSessionHint(open[0].id)}`
+    );
+  }
+  if ([...opening].some((key) => key.startsWith(openingKey(provider, undefined)))) {
+    throw deviceBusy(
+      `Another session is opening on the ${provider.name}, and ${takes}. ` +
+        `Pass \`${UDID_CAPABILITY}\` to pick another device.`
+    );
+  }
 }
 
 /**
@@ -411,11 +445,12 @@ function refuseBusyServer(provider: WebDriverProvider, hub: WebDriverHub): void 
 function reserveDevice(
   provider: WebDriverProvider,
   hub: WebDriverHub,
-  capabilities: Capabilities
+  capabilities: Capabilities,
+  session: string | undefined
 ): () => void {
   const udid = stringCapability(capabilities, UDID_CAPABILITY);
-  if (udid) refuseBusyDevice(provider, udid);
-  else if (provider.allocatesDevices === false) refuseBusyServer(provider, hub);
+  if (udid) refuseBusyDevice(provider, udid, session);
+  else if (provider.allocatesDevices === false) refuseBusyServer(provider, hub, session);
   else return () => {};
   const key = openingKey(provider, udid);
   opening.add(key);
@@ -494,7 +529,7 @@ export async function openWebDriverSession({
     );
   }
   if (stopping) throw stoppingFailure();
-  const release = reserveDevice(provider, hub, merged);
+  const release = reserveDevice(provider, hub, merged, session);
   const start = startSession(provider, hub, merged, { signal, session });
   starting.add(start);
   try {
