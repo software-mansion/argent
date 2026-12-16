@@ -46,19 +46,41 @@ function centerInside(inner: DescribeNode, outer: DescribeNode): boolean {
   return cx >= f.x && cx <= f.x + f.width && cy >= f.y && cy <= f.y + f.height;
 }
 
+type IdentityOf = (n: DescribeNode, data: DescribeTreeData) => string;
+
+const withHint: IdentityOf = (n, data) => ownIdentity(n, data.source);
+
 // A Compose field can draw another label with focus, so a drawn label is no
 // part of what the field is.
-function fieldIdentity(n: DescribeNode, data: DescribeTreeData): string {
-  return ownIdentity(n.hintDrawn ? { ...n, hint: undefined } : n, data.source);
-}
+const withoutDrawnHint: IdentityOf = (n, data) =>
+  ownIdentity(n.hintDrawn ? { ...n, hint: undefined } : n, data.source);
 
-function lookAlikesOf(n: DescribeNode, data: DescribeTreeData): DescribeNode[] {
-  const identity = fieldIdentity(n, data);
-  return nodes(data.tree).filter((o) => fieldIdentity(o, data) === identity);
+function lookAlikesOf(n: DescribeNode, data: DescribeTreeData, identityOf: IdentityOf) {
+  const identity = identityOf(n, data);
+  return nodes(data.tree).filter((o) => identityOf(o, data) === identity);
 }
 
 function hasOnlyLabel(n: DescribeNode, lookAlikes: readonly DescribeNode[]): boolean {
   return lookAlikes.filter((o) => o.label === n.label).length === 1;
+}
+
+function holdsTargetPlace(
+  focused: DescribeNode,
+  after: DescribeTreeData,
+  node: DescribeNode,
+  data: DescribeTreeData,
+  identityOf: IdentityOf
+): boolean {
+  const identity = identityOf(focused, after);
+  const isNew = !nodes(data.tree).some((n) => identityOf(n, data) === identity);
+  if (isNew) return true;
+  if (identity !== identityOf(node, data)) return false;
+  const before = lookAlikesOf(node, data, identityOf);
+  const now = lookAlikesOf(focused, after, identityOf);
+  if (focused.label === node.label && hasOnlyLabel(node, before) && hasOnlyLabel(focused, now)) {
+    return true;
+  }
+  return before.length === now.length && before.indexOf(node) === now.indexOf(focused);
 }
 
 // The keyboard can scroll the tapped field and move other fields on or off
@@ -74,16 +96,10 @@ function isTargetField(
 ): boolean {
   if (centerInside(focused, node)) return true;
   if (isWebTree(data) && centerInside(node, focused)) return true;
-  const identity = fieldIdentity(focused, after);
-  const isNew = !nodes(data.tree).some((n) => fieldIdentity(n, data) === identity);
-  if (isNew) return true;
-  if (identity !== fieldIdentity(node, data)) return false;
-  const before = lookAlikesOf(node, data);
-  const now = lookAlikesOf(focused, after);
-  if (focused.label === node.label && hasOnlyLabel(node, before) && hasOnlyLabel(focused, now)) {
-    return true;
-  }
-  return before.length === now.length && before.indexOf(node) === now.indexOf(focused);
+  return (
+    holdsTargetPlace(focused, after, node, data, withHint) ||
+    holdsTargetPlace(focused, after, node, data, withoutDrawnHint)
+  );
 }
 
 function fillTargetError(
