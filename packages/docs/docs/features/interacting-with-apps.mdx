@@ -38,7 +38,7 @@ Give the agent a goal in your own words. The agent finds the way through the app
 - “Sign in, add an item to the cart, and check that the total updates.”
 - “Follow the steps in this bug report and tell me if the crash happens.”
 
-When a flow works, ask the agent to record it as an [e2e test](/docs/features/e2e). The agent or a CI job can then replay the same steps.
+When a flow works, ask the agent to record it as an E2E test with [Argent E2E](/docs/features/e2e). The agent or a CI job can then replay the same steps.
 
 ## Open apps and links
 
@@ -97,7 +97,7 @@ A settings change stays in effect after the test. Ask the agent to restore the p
 
 ## Several agents at the same time
 
-Each agent works on its own device. When one agent uses a device, a different agent gets an error for that device and selects a different one. Subagents in one editor share the devices of that editor. Argent frees a device when the agent disconnects, or 60 seconds after its last action, unless a script holds it with `claim-device`. A live e2e recording keeps its device for up to 30 minutes without an action. See [Device claims](/docs/reference/tools#device-claims) for scripts and other details.
+Each agent works on its own device. When one agent uses a device, a different agent gets an error for that device and selects a different one. Subagents in one editor share the devices of that editor. Argent frees a device when the agent disconnects, or 60 seconds after its last action, unless a script holds it with `claim-device`. A live E2E recording keeps its device for up to 30 minutes without an action. See [Device claims](/docs/reference/tools#device-claims) for scripts and other details.
 
 ## Limits
 
