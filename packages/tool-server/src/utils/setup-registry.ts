@@ -30,6 +30,7 @@ import { createShutdownDeviceTool } from "../tools/devices/shutdown-device";
 import { createLaunchAppTool } from "../tools/launch-app";
 import { createRestartAppTool } from "../tools/restart-app";
 import { terminateAppTool } from "../tools/terminate-app";
+import { listAppsTool } from "../tools/list-apps";
 import { reinstallAppTool } from "../tools/reinstall-app";
 import { uninstallAppTool } from "../tools/uninstall-app";
 import { settingsPermissionsTool } from "../tools/settings-permissions";
@@ -172,6 +173,7 @@ export function createRegistry(): Registry {
   registry.registerTool(createLaunchAppTool(registry));
   registry.registerTool(createRestartAppTool(registry));
   registry.registerTool(terminateAppTool);
+  registry.registerTool(listAppsTool);
   registry.registerTool(reinstallAppTool);
   registry.registerTool(uninstallAppTool);
   registry.registerTool(settingsPermissionsTool);

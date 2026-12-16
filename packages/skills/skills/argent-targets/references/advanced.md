@@ -6,6 +6,7 @@
 | --------------------------- | ---------------------------------------- | -------------------------------------------------------------------------- |
 | Several known steps         | `run-sequence`                           | One call, one screenshot at the end                                        |
 | Open / restart app          | `launch-app` / `restart-app`             | Never tap home-screen icons; `restart-app` clears in-memory state          |
+| Find an app's bundle id     | `list-apps`                              | Installed apps; `includeSystem: true` adds OS apps; no TVs                 |
 | Uninstall app               | `uninstall-app`                          | iOS sim, iPhone, Android; iOS keychain stays; install with `reinstall-app` |
 | Open URL / deep link        | `open-url`                               | Web pages, deep links, URL schemes                                         |
 | Tap / swipe                 | `gesture-tap` / `gesture-swipe`          | Touch targets; not Chromium for swipe                                      |
