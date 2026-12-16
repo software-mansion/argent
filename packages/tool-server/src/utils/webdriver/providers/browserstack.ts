@@ -28,6 +28,7 @@ function vendorOptions(capabilities: Capabilities | null): Capabilities {
 }
 
 const FILE_TYPES_HINT = "BrowserStack takes .apk, .aab, .xapk, and .ipa files.";
+const APP_REFUSALS = ["BROWSERSTACK_INVALID_APP_CAP", "BROWSERSTACK_APP_DELETED"];
 
 function uploadAdvice(status: number): string | undefined {
   if (status >= 500) return "Try again in a few minutes.";
@@ -82,6 +83,11 @@ export const browserStackProvider: WebDriverProvider = {
     return capabilities;
   },
   appFileTypes: [".apk", ".aab", ".xapk", ".ipa"],
+  appFileHint:
+    "BrowserStack runs real iPhones: pass an `.ipa` built for real iPhones (not a simulator build).",
+  isAppRefused(message: string) {
+    return APP_REFUSALS.some((code) => message.includes(code));
+  },
   newSessionTimeoutSeconds: QUEUE_LIMIT_S + DEVICE_SETUP_S,
   async uploadApp(hub: WebDriverHub, localPath: string, signal?: AbortSignal) {
     const timeout = AbortSignal.timeout(UPLOAD_TIMEOUT_MS);
