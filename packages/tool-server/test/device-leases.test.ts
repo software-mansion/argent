@@ -129,6 +129,9 @@ describe("device claims across tool-servers", () => {
     expect(settled).toBe(false);
 
     a.claims.release("a", EMU);
+    await new Promise((resolve) => setTimeout(resolve, 1_200));
+    expect(settled).toBe(false);
+    b.advance(5_000);
     expect(await waiting).toMatchObject({ ok: true });
     expect(a.freed).toEqual([EMU]);
   });
