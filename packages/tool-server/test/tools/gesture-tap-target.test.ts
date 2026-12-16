@@ -595,6 +595,60 @@ describe("gesture-tap element targets", () => {
     expect(sent[0]).toMatchObject({ type: "Down", y: expect.closeTo(0.325) });
   });
 
+  it("taps an iOS field by its placeholder over text that only contains it", async () => {
+    screen = {
+      source: "ax-service",
+      tree: {
+        role: "AXGroup",
+        frame: { x: 0, y: 0, width: 1, height: 1 },
+        children: [
+          {
+            role: "AXTextField",
+            value: "Search",
+            frame: { x: 0.1, y: 0.1, width: 0.8, height: 0.05 },
+            children: [],
+          },
+          {
+            role: "AXStaticText",
+            label: "Recent searches",
+            frame: { x: 0.1, y: 0.2, width: 0.8, height: 0.05 },
+            children: [],
+          },
+        ],
+      },
+    };
+
+    await tool.execute(services, { udid: UDID, selector: { text: "Search" } });
+    expect(sent[0]).toMatchObject({ type: "Down", y: expect.closeTo(0.125) });
+  });
+
+  it("taps an iOS result over a field that kept the same text after a submit", async () => {
+    screen = {
+      source: "ax-service",
+      tree: {
+        role: "AXGroup",
+        frame: { x: 0, y: 0, width: 1, height: 1 },
+        children: [
+          {
+            role: "AXSearchField",
+            value: "Paris",
+            frame: { x: 0.1, y: 0.1, width: 0.8, height: 0.05 },
+            children: [],
+          },
+          {
+            role: "AXButton",
+            label: "Paris",
+            frame: { x: 0.1, y: 0.4, width: 0.8, height: 0.05 },
+            children: [],
+          },
+        ],
+      },
+    };
+
+    await tool.execute(services, { udid: UDID, selector: { text: "Paris" } });
+    expect(sent[0]).toMatchObject({ type: "Down", y: expect.closeTo(0.425) });
+  });
+
   it("taps an iOS search result that shows the text a field holds", async () => {
     screen = {
       source: "ax-service",
