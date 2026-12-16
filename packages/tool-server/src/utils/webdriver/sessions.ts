@@ -7,7 +7,7 @@ import { basename, extname, isAbsolute, join, win32 } from "node:path";
 import { FAILURE_CODES, FailureError } from "@argent/registry";
 import { WEBDRIVER_ID_PREFIX } from "../device-info";
 import type { WebDriverOs, WebDriverProvider, WebDriverSessionLinks } from "./provider";
-import { fileChangedDuringUpload } from "./upload-body";
+import { fileChangedDuringUpload, uploadAuthRejected } from "./upload-body";
 import {
   hubError,
   isAuthRejected,
@@ -321,6 +321,9 @@ async function uploadLocalApp(
       uploadApp(hub, app, uploadSignal).catch((err: unknown) => {
         const changed = fileChangedDuringUpload(err);
         if (changed) throw appPathFailure(changed.message, "validation");
+        const rejected = uploadAuthRejected(err);
+        if (rejected)
+          throw credentialsRejected(provider, rejected.message, "webdriver_app_upload_auth");
         if (err instanceof FailureError || uploadSignal.aborted) throw err;
         throw failure(
           `Uploading ${app} to ${provider.name} failed: ${errorMessage(err)}`,
@@ -456,13 +459,21 @@ async function requestSession(
     return await newSession(hub, request, newSessionTimeoutMs(provider));
   } catch (err) {
     if (!isAuthRejected(err)) throw err;
-    throw failure(
-      `${provider.name} rejected the credentials (${errorMessage(err)}). ${provider.setupHint} ${RESTART_HINT}`,
-      FAILURE_CODES.WEBDRIVER_NOT_CONFIGURED,
-      "webdriver_hub_auth",
-      "validation"
-    );
+    throw credentialsRejected(provider, errorMessage(err), "webdriver_hub_auth");
   }
+}
+
+function credentialsRejected(
+  provider: WebDriverProvider,
+  detail: string,
+  stage: string
+): FailureError {
+  return failure(
+    `${provider.name} rejected the credentials (${detail}). ${provider.setupHint} ${RESTART_HINT}`,
+    FAILURE_CODES.WEBDRIVER_NOT_CONFIGURED,
+    stage,
+    "validation"
+  );
 }
 
 async function startSession(

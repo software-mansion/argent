@@ -1,4 +1,6 @@
 import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -11,6 +13,7 @@ import {
   takeWebDriverRestartNote,
   webDriverCommand,
 } from "../src/utils/webdriver/sessions";
+import { uploadMultipart } from "../src/utils/webdriver/upload-body";
 import { hubFromUrl, type Capabilities } from "../src/utils/webdriver/wire";
 
 const wire = vi.hoisted(() => ({
@@ -131,6 +134,41 @@ describe("WebDriver app upload", () => {
       })
     ).rejects.toThrow(/Uploading .*app\.apk to Test cloud failed: EISDIR/);
   });
+
+  it.each([401, 403])(
+    "says an upload refused with HTTP %i was refused for the credentials",
+    async (status) => {
+      const app = join(dir, `auth-${status}.apk`);
+      writeFileSync(app, "apk");
+      const server = createServer((req, res) => {
+        req.resume();
+        req.on("end", () => res.writeHead(status).end('{"message":"Invalid credentials"}'));
+      });
+      await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+      const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/upload`;
+      const uploadApp: WebDriverProvider["uploadApp"] = (_hub, path) =>
+        uploadMultipart(url, path, { fileField: "file" }, { method: "POST" }).then(
+          () => "cloud://app",
+          (err: unknown) => {
+            throw new Error("Cannot upload", { cause: err });
+          }
+        );
+
+      try {
+        await expect(
+          openWebDriverSession({
+            provider: provider({ uploadApp }),
+            capabilities: { "appium:app": app },
+          })
+        ).rejects.toThrow(
+          `Test cloud rejected the credentials (app upload, HTTP ${status}: ` +
+            '{"message":"Invalid credentials"}). Set TEST_CLOUD_KEY. After you change'
+        );
+      } finally {
+        server.close();
+      }
+    }
+  );
 
   it("uploads a file once for repeated boot-device calls", async () => {
     const app = join(dir, "once.apk");

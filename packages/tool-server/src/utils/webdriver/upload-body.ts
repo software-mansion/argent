@@ -53,6 +53,22 @@ export function fileChangedDuringUpload(err: unknown): Error | null {
   return null;
 }
 
+class UploadAuthRejectedError extends Error {
+  constructor(status: number, text: string) {
+    const body = text.trim().slice(0, 300);
+    super(body ? `app upload, HTTP ${status}: ${body}` : `app upload, HTTP ${status}`);
+    this.name = "UploadAuthRejectedError";
+  }
+}
+
+/** The error for an upload the hub refused with 401 or 403, anywhere in the cause chain of `err`. */
+export function uploadAuthRejected(err: unknown): Error | null {
+  for (let e: unknown = err; e instanceof Error; e = e.cause) {
+    if (e instanceof UploadAuthRejectedError) return e;
+  }
+  return null;
+}
+
 async function assertUnchanged(localPath: string, before: Stats): Promise<void> {
   const after = await stat(localPath).catch(() => null);
   if (after?.size !== before.size || after.mtimeMs !== before.mtimeMs) {
@@ -125,7 +141,10 @@ export async function uploadFile(
   return send(url, fileChunks(localPath, file), headers, request);
 }
 
-/** Sends a `multipart/form-data` body with text fields and the file. */
+/**
+ * Sends a `multipart/form-data` body with text fields and the file. Throws on
+ * HTTP 401 and 403: the hub refused the credentials.
+ */
 export async function uploadMultipart(
   url: string,
   localPath: string,
@@ -148,5 +167,14 @@ export async function uploadMultipart(
     "Content-Type": `multipart/form-data; boundary=${boundary}`,
     "Content-Length": String(head.length + file.size + tail.length),
   };
-  return send(url, concat(head, fileChunks(localPath, file), tail), headers, request);
+  const response = await send(
+    url,
+    concat(head, fileChunks(localPath, file), tail),
+    headers,
+    request
+  );
+  if (response.status === 401 || response.status === 403) {
+    throw new UploadAuthRejectedError(response.status, response.text);
+  }
+  return response;
 }
