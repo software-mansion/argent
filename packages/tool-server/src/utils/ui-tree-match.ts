@@ -78,6 +78,13 @@ export type Selector = z.infer<typeof selectorSchema> & {
    */
   textMatches?: string;
   /**
+   * Flow-only exact text locator (`{ text: { equals: '<text>' } }` in flow
+   * YAML): the node's OWN label or value, each on its own, equals it as a text
+   * check's `equals` compares (case-insensitive, whitespace runs folded).
+   * Type level like `textMatches`.
+   */
+  textEquals?: string;
+  /**
    * Flow-only state fields (`{ id: wifi, checked: true }` in flow YAML), type
    * level like `textMatches`. `true` needs the state; `false` needs it absent,
    * and for `checked` also a checkable element (see {@link isCheckable}). A
@@ -156,6 +163,11 @@ function equalsCI(actual: string | undefined, expected: string): boolean {
   return foldText(actual ?? "") === foldText(expected);
 }
 
+// The node's label or its value, each on its own, equals `text`.
+function equalsWholeText(node: DescribeNode, text: string): boolean {
+  return equalsCI(node.label, text) || equalsCI(node.value, text);
+}
+
 /**
  * Case-insensitive EXACT match, or the unqualified name of an Android
  * resource-id (`submit` matches `com.example.app:id/submit`), so a caller never
@@ -201,6 +213,7 @@ function hasOwnConstraint(selector: Selector): boolean {
   return (
     selector.text !== undefined ||
     selector.textMatches !== undefined ||
+    selector.textEquals !== undefined ||
     selector.identifier !== undefined ||
     selector.role !== undefined
   );
@@ -255,6 +268,9 @@ function matchNodeWithRegex(
     ) {
       return false;
     }
+  }
+  if (selector.textEquals !== undefined && !equalsWholeText(node, selector.textEquals)) {
+    return false;
   }
   if (
     selector.identifier !== undefined &&
@@ -1114,12 +1130,8 @@ function exactFieldCount(
   fullTextRegex: RegExp | undefined
 ): number {
   let count = 0;
-  if (
-    selector.text !== undefined &&
-    (equalsCI(node.label, selector.text) || equalsCI(node.value, selector.text))
-  ) {
-    count++;
-  }
+  if (selector.text !== undefined && equalsWholeText(node, selector.text)) count++;
+  if (selector.textEquals !== undefined && equalsWholeText(node, selector.textEquals)) count++;
   if (
     fullTextRegex !== undefined &&
     (regexMatchesNonEmpty(fullTextRegex, node.label) ||
@@ -1134,16 +1146,14 @@ function exactFieldCount(
 
 /**
  * Whether the selector's text names the node's whole label or value, not a
- * part of it: `text` equal to it as matching folds text, and `textMatches`
- * consuming all of it. Only the text fields count, never the id or the role.
- * True for a selector with no text field: it names no text, so no part of one.
+ * part of it: `text` or `textEquals` equal to it as matching folds text, and
+ * `textMatches` consuming all of it. Only the text fields count, never the id
+ * or the role. True for a selector with no text field: it names no text, so no
+ * part of one.
  */
 export function matchesWholeText(node: DescribeNode, selector: Selector): boolean {
-  if (
-    selector.text !== undefined &&
-    !equalsCI(node.label, selector.text) &&
-    !equalsCI(node.value, selector.text)
-  ) {
+  if (selector.text !== undefined && !equalsWholeText(node, selector.text)) return false;
+  if (selector.textEquals !== undefined && !equalsWholeText(node, selector.textEquals)) {
     return false;
   }
   const full = fullConsumptionRegex(selector);

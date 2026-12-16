@@ -117,11 +117,16 @@ argent cloud acquire --platform ios
 
 ### Sign in with your account
 
-In a terminal, `argent cloud login` opens the [Argent Cloud dashboard](https://dashboard.argent.swmansion.com/) in your browser. Over SSH, the CLI prints a link. Open the link in a browser on any computer. Sign in with your dashboard account. Check that the confirmation code matches the code in the terminal. Select your organization and click **Allow**. Press Ctrl-C in the terminal to cancel sign-in.
+Run `argent cloud --version` to check the Argent Cloud CLI version. The steps below use version 1.9.0 or later.
 
-The CLI saves the sign-in without starting a daemon. If an older CLI saved your sign-in, run `argent cloud login` once to select the account. After a restart, run `argent cloud status` or `argent cloud acquire` directly. The CLI renews the saved sign-in when it uses it. All daemons on your computer that connect to the same server share the saved sign-in.
+1. Run `argent cloud login` in a terminal. For a new sign-in, enter a computer name or press Enter to accept the default.
+2. If the browser does not open (for example, over SSH), open the link on any computer.
+3. Sign in to the [Argent Cloud dashboard](https://dashboard.argent.swmansion.com/). Check that the confirmation code matches the code in the terminal.
+4. Select your organization if the dashboard asks. Click **Allow** within 10 minutes of the request. To cancel sign-in, press Ctrl-C in the terminal.
 
-An agent can run `argent cloud login` without a terminal. The agent can give you the link and confirmation code. After you approve the sign-in, the agent can run `argent cloud status`. You do not need to give the agent an API key.
+An agent without a terminal can run `argent cloud login` and give you the link and confirmation code. Compare the dashboard code with the code from the agent before you approve the request. The agent can then run `argent cloud status`. If `status` returns exit code `3`, wait a few seconds and try again.
+
+The CLI saves your sign-in. After a restart, run `argent cloud status` or `argent cloud acquire` directly. If you upgrade from a version before 1.9.0, run `argent cloud login` once. Run it once for each new `ARGENT_CLOUD_SESSION` name, too. The CLI can reuse the same saved sign-in for each name on the same server.
 
 The saved sign-in ends in these cases:
 
@@ -129,9 +134,12 @@ The saved sign-in ends in these cases:
 - The CLI and daemon do not renew the saved sign-in for 30 days.
 - You leave the organization.
 
-To end all saved sign-ins of your account, click **Sign out of all Argent Cloud sessions** in the dashboard settings.
+To end all saved sign-ins, open the dashboard settings. Under **Argent Cloud sessions**, click **Sign out**. Click **Sign out** again to confirm.
 
-Browser sign-in needs Argent Cloud CLI 1.5.0 or newer.
+#### Earlier CLI versions
+
+- **1.8.x** supports the link and confirmation code, including sign-in through an agent. The CLI does not ask for a computer name. After a restart, run `argent cloud login` to reuse your saved sign-in.
+- **1.5.x through 1.7.x** require a terminal for browser sign-in. Over SSH, open the link on any computer and click **Allow** within 5 minutes. The browser redirects to an address that starts with `http://127.0.0.1:`. If the page does not load, copy the full address and paste it into `login`. Run `argent cloud login` again after a restart.
 
 ### Log in with an API key
 
@@ -141,11 +149,11 @@ Use an API key when you cannot sign in through a browser (for example, in CI, in
 export ARGENT_CLOUD_API_KEY="paste-your-key-here"
 ```
 
-Open a new terminal to load the key. Then run `argent cloud login`. The CLI always uses the API key instead of a saved sign-in.
+Open a new terminal to load the key. Then run `argent cloud login`. With `ARGENT_CLOUD_API_KEY` set, only `login` reads the key to log in. Other commands cannot restore a saved sign-in. To switch back to your account, unset `ARGENT_CLOUD_API_KEY` and run `argent cloud login` again.
 
 To keep the key out of your shell profile, skip the `export` line. Run `argent cloud login --api-key`. The CLI asks for the key and hides the input.
 
-In CI (`CI` set), supply a credential such as an API key. Do not commit the key to a repository. In CI, supply it as a secret. See [GitHub Actions](/docs/cloud/integrations/github-actions#the-api-key).
+In CI, store the API key as a secret. Do not commit the key to a repository. See [GitHub Actions](/docs/cloud/integrations/ci-providers/github-actions#the-api-key).
 
 ## Argent before 0.38.0
 

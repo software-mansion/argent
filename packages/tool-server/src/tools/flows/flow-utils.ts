@@ -864,7 +864,7 @@ type SelectorState = (typeof SELECTOR_STATES)[number];
  * The selector keys that came with version 3. The iOS simulator runner of an
  * older file (`version-2/`) would drop them and match another element.
  */
-const VERSION_3_SELECTOR_KEYS = [...SELECTOR_STATES, "has"] as const;
+const VERSION_3_SELECTOR_KEYS = [...SELECTOR_STATES, "has", "text.equals"] as const;
 type Version3SelectorKey = (typeof VERSION_3_SELECTOR_KEYS)[number];
 
 /**
@@ -949,7 +949,7 @@ export type FlowStep =
       momentum?: boolean;
       duration?: number;
     }
-  | { kind: "type"; into: FlowSelector; text: string; submit?: boolean }
+  | { kind: "type"; into: FlowSelector; text: string; clear?: boolean; submit?: boolean }
   | {
       kind: "await";
       condition: WaitCondition;
@@ -1183,7 +1183,10 @@ export function chromiumLaunchSpec(
  * `{ text: { matches: '<pattern>' } }` — matched against each node's own
  * label/value (internal `textMatches`): unanchored, case-sensitive, validated
  * at parse. In action ranking a pattern that consumes a node's whole
- * label/value counts as an exact match.
+ * label/value counts as an exact match. Or an exact matcher map —
+ * `{ text: { equals: '<text>' } }` (internal `textEquals`, version 3 files
+ * only) — that the node's own label or value equals as a text check's `equals`
+ * compares.
  *
  * A map selector may also carry relational scopes, the geometric readings of
  * the CSS combinators (flow trees are flat — see the `Selector` type), each
@@ -1205,10 +1208,13 @@ export function chromiumLaunchSpec(
  */
 type YamlSelector =
   | string
-  | (Omit<Selector, "identifier" | "text" | "textMatches" | "has" | "within" | "after" | "next"> & {
+  | (Omit<
+      Selector,
+      "identifier" | "text" | "textMatches" | "textEquals" | "has" | "within" | "after" | "next"
+    > & {
       id?: string;
       any?: boolean;
-      text?: string | { matches: string };
+      text?: string | { matches: string } | { equals: string };
       has?: YamlSelector;
       within?: YamlSelector;
       after?: YamlSelector;
@@ -1311,7 +1317,7 @@ type YamlStep =
   | { tap: TapBody }
   | { "long-press": YamlTarget | { on: YamlTarget; duration?: number } }
   | { swipe: SwipeBody }
-  | { type: { into: YamlSelector; text: string; submit?: boolean } }
+  | { type: { into: YamlSelector; text: string; clear?: boolean; submit?: boolean } }
   | { await: (YamlWaitCondition & { timeout?: number }) | YamlIdleCondition }
   | { assert: YamlWaitCondition | YamlOutputCheck }
   | { wait: number }
@@ -1355,15 +1361,27 @@ export function selectorToYaml(sel: FlowSelector): YamlSelector {
     );
   }
 
-  // YAML has a single `text` slot — a literal string or a `{ matches }` map —
-  // so emitting one would drop the other and change the selector's AND
-  // semantics. Reject this internal-only combination at the boundary instead of
-  // quietly weakening the selector.
-  if (sel.text !== undefined && sel.textMatches !== undefined) {
+  // YAML has a single `text` slot — a literal string, a `{ matches }` map, or
+  // an `{ equals }` map — so emitting one would drop the others and change the
+  // selector's AND semantics. Reject this internal-only combination at the
+  // boundary instead of quietly weakening the selector.
+  const textFields = (["text", "textMatches", "textEquals"] as const).filter(
+    (field) => sel[field] !== undefined
+  );
+  if (textFields.length > 1) {
     throw new Error(
-      "Cannot serialize e2e test selector without losing constraints: both `text` and " +
-        "`textMatches` are set, but e2e test YAML can represent only one `text` constraint " +
-        '(a literal string or `{ matches: "<regex>" }`). Use either literal or regex text matching.'
+      "Cannot serialize e2e test selector without losing constraints: " +
+        `${textFields.map((f) => `\`${f}\``).join(" and ")} are set, but e2e test YAML can ` +
+        'represent only one `text` constraint (a literal string, `{ matches: "<regex>" }`, or ' +
+        '`{ equals: "<text>" }`). Use one form of text matching.'
+    );
+  }
+  if (
+    sel.textEquals !== undefined &&
+    (typeof sel.textEquals !== "string" || !hasVisibleText(sel.textEquals))
+  ) {
+    throw new Error(
+      "Cannot serialize e2e test selector: `textEquals` must contain at least one visible character."
     );
   }
 
@@ -1395,7 +1413,7 @@ export function selectorToYaml(sel: FlowSelector): YamlSelector {
           "omit it to select by text/id/role."
       );
     }
-    if (sel.text !== undefined || sel.textMatches !== undefined || sel.identifier || sel.role) {
+    if (textFields.length > 0 || sel.identifier || sel.role) {
       throw new Error(
         "Cannot serialize e2e test selector: `any` already matches every element, so it cannot be " +
           "combined with text/id/role — keep one or the other."
@@ -1410,13 +1428,7 @@ export function selectorToYaml(sel: FlowSelector): YamlSelector {
     if (sel.has !== undefined) {
       throw new Error(`Cannot serialize e2e test selector: ${ANY_HAS_REFUSAL}.`);
     }
-  } else if (
-    scopeCount > 0 &&
-    sel.text === undefined &&
-    sel.textMatches === undefined &&
-    !sel.identifier &&
-    !sel.role
-  ) {
+  } else if (scopeCount > 0 && textFields.length === 0 && !sel.identifier && !sel.role) {
     throw new Error(
       `Cannot serialize e2e test selector: a scope (${SELECTOR_RELATIONS.join("/")}) only narrows ` +
         "where to look — the selector still needs its own text/id/role naming what to find " +
@@ -1431,6 +1443,7 @@ export function selectorToYaml(sel: FlowSelector): YamlSelector {
     sel.loose &&
     (sel.text === undefined ||
       sel.textMatches !== undefined ||
+      sel.textEquals !== undefined ||
       sel.identifier !== undefined ||
       sel.role !== undefined ||
       sel.any !== undefined ||
@@ -1439,6 +1452,7 @@ export function selectorToYaml(sel: FlowSelector): YamlSelector {
   ) {
     const incompatible = [
       sel.textMatches !== undefined ? "textMatches" : undefined,
+      sel.textEquals !== undefined ? "textEquals" : undefined,
       sel.identifier !== undefined ? "identifier" : undefined,
       sel.role !== undefined ? "role" : undefined,
       sel.any !== undefined ? "any" : undefined,
@@ -1462,13 +1476,15 @@ export function selectorToYaml(sel: FlowSelector): YamlSelector {
     return sel.text;
   }
   // YAML spells the identifier field `id` (parseSelector maps it back), and the
-  // internal `textMatches` field spells `text: { matches }`. A relational scope
-  // recurses — each level keeps its own bare-string/map spelling.
+  // internal `textMatches` and `textEquals` fields spell `text: { matches }`
+  // and `text: { equals }`. A relational scope recurses — each level keeps its
+  // own bare-string/map spelling.
   const {
     loose: _loose,
     any,
     identifier,
     textMatches,
+    textEquals,
     selected,
     checked,
     disabled,
@@ -1483,6 +1499,7 @@ export function selectorToYaml(sel: FlowSelector): YamlSelector {
   const out: Exclude<YamlSelector, string> = { ...rest };
   if (any) out.any = true;
   if (textMatches !== undefined) out.text = { matches: textMatches };
+  if (textEquals !== undefined) out.text = { equals: textEquals };
   if (identifier !== undefined) out.id = identifier;
   for (const state of SELECTOR_STATES) {
     if (states[state] !== undefined) out[state] = states[state];
@@ -1533,11 +1550,14 @@ export function describeSelector(s: FlowSelector): string {
   const fields = Object.entries(rest)
     // `identifier` is spelled `id` in flow YAML — print the spelling the flow
     // file uses. A regex matcher prints in /slashes/ so it can't be misread as
-    // a literal.
+    // a literal, and an exact matcher as `text==` so it can't be misread as a
+    // substring.
     .map(([k, v]) =>
       k === "textMatches"
         ? `text=/${escapeInline(String(v))}/`
-        : `${k === "identifier" ? "id" : k}=${escapeInline(JSON.stringify(String(v)))}`
+        : k === "textEquals"
+          ? `text==${escapeInline(JSON.stringify(String(v)))}`
+          : `${k === "identifier" ? "id" : k}=${escapeInline(JSON.stringify(String(v)))}`
     )
     .join(" ");
   // The universal selector prints as CSS spells it, so a relation-only target
@@ -1907,10 +1927,11 @@ function toYamlStep(step: FlowStep): YamlStep {
       return { swipe: body };
     }
     case "type": {
-      const body: { into: YamlSelector; text: string; submit?: boolean } = {
+      const body: { into: YamlSelector; text: string; clear?: boolean; submit?: boolean } = {
         into: selectorToYaml(step.into),
         text: step.text,
       };
+      if (step.clear === true) body.clear = true;
       // `submit` defaults to true; only serialize the explicit opt-out.
       if (step.submit === false) body.submit = false;
       return { type: body };
@@ -2279,13 +2300,24 @@ function rejectUnknownKeys(
   body: Record<string, unknown>,
   allowed: readonly string[],
   where: string,
-  named: readonly string[] = allowed
+  {
+    named = allowed,
+    hint,
+  }: {
+    /** The keys the message lists, when not `allowed`. */
+    named?: readonly string[];
+    /** Said after the list: always, or when an unknown key is one of `keys`. */
+    hint?: { keys?: readonly string[]; text: string };
+  } = {}
 ): void {
   const unknown = Object.keys(body).filter((k) => !allowed.includes(k));
   if (unknown.length === 0) return;
+  const hinted =
+    hint !== undefined && (hint.keys === undefined || unknown.some((k) => hint.keys!.includes(k)));
   badEntry(
     raw,
-    `${where} has ${describeUnknownKeys(unknown, named)} — allowed keys: ${named.join(", ")}`
+    `${where} has ${describeUnknownKeys(unknown, named)} — allowed keys: ${named.join(", ")}` +
+      (hinted ? `. ${hint.text}` : "")
   );
 }
 
@@ -2308,6 +2340,7 @@ const SELECTOR_KEYS: readonly string[] = [
 const WRITABLE_SELECTOR_KEYS = Object.keys({
   text: true,
   textMatches: true,
+  textEquals: true,
   identifier: true,
   role: true,
   any: true,
@@ -2344,6 +2377,24 @@ const ANY_HAS_REFUSAL =
 // The scopes an `any: true` selector can take.
 const ANY_SCOPES = SELECTOR_RELATIONS.filter((relation) => relation !== "has").join("/");
 
+// The keys of a text matcher map, `text: { <key>: … }`.
+const TEXT_MATCHER_KEYS: readonly string[] = ["equals", "matches"];
+
+// The selector text forms, for a refusal that a `text` value or a key beside it
+// caused: where an agent reaches for `textMatch` or `contains`, this is the
+// spelling that works.
+const TEXT_MATCHER_FORMS =
+  "A selector's text takes a plain string for a case-insensitive substring (text: Follow), " +
+  "{ equals: <text> } for the whole text (text: { equals: Follow }), " +
+  "or { matches: '<regex>' } for a pattern";
+
+// The keys an author writes beside a selector's text, or beside a condition,
+// when reaching for an exact match: `textMatch` is `await-ui-element`'s.
+const TEXT_FORM_HINT = {
+  keys: ["textMatch", "equals", "contains", "matches", "exact"],
+  text: TEXT_MATCHER_FORMS,
+};
+
 function parseSelector(
   raw: unknown,
   where: string,
@@ -2366,7 +2417,9 @@ function parseSelector(
   // Reject unknown keys here so flow errors can name the YAML selector and list
   // its accepted spellings.
   if (raw !== null && typeof raw === "object" && !Array.isArray(raw)) {
-    rejectUnknownKeys(raw, raw as Record<string, unknown>, SELECTOR_KEYS, `${where}: selector`);
+    rejectUnknownKeys(raw, raw as Record<string, unknown>, SELECTOR_KEYS, `${where}: selector`, {
+      hint: TEXT_FORM_HINT,
+    });
   }
   // Split off the relational scopes before field validation — each is a nested
   // selector slot, not a field the shared schema knows. A scope alone selects
@@ -2445,41 +2498,59 @@ function parseSelector(
     }
     normalized = { ...rest, identifier: id };
   }
-  // Regex text matcher: `text: { matches: '<pattern>' }`. Split off before
-  // schema validation (the schema's `text` is a plain string) and validated
-  // here, deviceless. The remaining fields (`id`/`role`) AND-combine as usual.
+  // Text matcher map: `text: { matches: '<pattern>' }` (regex) or
+  // `text: { equals: '<text>' }` (exact). Split off before schema validation
+  // (the schema's `text` is a plain string) and validated here, deviceless. The
+  // remaining fields (`id`/`role`) AND-combine as usual.
   if (normalized !== null && typeof normalized === "object") {
     const { text, ...rest } = normalized as { text?: unknown } & Record<string, unknown>;
     if (text !== null && typeof text === "object") {
+      if (Array.isArray(text)) badEntry(raw, `${where}: text takes no list. ${TEXT_MATCHER_FORMS}`);
       const keys = Object.keys(text);
-      if (!Array.isArray(text)) {
-        rejectUnknownKeys(
-          raw,
-          text as Record<string, unknown>,
-          ["matches"],
-          `${where}: text matcher`
-        );
+      rejectUnknownKeys(
+        raw,
+        text as Record<string, unknown>,
+        TEXT_MATCHER_KEYS,
+        `${where}: text matcher`,
+        {
+          hint: { text: TEXT_MATCHER_FORMS },
+        }
+      );
+      if (keys.length !== 1) {
+        badEntry(raw, `${where}: a text matcher takes exactly one key. ${TEXT_MATCHER_FORMS}`);
       }
-      const pattern = (text as Record<string, unknown>).matches;
-      if (keys.length !== 1 || keys[0] !== "matches") {
+      const [key] = keys as ["matches" | "equals"];
+      const value = (text as Record<string, unknown>)[key];
+      if (typeof value !== "string") {
         badEntry(
           raw,
-          `${where}: a text matcher takes exactly { matches: '<regex>' } — for a substring, use the plain-string form (text: "…")`
+          `${where}: text matcher \`${key}\` takes a string; quote a number or true/false (${key}: "404")`
         );
       }
-      if (typeof pattern !== "string" || pattern.length === 0) {
-        badEntry(raw, `${where}: text matcher needs a non-empty \`matches\` pattern`);
-      }
-      validatePattern(raw, pattern, `${where}: text`);
-      // A regex matcher is itself the selector's required text constraint, so
+      if (value.length === 0) badEntry(raw, `${where}: text matcher needs a non-empty \`${key}\``);
+      // A matcher is itself the selector's required text constraint, so
       // validate only the remaining fields. The unrefined field schema keeps
       // matcher-only selectors valid while giving id/role exactly the same
       // validation as literal selectors.
-      const fields = selectorFieldsSchema.safeParse(rest);
+      const fields = selectorFieldsSchema.safeParse(
+        // An exact text gets the plain text's own check: an invisible-only
+        // value would equal the empty label of every unlabeled element.
+        key === "equals" ? { ...rest, text: value } : rest
+      );
       if (!fields.success) {
-        badEntry(raw, `${where}: ${fields.error.issues[0]?.message ?? "invalid selector"}`);
+        const issue = fields.error.issues[0];
+        badEntry(
+          raw,
+          `${where}${issue?.path[0] === "text" ? ".text.equals" : ""}: ${issue?.message ?? "invalid selector"}`
+        );
       }
-      return attachScopes({ ...fields.data, textMatches: pattern });
+      if (key === "equals") {
+        parsedVersion3Keys.add("text.equals");
+        const { text: equals, ...own } = fields.data;
+        return attachScopes({ ...own, textEquals: equals });
+      }
+      validatePattern(raw, value, `${where}: text`);
+      return attachScopes({ ...fields.data, textMatches: value });
     }
   }
   const r = selectorSchema.safeParse(normalized);
@@ -2555,12 +2626,11 @@ function parseWaitFields(raw: unknown, kind: "await" | "assert" | "when"): WaitF
   // `await` takes the condition key plus `timeout`; `assert` the condition key
   // only (an explicit assert timeout was already rejected above with a pointed
   // message). Anything else — `timeut`, a stray option — is a typo.
-  rejectUnknownKeys(
-    { [kind]: b },
-    b,
-    kind === "await" ? [...WAIT_CONDITIONS, "timeout"] : WAIT_CONDITIONS,
-    kind
-  );
+  const allowed = kind === "await" ? [...WAIT_CONDITIONS, "timeout"] : WAIT_CONDITIONS;
+  // The selector forms do not fit a `text` check, whose `equals` sits beside `in`.
+  rejectUnknownKeys({ [kind]: b }, b, allowed, kind, {
+    ...(condition === "text" ? {} : { hint: TEXT_FORM_HINT }),
+  });
 
   if (condition === "text") {
     const t = b.text;
@@ -2915,10 +2985,9 @@ function parseLaunch(raw: unknown): Launch {
     const b = raw as Record<string, unknown>;
     // Name a misspelled platform key (`amdroid:`) instead of falling through
     // to the generic shape error below.
-    rejectUnknownKeys({ launch: raw }, b, LAUNCH_MAP_KEYS, "launch", [
-      "native",
-      ...namedLaunchPlatforms(),
-    ]);
+    rejectUnknownKeys({ launch: raw }, b, LAUNCH_MAP_KEYS, "launch", {
+      named: ["native", ...namedLaunchPlatforms()],
+    });
     const keys = Object.keys(b);
     if (keys.length > 0) {
       const out: {
@@ -3514,7 +3583,7 @@ function parseWhenCondition(raw: unknown): WhenCondition {
   // exactly as one in the target's own fields would.
   const guardStrings: (string | undefined)[] = [expectedText];
   for (const s of selectorTree(selector)) {
-    guardStrings.push(s.text, s.textMatches, s.identifier, s.role);
+    guardStrings.push(s.text, s.textMatches, s.textEquals, s.identifier, s.role);
   }
   for (const s of guardStrings) {
     if (s !== undefined && s.includes(SECRET_PLACEHOLDER_MARKER)) {
@@ -3972,18 +4041,41 @@ interface StepField {
 }
 
 /** A selector's own string leaves, addressed by their YAML spellings. */
+// The plain `text` a selector had in the file, by the selector with its vars
+// and outputs filled in (see resolveStepReferences).
+const writtenSelectorTexts = new WeakMap<FlowSelector, string>();
+
+/** A selector's plain `text` as the file spells it: `{{var:NAME}}`, not its value. */
+export function writtenSelectorText(sel: FlowSelector): string | undefined {
+  return writtenSelectorTexts.get(sel) ?? sel.text;
+}
+
 function* selectorFields(sel: FlowSelector, where: string): Generator<StepField> {
   if (sel.text !== undefined) {
+    const written = sel.text;
     yield {
       where: `${where}.text`,
       value: sel.text,
-      set: (v) => (sel.text = v as string),
+      set: (v) => {
+        writtenSelectorTexts.set(sel, written);
+        sel.text = v as string;
+      },
       required: "visible",
     };
   }
   // `textMatches` spells `text: { matches }` in the file (see selectorToYaml).
   if (sel.textMatches !== undefined)
     yield { where: `${where}.text.matches`, value: sel.textMatches };
+  // `textEquals` spells `text: { equals }`. Unlike a pattern it takes a var: a
+  // value is compared as text, so an exact check on a value a var holds needs it.
+  if (sel.textEquals !== undefined) {
+    yield {
+      where: `${where}.text.equals`,
+      value: sel.textEquals,
+      set: (v) => (sel.textEquals = v as string),
+      required: "visible",
+    };
+  }
   if (sel.identifier !== undefined) {
     yield {
       where: `${where}.id`,
@@ -4610,12 +4702,22 @@ function fromYamlStep(
   if ("swipe" in raw) return parseSwipe((raw as { swipe: unknown }).swipe, raw);
 
   if ("type" in raw) {
-    const body = (raw as { type: { into?: unknown; text?: unknown; submit?: unknown } }).type;
+    const body = (
+      raw as { type: { into?: unknown; text?: unknown; clear?: unknown; submit?: unknown } }
+    ).type;
     if (!body || typeof body !== "object") badEntry(raw, "type needs { into, text }");
     // A misspelled `sumbit` would silently drop the submit opt-out.
-    rejectUnknownKeys(raw, body as Record<string, unknown>, ["into", "text", "submit"], "type");
+    rejectUnknownKeys(
+      raw,
+      body as Record<string, unknown>,
+      ["into", "text", "clear", "submit"],
+      "type"
+    );
     if (typeof body.text !== "string" || body.text.length === 0) {
       badEntry(raw, "type needs a non-empty text");
+    }
+    if (body.clear !== undefined && typeof body.clear !== "boolean") {
+      badEntry(raw, "type.clear must be a boolean");
     }
     if (body.submit !== undefined && typeof body.submit !== "boolean") {
       badEntry(raw, "type.submit must be a boolean");
@@ -4625,6 +4727,8 @@ function fromYamlStep(
       into: parseSelector(body.into, "type.into"),
       text: body.text,
     };
+    // `clear` defaults to false; only keep the explicit opt-in.
+    if (body.clear === true) step.clear = true;
     if (body.submit === false) step.submit = false;
     return step;
   }
@@ -4835,7 +4939,8 @@ function fromYamlStep(
  *   only for a landscape or upside-down UI on an iOS simulator.
  * - 3: its points are as in version 2. On an iOS simulator, its selectors
  *   resolve against the accessibility tree `describe` shows, not the UIView
- *   hierarchy. Selector states, `has`, and `scroll-to.from` need it.
+ *   hierarchy. Selector states, `has`, `text.equals`, and `scroll-to.from`
+ *   need it.
  *
  * An older file still runs as it was recorded. On an iOS simulator, a version 1
  * or 2 e2e test runs on the runner from before version 3

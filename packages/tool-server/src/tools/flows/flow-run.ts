@@ -3043,7 +3043,10 @@ async function execWhenStep(
     const platform = authoringPlatform(guardEnv.device.platform);
     met = platform === step.condition.platform;
   } else {
-    const probe = await probeWhenCondition(deviceEnv(state), step.condition);
+    const probe = await probeWhenCondition(
+      { ...deviceEnv(state), recording: scope.recording },
+      step.condition
+    );
     // The guard's warning (a cut tree) rides its marker, whatever the verdict.
     if (probe.warning !== undefined) guardWarning = { warning: probe.warning };
     if (probe.aborted) {

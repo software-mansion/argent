@@ -36,6 +36,7 @@ import { simctlPbcopy } from "../utils/sim-remote";
 import { registerCaptureOnDemandSender } from "../utils/profiling-devices";
 import { armSimulator } from "../utils/simulator-watcher";
 import { discardHeldTouch } from "../utils/held-touch";
+import { apksimSimulatorServerInstance, isApksim, isApksimDeviceChanged } from "../utils/apksim";
 import {
   detectAgentSocket,
   listAgentReverseSockets,
@@ -136,9 +137,9 @@ export interface SimulatorServerApi {
    */
   pressKey(direction: "Down" | "Up", keyCode: number): Promise<void>;
   /**
-   * Set for ios-remote so the shared `sendCommand` / `httpScreenshot` helpers in
-   * `simulator-client.ts` route through MoQ instead of WebSocket + HTTP.
-   * Undefined for local sims.
+   * Set for ios-remote and apksim so the shared `sendCommand` / `httpScreenshot`
+   * helpers in `simulator-client.ts` route through MoQ or apksim's control
+   * socket instead of WebSocket + HTTP. Undefined for other devices.
    */
   transport?: import("../utils/simulator-client").SimulatorServerTransport;
   /**
@@ -657,11 +658,15 @@ export const simulatorServerBlueprint: ServiceBlueprint<SimulatorServerApi, Devi
    * registry's teardown never fires, and every later call gets `ECONNREFUSED`
    * until a human runs `stop-simulator-server`. Calling that recoverable makes
    * the registry dispose the instance and re-spawn. Scoped to connection-refused
-   * only: the request provably never reached the server, so a retry can't
-   * double-apply a gesture, whereas a timeout or reset may have taken effect.
+   * and to apksim's serial now naming another device: the request provably
+   * never reached a device, so a retry can't double-apply a gesture, whereas a
+   * timeout or reset may have taken effect.
    */
   recoverable(error: unknown): boolean {
-    return getFailureSignal(error)?.network_failure === "connection_refused";
+    return (
+      getFailureSignal(error)?.network_failure === "connection_refused" ||
+      isApksimDeviceChanged(error)
+    );
   },
   async factory(_deps, _payload, options) {
     const opts = options as unknown as SimulatorServerFactoryOptions | undefined;
@@ -736,6 +741,9 @@ export const simulatorServerBlueprint: ServiceBlueprint<SimulatorServerApi, Devi
       // Both the emulator and the physical-device controller talk to the target
       // through adb (gRPC bridge / screen-sharing agent respectively).
       await ensureDep("adb");
+      if (await isApksim(device.id)) {
+        return withHeldTouchTeardown(device.id, apksimSimulatorServerInstance(device));
+      }
     } else {
       // The simulator-server binary only knows iOS and Android; other platforms
       // have their own blueprints (e.g. chromium-cdp), so reaching this factory

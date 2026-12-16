@@ -38,17 +38,21 @@ Argent includes the Argent Cloud CLI. Run it as `argent cloud`. Without Argent, 
 | `argent cloud status`              | Print the server URL, the account, the expiration time of a saved sign-in, and the sessions of the current daemon. With `--json`, the output also lists the platforms that your account can use                                               |
 | `argent cloud stream-info [UDID]`  | Print the screen-stream endpoint, certificate fingerprint, token, and WebSocket URL when available. Pass `<UDID>` for an iOS simulator. The command accepts `--lease <LEASE>` and `--json`                                                    |
 | `argent cloud keepalive [TIME]`    | Reset the idle timeout of the daemon. Without `TIME`, the CLI sends one ping and exits. With `TIME` (`90s`, `30m`, `2h`, or a number of seconds), the CLI sends a ping every 5 seconds for that duration. The CLI rejects `0` and other units |
-| `argent cloud daemon stop`         | Stop the background daemon. The command releases every session of the daemon. It keeps a saved sign-in and prints `Daemon stopped.`                                                                                                           |
+| `argent cloud daemon stop`         | Stop the background daemon. The command releases every session of the daemon. It ends an API-key login but keeps a saved account sign-in                                                                                                      |
 
-`login` accepts these options:
+The table lists the options for `login`. The `--wait`, `--background`, and `--no-browser` options require CLI 1.8.0 or later. The `--name` option and automatic sign-in after a restart require 1.9.0 or later.
 
 | Option            | Description                                                                                                                                                                             |
 | ----------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `--api-key <KEY>` | The API key. Without the option, `login` reads `ARGENT_CLOUD_API_KEY`. The shell history keeps the key, so prefer the variable. A bare `--api-key` asks for the key and hides the input |
+| `--name <NAME>`   | Set the computer name for a new browser sign-in. Otherwise, the CLI asks for a name in a terminal and uses the default in the background                                                |
+| `--wait`          | Wait for browser approval even without a terminal. You cannot combine this option with `--background`                                                                                   |
+| `--background`    | Print the link and confirmation code and let the daemon wait for approval. The CLI uses this option by default without a terminal                                                       |
+| `--no-browser`    | Print the link without opening a browser                                                                                                                                                |
 
-Without an API key or another credential, `login` uses your saved account sign-in. If necessary, the CLI asks you to [sign in with your account](/docs/cloud/fundamentals/installation#sign-in-with-your-account). In CI (`CI` set), the CLI requires a separate credential.
+Without an API key or another credential, `login` uses your saved account sign-in. If necessary, the CLI asks you to [sign in with your account](/docs/cloud/fundamentals/installation#sign-in-with-your-account). In CI (a nonempty `CI` variable), the CLI requires a separate credential.
 
-In a terminal, `login` waits for approval. Without a terminal, the daemon waits for approval in the background. The CLI prints the link and confirmation code and exits with code `3`. Run `argent cloud status` after approval. Use `--wait` to wait in the foreground or `--background` to return immediately. Use `--no-browser` to prevent the CLI from opening the link.
+In a terminal, `login` waits for approval by default. After you approve a background sign-in, run `argent cloud status`.
 
 `acquire` accepts these options:
 
@@ -198,12 +202,13 @@ Every `ARGENT_CLOUD_*` environment variable also accepts its older name when the
 
 ## Exit codes
 
-| Code              | Meaning                                                                                             |
-| ----------------- | --------------------------------------------------------------------------------------------------- |
-| `0`               | Success                                                                                             |
-| `1`               | A client error. The CLI prints `error: <message>` and, when available, `  hint: <advice>` on stderr |
-| `2`               | Invalid arguments, or `login` has no server URL. Pass `--server <URL>` or set `ARGENT_CLOUD_URL`    |
-| The `simctl` code | Under `argent cloud simctl`, the exit code of `simctl` on the simulator host                        |
+| Code              | Meaning                                                                                                  |
+| ----------------- | -------------------------------------------------------------------------------------------------------- |
+| `0`               | Success                                                                                                  |
+| `1`               | A client error. The CLI prints `error: <message>` and, when available, `  hint: <advice>` on stderr      |
+| `2`               | Invalid arguments, a missing server URL, or a missing credential when the CLI cannot use browser sign-in |
+| `3`               | `login` started a background sign-in, or `status` reports that approval is still pending                 |
+| The `simctl` code | Under `argent cloud simctl`, the exit code of `simctl` on the simulator host                             |
 
 When the receiving program closes the pipe (for example, `head`), the CLI also stops the remote command.
 

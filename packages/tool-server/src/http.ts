@@ -810,6 +810,11 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
     res.json({ devices: deviceUsage(registry.getSnapshot().services) });
   });
 
+  // Not activity either, for the same reason.
+  app.get("/health", (_req: Request, res: Response) => {
+    res.json({ status: "ok", version: getUpdateState().currentVersion });
+  });
+
   // The client tars a file or dir and streams it here before the tool call.
   // express.json() ignores the body (a compressed tar), so we pipe it to disk.
   app.post("/upload", (req: Request, res: Response) => {
@@ -1291,17 +1296,19 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
             parsedData
           );
           res.status(409).json({
-            error: deviceInUseMessage(claim.device),
+            error: deviceInUseMessage(claim.device, claim.hold),
             error_code: FAILURE_CODES.DEVICE_IN_USE,
             error_kind: "validation",
           });
           return;
         }
         endClaim = claim.done;
-        if (callerGone) {
-          endClaim(false, undefined);
-          return;
-        }
+      } else if (!session) {
+        endClaim = await deviceClaims.callWithoutSession(claimTargets(parsedData));
+      }
+      if (callerGone) {
+        endClaim?.(false, undefined);
+        return;
       }
 
       const controller = new AbortController();
@@ -1440,6 +1447,8 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
         if (signingNote) {
           notes.push(signingNote);
         }
+        const handOverNote = deviceClaims.handOverNote(def.id, claimTargets(parsedData));
+        if (handOverNote) notes.push(handOverNote);
         // A tool can raise a per-call note by returning this reserved key. It
         // rides the envelope rather than the result body because clients render
         // image results as image blocks plus a "Saved:" line and drop every
