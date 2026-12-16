@@ -279,9 +279,10 @@ export class DeviceClaims implements LeaseHolder {
       let checkedAt = this.now();
       while (!result.ok && this.now() < deadline) {
         await sleep(CLAIM_RETRY_MS, undefined, { signal });
-        const claimed = result.hold !== undefined || this.claimedByAnother(session, devices);
+        const heldLonger = holdsPastCall(result) || this.claimedByAnother(session, devices);
+        const askedRecently = this.now() - checkedAt < BOOT_RECHECK_MS;
         const lastTry = deadline - this.now() <= CLAIM_RETRY_MS;
-        if (claimed && !lastTry && this.now() - checkedAt < BOOT_RECHECK_MS) continue;
+        if (heldLonger && askedRecently && !lastTry) continue;
         checkedAt = this.now();
         result = await this.claim(session, devices);
       }
@@ -557,6 +558,11 @@ export class DeviceClaims implements LeaseHolder {
     this.claims.set(foldCase(device), claim);
     return claim;
   }
+}
+
+/** Another tool-server refused with a claim that outlasts its current call. */
+function holdsPastCall(result: ClaimResult): boolean {
+  return !result.ok && result.hold !== undefined && result.hold.until !== "call";
 }
 
 /** The tool an e2e-add-step call runs: the tool of a step line that is one `tool:` step. */
