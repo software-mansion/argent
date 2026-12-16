@@ -167,6 +167,37 @@ describe("device claims across tool-servers", () => {
     expect(a.freed).toEqual([EMU, EMU]);
   });
 
+  it("keeps a device for a call without a session that starts while it stops its services", async () => {
+    const dir = leaseDir();
+    const a = server(dir, 200);
+    const b = server(dir);
+    (await a.claims.callWithoutSession([EMU]))();
+
+    const taken = b.claims.claim("b", [EMU]);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    const endCall = await a.claims.callWithoutSession([EMU]);
+    expect(await taken).toMatchObject({ ok: false, hold: { until: "call" } });
+    endCall();
+    expect(await claimAndEnd(b, "b")).toBe(true);
+    expect(a.freed).toEqual([EMU, EMU]);
+  });
+
+  it("keeps a device for its earlier holder when both take it at once", async () => {
+    for (let round = 0; round < 10; round++) {
+      const dir = leaseDir();
+      const a = server(dir);
+      const b = server(dir);
+      expect(await claimAndEnd(a, "a")).toBe(true);
+      expect(await claimAndEnd(b, "b", [OTHER_EMU])).toBe(true);
+      a.advance(1_001);
+
+      const [ra, rb] = await Promise.all([a.claims.claim("a", [EMU]), b.claims.claim("b", [EMU])]);
+      expect(ra.ok).toBe(true);
+      expect(rb.ok).toBe(false);
+      expect(a.freed).toEqual([]);
+    }
+  });
+
   it("keeps a device while a call without a session runs on it next to a claim of another", async () => {
     const dir = leaseDir();
     const a = server(dir);

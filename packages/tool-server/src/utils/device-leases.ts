@@ -38,7 +38,7 @@ interface Take {
   op: "take";
   device: string;
   nonce: string;
-  /** The asker has a live claim on the device, as after {@link DeviceLeases.listenAgainIfRemoved}. */
+  /** The asker has a live claim on the device, as after {@link DeviceLeases.listenAgainIfRemoved}, or held it before its claim ended. */
   live: boolean;
   sentAt: number;
 }
@@ -57,6 +57,8 @@ const FREE: Answer = { held: false };
 interface Pending {
   kind: "pending";
   yielded: boolean;
+  /** This tool-server held the device before its claim ended, so it wins a tie as a live claim does. */
+  wasHeld: boolean;
   done: Promise<Hold | undefined>;
 }
 interface Releasing {
@@ -147,7 +149,9 @@ export class DeviceLeases {
   async beVisible(devices: readonly string[]): Promise<void> {
     this.listenAgainIfRemoved();
     for (const device of devices) {
-      if (this.states.get(device)?.kind !== "held") this.dropped.add(device);
+      const state = this.states.get(device);
+      if (state?.kind !== "held") this.dropped.add(device);
+      if (state?.kind === "releasing") await state.done;
     }
     await this.listen();
   }
@@ -161,17 +165,15 @@ export class DeviceLeases {
   /** A device held here without a live claim is asked for again: a call without a session may have run elsewhere. */
   private async takeOne(device: string): Promise<Hold | undefined> {
     const state = this.states.get(device);
-    if (state?.kind === "held") {
-      if (this.holder.holdOf(device)) return undefined;
-      this.forgetHeld(device);
-      return this.takeOne(device);
-    }
+    if (state?.kind === "held" && this.holder.holdOf(device)) return undefined;
+    if (state?.kind === "held") this.forgetHeld(device);
     if (state?.kind === "pending") return state.done;
     if (state?.kind === "releasing") {
       await state.done;
       return this.takeOne(device);
     }
-    const pending = { kind: "pending", yielded: false } as Pending;
+    const wasHeld = state?.kind === "held";
+    const pending = { kind: "pending", yielded: false, wasHeld } as Pending;
     this.states.set(device, pending);
     pending.done = this.acquire(device, pending);
     return pending.done;
@@ -182,7 +184,7 @@ export class DeviceLeases {
       this.states.delete(device);
       return undefined;
     }
-    const live = this.holder.holdOf(device) !== undefined;
+    const live = this.holder.holdOf(device) !== undefined || pending.wasHeld;
     const request: Take = { op: "take", device, nonce: this.nonce, live, sentAt: Date.now() };
     const holds = await Promise.all(this.peers().map((peer) => this.askToTake(peer, request)));
     const refusal =
@@ -365,7 +367,7 @@ export class DeviceLeases {
       return this.answerTake(request, send);
     }
     if (state.kind === "pending") {
-      if (!this.yieldsTo(request)) {
+      if (!this.yieldsTo(request, state)) {
         return send({ held: true, hold: this.holder.holdOf(device) ?? { until: "call" } });
       }
       state.yielded = true;
@@ -386,7 +388,7 @@ export class DeviceLeases {
     }
     send({ releasing: true });
     await state.done;
-    send(FREE);
+    return this.answerTake(request, send);
   }
 
   private async answerPeek(devices: string[]): Promise<Answer> {
@@ -404,9 +406,9 @@ export class DeviceLeases {
     await settleWithin(this.holder.dropStaleBoot(device), STALE_BOOT_ANSWER_MS);
   }
 
-  /** Two tool-servers taking one device at once: a live claim wins, then the lower nonce, as both reckon it. */
-  private yieldsTo(request: Take): boolean {
-    const live = this.holder.holdOf(request.device) !== undefined;
+  /** Two tool-servers taking one device at once: a live claim or the earlier holder wins, then the lower nonce, as both reckon it. */
+  private yieldsTo(request: Take, pending: Pending): boolean {
+    const live = this.holder.holdOf(request.device) !== undefined || pending.wasHeld;
     return live === request.live ? request.nonce < this.nonce : request.live;
   }
 

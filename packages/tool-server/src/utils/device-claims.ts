@@ -40,6 +40,8 @@ const CAPTURE_STARTS = new Set(Object.values(CAPTURE_STOPS));
 const READS_CAPTURED_DATA = new Set([
   "view-network-logs",
   "view-network-request-details",
+  "device-logs",
+  "device-logs-stop",
   "native-network-logs",
   "await-network-request",
   "network-capture-stop",
@@ -274,7 +276,7 @@ export class DeviceClaims implements LeaseHolder {
       this.handedOver.delete(foldCase(device));
       lines.push(
         `Another Argent tool-server took device ${device} at ${new Date(at).toISOString()}, ` +
-          `so this tool-server cleared its network captures, network logs, and profiler sessions on it.`
+          `so this tool-server cleared its network captures, network logs, device log captures, and profiler sessions on it.`
       );
     }
     return lines.length > 0 ? lines.join("\n") : undefined;
