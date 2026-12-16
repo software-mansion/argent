@@ -70,7 +70,7 @@ const starting = new Set<Promise<WebDriverDevice>>();
 const reservedForStart = new Set<WebDriverReservation>();
 const shutdown = new AbortController();
 
-const RESTART_HINT =
+export const RESTART_HINT =
   "After you change an environment variable, run `argent server stop` so the next call " +
   "starts a tool-server that has it.";
 

@@ -245,7 +245,7 @@ export const CONFIG_SCHEMA: readonly ConfigDefinition[] = [
     description:
       "ARN of the AWS Device Farm project that argent opens remote access sessions in. " +
       "`boot-device` with `webdriver:devicefarm` then drives a real device of Device Farm. " +
-      "Credentials come from the AWS environment variables or shared credentials file.",
+      "Credentials come from the environment of the tool-server, as the AWS CLI finds them.",
     scopes: ["project", "global"],
     parse: (raw) => {
       const value = asString(raw);

@@ -1,8 +1,5 @@
-import { mkdtempSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { awsCredentials, signAwsJsonRequest } from "../src/utils/webdriver/providers/aws-request";
+import { signAwsJsonRequest } from "../src/utils/webdriver/providers/aws-request";
 
 const request = {
   endpoint: "https://devicefarm.us-west-2.amazonaws.com",
@@ -38,22 +35,5 @@ describe("signAwsJsonRequest", () => {
       "SignedHeaders=content-type;host;x-amz-date;x-amz-security-token;x-amz-target, " +
         "Signature=92b7cc74a9a928f06e99643afda24aea7e49304eca83fc9ed0bdbbe9d7edb505"
     );
-  });
-});
-
-describe("awsCredentials", () => {
-  it("reads a dotted profile name from the config file when the credentials file lacks it", () => {
-    const dir = mkdtempSync(join(tmpdir(), "aws-"));
-    writeFileSync(join(dir, "credentials"), "[default]\naws_access_key_id = DEFAULT\n");
-    writeFileSync(
-      join(dir, "config"),
-      "[profile dev.farm]\naws_access_key_id = FARM\naws_secret_access_key = secret\n"
-    );
-    const credentials = awsCredentials({
-      AWS_PROFILE: "dev.farm",
-      AWS_SHARED_CREDENTIALS_FILE: join(dir, "credentials"),
-      AWS_CONFIG_FILE: join(dir, "config"),
-    });
-    expect(credentials).toEqual({ accessKeyId: "FARM", secretAccessKey: "secret" });
   });
 });

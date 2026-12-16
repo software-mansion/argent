@@ -7,8 +7,9 @@ import {
 import { FAILURE_CODES, FailureError, type FailureCode } from "@argent/registry";
 import { sleepOrAbort } from "../../timing";
 import type { WebDriverProvider, WebDriverReservation } from "../provider";
+import { RESTART_HINT } from "../sessions";
 import { hubFromUrl, type Capabilities, type WebDriverHub } from "../wire";
-import { awsCredentials, signAwsJsonRequest } from "./aws-request";
+import { awsCredentials, signAwsJsonRequest, type AwsCredentials } from "./aws-request";
 
 const REGION = "us-west-2";
 const ENDPOINT_ENV = "AWS_ENDPOINT_URL_DEVICE_FARM";
@@ -34,6 +35,12 @@ const DEVICE_CAPABILITIES = [
 ];
 const APP_TYPES: Record<string, string> = { ".apk": "ANDROID_APP", ".ipa": "IOS_APP" };
 const AVAILABILITY_ORDER = ["HIGHLY_AVAILABLE", "AVAILABLE", "BUSY"];
+/** Device Farm's answers for keys it does not accept: unknown, wrong, or expired. */
+const REJECTED_CREDENTIALS = new Set([
+  "UnrecognizedClientException",
+  "InvalidSignatureException",
+  "ExpiredTokenException",
+]);
 
 interface Device {
   arn: string;
@@ -70,6 +77,25 @@ function errorMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
+/** Set when Device Farm rejected the keys, so the next call reads them again. */
+let credentialsRejected = false;
+
+async function signingCredentials(): Promise<AwsCredentials> {
+  const refresh = credentialsRejected;
+  credentialsRejected = false;
+  try {
+    return await awsCredentials(refresh);
+  } catch (err) {
+    throw failure(
+      `No AWS credentials found (${errorMessage(err)}). Set AWS_PROFILE, or AWS_ACCESS_KEY_ID ` +
+        "and AWS_SECRET_ACCESS_KEY, in the environment of the tool-server. For an IAM Identity " +
+        `Center profile, run \`aws sso login\` first. ${RESTART_HINT}`,
+      FAILURE_CODES.WEBDRIVER_NOT_CONFIGURED,
+      "devicefarm_credentials"
+    );
+  }
+}
+
 async function deviceFarm<T>(
   hub: WebDriverHub,
   action: string,
@@ -77,15 +103,7 @@ async function deviceFarm<T>(
   code: FailureCode,
   signal?: AbortSignal
 ): Promise<T> {
-  const credentials = awsCredentials();
-  if (!credentials) {
-    throw failure(
-      "No AWS credentials found. Set AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY, or AWS_PROFILE " +
-        "with keys in ~/.aws/credentials, in the environment of the tool-server.",
-      FAILURE_CODES.WEBDRIVER_NOT_CONFIGURED,
-      "devicefarm_credentials"
-    );
-  }
+  const credentials = await signingCredentials();
   const { headers, payload } = signAwsJsonRequest({
     endpoint: hub.url,
     region: REGION,
@@ -118,7 +136,16 @@ async function deviceFarm<T>(
   };
   if (!response.ok) {
     const type = (json.__type ?? `HTTP ${response.status}`).split("#").pop();
-    const message = json.message ?? json.Message ?? response.statusText;
+    const message = (json.message ?? json.Message ?? response.statusText).replace(/\.$/, "");
+    if (type && REJECTED_CREDENTIALS.has(type)) {
+      credentialsRejected = true;
+      throw failure(
+        `AWS Device Farm rejected the credentials (${type}): ${message}. Renew them (for IAM ` +
+          `Identity Center, \`aws sso login\`) and call again. ${RESTART_HINT}`,
+        FAILURE_CODES.WEBDRIVER_NOT_CONFIGURED,
+        "devicefarm_credentials"
+      );
+    }
     throw failure(`AWS Device Farm ${action} failed (${type}): ${message}`, code, "devicefarm_api");
   }
   return json as T;

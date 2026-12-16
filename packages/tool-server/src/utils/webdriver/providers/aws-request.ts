@@ -1,7 +1,5 @@
 import { createHash, createHmac } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
-import { homedir } from "node:os";
-import { join } from "node:path";
+import { defaultProvider } from "@aws-sdk/credential-provider-node";
 
 export interface AwsCredentials {
   accessKeyId: string;
@@ -9,59 +7,17 @@ export interface AwsCredentials {
   sessionToken?: string;
 }
 
-/** The `key = value` lines of one `[section]` of an AWS shared config file. */
-function readSection(path: string, name: string): Record<string, string> | undefined {
-  if (!existsSync(path)) return undefined;
-  let current: string | null = null;
-  let section: Record<string, string> | undefined;
-  for (const raw of readFileSync(path, "utf8").split(/\r?\n/)) {
-    const line = raw.trim();
-    const header = /^\[\s*(.+?)\s*\]$/.exec(line);
-    if (header) {
-      current = header[1]!;
-      if (current === name) section ??= {};
-      continue;
-    }
-    const pair = /^([^=#;]+?)\s*=\s*(.*)$/.exec(line);
-    if (pair && current === name) section![pair[1]!] = pair[2]!;
-  }
-  return section;
-}
-
-function staticKeys(
-  section: Record<string, string | undefined> | undefined
-): AwsCredentials | null {
-  const accessKeyId = section?.aws_access_key_id;
-  const secretAccessKey = section?.aws_secret_access_key;
-  if (typeof accessKeyId !== "string" || typeof secretAccessKey !== "string") return null;
-  const sessionToken = section?.aws_session_token;
-  return {
-    accessKeyId,
-    secretAccessKey,
-    ...(typeof sessionToken === "string" ? { sessionToken } : {}),
-  };
-}
+let credentialChain: ReturnType<typeof defaultProvider> | undefined;
 
 /**
- * Keys from `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` (plus `AWS_SESSION_TOKEN`),
- * else the keys of the `AWS_PROFILE` profile (default `default`) in the shared
- * credentials and config files. Null when none are found.
+ * Credentials from the AWS SDK's default chain, as the AWS CLI finds them: the
+ * `AWS_ACCESS_KEY_ID` keys, the `AWS_PROFILE` profile (keys, IAM Identity Center,
+ * `credential_process`, a role), then a container or instance role. `refresh`
+ * reads them again, e.g. after AWS rejected the cached ones.
  */
-export function awsCredentials(env: NodeJS.ProcessEnv = process.env): AwsCredentials | null {
-  const fromEnv = staticKeys({
-    aws_access_key_id: env.AWS_ACCESS_KEY_ID || undefined,
-    aws_secret_access_key: env.AWS_SECRET_ACCESS_KEY || undefined,
-    aws_session_token: env.AWS_SESSION_TOKEN || undefined,
-  });
-  if (fromEnv) return fromEnv;
-  const profile = env.AWS_PROFILE || "default";
-  const credentialsFile = env.AWS_SHARED_CREDENTIALS_FILE || join(homedir(), ".aws", "credentials");
-  const configFile = env.AWS_CONFIG_FILE || join(homedir(), ".aws", "config");
-  const configSection = profile === "default" ? "default" : `profile ${profile}`;
-  return (
-    staticKeys(readSection(credentialsFile, profile)) ??
-    staticKeys(readSection(configFile, configSection))
-  );
+export function awsCredentials(refresh = false): Promise<AwsCredentials> {
+  credentialChain ??= defaultProvider({ ignoreCache: true });
+  return credentialChain({ forceRefresh: refresh });
 }
 
 function sha256Hex(data: string): string {
