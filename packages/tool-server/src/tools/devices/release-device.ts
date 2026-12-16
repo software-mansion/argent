@@ -7,7 +7,13 @@ import {
   requireWebDriverDevice,
   type WebDriverRelease,
 } from "../../utils/webdriver/sessions";
-import { RELEASE_DEVICE_TOOL_ID, claimKey, deviceClaims } from "../../utils/device-claims";
+import {
+  DeviceInUseError,
+  RELEASE_DEVICE_TOOL_ID,
+  claimKey,
+  deviceClaims,
+  heldByAnotherSession,
+} from "../../utils/device-claims";
 
 const zodSchema = z
   .object({
@@ -48,6 +54,12 @@ export const releaseDeviceTool: ToolDefinition<Params, ReleaseDeviceResult> = {
   },
   services: () => ({}),
   async execute(_services, params, ctx) {
+    if (
+      params.udid?.startsWith(WEBDRIVER_ID_PREFIX) &&
+      (await heldByAnotherSession(ctx?.session, params.udid))
+    ) {
+      throw new DeviceInUseError(params.udid);
+    }
     const closed = params.udid === undefined ? null : await releaseWebDriverDevice(params.udid);
     if (!ctx?.session) {
       if (closed) return withWarnings([closed.id], [closed]);

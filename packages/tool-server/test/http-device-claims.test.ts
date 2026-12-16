@@ -25,6 +25,14 @@ vi.mock("../src/utils/emulator-console", async (importOriginal) => ({
   runEmuConsole: async () => `${emulatorBoot.id}\nOK\n`,
 }));
 
+const releaseWebDriver = vi.hoisted(() =>
+  vi.fn(async (id: string) => (id.startsWith("webdriver-") ? { id } : null))
+);
+vi.mock("../src/utils/webdriver/sessions", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../src/utils/webdriver/sessions")>()),
+  releaseWebDriverDevice: releaseWebDriver,
+}));
+
 let finishHold = (): void => {};
 
 function app() {
@@ -210,6 +218,20 @@ describe("device claims over HTTP", () => {
     expect(res.status).toBe(200);
     expect(res.body.data).toEqual({ released: [] });
     expect((await tap(server, SIM, "b")).status).toBe(409);
+  });
+
+  it("does not let release-device end another session's WebDriver session", async () => {
+    const server = app();
+    const device = "webdriver-appium-abc123";
+    await tap(server, device, "a");
+    releaseWebDriver.mockClear();
+
+    const res = await release(server, "b", device);
+
+    expect(res.status).toBe(409);
+    expect(res.body.error_code).toBe("DEVICE_IN_USE");
+    expect(releaseWebDriver).not.toHaveBeenCalled();
+    expect((await release(server, "a", device)).body.data).toEqual({ released: [device] });
   });
 
   it("keeps the device claimed until a cancelled call has stopped", async () => {
