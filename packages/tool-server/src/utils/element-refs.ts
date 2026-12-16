@@ -18,7 +18,7 @@ interface ElementRefEntry {
   identity: string;
   /** Its own identity with its row's text, which outlasts look-alikes coming or going. */
   row: string;
-  /** The text of the row's other elements but text fields, in reading order. */
+  /** The text of the row's other elements outside text fields, in reading order. */
   rowLabels: string[];
   frame: DescribeFrame;
   /** How many actionable elements of the describe had this identity. */
@@ -124,6 +124,15 @@ function rowNodes(
   return nodes.filter(onRow).filter((o) => ownOf.get(o) !== ownOf.get(n));
 }
 
+// A text field's own text and the controls it draws, such as a Clear button
+// that shows once it holds text.
+function isWithin(n: DescribeNode, field: DescribeNode): boolean {
+  const x = n.frame.x + n.frame.width / 2;
+  const y = n.frame.y + n.frame.height / 2;
+  const f = field.frame;
+  return x >= f.x && x <= f.x + f.width && y >= f.y && y <= f.y + f.height;
+}
+
 function textsOf(nodes: readonly DescribeNode[]): string[] {
   return nodes.map(shownText).filter((text): text is string => Boolean(text));
 }
@@ -168,7 +177,8 @@ function identities(
     const own = ownOf.get(n)!;
     const onRow = rowNodes(n, nodes, ownOf);
     const row = JSON.stringify([own, textsOf(onRow)]);
-    const rowLabels = textsOf(onRow.filter((o) => !isTextInput(o)));
+    const fields = onRow.filter(isTextInput);
+    const rowLabels = textsOf(onRow.filter((o) => !fields.some((f) => isWithin(o, f))));
     return { n, row, rowLabels, identity: ownCounts.get(own)! > 1 ? row : own };
   });
   const counts = countBy(withRows, ({ identity }) => identity);

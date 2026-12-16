@@ -714,6 +714,18 @@ describe("element refs", () => {
     );
   });
 
+  it("keeps the ref of a Go button while the search field beside it shows a Clear button", () => {
+    const field = { ...node("AXTextField", "", frame(0.2, 0.05)), value: "Search" };
+    const go = node("AXButton", "Go", frame(0.2, 0.6));
+    describeText(screen(field, go));
+    const filled = [
+      { ...field, value: "pizza" },
+      node("AXButton", "Clear text", { x: 0.3, y: 0.21, width: 0.04, height: 0.03 }),
+      go,
+    ];
+    expect(locateElementRef(DEVICE, "e2", filled, "ax-service")).toBe(go);
+  });
+
   it("tells web buttons apart by the text they show as their value", () => {
     const button = (text: string, y: number): DescribeNode => ({
       role: "button",
