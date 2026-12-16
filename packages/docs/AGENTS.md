@@ -65,7 +65,7 @@ Links between pages are absolute from the site root: `/docs/...` for the toolkit
 
 ## Which toolkit pages to update
 
-- MCP tools, CLI, config keys, or e2e test files: Update the matching page in
+- MCP tools, CLI, config keys, or E2E test files: Update the matching page in
   `docs/reference/`. If the user-facing capability changes, also update `docs/features/`.
 - Install, platforms, editor setup, or telemetry: Update `docs/fundamentals/`.
 - New capability: Add a `docs/features/` page and a `docs/reference/` entry.
@@ -78,6 +78,10 @@ All prose in `docs/` is written in **Simplified Technical English (ASD-STE100)**
 - Active voice, simple present tense. "Argent records the requests," not "the requests are
   recorded."
 - One term for one concept, reused everywhere. Do not vary the wording for style.
+- The record and replay feature is "Argent E2E". Use that name where the text names the feature,
+  for example in a page title or a link to `/docs/features/e2e`. Call one test an "E2E test".
+  Do not write "e2e test" in lowercase in prose. Commands, tool names, and paths keep their
+  lowercase spelling (`argent e2e run`, `e2e-execute`, `.argent/e2e/`).
 - No contractions, idioms, metaphors, or humor. No implied subjects: Name the actor in every
   sentence (for example, "Argent removes …" or "The agent reads …").
 - Instructions are imperatives: "Run the app again after the agent connects."
