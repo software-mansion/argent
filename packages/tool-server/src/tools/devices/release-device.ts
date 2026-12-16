@@ -7,7 +7,6 @@ import {
   deviceClaims,
   heldByAnotherSession,
 } from "../../utils/device-claims";
-import { REMOTE_ADB_CLOUDS } from "../../utils/remote-adb/clouds";
 import {
   cancelRemoteAdbBoots,
   remoteAdbSerialsHeldBy,
@@ -31,8 +30,6 @@ interface ReleaseDeviceResult {
   /** The cloud devices this call stopped, by serial, or by cloud device id for a boot it cancelled. */
   stopped?: string[];
 }
-
-const remoteAdbClouds = REMOTE_ADB_CLOUDS.map((cloud) => cloud.label).join(" or ");
 
 /** Cancels the session's cloud boots and stops its cloud devices. */
 async function stopCloudDevices(
@@ -58,8 +55,7 @@ function resultOf(released: readonly string[], stopped: string[]): ReleaseDevice
 export const releaseDeviceTool: ToolDefinition<Params, ReleaseDeviceResult> = {
   id: RELEASE_DEVICE_TOOL_ID,
   description:
-    "Release a device you are done with, so that another Argent session can use it. " +
-    `Also stops a ${remoteAdbClouds} device this session started, which the cloud bills until it stops.`,
+    "Release a device you are done with, so that another Argent session can use it. Also stops a Genymotion SaaS device this session started, which the cloud bills until it stops.",
   zodSchema,
   interaction: {
     startedMsg: () => "Releasing devices",

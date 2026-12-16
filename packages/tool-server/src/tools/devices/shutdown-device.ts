@@ -16,7 +16,6 @@ import { claimKey, deviceClaims } from "../../utils/device-claims";
 import { resolveDevice } from "../../utils/device-info";
 import { runEmuConsole } from "../../utils/emulator-console";
 import { simctlArgsForUdid } from "../../utils/ios-device-sets";
-import { REMOTE_ADB_CLOUDS } from "../../utils/remote-adb/clouds";
 import { isRemoteAdbSerial, stopReleasedRemoteAdbDevice } from "../../utils/remote-adb/leases";
 import { SIMCTL_KILL_SIGNAL } from "../../utils/simctl-config";
 
@@ -41,8 +40,6 @@ interface ShutdownDeviceResult {
 }
 
 type Impl = PlatformImpl<Record<string, never>, Params, ShutdownDeviceResult>;
-
-const remoteAdbClouds = REMOTE_ADB_CLOUDS.map((cloud) => cloud.label).join(" or ");
 
 const localCapability: ToolCapability = {
   apple: { simulator: true },
@@ -139,7 +136,7 @@ export function createShutdownDeviceTool(
 
   return {
     id: "shutdown-device",
-    description: `Shut down an iOS simulator or Android emulator, after stopping the services Argent runs for it. Stops a ${remoteAdbClouds} device this tool server started.
+    description: `Shut down an iOS simulator or Android emulator, after stopping the services Argent runs for it. Stops a Genymotion SaaS device this tool server started.
 Use when done with a device you booted, or to test a cold start. Never shut down a device the user started without asking. Boot it again with \`boot-device\`.
 Returns \`{ shutDown: true }\`. Fails on physical devices.`,
     zodSchema,
