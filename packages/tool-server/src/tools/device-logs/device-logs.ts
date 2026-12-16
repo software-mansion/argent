@@ -92,7 +92,7 @@ export function createDeviceLogsTool(registry: Registry): ToolDefinition<Params,
   return {
     id: "device-logs",
     description: `Read native log lines captured by \`device-logs-start\`.
-Use after reproducing an issue: pass the cursor from \`device-logs-start\` as \`since\` to see only what was logged since then, and \`grep\` to filter (e.g. the app's process name or "error").
+Use when you have reproduced an issue: pass the cursor from \`device-logs-start\` as \`since\` to see only what was logged since then, and \`grep\` to filter (e.g. the app's process name or "error").
 Returns \`{ lines, cursor, omitted?, dropped?, stopped? }\`. Pass \`cursor\` as \`since\` next time. With \`since\`, lines come oldest first and \`omitted\` lines come in the next read; without it, the newest lines. At most about 50000 characters per read. The capture keeps the last 20000 lines. Fails if no capture runs on the device.`,
     zodSchema,
     readOnly: true,
