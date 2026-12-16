@@ -132,7 +132,7 @@ On Argent Cloud Android, `boot-device` reserves or reuses a hosted emulator when
 
 Argent keeps one hosted Android emulator per distinct configuration, up to your plan limit, and reports the resolved configuration in `cloud.config`. Passing `force: true` replaces only the matching emulator.
 
-On Genymotion SaaS, `boot-device` starts or reuses a device when `udid` is `genymotion:<recipe UUID>`. Argent keeps one device per recipe and reports `cloud.name` and `cloud.instanceId`. Passing `force: true` stops the device of that recipe and starts a new one. `release-device` stops the device that the session started. See [Genymotion SaaS](/docs/integrations/genymotion).
+On Genymotion SaaS, `boot-device` starts or reuses a device when `udid` is `genymotion:<recipe UUID>`. Argent keeps one device per recipe for each session and reports `cloud.name` and `cloud.instanceId`. Passing `force: true` stops the session's device of that recipe and starts a new one. `release-device` stops the device that the session started, also while it starts. See [Genymotion SaaS](/docs/integrations/genymotion).
 
 On Android, `boot-device` accepts two parameters that let several emulators run one AVD at the same time (for example, one emulator per agent):
 

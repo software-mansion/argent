@@ -57,6 +57,6 @@ To install your app, ask the agent to install the `.apk` file from your computer
 
 ## Stop a device
 
-Ask the agent to release or shut down the device, or stop the tool-server with `argent server stop`. Argent also stops a device after 15 minutes without a tool call. Genymotion SaaS stops a device 120 minutes after it starts. To change this limit, set `ARGENT_GENYMOTION_MAX_RUN_MINUTES`.
+Ask the agent to release or shut down the device, or stop the tool-server with `argent server stop`. Argent also stops a device after 15 minutes without a tool call. Genymotion SaaS stops a device at the maximum run duration of your organization. Argent keeps this limit, so a device that Argent cannot stop never runs longer than your organization allows. To set a different limit for the devices that Argent starts, set `ARGENT_GENYMOTION_MAX_RUN_MINUTES`.
 
 The environment variables are in the [configuration reference](/docs/reference/configuration#devices).
