@@ -145,6 +145,54 @@ describe("gesture-tap element targets", () => {
     expect(sent).toEqual([]);
   });
 
+  it("refuses a selector that names one line of a switch row's two-line label", async () => {
+    const line = (label: string, y: number): DescribeNode => ({
+      role: "AXStaticText",
+      label,
+      frame: { x: 0.08, y, width: 0.3, height: 0.02 },
+      children: [],
+    });
+    show(
+      {
+        role: "AXSwitch",
+        label: "Dark mode, Use dark colors",
+        frame: { x: 0.04, y: 0.321, width: 0.92, height: 0.042 },
+        children: [],
+      },
+      line("Dark mode", 0.322),
+      line("Use dark colors", 0.342)
+    );
+
+    for (const text of ["Dark mode", "Use dark colors"]) {
+      expect(await errorCode(tool.execute(services, { udid: UDID, selector: { text } }))).toBe(
+        FAILURE_CODES.ELEMENT_SWITCH_NO_POINT
+      );
+    }
+    expect(sent).toEqual([]);
+  });
+
+  it("taps a button whose icon and text match the selector", async () => {
+    const part = (role: string, x: number): DescribeNode => ({
+      role,
+      label: "Favorite",
+      frame: { x, y: 0.41, width: 0.1, height: 0.03 },
+      children: [],
+    });
+    show(
+      {
+        role: "AXButton",
+        label: "Favorite",
+        frame: { x: 0.3, y: 0.4, width: 0.4, height: 0.05 },
+        children: [],
+      },
+      part("AXImage", 0.32),
+      part("AXStaticText", 0.45)
+    );
+
+    await tool.execute(services, { udid: UDID, selector: { text: "Favorite" } });
+    expect(sent[0]).toMatchObject({ type: "Down", x: 0.5, y: expect.closeTo(0.425) });
+  });
+
   it("taps text inside a clickable card whose label differs from it, not the card", async () => {
     const text = (label: string, y: number): DescribeNode => ({
       role: "TextView",
