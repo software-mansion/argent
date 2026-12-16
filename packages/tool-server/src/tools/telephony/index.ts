@@ -13,7 +13,7 @@ const capability: ToolCapability = {
 export const telephonyTool: ToolDefinition<TelephonyParams, TelephonyResult> = {
   id: "telephony",
   description: `Simulate an incoming phone call or SMS on an Android emulator.
-Use to test how an app handles an interruption by a call, or reads a verification code from an SMS. Ring with \`call\`, then \`accept\` or \`hangup\` with the same number.
+Use when testing how an app handles an interruption by a call, or reads a verification code from an SMS. Ring with \`call\`, then \`accept\` or \`hangup\` with the same number.
 Returns { action, phoneNumber }. \`hangup\` succeeds even when no call from that number exists. Fails on iOS simulators, which have no phone, on physical devices, and on Android TV.`,
   zodSchema: telephonyZodSchema,
   searchHint:
