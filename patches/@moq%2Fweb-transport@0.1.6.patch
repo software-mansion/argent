@@ -1,0 +1,390 @@
+diff --git a/dist/index.d.ts b/dist/index.d.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..4bb5a75b6c126ebdd912eb79f9c1192d4d66b9f4
+--- /dev/null
++++ b/dist/index.d.ts
+@@ -0,0 +1,7 @@
++export default class Session {
++  constructor(url: string | URL, options?: object);
++  readonly ready: Promise<void>;
++  readonly closed: Promise<{ closeCode: number; reason: string }>;
++  readonly datagrams: { readonly writable: WritableStream<Uint8Array> };
++}
++export class WebTransportError extends Error {}
+diff --git a/dist/index.js b/dist/index.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..892013749889ce832f171690fc0a06425d8757d3
+--- /dev/null
++++ b/dist/index.js
+@@ -0,0 +1,352 @@
++// node_modules/.bun/@moq+web-transport@0.1.6/node_modules/@moq/web-transport/src/error.ts
++var WebTransportError = class extends DOMException {
++  source;
++  streamErrorCode;
++  constructor(message = "", options = {}) {
++    super(message, "WebTransportError");
++    this.source = options.source ?? "stream";
++    this.streamErrorCode = options.streamErrorCode == null ? null : clamp(options.streamErrorCode);
++  }
++};
++function fromNapi(err) {
++  return new WebTransportError(err.message, { source: err.source, streamErrorCode: err.streamErrorCode ?? null });
++}
++function sessionError(cause) {
++  return new WebTransportError(cause instanceof Error ? cause.message : String(cause), { source: "session" });
++}
++function resetCode(reason) {
++  if (typeof reason !== "object" || reason === null) return 0;
++  const { streamErrorCode } = reason;
++  return typeof streamErrorCode === "number" ? clamp(streamErrorCode) : 0;
++}
++function clamp(code) {
++  if (Number.isNaN(code)) return 0;
++  const saturated = Math.min(Math.max(code, 0), 4294967295);
++  const rounded = Math.round(saturated);
++  return rounded - saturated === 0.5 && rounded % 2 === 1 ? rounded - 1 : rounded;
++}
++
++// node_modules/.bun/@moq+web-transport@0.1.6/node_modules/@moq/web-transport/src/session.ts
++import napi from "../napi.cjs";
++
++// node_modules/.bun/@moq+web-transport@0.1.6/node_modules/@moq/web-transport/src/datagrams.ts
++var Datagrams = class {
++  readable;
++  writable;
++  // Required by the interface but not meaningfully configurable here.
++  incomingHighWaterMark = 1;
++  incomingMaxAge = null;
++  outgoingHighWaterMark = 1;
++  outgoingMaxAge = null;
++  #session;
++  constructor(session) {
++    this.#session = session;
++    this.readable = new ReadableStream({
++      async pull(controller) {
++        try {
++          const data = await session.recvDatagram();
++          controller.enqueue(new Uint8Array(data));
++        } catch {
++          controller.close();
++        }
++      }
++    });
++    this.writable = new WritableStream({
++      write(chunk) {
++        session.sendDatagram(Buffer.from(chunk));
++      }
++    });
++  }
++  get maxDatagramSize() {
++    return this.#session.maxDatagramSize();
++  }
++};
++
++// node_modules/.bun/@moq+web-transport@0.1.6/node_modules/@moq/web-transport/src/session.ts
++var { NapiClient } = napi;
++function wrapRecvStream(recv) {
++  return new ReadableStream({
++    async pull(controller) {
++      const chunk = await recv.read(65536);
++      if (chunk === null) {
++        controller.close();
++      } else if (chunk instanceof Uint8Array) {
++        controller.enqueue(new Uint8Array(chunk));
++      } else {
++        controller.error(fromNapi(chunk));
++      }
++    },
++    cancel(reason) {
++      recv.stop(resetCode(reason)).catch(() => {
++      });
++    }
++  });
++}
++function watchClosed(closed, controller) {
++  const ref = new WeakRef(controller);
++  void closed.wait().then((err) => {
++    if (err) ref.deref()?.error(fromNapi(err));
++  });
++}
++function wrapSendStream(send) {
++  return new WritableStream({
++    start(controller) {
++      watchClosed(send.closed(), controller);
++    },
++    async write(chunk) {
++      const err = await send.write(Buffer.from(chunk));
++      if (err) throw fromNapi(err);
++    },
++    async close() {
++      await send.finish();
++    },
++    async abort(reason) {
++      await send.reset(resetCode(reason));
++    }
++  });
++}
++var Session = class {
++  ready;
++  closed;
++  datagrams;
++  #session;
++  #pendingClose;
++  #incomingBidirectionalStreams;
++  #incomingUnidirectionalStreams;
++  constructor(urlOrSession, options) {
++    const ready = Promise.withResolvers();
++    const closed = Promise.withResolvers();
++    this.ready = ready.promise;
++    this.closed = closed.promise;
++    if (typeof urlOrSession === "object" && !(urlOrSession instanceof URL)) {
++      this.#session = urlOrSession;
++      this.datagrams = new Datagrams(urlOrSession);
++      ready.resolve();
++      urlOrSession.closed().then((info) => {
++        closed.resolve({ closeCode: info.closeCode, reason: info.reason });
++      });
++    } else {
++      const url = typeof urlOrSession === "string" ? urlOrSession : urlOrSession.toString();
++      this.datagrams = new DeferredDatagrams();
++      const hashes = options?.serverCertificateHashes;
++      if (options?.serverCertificateDisableVerify && hashes && hashes.length > 0) {
++        throw new Error("serverCertificateDisableVerify and serverCertificateHashes cannot be used together");
++      }
++      let client;
++      if (options?.serverCertificateDisableVerify) {
++        client = NapiClient.disableVerify();
++      } else if (hashes && hashes.length > 0) {
++        const buffers = hashes.filter((h) => h.value != null).map((h) => Buffer.from(h.value));
++        client = NapiClient.withCertificateHashes(buffers);
++      } else {
++        client = NapiClient.withSystemRoots();
++      }
++      const connectOptions = options?.protocols ? { protocols: options.protocols } : null;
++      client.connect(url, connectOptions).then((session) => {
++        if (this.#pendingClose) {
++          session.close(this.#pendingClose.closeCode, this.#pendingClose.reason);
++          this.datagrams.fail(new Error("session closed before connect"));
++          closed.resolve(this.#pendingClose);
++          ready.reject(new Error("session closed before connect"));
++          return;
++        }
++        this.#session = session;
++        this.datagrams.bind(session);
++        ready.resolve();
++        session.closed().then((info) => {
++          closed.resolve({ closeCode: info.closeCode, reason: info.reason });
++        });
++      }).catch((err) => {
++        this.datagrams.fail(err instanceof Error ? err : new Error(String(err)));
++        ready.reject(err instanceof Error ? err : new Error(String(err)));
++        closed.resolve({ closeCode: 0, reason: String(err) });
++      });
++    }
++  }
++  get protocol() {
++    return this.#session?.protocol ?? "";
++  }
++  get incomingBidirectionalStreams() {
++    if (!this.#incomingBidirectionalStreams) {
++      this.#incomingBidirectionalStreams = new ReadableStream({
++        pull: async (controller) => {
++          await this.ready;
++          const session = this.#session;
++          if (!session) {
++            controller.close();
++            return;
++          }
++          try {
++            const bi = await session.acceptBi();
++            const stream = {
++              readable: wrapRecvStream(bi.takeRecv()),
++              writable: wrapSendStream(bi.takeSend())
++            };
++            controller.enqueue(stream);
++          } catch {
++            controller.close();
++          }
++        }
++      });
++    }
++    return this.#incomingBidirectionalStreams;
++  }
++  get incomingUnidirectionalStreams() {
++    if (!this.#incomingUnidirectionalStreams) {
++      this.#incomingUnidirectionalStreams = new ReadableStream({
++        pull: async (controller) => {
++          await this.ready;
++          const session = this.#session;
++          if (!session) {
++            controller.close();
++            return;
++          }
++          try {
++            const recv = await session.acceptUni();
++            controller.enqueue(wrapRecvStream(recv));
++          } catch {
++            controller.close();
++          }
++        }
++      });
++    }
++    return this.#incomingUnidirectionalStreams;
++  }
++  async createBidirectionalStream() {
++    await this.ready;
++    if (!this.#session) throw new Error("session not connected");
++    const bi = await this.#session.openBi().catch((err) => {
++      throw sessionError(err);
++    });
++    return {
++      readable: wrapRecvStream(bi.takeRecv()),
++      writable: wrapSendStream(bi.takeSend())
++    };
++  }
++  async createUnidirectionalStream() {
++    await this.ready;
++    if (!this.#session) throw new Error("session not connected");
++    const send = await this.#session.openUni().catch((err) => {
++      throw sessionError(err);
++    });
++    return wrapSendStream(send);
++  }
++  close(info) {
++    const closeCode = info?.closeCode ?? 0;
++    const reason = info?.reason ?? "";
++    if (this.#session) {
++      this.#session.close(closeCode, reason);
++    } else {
++      this.#pendingClose = { closeCode, reason };
++    }
++  }
++  get congestionControl() {
++    return "default";
++  }
++};
++var DeferredDatagrams = class {
++  readable;
++  writable;
++  incomingHighWaterMark = 1;
++  incomingMaxAge = null;
++  outgoingHighWaterMark = 1;
++  outgoingMaxAge = null;
++  #session;
++  #bound = Promise.withResolvers();
++  constructor() {
++    this.readable = new ReadableStream({
++      pull: async (controller) => {
++        if (!this.#session) {
++          try {
++            await this.#bound.promise;
++          } catch {
++            controller.close();
++            return;
++          }
++        }
++        if (!this.#session) {
++          controller.close();
++          return;
++        }
++        try {
++          const data = await this.#session.recvDatagram();
++          controller.enqueue(new Uint8Array(data));
++        } catch {
++          controller.close();
++        }
++      }
++    });
++    this.writable = new WritableStream({
++      write: (chunk) => {
++        if (!this.#session) throw new Error("session not connected");
++        this.#session.sendDatagram(Buffer.from(chunk));
++      }
++    });
++  }
++  bind(session) {
++    this.#session = session;
++    this.#bound.resolve();
++  }
++  fail(_error) {
++    this.#bound.reject(_error);
++  }
++  get maxDatagramSize() {
++    return this.#session?.maxDatagramSize() ?? 0;
++  }
++};
++
++// node_modules/.bun/@moq+web-transport@0.1.6/node_modules/@moq/web-transport/src/request.ts
++var Request = class {
++  #inner;
++  /** @internal */
++  constructor(inner) {
++    this.#inner = inner;
++  }
++  get url() {
++    return this.#inner.url;
++  }
++  async ok() {
++    const session = await this.#inner.ok();
++    return new Session(session);
++  }
++  reject(status) {
++    return this.#inner.reject(status);
++  }
++};
++
++// node_modules/.bun/@moq+web-transport@0.1.6/node_modules/@moq/web-transport/src/server.ts
++import napi2 from "../napi.cjs";
++var { NapiServer } = napi2;
++var Server = class _Server {
++  #inner;
++  constructor(inner) {
++    this.#inner = inner;
++  }
++  static bind(addr, certPem, keyPem) {
++    return new _Server(NapiServer.bind(addr, certPem, keyPem));
++  }
++  async accept() {
++    const inner = await this.#inner.accept();
++    if (!inner) return null;
++    return new Request(inner);
++  }
++  close() {
++    this.#inner.close();
++  }
++};
++
++// node_modules/.bun/@moq+web-transport@0.1.6/node_modules/@moq/web-transport/src/index.ts
++function install() {
++  if ("WebTransport" in globalThis) return false;
++  globalThis.WebTransport = Session;
++  globalThis.WebTransportError ??= WebTransportError;
++  return true;
++}
++var index_default = Session;
++export {
++  Request,
++  Server,
++  WebTransportError,
++  index_default as default,
++  install
++};
+diff --git a/package.json b/package.json
+index 08e0cc072a24b46161c88ee01995bba8259bff23..38d2adb28090db28d554828c5467c0a98ef74845 100644
+--- a/package.json
++++ b/package.json
+@@ -16,9 +16,12 @@
+ 		]
+ 	},
+ 	"exports": {
+-		".": "./src/index.ts"
++		".": {
++			"types": "./dist/index.d.ts",
++			"default": "./dist/index.js"
++		}
+ 	},
+-	"types": "./src/index.ts",
++	"types": "./dist/index.d.ts",
+ 	"files": [
+ 		"./src",
+ 		"napi.cjs",

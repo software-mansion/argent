@@ -1,12 +1,12 @@
 /**
  * MoQ client for the remote simulator-server blueprint. The protocol itself
  * lives in `@swmansion/argent-cloud-sdk`; this module only adds the
- * argent-specific pieces — endpoint resolution via the Argent Cloud CLI, the
- * Node WebTransport polyfill, and `Buffer` screenshots.
+ * argent-specific pieces — endpoint resolution via the Argent Cloud CLI, QUIC
+ * for Node, and `Buffer` screenshots.
  */
 
 import { MoqDeviceSession, connectMoq, type InputMessage } from "@swmansion/argent-cloud-sdk";
-import { installNodeWebTransport } from "@swmansion/argent-cloud-sdk/node";
+import type QuicSession from "@moq/web-transport";
 import { moqInfo, type MoqInfo } from "./sim-remote";
 
 const PUBLISH_PATH = "argent";
@@ -25,38 +25,91 @@ export async function openMoqClient(udid: string): Promise<MoqClient> {
   return openMoqClientFromInfo(await moqInfo(udid));
 }
 
+/** The relay drops a QUIC session after 20 to 40 s without traffic. */
+const KEEP_ALIVE_MS = 10_000;
+
+type Quic = { available: true } | { available: false; cause: Error };
+
+let quic: Promise<Quic> | undefined;
 let warnedNoQuic = false;
 
-/**
- * The SDK's reason says what is wrong in any Node process. Which command
- * allows an install script depends on the package manager and its version,
- * and the process to restart is this tool server: both are Argent's to say.
- */
 const QUIC_MODULE_FIX =
-  "The command for each package manager is at " +
-  "https://docs.swmansion.com/argent/docs/cloud/integrations/argent/#the-quic-module. " +
-  "The process to restart is Argent's tool server: run `argent server stop`, " +
-  "and the next tool call starts a new one.";
+  "See https://docs.swmansion.com/argent/docs/cloud/integrations/argent/#the-quic-module. " +
+  "After the fix, run `argent server stop`, and the next tool call starts a new tool server.";
+
+/** Defines `globalThis.WebTransport`, which Node lacks and the SDK connects with. */
+async function installQuic(): Promise<Quic> {
+  try {
+    const { default: Session, WebTransportError } = await import("@moq/web-transport");
+    class WebTransport extends Session {
+      constructor(url: string | URL, options?: object) {
+        super(url, options);
+        void this.ready.then(
+          () => keepAlive(this),
+          () => {}
+        );
+      }
+    }
+    Object.assign(globalThis, { WebTransport, WebTransportError });
+    return { available: true };
+  } catch (err) {
+    return {
+      available: false,
+      cause: new Error(`QUIC is unavailable: ${nativeLoadFailure(err)}.`, { cause: err }),
+    };
+  }
+}
 
 /**
- * Without the native QUIC module the SDK reaches only an endpoint that offers a
- * WebSocket. The connect error then says only that no transport is available,
- * so the reason the SDK gave for the missing module goes with it, followed by
- * how to fix an Argent installation. The agent has nothing else to act on.
+ * The native loader tries several files and blames an npm bug whatever went
+ * wrong, with one error per file in the `cause` chain. One that is not a missing
+ * file is the real reason, such as a glibc that is too old.
+ */
+function nativeLoadFailure(err: unknown): string {
+  for (let e = err; e instanceof Error; e = e.cause) {
+    if (!/^Cannot find /.test(e.message)) {
+      return `its native module did not load (${e.message.split("\n")[0]})`;
+    }
+  }
+  return `no native module is installed for ${process.platform}-${process.arch}`;
+}
+
+/**
+ * Sends an empty datagram, which the relay ignores, to keep an idle session
+ * open. A stream has one writer and `@moq/net` wants one too, so it gets its own
+ * stream through `createWritable`, which it prefers over `writable`.
+ */
+function keepAlive(session: QuicSession): void {
+  const writer = session.datagrams.writable.getWriter();
+  Object.assign(session.datagrams, {
+    createWritable: () => new WritableStream<Uint8Array>({ write: (chunk) => writer.write(chunk) }),
+  });
+  const timer = setInterval(() => {
+    writer.write(new Uint8Array()).catch(() => clearInterval(timer));
+  }, KEEP_ALIVE_MS);
+  timer.unref();
+  void session.closed.finally(() => clearInterval(timer)).catch(() => {});
+}
+
+/**
+ * Connects over QUIC, or over the WebSocket of the endpoint when QUIC does not
+ * work: the native module does not load here, or the network drops UDP. The SDK
+ * picks, giving QUIC a head start. When neither connects and the module is the
+ * cause, the error has to say so: the SDK reports only that no transport works.
  */
 async function connect(info: MoqInfo) {
-  const quic = await installNodeWebTransport();
-  if (quic.available) return connectMoq(info);
+  const loaded = await (quic ??= installQuic());
+  if (loaded.available) return connectMoq(info);
   try {
     const connection = await connectMoq(info);
     if (!warnedNoQuic) {
       warnedNoQuic = true;
-      process.stderr.write(`[moq] connected over WebSocket. ${quic.cause.message}\n`);
+      process.stderr.write(`[moq] connected over WebSocket. ${loaded.cause.message}\n`);
     }
     return connection;
   } catch (err) {
     const failure = err instanceof Error ? err.message : String(err);
-    throw new Error(`${failure}. ${quic.cause.message} ${QUIC_MODULE_FIX}`, { cause: err });
+    throw new Error(`${failure}. ${loaded.cause.message} ${QUIC_MODULE_FIX}`, { cause: err });
   }
 }
 
