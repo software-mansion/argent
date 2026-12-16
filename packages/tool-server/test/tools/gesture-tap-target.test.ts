@@ -836,6 +836,321 @@ describe("gesture-tap element targets", () => {
     });
   });
 
+  it("taps an iOS row clear of the floating search bar, and refuses one under it", async () => {
+    const row = (label: string, y: number): DescribeNode => ({
+      role: "AXButton",
+      label,
+      frame: { x: 0.043, y, width: 0.915, height: 0.064 },
+      children: [],
+    });
+    const settings = (...rows: DescribeNode[]): DescribeTreeData => ({
+      source: "xcuitest-runner",
+      tree: {
+        role: "Application",
+        frame: { x: 0, y: 0, width: 1, height: 1 },
+        children: [
+          {
+            role: "CollectionView",
+            scrollable: true,
+            frame: { x: 0, y: 0, width: 1, height: 1 },
+            children: rows,
+          },
+          {
+            role: "Toolbar",
+            frame: { x: 0, y: 0, width: 1, height: 1 },
+            children: [
+              {
+                role: "AXTextField",
+                label: "Search",
+                frame: { x: 0.075, y: 0.919, width: 0.851, height: 0.034 },
+                children: [],
+              },
+            ],
+          },
+        ],
+      },
+    });
+
+    const tappedY = () => sent.find((c) => c.type === "Down")!.y;
+
+    screen = settings(row("Battery", 0.785), row("General", 0.849), row("Accessibility", 0.913));
+    await tool.execute(services, { udid: UDID, selector: { text: "General" } });
+    expect(tappedY()).toBeGreaterThan(0.849);
+    expect(tappedY()).toBeLessThan(0.88);
+
+    sent.length = 0;
+    screen = settings(row("Battery", 0.785), row("General", 0.851));
+    await tool.execute(services, { udid: UDID, selector: { text: "General" } });
+    expect(tappedY()).toBeLessThan(0.88);
+
+    sent.length = 0;
+    screen = settings(row("Bluetooth", 0.785), row("Battery", 0.849), row("General", 0.913));
+    expect(
+      await errorCode(tool.execute(services, { udid: UDID, selector: { text: "General" } }))
+    ).toBe(FAILURE_CODES.ELEMENT_COVERED);
+    expect(sent).toEqual([]);
+
+    await tool.execute(services, { udid: UDID, selector: { text: "Bluetooth" } });
+    expect(tappedY()).toBeCloseTo(0.817);
+  });
+
+  it("keeps clear of the search bar of an iOS simulator's flat read, not of its scroll bar", async () => {
+    const info: DescribeNode = {
+      role: "AXButton",
+      label: "More Info",
+      frame: { x: 0.9, y: 0.6, width: 0.06, height: 0.04 },
+      children: [],
+    };
+    const row = (label: string, y: number): DescribeNode => ({
+      role: "AXButton",
+      label,
+      frame: { x: 0.04, y, width: 0.92, height: 0.059 },
+      children: [],
+    });
+    screen = {
+      source: "ax-service",
+      tree: {
+        role: "AXGroup",
+        frame: { x: 0, y: 0, width: 1, height: 1 },
+        children: [
+          {
+            role: "AXGroup",
+            label: "Toolbar",
+            frame: { x: 0, y: 0, width: 1, height: 1 },
+            children: [],
+          },
+          row("General", 0.435),
+          info,
+          row("Siri", 0.857),
+          row("StandBy", 0.911),
+          {
+            role: "AXTextField",
+            value: "Search",
+            frame: { x: 0.07, y: 0.924, width: 0.861, height: 0.032 },
+            children: [],
+          },
+          {
+            role: "AXButton",
+            label: "Dictate",
+            frame: { x: 0.85, y: 0.928, width: 0.043, height: 0.025 },
+            children: [],
+          },
+          {
+            role: "AXAdjustable",
+            label: "Vertical scroll bar, 2 pages",
+            value: "0%",
+            frame: { x: 0.918, y: 0.133, width: 0.075, height: 0.796 },
+            children: [],
+          },
+        ],
+      },
+    };
+
+    await tool.execute(services, { udid: UDID, selector: { text: "General" } });
+    expect(sent[0]).toMatchObject({ y: expect.closeTo(0.4645) });
+
+    sent.length = 0;
+    await tool.execute(services, { udid: UDID, selector: { text: "More Info" } });
+    expect(sent[0]).toMatchObject({ x: expect.closeTo(0.93), y: expect.closeTo(0.62) });
+
+    sent.length = 0;
+    await tool.execute(services, { udid: UDID, selector: { text: "Siri" } });
+    expect(sent[0]!.y).toBeLessThan(0.875);
+
+    expect(
+      await errorCode(tool.execute(services, { udid: UDID, selector: { text: "StandBy" } }))
+    ).toBe(FAILURE_CODES.ELEMENT_COVERED);
+
+    sent.length = 0;
+    await tool.execute(services, { udid: UDID, selector: { text: "Dictate" } });
+    expect(sent[0]).toMatchObject({ x: expect.closeTo(0.8715), y: expect.closeTo(0.9405) });
+
+    screen.tree.children.splice(3, 0, {
+      role: "AXSwitch",
+      label: "Airplane Mode",
+      value: "0",
+      frame: { x: 0.04, y: 0.905, width: 0.92, height: 0.059 },
+      tapPoint: { x: 0.87, y: 0.9345 },
+      children: [],
+    });
+    sent.length = 0;
+    expect(
+      await errorCode(tool.execute(services, { udid: UDID, selector: { text: "Airplane Mode" } }))
+    ).toBe(FAILURE_CODES.ELEMENT_COVERED);
+    expect(sent).toEqual([]);
+  });
+
+  it("taps an iOS row above a tab bar at its center", async () => {
+    const node = (role: string, label: string, frame: DescribeNode["frame"]): DescribeNode => ({
+      role,
+      label,
+      frame,
+      children: [],
+    });
+    screen = {
+      source: "ax-service",
+      tree: {
+        role: "AXGroup",
+        frame: { x: 0, y: 0, width: 1, height: 1 },
+        children: [
+          node("AXButton", "Wallet", { x: 0, y: 0.848, width: 1, height: 0.052 }),
+          node("AXButton", "Recents", { x: 0, y: 0.89, width: 1, height: 0.052 }),
+          ...["Home", "Search", "Library", "Profile"].map((label, i) =>
+            node("AXButton", label, { x: i * 0.25, y: 0.905, width: 0.25, height: 0.058 })
+          ),
+        ],
+      },
+    };
+
+    await tool.execute(services, { udid: UDID, selector: { text: "Wallet" } });
+    expect(sent[0]).toMatchObject({ y: expect.closeTo(0.874) });
+  });
+
+  it("taps an iOS back button over a row scrolled under the navigation bar", async () => {
+    screen = {
+      source: "xcuitest-runner",
+      tree: {
+        role: "Application",
+        frame: { x: 0, y: 0, width: 1, height: 1 },
+        children: [
+          {
+            role: "NavigationBar",
+            frame: { x: 0, y: 0.062, width: 1, height: 0.067 },
+            children: [
+              {
+                role: "AXButton",
+                label: "Settings",
+                identifier: "BackButton",
+                frame: { x: 0.043, y: 0.062, width: 0.117, height: 0.054 },
+                children: [],
+              },
+            ],
+          },
+          {
+            role: "Table",
+            scrollable: true,
+            frame: { x: 0, y: 0, width: 1, height: 1 },
+            children: [
+              {
+                role: "AXTextField",
+                label: "Name",
+                frame: { x: 0.043, y: 0.082, width: 0.915, height: 0.065 },
+                children: [],
+              },
+            ],
+          },
+        ],
+      },
+    };
+
+    await tool.execute(services, { udid: UDID, selector: { identifier: "BackButton" } });
+    expect(sent[0]).toMatchObject({ x: expect.closeTo(0.1015), y: expect.closeTo(0.089) });
+  });
+
+  it("keeps the touch area only of text fields floating over content in the lower half", async () => {
+    const node = (
+      role: string,
+      label: string,
+      frame: DescribeNode["frame"],
+      children: DescribeNode[] = []
+    ): DescribeNode => ({ role, label, frame, children });
+    const save = () => node("AXButton", "Save", { x: 0.2, y: 0.69, width: 0.6, height: 0.06 });
+    const field = (y: number) =>
+      node("AXTextField", "Name", { x: 0.1, y, width: 0.8, height: 0.04 });
+    const cell = (y: number) => node("AXButton", "Cell", { x: 0, y, width: 1, height: 0.06 });
+    const tapSave = async (source: DescribeTreeData["source"], children: DescribeNode[]) => {
+      screen = {
+        source,
+        tree: { role: "Application", frame: { x: 0, y: 0, width: 1, height: 1 }, children },
+      };
+      sent.length = 0;
+      await tool.execute(services, { udid: UDID, selector: { text: "Save" } });
+      return sent[0]!.y;
+    };
+
+    const window = (children: DescribeNode[]) =>
+      node("Other", "", { x: 0, y: 0, width: 1, height: 1 }, children);
+    expect(await tapSave("xcuitest-runner", [window([save(), field(0.76)])])).toBeCloseTo(0.72);
+    expect(await tapSave("ax-service", [cell(0.75), save(), field(0.76)])).toBeLessThan(0.708);
+    const upper = node("AXButton", "Save", { x: 0.2, y: 0.19, width: 0.6, height: 0.06 });
+    expect(await tapSave("ax-service", [cell(0.25), upper, field(0.26)])).toBeCloseTo(0.22);
+    const list = {
+      ...node("CollectionView", "", { x: 0, y: 0, width: 1, height: 1 }),
+      scrollable: true,
+    };
+    expect(
+      await tapSave("xcuitest-runner", [{ ...list, children: [cell(0.75), save(), field(0.76)] }])
+    ).toBeCloseTo(0.72);
+  });
+
+  it("taps a message just above an iOS chat composer", async () => {
+    const bubble = (label: string, y: number): DescribeNode => ({
+      role: "AXButton",
+      label,
+      frame: { x: 0.1, y, width: 0.6, height: 0.044 },
+      children: [],
+    });
+    screen = {
+      source: "xcuitest-runner",
+      tree: {
+        role: "Application",
+        frame: { x: 0, y: 0, width: 1, height: 1 },
+        children: [
+          {
+            role: "CollectionView",
+            scrollable: true,
+            frame: { x: 0, y: 0, width: 1, height: 1 },
+            children: [bubble("Older", 0.78), bubble("Last", 0.84)],
+          },
+          {
+            role: "AXTextField",
+            label: "Message",
+            frame: { x: 0.15, y: 0.899, width: 0.8, height: 0.044 },
+            children: [],
+          },
+        ],
+      },
+    };
+
+    await tool.execute(services, { udid: UDID, selector: { text: "Last" } });
+    expect(sent[0]!.y).toBeGreaterThan(0.84);
+    expect(sent[0]!.y).toBeLessThan(0.877);
+  });
+
+  it("taps each item of an iOS menu at its center", async () => {
+    const item = (label: string, y: number): DescribeNode => ({
+      role: "AXButton",
+      label,
+      frame: { x: 0.3, y, width: 0.6, height: 0.052 },
+      children: [],
+    });
+    screen = {
+      source: "ax-service",
+      tree: {
+        role: "AXGroup",
+        frame: { x: 0, y: 0, width: 1, height: 1 },
+        children: [
+          {
+            role: "AXButton",
+            label: "dismiss popup",
+            frame: { x: 0, y: 0, width: 1, height: 1 },
+            children: [],
+          },
+          item("Copy", 0.4),
+          item("Share", 0.452),
+          item("Rename", 0.504),
+        ],
+      },
+    };
+
+    for (const label of ["Copy", "Share", "Rename"]) {
+      sent.length = 0;
+      await tool.execute(services, { udid: UDID, selector: { text: label } });
+      const own = (screen.tree.children.find((n) => n.label === label) as DescribeNode).frame;
+      expect(sent[0]).toMatchObject({ y: expect.closeTo(own.y + own.height / 2) });
+    }
+  });
+
   it("takes exactly one target", async () => {
     show(button("Save", 0.1));
 
