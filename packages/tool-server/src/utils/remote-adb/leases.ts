@@ -191,15 +191,19 @@ function parseOwnName(name: string): { pid: number; tag: string } | null {
  * stopped tool server left running, or one this process started without
  * learning it, after a lost or failed start answer.
  */
-function isStray(instance: RemoteAdbInstance): boolean {
+function isStray(instance: RemoteAdbInstance, stopping: ReadonlySet<string>): boolean {
   const owner = parseOwnName(instance.name);
   if (!owner) return false;
   if (owner.pid !== process.pid) return !isProcessAlive(owner.pid);
-  if (starting.has(owner.tag)) return false;
+  if (starting.has(owner.tag) || stopping.has(instance.id)) return false;
   return ![...leases.values()].some((lease) => lease.instance.id === instance.id);
 }
 
-async function stopStrays(cloud: RemoteAdbCloud): Promise<void> {
+/** Stops the stray devices on `cloud`, except those in `stopping`, by instance id. */
+async function stopStrays(
+  cloud: RemoteAdbCloud,
+  stopping: ReadonlySet<string> = new Set()
+): Promise<void> {
   let running: RemoteAdbInstance[];
   try {
     running = await cloud.running();
@@ -207,7 +211,7 @@ async function stopStrays(cloud: RemoteAdbCloud): Promise<void> {
     log(`could not list ${cloud.label} devices: ${describe(err)}`);
     return;
   }
-  for (const instance of running.filter(isStray)) {
+  for (const instance of running.filter((i) => isStray(i, stopping))) {
     await cloud
       .stop(instance)
       .then(() => log(`stopped ${instance.name}, which no tool server drives`))
@@ -757,10 +761,11 @@ async function drainBackground(budget: Promise<void>): Promise<void> {
 export async function releaseRemoteAdbLeases(): Promise<void> {
   closing = true;
   shutdown.abort(new Error("the tool server is stopping"));
+  const stopping = new Set([...leases.values()].map((lease) => lease.instance.id));
   for (const lease of [...leases.values()]) {
     void inBackground(endLease(lease, "the tool server stopped", true));
   }
-  for (const cloud of usedClouds) void inBackground(stopStrays(cloud));
+  for (const cloud of usedClouds) void inBackground(stopStrays(cloud, stopping));
   let timer: ReturnType<typeof setTimeout> | undefined;
   const budget = new Promise<void>((resolve) => {
     timer = setTimeout(resolve, SHUTDOWN_BUDGET_MS);
