@@ -66,6 +66,10 @@ import { networkLogsTool } from "../tools/network/network-logs";
 import { networkRequestTool } from "../tools/network/network-request";
 import { createNetworkCaptureStartTool } from "../tools/network/network-capture-start";
 import { createNetworkCaptureStopTool } from "../tools/network/network-capture-stop";
+import { createDeviceLogsStartTool } from "../tools/device-logs/device-logs-start";
+import { createDeviceLogsTool } from "../tools/device-logs/device-logs";
+import { createDeviceLogsStopTool } from "../tools/device-logs/device-logs-stop";
+import { deviceLogCaptureBlueprint } from "../blueprints/device-log-capture";
 import { createDescribeTool } from "../tools/describe";
 import { createUiTreeTool } from "../tools/ui-tree";
 import { createForegroundAppTool } from "../tools/foreground-app";
@@ -150,6 +154,7 @@ export function createRegistry(): Registry {
   registry.registerBlueprint(iosDeviceRunnerBlueprint);
   registry.registerBlueprint(jsRuntimeDebuggerBlueprint);
   registry.registerBlueprint(networkInspectorBlueprint);
+  registry.registerBlueprint(deviceLogCaptureBlueprint);
   registry.registerBlueprint(reactProfilerSessionBlueprint);
   registry.registerBlueprint(nativeProfilerSessionBlueprint);
   registry.registerBlueprint(screenRecordingSessionBlueprint);
@@ -219,6 +224,9 @@ export function createRegistry(): Registry {
   registry.registerTool(networkRequestTool);
   registry.registerTool(createNetworkCaptureStartTool(registry));
   registry.registerTool(createNetworkCaptureStopTool(registry));
+  registry.registerTool(createDeviceLogsStartTool(registry));
+  registry.registerTool(createDeviceLogsTool(registry));
+  registry.registerTool(createDeviceLogsStopTool(registry));
   registry.registerTool(createAwaitNetworkRequestTool(registry));
   registry.registerTool(createDescribeTool(registry));
   registry.registerTool(createUiTreeTool(registry));
