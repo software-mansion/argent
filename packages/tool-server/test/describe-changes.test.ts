@@ -218,6 +218,29 @@ describe("describe changes", () => {
     expect(recordScreenChanges("d", [on], undefined, "ax-service", "new")).toBeUndefined();
   });
 
+  it("pairs an element by its ref when a look-alike's coming puts its label in its key", () => {
+    const id = "android:id/switch_widget";
+    const useWifi = el("Switch", "Use Wi-Fi", 0.2, { identifier: id, checked: true });
+    recordScreenChanges("d", [useWifi], new Map([[useWifi, "e58"]]), "uiautomator");
+
+    const off = el("Switch", "Use Wi-Fi", 0.2, { identifier: id });
+    const scanning = el("Switch", "Wi-Fi scanning", 0.4, { identifier: id });
+    const lines = recordScreenChanges(
+      "d",
+      [off, scanning],
+      new Map([
+        [off, "e58"],
+        [scanning, "e64"],
+      ]),
+      "uiautomator"
+    );
+
+    expect(lines).toEqual([
+      `+ [e64] Switch "Wi-Fi scanning" id="${id}"`,
+      `~ [e58] Switch "Use Wi-Fi" id="${id}" (was [checked])`,
+    ]);
+  });
+
   it("keeps removals in view when it caps a large change", () => {
     recordScreenChanges(
       "d",

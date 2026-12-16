@@ -184,7 +184,7 @@ export function createRunSequenceTool(
 Use when every consecutive step is known in advance (scroll sweeps, type + enter, a known tap path). To fill text fields, call \`fill\` with each field's \`ref\` instead of tap and \`keyboard\` steps. Stops at the first error or unmet wait (\`success=false\`) and returns \`{ completed, total, steps }\` normally; compare \`completed\` with \`total\` to check for partial failure. Any \`{{secret:...}}\` skips the final capture, so type + submit secrets in one sequence.
 
 Allowed tools (coords are [0,1] screen fractions; ? = optional):
-  gesture-tap: x, y, clickCount?<flag:macos-apps>, button?, modifiers?</flag:macos-apps>
+  gesture-tap: ref or selector or x, y; clickCount?<flag:macos-apps>, button?, modifiers?</flag:macos-apps>
   gesture-swipe: fromX, fromY, toX, toY, durationMs?, momentum?
   gesture-scroll: x, y, deltaX?, deltaY?, durationMs?  [chromium<flag:macos-apps>/macos</flag:macos-apps>]
   gesture-drag: fromX, fromY, toX, toY, durationMs?, momentum?  [chromium<flag:macos-apps>/macos</flag:macos-apps>]

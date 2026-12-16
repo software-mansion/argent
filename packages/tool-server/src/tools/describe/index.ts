@@ -28,6 +28,9 @@ import { consumeSettledTree } from "../../utils/settled-tree-cache";
 // Renders the adapter-internal `tree` to text and drops it, so the caller (LLM)
 // never pays for the JSON tree. Most pruning stays in the per-platform adapters.
 // Vega is remote-driven, so nothing there takes a ref.
+// The read an MCP server or `argent run` makes after an action leaves the base
+// of `changes` alone, unless it asks for them, so a later describe with
+// `changes` compares against the describe the agent read.
 function withDescription(
   deviceId: string,
   data: DescribeTreeData,
@@ -35,15 +38,17 @@ function withDescription(
   options?: InvokeToolOptions
 ): DescribeResult {
   const raw = params.raw;
+  const automatic = options?.reuseSettledTree === true && params.changes !== true;
   const opts = { source: data.source, raw };
   const items = layoutDescribeTree(data.tree, opts);
   const refs =
     raw || data.source === "vega-automation"
       ? undefined
       : assignElementRefs(deviceId, layoutNodes(items), data.source);
-  const changes = raw
-    ? undefined
-    : recordScreenChanges(deviceId, layoutNodes(items), refs, data.source, options?.session);
+  const changes =
+    raw || automatic
+      ? undefined
+      : recordScreenChanges(deviceId, layoutNodes(items), refs, data.source, options?.session);
   const withChanges = params.changes === true && changes !== undefined ? { changes } : {};
   const out: DescribeResult = {
     description: formatDescribeTree(data.tree, { ...opts, refs }, items),
@@ -224,7 +229,7 @@ const zodSchema = z.object({
     .boolean()
     .optional()
     .describe(
-      "Also return `changes`: what appeared (+), went (-), or changed value, state, or label (~) since your last describe of this device (not raw), at most 12 lines. Absent without an earlier describe."
+      "Also return `changes`: what appeared (+), went (-), or changed value, state, or label (~) since your last describe of this device (not raw; the read after an action counts over MCP and with `argent run --diff`), at most 12 lines. Absent without an earlier describe."
     ),
 });
 
@@ -237,7 +242,7 @@ export function createDescribeTool(registry: Registry): ToolDefinition<Params, D
     longRunning: true,
     description: `Read the accessibility / DOM element tree (or focused/focusable elements on TV; no screenshot—call \`screenshot\` for pixels). Physical iPhone: covers only the \`launch-app\` target (launch \`com.apple.springboard\` for system dialogs). Android: system UI shows only when the user opened it (notification shade, quick settings, lock screen).<flag:harmonyos> HarmonyOS (\`source: "harmony-uitest"\`): top-level children are windows keyed by bundle id; suspended display dumps last frame with \`hint\`.</flag:harmonyos><flag:macos-apps> Mac app: frames are fractions of the app window (expanded for sheets/menus).</flag:macos-apps>
 Use when no fresh tree covers the screen (interaction tools attach one after each action).
-Returns \`{ description, source, hint? }\`: normalized \`[0,1]\` tap points \`@(x,y)\` for routine controls and full \`(x,y,w,h)\` bounds for scrollables, sliders, dialogs, opaque surfaces, large images, wide switches without a resolved tap point, and clipped or off-viewport/zero-area nodes (use \`raw: true\` for all frames). A line starting \`[eN]\` is an element that takes an action, and \`eN\` its ref, which stays the same while the element stays on screen (not with \`raw\`); look-alikes on rows with the same text keep theirs only while nothing on screen moves, comes, or goes. Tap it with \`gesture-tap\` \`ref\`. Tap \`@(x,y)\` directly, or \`tap=(x,y)\` when shown, else frame center (for off-viewport or zero-area bounds, scroll into view if scrollable and re-check bounds before tapping). No occlusion info; call \`screenshot\` if a tap hits an overlay or a field shows its placeholder as value. Fails if the tree backend is unreachable. For UIKit views use \`native-find-views\`; for React Native components use \`debugger-component-tree\`.`,
+Returns \`{ description, source, hint? }\`: normalized \`[0,1]\` tap points \`@(x,y)\` for routine controls and full \`(x,y,w,h)\` bounds for scrollables, sliders, dialogs, opaque surfaces, large images, wide switches without a resolved tap point, and clipped or off-viewport/zero-area nodes (use \`raw: true\` for all frames). A line starting \`[eN]\` is an element that takes an action, and \`eN\` its ref, which stays the same while the element stays on screen (not with \`raw\`); look-alikes on rows with the same text keep theirs only while nothing on screen moves, comes, or goes. Tap an element by \`ref\`, else at \`@(x,y)\`, \`tap=(x,y)\` when shown, or frame center (for off-viewport or zero-area bounds, scroll into view if scrollable and re-check bounds before tapping). No occlusion info; call \`screenshot\` if a tap hits an overlay or a field shows its placeholder as value. Fails if the tree backend is unreachable. For UIKit views use \`native-find-views\`; for React Native components use \`debugger-component-tree\`.`,
     zodSchema,
     alwaysLoad: true,
     searchHint:

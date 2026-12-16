@@ -46,13 +46,38 @@ function centerInside(inner: DescribeNode, outer: DescribeNode): boolean {
   return cx >= f.x && cx <= f.x + f.width && cy >= f.y && cy <= f.y + f.height;
 }
 
-function lookAlikesOf(n: DescribeNode, data: DescribeTreeData): DescribeNode[] {
-  const identity = ownIdentity(n, data.source);
-  return nodes(data.tree).filter((o) => ownIdentity(o, data.source) === identity);
+type IdentityOf = (n: DescribeNode, data: DescribeTreeData) => string;
+
+const withHint: IdentityOf = (n, data) => ownIdentity(n, data.source);
+
+// A Compose field can draw another label with focus, so a drawn label is no
+// part of what the field is.
+const withoutDrawnHint: IdentityOf = (n, data) =>
+  ownIdentity(n.hintDrawn ? { ...n, hint: undefined } : n, data.source);
+
+function lookAlikesOf(n: DescribeNode, data: DescribeTreeData, identityOf: IdentityOf) {
+  const identity = identityOf(n, data);
+  return nodes(data.tree).filter((o) => identityOf(o, data) === identity);
 }
 
 function hasOnlyLabel(n: DescribeNode, lookAlikes: readonly DescribeNode[]): boolean {
   return lookAlikes.filter((o) => o.label === n.label).length === 1;
+}
+
+function holdsTargetPlace(
+  focused: DescribeNode,
+  after: DescribeTreeData,
+  node: DescribeNode,
+  data: DescribeTreeData,
+  identityOf: IdentityOf
+): boolean {
+  if (identityOf(focused, after) !== identityOf(node, data)) return false;
+  const before = lookAlikesOf(node, data, identityOf);
+  const now = lookAlikesOf(focused, after, identityOf);
+  if (focused.label === node.label && hasOnlyLabel(node, before) && hasOnlyLabel(focused, now)) {
+    return true;
+  }
+  return before.length === now.length && before.indexOf(node) === now.indexOf(focused);
 }
 
 // The keyboard can scroll the tapped field and move other fields on or off
@@ -68,16 +93,13 @@ function isTargetField(
 ): boolean {
   if (centerInside(focused, node)) return true;
   if (isWebTree(data) && centerInside(node, focused)) return true;
-  const identity = ownIdentity(focused, data.source);
-  const isNew = !nodes(data.tree).some((n) => ownIdentity(n, data.source) === identity);
-  if (isNew) return true;
-  if (identity !== ownIdentity(node, data.source)) return false;
-  const before = lookAlikesOf(node, data);
-  const now = lookAlikesOf(focused, after);
-  if (focused.label === node.label && hasOnlyLabel(node, before) && hasOnlyLabel(focused, now)) {
-    return true;
-  }
-  return before.length === now.length && before.indexOf(node) === now.indexOf(focused);
+  const identity = withoutDrawnHint(focused, after);
+  const isNew = !nodes(data.tree).some((n) => withoutDrawnHint(n, data) === identity);
+  return (
+    isNew ||
+    holdsTargetPlace(focused, after, node, data, withHint) ||
+    holdsTargetPlace(focused, after, node, data, withoutDrawnHint)
+  );
 }
 
 function fillTargetError(
@@ -120,11 +142,17 @@ export async function focusTarget(
   target: ElementTarget,
   options?: ToolContext
 ): Promise<void> {
-  const { node, point, data } = await readTarget(registry, device, services, target);
+  const { node, point, data } = await readTarget(registry, device, services, target, true);
   if (!takesText(node, data)) {
     throw fillTargetError(
       "FILL_TARGET_NOT_TEXT_FIELD",
       `${targetLabel(target)} (${node.role}) is not a text field. Nothing was tapped or typed.`
+    );
+  }
+  if (node.disabled) {
+    throw fillTargetError(
+      "FILL_TARGET_NOT_TEXT_FIELD",
+      `${targetLabel(target)} is a disabled text field. Nothing was tapped or typed.`
     );
   }
   const before = focusedField(data);
@@ -139,6 +167,14 @@ export async function focusTarget(
     ownIdentity(focused, data.source) === ownIdentity(before, data.source) &&
     centerInside(focused, before);
   const { focused, after } = await awaitFocusMoved(registry, device, services, stillOnBefore);
+  // A field that had focus keeps it when the tap gives no field focus, also
+  // once it scrolls away.
+  if (!focused && before !== undefined && !targetHadFocus) {
+    throw fillTargetError(
+      "FILL_TARGET_NOT_FOCUSED",
+      `The tap on ${targetLabel(target)} gave no field on the screen focus. Nothing was typed.`
+    );
+  }
   if (focused && (stillOnBefore(focused) || !isTargetField(focused, after, node, data))) {
     throw fillTargetError(
       "FILL_TARGET_NOT_FOCUSED",

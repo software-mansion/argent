@@ -35,6 +35,8 @@ describe("deriveUiAutomatorRole", () => {
     ["android.widget.Button", "Button"],
     ["android.widget.ImageButton", "Button"],
     ["android.widget.EditText", "TextField"],
+    ["android.widget.AutoCompleteTextView", "TextField"],
+    ["android.widget.MultiAutoCompleteTextView", "TextField"],
     ["android.widget.TextView", "StaticText"],
     ["android.widget.ImageView", "Image"],
     ["android.widget.Switch", "Switch"],

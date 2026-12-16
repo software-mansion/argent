@@ -21,6 +21,7 @@ vi.mock("../../src/tools/describe/platforms/android", async (importOriginal) => 
 }));
 
 import { FAILURE_CODES, getFailureSignal, type Registry } from "@argent/registry";
+import { layoutDescribeTree, layoutNodes } from "../../src/tools/describe/format-tree";
 import { createGestureTapTool } from "../../src/tools/gesture-tap";
 import { assignElementRefs, resetElementRefs } from "../../src/utils/element-refs";
 
@@ -200,7 +201,9 @@ describe("gesture-tap element targets", () => {
         },
       ],
     };
-    assignElementRefs(UDID, show(row), "xcuitest-runner");
+    show(row);
+    const items = layoutDescribeTree(screen.tree, { source: "xcuitest-runner" });
+    assignElementRefs(UDID, layoutNodes(items), "xcuitest-runner");
 
     await tool.execute(services, { udid: UDID, ref: "e1" });
     await tool.execute(services, { udid: UDID, selector: { text: "Dark mode" } });
@@ -335,36 +338,502 @@ describe("gesture-tap element targets", () => {
     expect(sent[0]).toMatchObject({ type: "Down" });
   });
 
-  it("taps the part of an element that a view drawn over it leaves free", async () => {
-    const row: DescribeNode = {
-      role: "LinearLayout",
-      label: "Display",
-      clickable: true,
-      frame: { x: 0.026, y: 0.929, width: 0.948, height: 0.068 },
+  it("refuses an app button under the keyboard that carries a key's identifier", async () => {
+    const key = (label: string, x: number, y: number, identifier?: string): DescribeNode => ({
+      role: identifier ? "AXButton" : "AXGroup",
+      label,
+      ...(identifier ? { identifier } : {}),
+      frame: { x, y, width: 0.095, height: 0.06 },
       children: [],
+    });
+    const rows = ["QWERTYUIOP", "ASDFGHJKL", "ZXCVBNM"];
+    screen = {
+      source: "ax-service",
+      tree: {
+        role: "AXGroup",
+        frame: { x: 0, y: 0, width: 1, height: 1 },
+        children: [
+          {
+            role: "AXButton",
+            label: "Continue",
+            identifier: "continue",
+            frame: { x: 0.1, y: 0.7, width: 0.8, height: 0.05 },
+            children: [],
+          },
+          ...rows.flatMap((row, r) =>
+            [...row].map((l, c) => key(l, 0.01 + c * 0.098, 0.675 + r * 0.062))
+          ),
+          key("shift", 0.01, 0.8, "shift"),
+          key("space", 0.25, 0.86, "space"),
+          key("delete", 0.86, 0.8, "delete"),
+          key("Return", 0.76, 0.86, "Return"),
+        ],
+      },
     };
-    const searchBar: DescribeNode = {
-      role: "LinearLayout",
-      label: "Search",
-      clickable: true,
-      frame: { x: 0.182, y: 0.908, width: 0.635, height: 0.062 },
-      children: [],
-    };
-    assignElementRefs(UDID, show(row, searchBar), "uiautomator");
 
-    await tool.execute(services, { udid: UDID, ref: "e1" });
+    expect(
+      await errorCode(tool.execute(services, { udid: UDID, selector: { identifier: "continue" } }))
+    ).toBe(FAILURE_CODES.ELEMENT_UNDER_KEYBOARD);
+    expect(sent).toEqual([]);
+  });
+
+  it("refuses an app button that an iOS 27 read lists among the keyboard's keys", async () => {
+    const key = (label: string, x: number, y: number, identifier?: string): DescribeNode => ({
+      role: identifier ? "AXButton" : "AXGroup",
+      label,
+      ...(identifier ? { identifier } : {}),
+      frame: { x, y, width: 0.098, height: 0.083 },
+      children: [],
+    });
+    const rows = ["QWERTYUIOP", "ASDFGHJKL", "ZXCVBNM"];
+    screen = {
+      source: "ax-service",
+      tree: {
+        role: "AXGroup",
+        frame: { x: 0, y: 0, width: 1, height: 1 },
+        children: [
+          ...rows.flatMap((row, r) =>
+            [...row].map((l, c) => key(l, 0.01 + c * 0.098, 0.627 + r * 0.082))
+          ),
+          {
+            role: "AXButton",
+            label: "Continue",
+            identifier: "continue",
+            frame: { x: 0.31, y: 0.807, width: 0.199, height: 0.051 },
+            children: [],
+          },
+          key("shift", 0.01, 0.791, "shift"),
+          key("space", 0.305, 0.875, "space"),
+          key("delete", 0.88, 0.791, "delete"),
+          key("Return", 0.78, 0.875, "Return"),
+        ],
+      },
+    };
+
+    expect(
+      await errorCode(tool.execute(services, { udid: UDID, selector: { text: "Continue" } }))
+    ).toBe(FAILURE_CODES.ELEMENT_UNDER_KEYBOARD);
+    expect(sent).toEqual([]);
+
+    await tool.execute(services, { udid: UDID, selector: { identifier: "Return" } });
+    expect(sent[0]).toMatchObject({ type: "Down" });
+  });
+
+  it("refuses a button under the iOS number pad, but taps its keys", async () => {
+    const key = (label: string, i: number): DescribeNode => ({
+      role: "AXButton",
+      label,
+      frame: {
+        x: 0.01 + (i % 3) * 0.33,
+        y: 0.7 + Math.floor(i / 3) * 0.07,
+        width: 0.32,
+        height: 0.065,
+      },
+      children: [],
+    });
+    const digits = ["1", "2 ABC", "3 DEF", "4 GHI", "5 JKL", "6 MNO", "7 PQRS", "8 TUV", "9 WXYZ"];
+    screen = {
+      source: "ax-service",
+      tree: {
+        role: "AXGroup",
+        frame: { x: 0, y: 0, width: 1, height: 1 },
+        children: [
+          {
+            role: "AXButton",
+            label: "Pay now",
+            frame: { x: 0.1, y: 0.8, width: 0.8, height: 0.05 },
+            children: [],
+          },
+          ...digits.map(key),
+          key("0", 10),
+          { ...key("delete", 11), identifier: "delete" },
+        ],
+      },
+    };
+
+    expect(
+      await errorCode(tool.execute(services, { udid: UDID, selector: { text: "Pay now" } }))
+    ).toBe(FAILURE_CODES.ELEMENT_UNDER_KEYBOARD);
+    expect(sent).toEqual([]);
+
+    await tool.execute(services, { udid: UDID, selector: { text: "5 JKL" } });
+    expect(sent[0]).toMatchObject({ type: "Down" });
+  });
+
+  it("refuses a button under the phone pad of an iOS 26 simulator", async () => {
+    const labels = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "Shift", "0", "Delete"];
+    const key = (label: string, i: number): DescribeNode => ({
+      role: "AXGroup",
+      label,
+      frame: {
+        x: 0.004 + (i % 3) * 0.331,
+        y: 0.675 + Math.floor(i / 3) * 0.062,
+        width: 0.331,
+        height: 0.062,
+      },
+      children: [],
+    });
+    screen = {
+      source: "ax-service",
+      tree: {
+        role: "AXGroup",
+        frame: { x: 0, y: 0, width: 1, height: 1 },
+        children: [
+          {
+            role: "AXButton",
+            label: "Pay now",
+            frame: { x: 0.391, y: 0.847, width: 0.217, height: 0.039 },
+            children: [],
+          },
+          ...labels.map(key),
+        ],
+      },
+    };
+
+    expect(
+      await errorCode(tool.execute(services, { udid: UDID, selector: { text: "Pay now" } }))
+    ).toBe(FAILURE_CODES.ELEMENT_UNDER_KEYBOARD);
+    expect(sent).toEqual([]);
+  });
+
+  it("refuses a button under the phone pad of a physical iPhone", async () => {
+    const labels = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "Shift", "0", "Delete"];
+    const key = (label: string, i: number): DescribeNode => ({
+      role: "Key",
+      label,
+      frame: {
+        x: 0.012 + (i % 3) * 0.329,
+        y: 0.647 + Math.floor(i / 3) * 0.069,
+        width: 0.329,
+        height: 0.069,
+      },
+      children: [],
+    });
+    screen = {
+      source: "xcuitest-runner",
+      tree: {
+        role: "Application",
+        frame: { x: 0, y: 0, width: 1, height: 1 },
+        children: [
+          {
+            role: "AXButton",
+            label: "Pay now",
+            frame: { x: 0.384, y: 0.836, width: 0.233, height: 0.042 },
+            children: [],
+          },
+          {
+            role: "Other",
+            identifier: "UIKeyboardLayoutStar Preview",
+            frame: { x: 0, y: 0.638, width: 1, height: 0.291 },
+            children: labels.map(key),
+          },
+        ],
+      },
+    };
+
+    expect(
+      await errorCode(tool.execute(services, { udid: UDID, selector: { text: "Pay now" } }))
+    ).toBe(FAILURE_CODES.ELEMENT_UNDER_KEYBOARD);
+    expect(sent).toEqual([]);
+  });
+
+  it("taps a button of an app's own PIN pad", async () => {
+    const labels = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "Face ID", "0", "Delete"];
+    const key = (label: string, i: number): DescribeNode => ({
+      role: "AXButton",
+      label,
+      frame: {
+        x: 0.05 + (i % 3) * 0.3,
+        y: 0.55 + Math.floor(i / 3) * 0.1,
+        width: 0.28,
+        height: 0.08,
+      },
+      children: [],
+    });
+    screen = {
+      source: "ax-service",
+      tree: {
+        role: "AXGroup",
+        frame: { x: 0, y: 0, width: 1, height: 1 },
+        children: labels.map(key),
+      },
+    };
+
+    await tool.execute(services, { udid: UDID, selector: { text: "Face ID" } });
+    expect(sent[0]).toMatchObject({ type: "Down", y: expect.closeTo(0.89) });
+  });
+
+  it("taps a tab whose label says more than a heading with the selector's text", async () => {
+    show(
+      {
+        role: "Heading",
+        label: "Search",
+        frame: { x: 0.1, y: 0.1, width: 0.5, height: 0.05 },
+        children: [],
+      },
+      {
+        ...button("Search, tab, 2 of 3", 0.9),
+        frame: { x: 0.33, y: 0.9, width: 0.33, height: 0.1 },
+      }
+    );
+
+    await tool.execute(services, { udid: UDID, selector: { text: "Search" } });
     expect(sent[0]).toMatchObject({
       type: "Down",
-      x: expect.closeTo(0.5),
-      y: expect.closeTo(0.9835),
+      x: expect.closeTo(0.495),
+      y: expect.closeTo(0.95),
     });
+  });
 
-    sent.length = 0;
-    show(row, { ...searchBar, frame: { x: 0, y: 0.9, width: 1, height: 0.1 } });
-    expect(await errorCode(tool.execute(services, { udid: UDID, ref: "e1" }))).toBe(
-      FAILURE_CODES.ELEMENT_COVERED
-    );
-    expect(sent).toEqual([]);
+  it("taps the result that shows a search field's text, not the field", async () => {
+    screen = {
+      source: "cdp-dom",
+      tree: {
+        role: "RootWebArea",
+        frame: { x: 0, y: 0, width: 1, height: 1 },
+        children: [
+          {
+            role: "input",
+            label: "Search cities",
+            value: "Paris",
+            focused: true,
+            frame: { x: 0.1, y: 0.05, width: 0.8, height: 0.05 },
+            children: [],
+          },
+          {
+            role: "button",
+            value: "Paris, France",
+            clickable: true,
+            frame: { x: 0.1, y: 0.2, width: 0.8, height: 0.05 },
+            children: [],
+          },
+        ],
+      },
+    };
+
+    await tool.execute(services, { udid: UDID, selector: { text: "Paris" } });
+    expect(sent[0]).toMatchObject({ type: "Down", y: expect.closeTo(0.225) });
+  });
+
+  it("taps an iOS field by the placeholder it shows as its value", async () => {
+    screen = {
+      source: "ax-service",
+      tree: {
+        role: "AXGroup",
+        frame: { x: 0, y: 0, width: 1, height: 1 },
+        children: [
+          {
+            role: "AXTextField",
+            value: "Email",
+            frame: { x: 0.1, y: 0.3, width: 0.8, height: 0.05 },
+            children: [],
+          },
+        ],
+      },
+    };
+
+    await tool.execute(services, { udid: UDID, selector: { text: "Email" } });
+    expect(sent[0]).toMatchObject({ type: "Down", y: expect.closeTo(0.325) });
+  });
+
+  it("taps an iOS field by its placeholder over text that only contains it", async () => {
+    screen = {
+      source: "ax-service",
+      tree: {
+        role: "AXGroup",
+        frame: { x: 0, y: 0, width: 1, height: 1 },
+        children: [
+          {
+            role: "AXTextField",
+            value: "Search",
+            frame: { x: 0.1, y: 0.1, width: 0.8, height: 0.05 },
+            children: [],
+          },
+          {
+            role: "AXStaticText",
+            label: "Recent searches",
+            frame: { x: 0.1, y: 0.2, width: 0.8, height: 0.05 },
+            children: [],
+          },
+        ],
+      },
+    };
+
+    await tool.execute(services, { udid: UDID, selector: { text: "Search" } });
+    expect(sent[0]).toMatchObject({ type: "Down", y: expect.closeTo(0.125) });
+  });
+
+  it("taps an Android result over a field without focus that holds its text", async () => {
+    screen = {
+      source: "uiautomator",
+      tree: {
+        role: "Screen",
+        frame: { x: 0, y: 0, width: 1, height: 1 },
+        children: [
+          {
+            role: "TextField",
+            value: "Paris",
+            clickable: true,
+            frame: { x: 0.1, y: 0.1, width: 0.8, height: 0.05 },
+            children: [],
+          },
+          {
+            role: "StaticText",
+            label: "Paris, France",
+            clickable: true,
+            frame: { x: 0.1, y: 0.4, width: 0.8, height: 0.05 },
+            children: [],
+          },
+        ],
+      },
+    };
+
+    await tool.execute(services, { udid: UDID, selector: { text: "Paris" } });
+    expect(sent[0]).toMatchObject({ type: "Down", y: expect.closeTo(0.425) });
+  });
+
+  it("taps an iOS result over a field that kept the same text after a submit", async () => {
+    screen = {
+      source: "ax-service",
+      tree: {
+        role: "AXGroup",
+        frame: { x: 0, y: 0, width: 1, height: 1 },
+        children: [
+          {
+            role: "AXSearchField",
+            value: "Paris",
+            frame: { x: 0.1, y: 0.1, width: 0.8, height: 0.05 },
+            children: [],
+          },
+          {
+            role: "AXButton",
+            label: "Paris",
+            frame: { x: 0.1, y: 0.4, width: 0.8, height: 0.05 },
+            children: [],
+          },
+        ],
+      },
+    };
+
+    await tool.execute(services, { udid: UDID, selector: { text: "Paris" } });
+    expect(sent[0]).toMatchObject({ type: "Down", y: expect.closeTo(0.425) });
+  });
+
+  it("keeps to the selector's role when a field shows its text as a placeholder", async () => {
+    screen = {
+      source: "ax-service",
+      tree: {
+        role: "AXGroup",
+        frame: { x: 0, y: 0, width: 1, height: 1 },
+        children: [
+          {
+            role: "AXTextField",
+            value: "Search",
+            frame: { x: 0.1, y: 0.1, width: 0.8, height: 0.05 },
+            children: [],
+          },
+          {
+            role: "AXButton",
+            label: "Search results",
+            frame: { x: 0.1, y: 0.4, width: 0.8, height: 0.05 },
+            children: [],
+          },
+        ],
+      },
+    };
+
+    await tool.execute(services, { udid: UDID, selector: { text: "Search", role: "Button" } });
+    expect(sent[0]).toMatchObject({ type: "Down", y: expect.closeTo(0.425) });
+  });
+
+  it("taps an iOS search result that shows the text a field holds", async () => {
+    screen = {
+      source: "ax-service",
+      tree: {
+        role: "AXGroup",
+        frame: { x: 0, y: 0, width: 1, height: 1 },
+        children: [
+          {
+            role: "AXTextField",
+            value: "Paris",
+            focused: true,
+            frame: { x: 0.1, y: 0.1, width: 0.8, height: 0.05 },
+            children: [],
+          },
+          {
+            role: "AXStaticText",
+            label: "Paris",
+            frame: { x: 0.1, y: 0.4, width: 0.8, height: 0.05 },
+            children: [],
+          },
+        ],
+      },
+    };
+
+    await tool.execute(services, { udid: UDID, selector: { text: "Paris" } });
+    expect(sent[0]).toMatchObject({ type: "Down", y: expect.closeTo(0.425) });
+  });
+
+  it("taps the text that matches, not a control elsewhere whose label only contains it", async () => {
+    screen = {
+      source: "cdp-dom",
+      tree: {
+        role: "RootWebArea",
+        frame: { x: 0, y: 0, width: 1, height: 1 },
+        children: [
+          {
+            role: "columnheader",
+            label: "Price",
+            frame: { x: 0.1, y: 0.2, width: 0.2, height: 0.05 },
+            children: [],
+          },
+          {
+            role: "button",
+            label: "Price alerts",
+            clickable: true,
+            frame: { x: 0.6, y: 0.8, width: 0.3, height: 0.05 },
+            children: [],
+          },
+        ],
+      },
+    };
+
+    await tool.execute(services, { udid: UDID, selector: { text: "Price" } });
+    expect(sent[0]).toMatchObject({ type: "Down", y: expect.closeTo(0.225) });
+  });
+
+  it("taps a link through the button that fills it", async () => {
+    screen = {
+      source: "cdp-dom",
+      tree: {
+        role: "RootWebArea",
+        frame: { x: 0, y: 0, width: 1, height: 1 },
+        children: [
+          {
+            role: "link",
+            label: "Docs",
+            clickable: true,
+            frame: { x: 0.1, y: 0.2, width: 0.3, height: 0.05 },
+            children: [
+              {
+                role: "button",
+                label: "Open",
+                clickable: true,
+                frame: { x: 0.102, y: 0.202, width: 0.296, height: 0.046 },
+                children: [],
+              },
+            ],
+          },
+        ],
+      },
+    };
+
+    await tool.execute(services, { udid: UDID, selector: { text: "Docs" } });
+    expect(sent[0]).toMatchObject({
+      type: "Down",
+      x: expect.closeTo(0.25),
+      y: expect.closeTo(0.225),
+    });
   });
 
   it("takes exactly one target", async () => {

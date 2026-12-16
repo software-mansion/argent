@@ -26,7 +26,7 @@ import { coverName } from "../../utils/ui-tree-match";
  * with `FLAG_NOT_TOUCHABLE`, which reports its full frame as its region.
  */
 
-interface PixelRect {
+export interface PixelRect {
   x: number;
   y: number;
   w: number;
@@ -318,16 +318,61 @@ function windowName(win: Win): string {
   return pkg ? `${kind} of ${pkg}` : kind;
 }
 
+/** What takes a tap meant for a view: a cover of its own app or the system, or the keyboard. */
+export type TapCover = { keyboard: true } | { name: string; window: boolean; rect?: PixelRect };
+
+/**
+ * What takes a tap at the pixel `(x, y)` meant for `node`, when that is not
+ * `node`: a window above the node's window, or a tappable view of its window
+ * drawn after it that is neither inside it nor around it. A tappable view
+ * drawn before the node is not a cover: a label on a clickable background
+ * passes the touch down to it. A node in a web view takes no cover from a
+ * node of its own web view, which does its own hit test on nodes that are not
+ * in paint order. `window` marks a cover in another window of an app: a
+ * dialog, a popup, or another window that stays where it is when the node's
+ * list scrolls.
+ */
+export function tapCoverAt(
+  stack: Stacking,
+  node: ParsedXmlNode,
+  x: number,
+  y: number,
+  screenW: number,
+  screenH: number
+): TapCover | undefined {
+  const place = stack.places.get(node);
+  if (!place) return undefined;
+  const at = receiverAt(stack, x, y, screenW, screenH);
+  if (!at) return undefined;
+  if (Number(at.win.root.attrs["window-type"]) === TYPE_INPUT_METHOD) return { keyboard: true };
+  if (at.win !== place.win) {
+    // A window below does not cover: the node's own window does not take
+    // touches at the point.
+    if (at.win.z > place.win.z) return undefined;
+    // A system window (the status and navigation bars) is drawn over the
+    // app's edge like a bar of its own.
+    const window = Number(at.win.root.attrs["window-type"]) === TYPE_APPLICATION;
+    if (!at.tap) return { name: windowName(at.win), window };
+    return { name: viewName(at.tap.node), window, rect: at.tap.rect };
+  }
+  const t = at.tap?.start;
+  if (t === undefined || at.tap!.node === node) return undefined;
+  const inside = t >= place.start && t < place.end;
+  const around = place.start >= t && place.start < at.tap!.end;
+  const sameWeb = place.web !== undefined && t >= place.web.start && t < place.web.end;
+  if (inside || around || sameWeb || t < place.start) return undefined;
+  // Siblings the dump does not list in draw order do not cover each other.
+  const common = commonAncestor(stack, node, at.tap!.node);
+  if (common && stack.places.get(common)?.orderKnown === false) return undefined;
+  return { name: viewName(at.tap!.node), window: false, rect: at.tap!.rect };
+}
+
 /**
  * Give `coveredBy` to each leaf whose center, where the runner taps, goes to
- * an unrelated receiver: a window above the leaf's window, or a tappable view
- * of its window drawn after it that is neither inside it nor around it. A
- * tappable view drawn before the leaf is not a cover: a label on a clickable
- * background passes the touch down to it. A receiver in the input method's
+ * an unrelated receiver ({@link tapCoverAt}). A receiver in the input method's
  * window gives no mark: `stampKeyboardCovers` names the keyboard after this
- * pass, as the tap refusal sees it. A web leaf takes no cover from a node of
- * its own web view, which does its own hit test on nodes that are not in
- * paint order. `leaves` maps each emitted leaf to its view.
+ * pass, as the tap refusal sees it. `leaves` maps each emitted leaf to its
+ * view.
  */
 export function stampCovers(
   stack: Stacking,
@@ -335,47 +380,17 @@ export function stampCovers(
   screenW: number,
   screenH: number
 ): void {
-  const names = new Map<ParsedXmlNode, string>();
   for (const [leaf, node] of leaves) {
-    const place = stack.places.get(node);
-    if (!place) continue;
-    const at = receiverAt(
+    const cover = tapCoverAt(
       stack,
+      node,
       (leaf.frame.x + leaf.frame.width / 2) * screenW,
       (leaf.frame.y + leaf.frame.height / 2) * screenH,
       screenW,
       screenH
     );
-    if (!at || Number(at.win.root.attrs["window-type"]) === TYPE_INPUT_METHOD) continue;
-    if (at.win !== place.win) {
-      // A window below does not cover: the leaf's own window does not take
-      // touches at its center.
-      if (at.win.z > place.win.z) continue;
-      // A dialog, a popup, or another window of an app stays where it is when
-      // the leaf's list scrolls. A system window (the status and navigation
-      // bars) is drawn over the app's edge like a bar of its own.
-      if (Number(at.win.root.attrs["window-type"]) === TYPE_APPLICATION) leaf.coverWindow = true;
-      if (!at.tap) {
-        leaf.coveredBy = windowName(at.win);
-        continue;
-      }
-    } else {
-      const t = at.tap?.start;
-      if (t === undefined || at.tap!.node === node) continue;
-      const inside = t >= place.start && t < place.end;
-      const around = place.start >= t && place.start < at.tap!.end;
-      const sameWeb = place.web !== undefined && t >= place.web.start && t < place.web.end;
-      if (inside || around || sameWeb || t < place.start) continue;
-      // Siblings the dump does not list in draw order do not cover each other.
-      const common = commonAncestor(stack, node, at.tap!.node);
-      if (common && stack.places.get(common)?.orderKnown === false) continue;
-    }
-    const cover = at.tap!.node;
-    let name = names.get(cover);
-    if (name === undefined) {
-      name = viewName(cover);
-      names.set(cover, name);
-    }
-    leaf.coveredBy = name;
+    if (!cover || "keyboard" in cover) continue;
+    if (cover.window) leaf.coverWindow = true;
+    leaf.coveredBy = cover.name;
   }
 }

@@ -3049,6 +3049,31 @@ describe("DESCRIBE_DOM_SCRIPT visibility rules", () => {
     expect(findById(unfocusedTree, "the-body")!.focused).toBeUndefined();
   });
 
+  it("marks the field with focus inside an open shadow root, not its host", () => {
+    const name = el({ tag: "input", attrs: { id: "full-name" }, rect: BOX });
+    const coupon = el({
+      tag: "input",
+      attrs: { id: "coupon" },
+      rect: { x: 0, y: 200, w: 200, h: 30 },
+    });
+    const host = el({
+      tag: "div",
+      attrs: { id: "form-host" },
+      rect: { x: 0, y: 0, w: W, h: 400 },
+      shadow: [name, coupon],
+    });
+    const doc = { activeElement: host, body: null };
+    for (const n of [name, coupon, host]) {
+      (n as unknown as Record<string, unknown>).ownerDocument = doc;
+    }
+    (host as unknown as { shadowRoot: Record<string, unknown> }).shadowRoot.activeElement = name;
+
+    const { tree } = run([host]);
+    expect(findById(tree, "full-name")!.focused).toBe(true);
+    expect(findById(tree, "coupon")!.focused).toBeUndefined();
+    expect(findById(tree, "form-host")?.focused).toBeUndefined();
+  });
+
   it("never flags the host <iframe> that holds the focus of its subdocument", () => {
     // The outer document reports the host as its activeElement.
     const iframe = el({ tag: "iframe", attrs: { id: "the-iframe" }, rect: BOX });

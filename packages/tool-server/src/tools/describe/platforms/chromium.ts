@@ -196,6 +196,18 @@ export const buildDescribeDomScript = ({
   const getOwnerDocument = protoGetter(Node.prototype, "ownerDocument");
   const getActiveElement = protoGetter(docProto, "activeElement");
   const getDocBody = protoGetter(docProto, "body");
+  // An open shadow root's host is the document's activeElement while focus is
+  // inside the root; the field that has focus is the root's activeElement (a
+  // shadow root has no named getter to shadow it).
+  function focusedElementOf(doc) {
+    let el = getActiveElement.call(doc);
+    let sr = el && getShadowRoot.call(el);
+    while (sr && sr.activeElement) {
+      el = sr.activeElement;
+      sr = getShadowRoot.call(el);
+    }
+    return el;
+  }
   const getScrollingElement = protoGetter(docProto, "scrollingElement");
   const getRootNode = Node.prototype.getRootNode;
   const nodeContains = Node.prototype.contains;
@@ -2735,7 +2747,7 @@ export const buildDescribeDomScript = ({
       const tag = getTagName.call(el);
       if (tag !== "IFRAME" && tag !== "FRAME") {
         const doc = getOwnerDocument.call(el);
-        if (doc && getActiveElement.call(doc) === el && getDocBody.call(doc) !== el) {
+        if (doc && focusedElementOf(doc) === el && getDocBody.call(doc) !== el) {
           node.focused = true;
         }
       }

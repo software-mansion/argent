@@ -408,6 +408,52 @@ describe("element refs", () => {
       expect(locate("e1", phoneFocused).hint).toBe("Company");
       expect(locate("e3", phoneFocused).hint).toBe("Notes");
     });
+
+    it("keeps the refs of fields below one whose placeholder went as it was filled", () => {
+      const filled = (text: string, top: number, focused = false) =>
+        `<node class="android.widget.EditText" text="${text}" focused="${focused}" clickable="true" bounds="[100,${top}][900,${top + 80}]"/>`;
+      const names = ["Search", "Username", "Email", "Phone", "Password"];
+      assignElementRefs(
+        DEVICE,
+        read(...names.map((name, i) => field("", name, 100 * (i + 1)))),
+        "android-devtools"
+      );
+      const afterTwo = read(
+        filled("paris", 100),
+        filled("ann", 200, true),
+        ...names.slice(2).map((name, i) => field("", name, 100 * (i + 3)))
+      );
+      expect(locate("e3", afterTwo).hint).toBe("Email");
+      expect(locate("e5", afterTwo).hint).toBe("Password");
+    });
+
+    it("keeps the ref of the field below a focused one whose placeholder went as it was typed into", () => {
+      const typed = `<node class="android.widget.EditText" text="paris" focused="true" clickable="true" bounds="[100,100][900,180]"/>`;
+      assignElementRefs(
+        DEVICE,
+        read(field("", "Search", 100, true), field("", "Email", 200)),
+        "android-devtools"
+      );
+      expect(locate("e2", read(typed, field("", "Email", 200))).hint).toBe("Email");
+    });
+
+    it("gives no Label dropdown the ref of the one under another field that took focus in its place", () => {
+      assignElementRefs(
+        DEVICE,
+        read(
+          field("2125553333", "Phone", 100, true),
+          field("Work", "Label", 200),
+          field("", "Notes", 300)
+        ),
+        "android-devtools"
+      );
+      const addressFocused = read(
+        field("", "Address", 100, true),
+        field("Home", "Label", 200),
+        field("", "Notes", 300)
+      );
+      expect(failureCode(() => locate("e2", addressFocused))).toBe(FAILURE_CODES.ELEMENT_REF_STALE);
+    });
   });
 
   it("keeps an unfocused Compose field's ref while another field scrolls out", () => {
@@ -603,6 +649,96 @@ describe("element refs", () => {
     expect(failureCode(() => locateElementRef(DEVICE, "e1", shifted, "ax-service"))).toBe(
       FAILURE_CODES.ELEMENT_REF_AMBIGUOUS
     );
+  });
+
+  it("fails the ref of a lone button once its row shows another item", () => {
+    const row = (name: string) => [
+      node("AXStaticText", name, frame(0.2, 0.05)),
+      node("AXButton", "Accept", frame(0.2, 0.6)),
+    ];
+    describeText(screen(...row("Alice")));
+    expect(failureCode(() => locateElementRef(DEVICE, "e1", row("Bob"), "ax-service"))).toBe(
+      FAILURE_CODES.ELEMENT_REF_STALE
+    );
+  });
+
+  it("keeps the ref of a send button while the message field beside it fills", () => {
+    const chat = (text: string) =>
+      parseUiAutomatorDump(
+        `<hierarchy><node class="android.widget.EditText" text="${text}" clickable="true" bounds="[0,1800][800,1900]"/><node class="android.widget.ImageButton" content-desc="Send" clickable="true" bounds="[800,1800][1000,1900]"/></hierarchy>`,
+        1000,
+        2000
+      );
+    expect(describeText(chat(""), "android-devtools")).toContain('[e2] Button "Send"');
+    const typed = layoutNodes(
+      layoutDescribeTree(chat("hello there"), { source: "android-devtools" })
+    );
+    expect(locateElementRef(DEVICE, "e2", typed, "android-devtools").label).toBe("Send");
+  });
+
+  it("keeps the ref of a stepper button while the count on its row changes", () => {
+    const row = (count: string) => [
+      node("AXStaticText", "Coffee", frame(0.2, 0.05)),
+      node("AXStaticText", count, frame(0.2, 0.5)),
+      node("AXButton", "Increment", frame(0.2, 0.7)),
+    ];
+    describeText(screen(...row("1")));
+    const two = row("2");
+    expect(locateElementRef(DEVICE, "e1", two, "ax-service")).toBe(two[2]);
+  });
+
+  it("fails the ref of a lone button once its row shows another person with the same status", () => {
+    const row = (name: string) => [
+      node("AXStaticText", name, frame(0.2, 0.05)),
+      node("AXStaticText", "Online", frame(0.2, 0.3)),
+      node("AXButton", "Call", frame(0.2, 0.6)),
+    ];
+    describeText(screen(...row("Alice")));
+    expect(failureCode(() => locateElementRef(DEVICE, "e1", row("Bob"), "ax-service"))).toBe(
+      FAILURE_CODES.ELEMENT_REF_STALE
+    );
+  });
+
+  it("fails the ref of a lone Android button once the clickable row beside it shows another person", () => {
+    const request = (name: string) =>
+      parseUiAutomatorDump(
+        `<hierarchy><node class="android.widget.LinearLayout" clickable="true" bounds="[0,400][700,500]"><node class="android.widget.TextView" text="${name} wants to connect" bounds="[20,420][680,480]"/></node><node class="android.widget.Button" text="Accept" clickable="true" bounds="[700,400][1000,500]"/></hierarchy>`,
+        1000,
+        2000
+      );
+    const refs = describeText(request("Alice"), "android-devtools");
+    const accept = /\[(e\d+)\] Button "Accept"/.exec(refs)![1]!;
+    const bob = layoutNodes(layoutDescribeTree(request("Bob"), { source: "android-devtools" }));
+    expect(failureCode(() => locateElementRef(DEVICE, accept, bob, "android-devtools"))).toBe(
+      FAILURE_CODES.ELEMENT_REF_STALE
+    );
+  });
+
+  it("keeps the ref of a Go button while the search field beside it shows a Clear button", () => {
+    const field = { ...node("AXTextField", "", frame(0.2, 0.05)), value: "Search" };
+    const go = node("AXButton", "Go", frame(0.2, 0.6));
+    describeText(screen(field, go));
+    const filled = [
+      { ...field, value: "pizza" },
+      node("AXButton", "Clear text", { x: 0.3, y: 0.21, width: 0.04, height: 0.03 }),
+      go,
+    ];
+    expect(locateElementRef(DEVICE, "e2", filled, "ax-service")).toBe(go);
+  });
+
+  it("tells web buttons apart by the text they show as their value", () => {
+    const button = (text: string, y: number): DescribeNode => ({
+      role: "button",
+      value: text,
+      frame: frame(y),
+      children: [],
+    });
+    describeText(screen(button("Archive", 0.2), button("Reply", 0.4)), "cdp-dom");
+    const renamed = [button("Delete forever", 0.2), button("Reply", 0.4)];
+    expect(failureCode(() => locateElementRef(DEVICE, "e1", renamed, "cdp-dom"))).toBe(
+      FAILURE_CODES.ELEMENT_REF_STALE
+    );
+    expect(locateElementRef(DEVICE, "e2", renamed, "cdp-dom")).toBe(renamed[1]);
   });
 
   it("keeps each device's refs apart", () => {

@@ -18,6 +18,8 @@ interface ElementRefEntry {
   identity: string;
   /** Its own identity with its row's text, which outlasts look-alikes coming or going. */
   row: string;
+  /** The text of the row's other elements outside text fields, in reading order. */
+  rowLabels: string[];
   frame: DescribeFrame;
   /** How many actionable elements of the describe had this identity. */
   lookAlikes: number;
@@ -86,16 +88,32 @@ export function labelIsText(n: DescribeNode, source: DescribeSource): boolean {
   return isTextInput(n) && TEXT_LABEL_SOURCES.has(source);
 }
 
+// A web page gives a button or a link with no name of its own the text it
+// shows as its value.
+const WEB_SOURCES: ReadonlySet<DescribeSource> = new Set([
+  "cdp-dom",
+  "uiautomator+cdp",
+  "android-devtools+cdp",
+]);
+
+const VALUE_HOLDING_ROLE = /^(ax)?(combobox|popupbutton|slider|spinbutton)$/i;
+
+function shownLabel(n: DescribeNode, source: DescribeSource): string {
+  if (n.label || !WEB_SOURCES.has(source)) return n.label ?? "";
+  const holdsValue = isTextInput(n) || n.adjustable || VALUE_HOLDING_ROLE.test(n.role);
+  return holdsValue ? "" : (n.value ?? "");
+}
+
 export function ownIdentity(n: DescribeNode, source: DescribeSource): string {
-  const label = labelIsText(n, source) ? (n.hint ?? "") : (n.label ?? "");
+  const label = labelIsText(n, source) ? (n.hint ?? "") : shownLabel(n, source);
   return JSON.stringify([n.role, n.identifier ?? "", label]);
 }
 
-function rowText(
+function rowNodes(
   n: DescribeNode,
   nodes: readonly DescribeNode[],
   ownOf: ReadonlyMap<DescribeNode, string>
-): string[] {
+): DescribeNode[] {
   const top = n.frame.y;
   const bottom = n.frame.y + n.frame.height;
   const onRow = (o: DescribeNode) => {
@@ -103,11 +121,20 @@ function rowText(
     const rowSized = o.frame.height <= 3 * n.frame.height;
     return middle >= top && middle <= bottom && rowSized && hasArea(o.frame);
   };
-  return nodes
-    .filter(onRow)
-    .filter((o) => ownOf.get(o) !== ownOf.get(n))
-    .map(shownText)
-    .filter((text): text is string => Boolean(text));
+  return nodes.filter(onRow).filter((o) => ownOf.get(o) !== ownOf.get(n));
+}
+
+// Whether `n` is part of `field`: its text, or a control it draws, such as a
+// Clear button that shows once it holds text.
+function isWithin(n: DescribeNode, field: DescribeNode): boolean {
+  const x = n.frame.x + n.frame.width / 2;
+  const y = n.frame.y + n.frame.height / 2;
+  const f = field.frame;
+  return x >= f.x && x <= f.x + f.width && y >= f.y && y <= f.y + f.height;
+}
+
+function textsOf(nodes: readonly DescribeNode[]): string[] {
+  return nodes.map(shownText).filter((text): text is string => Boolean(text));
 }
 
 // A Mac app's static text can hold its text as its value.
@@ -132,6 +159,7 @@ function hasArea(frame: DescribeFrame): boolean {
 interface Identity {
   identity: string;
   row: string;
+  rowLabels: string[];
   /** How many actionable nodes have `identity`. */
   count: number;
   field?: FieldKind;
@@ -147,8 +175,11 @@ function identities(
   const ownCounts = countBy(actionable, (n) => ownOf.get(n)!);
   const withRows = actionable.map((n) => {
     const own = ownOf.get(n)!;
-    const row = JSON.stringify([own, rowText(n, nodes, ownOf)]);
-    return { n, row, identity: ownCounts.get(own)! > 1 ? row : own };
+    const onRow = rowNodes(n, nodes, ownOf);
+    const row = JSON.stringify([own, textsOf(onRow)]);
+    const rowFields = onRow.filter(isTextInput);
+    const rowLabels = textsOf(onRow.filter((o) => !rowFields.some((f) => isWithin(o, f))));
+    return { n, row, rowLabels, identity: ownCounts.get(own)! > 1 ? row : own };
   });
   const counts = countBy(withRows, ({ identity }) => identity);
   const kindOf = (n: DescribeNode) => JSON.stringify([n.role, n.identifier ?? ""]);
@@ -169,9 +200,9 @@ function identities(
         }
       : undefined;
   return new Map(
-    withRows.map(({ n, row, identity }) => [
+    withRows.map(({ n, row, rowLabels, identity }) => [
       n,
-      { identity, row, count: counts.get(identity)!, field: fieldOf(n) },
+      { identity, row, rowLabels, count: counts.get(identity)!, field: fieldOf(n) },
     ])
   );
 }
@@ -187,6 +218,17 @@ interface FieldSlot {
   self: boolean;
   focused: boolean;
   belowFocus: boolean;
+}
+
+// A placeholder goes once its field holds text, which leaves the field no hint.
+function hasNoHint(own: string): boolean {
+  return (JSON.parse(own) as string[])[2] === "";
+}
+
+function isSameFocusedField(a: FieldKind, b: FieldKind): boolean {
+  const ownA = a.fields[a.focusAt]!;
+  const ownB = b.fields[b.focusAt]!;
+  return ownA === ownB || hasNoHint(ownA) || hasNoHint(ownB);
 }
 
 function movesWithFocus(a: FieldKind): boolean {
@@ -235,10 +277,12 @@ function isSamePlace(a: FieldKind, b: FieldKind): boolean {
   const leftOut = slotsA.length < a.fields.length || slotsB.length < b.fields.length;
   const selfMoves = (selfA.focused && selfB.focused) || (selfA.belowFocus && selfB.belowFocus);
   const sameFields = a.fields.length === b.fields.length;
+  if (selfA.belowFocus && selfB.belowFocus && !isSameFocusedField(a, b)) return false;
   let confirmed = !leftOut && (sameFields || !selfMoves);
   for (const [i, slotB] of slotsB.entries()) {
     const slotA = slotsA[i];
     if (!slotA || slotB.self || slotA.focused || slotB.focused) continue;
+    if (hasNoHint(slotA.own) || hasNoHint(slotB.own)) continue;
     if (slotA.own !== slotB.own) return false;
     if (!(slotA.belowFocus && slotB.belowFocus)) confirmed = true;
   }
@@ -255,13 +299,24 @@ function isSameDrawnField(a: FieldKind | undefined, b: FieldKind | undefined): b
   return isSamePlace(a, b);
 }
 
+// A row keeps being the same row while its first text stays, such as the
+// "Coffee" of a quantity stepper whose count changes; a row that now starts
+// with other text, such as another person's name, is another row. An Android
+// row that takes taps holds its text as its own label, so controls count.
+function isSameRow(a: readonly string[], b: readonly string[]): boolean {
+  return a[0] === b[0];
+}
+
 // An element that alone has its identity also stays itself while look-alikes
-// of it come or go, as long as its row's text stays. Look-alikes resolve only
-// by place on an unchanged screen, which a label passing between them changes.
+// of it come or go, as long as it stays on the same row. Look-alikes resolve
+// only by place on an unchanged screen, which a label passing between them
+// changes.
 function isEntryOf(entry: ElementRefEntry, id: Identity): boolean {
   if (entry.identity === id.identity) {
-    const lookAlike = id.count > 1;
-    return entry.lookAlikes === id.count && (lookAlike || isSameDrawnField(entry.field, id.field));
+    if (entry.lookAlikes !== id.count) return false;
+    if (id.count > 1) return true;
+    const sameRow = Boolean(id.field) || isSameRow(entry.rowLabels, id.rowLabels);
+    return sameRow && isSameDrawnField(entry.field, id.field);
   }
   if (isOnlyField(entry.field, id.field)) return true;
   return (
@@ -319,6 +374,7 @@ export function assignElementRefs(
     entries.set(ref, {
       identity: id.identity,
       row: id.row,
+      rowLabels: id.rowLabels,
       frame: n.frame,
       lookAlikes: id.count,
       field: id.field,
@@ -359,6 +415,12 @@ export function locateElementRef(
     throw refError(
       "ELEMENT_REF_STALE",
       `The element of ref ${ref}, or the text on its row, is no longer on screen.`
+    );
+  }
+  if (candidates.length === 0 && entry.lookAlikes === 1 && !entry.field) {
+    throw refError(
+      "ELEMENT_REF_STALE",
+      `The row of ref ${ref} shows other text since the last describe, so it may be another element.`
     );
   }
   if (candidates.length !== entry.lookAlikes) {
