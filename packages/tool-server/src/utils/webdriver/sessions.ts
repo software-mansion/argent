@@ -485,6 +485,19 @@ function credentialsRejected(
   );
 }
 
+/**
+ * Whether the hub's refusal names the uploaded app (its reference, its id, or
+ * an app capability): the hub may have deleted the upload or let it expire.
+ */
+function refusesApp(provider: WebDriverProvider, app: Capabilities, err: unknown): boolean {
+  const message = hubError(err)?.message;
+  if (!message) return false;
+  const uploaded = stringCapability(app, APP_CAPABILITY);
+  const uploadId = uploaded?.replace(/^[a-z][a-z0-9+.-]*:(\/\/)?/i, "");
+  const names = [uploaded, uploadId, APP_CAPABILITY, ...(provider.appCapabilities ?? [])];
+  return names.some((name) => name && message.includes(name));
+}
+
 async function startSession(
   provider: WebDriverProvider,
   hub: WebDriverHub,
@@ -495,8 +508,7 @@ async function startSession(
   const request = provider.prepareCapabilities(app.capabilities);
   // Not aborted with the call: the hub opens the session anyway, and only its answer has the id to end it.
   const session = await requestSession(provider, hub, request).catch((err: unknown) => {
-    // The hub may refuse an upload it deleted or that has expired: the next boot-device uploads again.
-    if (app.uploadKey && hubError(err)) uploads.delete(app.uploadKey);
+    if (app.uploadKey && refusesApp(provider, app.capabilities, err)) uploads.delete(app.uploadKey);
     throw err;
   });
   const links = await provider.sessionLinks?.(hub, session.sessionId).catch(() => undefined);

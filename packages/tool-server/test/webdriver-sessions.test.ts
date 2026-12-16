@@ -277,6 +277,28 @@ describe("WebDriver app upload", () => {
     expect(sentCapabilities()["appium:app"]).toBe("cloud://2");
   });
 
+  it("keeps the upload when the hub refuses the session for another reason", async () => {
+    const app = join(dir, "kept.apk");
+    writeFileSync(app, "apk");
+    const uploadApp = vi.fn(async () => "cloud://kept");
+    const message = "All parallel sessions are in use";
+    wire.newSession.mockRejectedValueOnce(
+      Object.assign(new Error(message), {
+        answer: { status: 500, error: "session not created", message },
+      })
+    );
+    const boot = () =>
+      openWebDriverSession({
+        provider: provider({ uploadApp }),
+        capabilities: { "appium:app": app },
+      });
+
+    await expect(boot()).rejects.toThrow(message);
+    await boot();
+
+    expect(uploadApp).toHaveBeenCalledTimes(1);
+  });
+
   it("keeps a shared upload going when one of its callers cancels", async () => {
     const app = join(dir, "shared.apk");
     writeFileSync(app, "apk");
