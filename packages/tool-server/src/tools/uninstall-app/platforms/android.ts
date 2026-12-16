@@ -1,6 +1,6 @@
 import { FAILURE_CODES, FailureError, getFailureSignal } from "@argent/registry";
 import type { PlatformImpl } from "../../../utils/cross-platform-tool";
-import { runAdb } from "../../../utils/adb";
+import { adbShell, runAdb, shellQuote } from "../../../utils/adb";
 import { isInstalled } from "../../reinstall-app/platforms/android";
 import type { UninstallAppParams, UninstallAppResult } from "../schema";
 
@@ -45,6 +45,31 @@ async function stillInstalledAfter(udid: string, bundleId: string, adbOutput: st
   }
 }
 
+async function versionCode(udid: string, bundleId: string): Promise<number | null> {
+  try {
+    const listing = await adbShell(
+      udid,
+      `pm list packages --show-versioncode -u ${shellQuote(bundleId)}`,
+      { timeoutMs: 15_000 }
+    );
+    const line = listing.split("\n").find((l) => l.startsWith(`package:${bundleId} `));
+    const match = line?.match(/versionCode:(\d+)/);
+    return match ? Number(match[1]) : null;
+  } catch {
+    return null;
+  }
+}
+
+function updateRemovedNote(bundleId: string, before: number | null, after: number | null): string {
+  const reverted = `${bundleId} is a system app, so Android removed only its update and it is back to the version preinstalled on the device`;
+  if (before === null || after === null) {
+    return `${reverted}. Android deletes its data when the update was a newer version.`;
+  }
+  return after < before
+    ? `${reverted} (versionCode ${after}, was ${before}). Its data was deleted.`
+    : `${reverted} (versionCode ${after}, same as the update). Its data was kept.`;
+}
+
 export const androidImpl: PlatformImpl<
   Record<string, never>,
   UninstallAppParams,
@@ -53,8 +78,17 @@ export const androidImpl: PlatformImpl<
   requires: ["adb"],
   async handler(_services, { udid, bundleId }) {
     if (!(await isInstalled(udid, bundleId))) return { uninstalled: false };
+    const before = await versionCode(udid, bundleId);
     const output = await adbUninstall(udid, bundleId);
     if (await stillInstalledAfter(udid, bundleId, output)) {
+      if (/^Success\r?$/m.test(output)) {
+        const after = await versionCode(udid, bundleId);
+        return {
+          uninstalled: false,
+          updateRemoved: true,
+          note: updateRemovedNote(bundleId, before, after),
+        };
+      }
       throw uninstallFailure(
         `${bundleId} is still on ${udid} after \`adb uninstall\`. A system app, an active device admin, or a device policy can block the uninstall. adb said: ${output}`,
         "android_uninstall_app_adb"

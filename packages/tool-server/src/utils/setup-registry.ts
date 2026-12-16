@@ -53,6 +53,7 @@ import { createRotateTool } from "../tools/rotate";
 import { shakeTool } from "../tools/shake";
 import { telephonyTool } from "../tools/telephony";
 import { biometricsTool } from "../tools/biometrics";
+import { clearAppDataTool } from "../tools/clear-app-data";
 import { networkConditionsTool } from "../tools/network-conditions";
 import { foldTool } from "../tools/fold";
 import { createTvRemoteTool } from "../tools/tv-remote";
@@ -74,6 +75,7 @@ import { createDeviceLogsStopTool } from "../tools/device-logs/device-logs-stop"
 import { deviceLogCaptureBlueprint } from "../blueprints/device-log-capture";
 import { createDescribeTool } from "../tools/describe";
 import { createUiTreeTool } from "../tools/ui-tree";
+import { createAlertTool } from "../tools/alert";
 import { createForegroundAppTool } from "../tools/foreground-app";
 import { createFillTool } from "../tools/fill";
 import { createAwaitUiElementTool } from "../tools/await-ui-element";
@@ -213,6 +215,7 @@ export function createRegistry(): Registry {
   registry.registerTool(shakeTool);
   registry.registerTool(telephonyTool);
   registry.registerTool(biometricsTool);
+  registry.registerTool(clearAppDataTool);
   registry.registerTool(networkConditionsTool);
   registry.registerTool(foldTool);
   registry.registerTool(createTvRemoteTool(registry));
@@ -234,6 +237,7 @@ export function createRegistry(): Registry {
   registry.registerTool(createAwaitNetworkRequestTool(registry));
   registry.registerTool(createDescribeTool(registry));
   registry.registerTool(createUiTreeTool(registry));
+  registry.registerTool(createAlertTool(registry));
   registry.registerTool(createForegroundAppTool(registry));
   registry.registerTool(createFillTool(registry));
   registry.registerTool(createAwaitUiElementTool(registry));
