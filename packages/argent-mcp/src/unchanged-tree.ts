@@ -294,6 +294,12 @@ function fitsRatio(text: string, tree: string): boolean {
   return text.length <= Math.floor(tree.length * MAX_DIFF_RATIO);
 }
 
+/** The `Hint:` lines before a tree's `Source:` line. */
+function hintLines(tree: string): string {
+  const source = tree.search(/^Source: /m);
+  return source < 0 ? "" : tree.slice(0, source);
+}
+
 function usableChanges(
   last: SentTree,
   read: DescribedRead | undefined,
@@ -302,6 +308,7 @@ function usableChanges(
   const changes = read?.changes;
   if (!changes || changes.length === 0) return null;
   if (read?.changesSince === undefined || read.changesSince !== last.fingerprint) return null;
+  if (hintLines(last.tree) !== hintLines(tree)) return null;
   if (changes.some((line) => line.startsWith(INCOMPLETE_CHANGES_PREFIX))) return null;
   const text = changes.join("\n");
   return fitsRatio(text, tree) ? text : null;

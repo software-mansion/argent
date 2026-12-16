@@ -302,37 +302,54 @@ describe("describe changes", () => {
     );
   });
 
-  it("sends the caller to describe for a difference its lines do not show", () => {
+  describe("with the lines the tree prints", () => {
     const printed = (...nodes: DescribeNode[]) =>
       new Map(
-        nodes.map((node) => [node, printedNode({ node, depth: 0, fullFrame: false }, "ax-service")])
+        nodes.map((node) => [
+          node,
+          printedNode({ node, depth: 0, fullFrame: false }, "uiautomator"),
+        ])
       );
-    const read = { deviceId: "d", source: "ax-service" as const, description: "" };
-    const field = el("AXTextField", "Search", 0.1);
-    const go = el("AXButton", "Continue", 0.8, { hint: "Opens the next step" });
-    record({ ...read, nodes: [field, go], printed: printed(field, go) });
+    const read = { deviceId: "d", source: "uiautomator" as const, description: "" };
+    const screen = (...nodes: DescribeNode[]) =>
+      record({ ...read, nodes, printed: printed(...nodes) })?.lines;
 
-    const keyboard = { x: 0, y: 0.67, width: 1, height: 0.25 };
-    const focused = el("AXTextField", "Search", 0.1, { focused: true });
-    expect(
-      record({ ...read, nodes: [focused, go], printed: printed(focused, go), keyboard })?.lines
-    ).toEqual([
-      '~ AXTextField "Search" [focused] (was no value or state)',
-      "… other details changed; call describe for them",
-    ]);
-    const nudged = el("AXButton", "Continue", 0.81, { hint: "Opens the next step" });
-    const hint = el("AXButton", "Error", 0.3);
-    expect(
-      record({
-        ...read,
-        nodes: [focused, hint, nudged],
-        printed: printed(focused, hint, nudged),
-        keyboard,
-      })?.lines
-    ).toEqual([
-      '+ AXButton "Error" @(0.5,0.325)',
-      "… other details changed; call describe for them",
-    ]);
+    it("shows a changed element as the tree prints it", () => {
+      const empty = el("TextField", "Email", 0.1, { hint: "Email", clickable: true });
+      const box = el("CheckBox", "Remember", 0.3, { checkable: true });
+      screen(empty, box);
+      const filled = el("TextField", "me@x.io", 0.1, { hint: "Email", clickable: true });
+      const ticked = el("CheckBox", "Remember", 0.3, { checked: true });
+      const refs = new Map([[filled, "e1"]]);
+      expect(
+        record({ ...read, nodes: [filled, ticked], refs, printed: printed(filled, ticked) })?.lines
+      ).toEqual([
+        '~ [e1] TextField "me@x.io" hint="Email" [clickable] @(0.5,0.125) (was "Email")',
+        '~ CheckBox "Remember" [checked] (0,0.3,1,0.05) (was no value or state)',
+      ]);
+    });
+
+    it("places a look-alike that changed or went", () => {
+      const qty = (y: number, value: string) => el("StaticText", "Qty", y, { value });
+      screen(qty(0.2, "1"), qty(0.4, "1"), el("StaticText", "Milk", 0.6));
+      expect(screen(qty(0.2, "1"), qty(0.4, "2"))).toEqual([
+        '~ StaticText "Qty" value="2" @(0.5,0.425) (was value="1")',
+        '- StaticText "Milk" @(0.5,0.625)',
+      ]);
+    });
+
+    it("shows a difference in place, and sends the caller to describe for the keyboard", () => {
+      const go = el("Button", "Continue", 0.8, { hint: "Next step" });
+      screen(go);
+      const hintless = el("Button", "Continue", 0.81);
+      const keyboard = { x: 0, y: 0.67, width: 1, height: 0.25 };
+      expect(
+        record({ ...read, nodes: [hintless], printed: printed(hintless), keyboard })?.lines
+      ).toEqual([
+        '~ Button "Continue" @(0.5,0.835) (was Button "Continue" hint="Next step" @(0.5,0.825))',
+        "… other details changed; call describe for them",
+      ]);
+    });
   });
 
   it("names the ref an element gained", () => {

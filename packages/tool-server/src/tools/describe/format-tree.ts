@@ -835,28 +835,14 @@ export function layoutDescribeTree(root: DescribeNode, opts: LayoutDescribeOptio
 export interface PrintedNode {
   /** Its line without the indent and the ref. */
   line: string;
-  /** Its line without the ref, the label, the value, and the states a change line shows. */
-  untracked: string;
+  depth: number;
 }
 
 export function printedNode(
-  item: Extract<LayoutItem, { node: DescribeNode }>,
+  { node, depth, fullFrame }: Extract<LayoutItem, { node: DescribeNode }>,
   source: DescribeSource
 ): PrintedNode {
-  const { node, depth, fullFrame } = item;
-  const shown = {
-    ...node,
-    label: undefined,
-    value: undefined,
-    checked: undefined,
-    selected: undefined,
-    focused: undefined,
-    disabled: undefined,
-  };
-  return {
-    line: formatLine(node, 0, source, fullFrame, undefined),
-    untracked: formatLine(shown, depth, source, fullFrame, undefined),
-  };
+  return { line: formatLine(node, 0, source, fullFrame, undefined), depth };
 }
 
 function formatItem(item: LayoutItem, opts: FormatDescribeOptions): string {

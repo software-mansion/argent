@@ -9,9 +9,9 @@ import { labelIsText } from "../../utils/element-refs";
  * is known by its role and its identifier when no other element has it, else
  * also by its label, unless the label is a text field's text. A
  * moved element is not a change, so a scroll shows only the rows that came in
- * and went out, and a count of the moved ones. Other differences the tree
- * prints (flags, hints, tap points, nesting, the keyboard) get one line that
- * sends the caller to describe. A caller with a session gets the changes since its own
+ * and went out, and a count of the moved ones. Lines show elements as the tree
+ * prints them. Changed nesting, root, or keyboard get one line that sends the
+ * caller to describe. A caller with a session gets the changes since its own
  * last describe of the device.
  */
 interface ElementState {
@@ -26,10 +26,9 @@ interface ElementState {
   /** Its identifier is the app's own, not one Android gives views of every kind. */
   appId: boolean;
   state: string;
-  /** What the tree prints of it that its change line does not show. */
-  details: string;
-  /** Its tree line, for a `+` line. */
+  /** Its tree line, without the indent and the ref. */
   line?: string;
+  depth?: number;
 }
 
 const MAX_CHANGE_LINES = 12;
@@ -78,8 +77,8 @@ function elementState(
     uniqueId,
     appId: !n.identifier?.startsWith("android:"),
     state: stateOf(n),
-    details: printed?.untracked ?? "",
     line: printed?.line,
+    depth: printed?.depth,
   };
 }
 
@@ -101,15 +100,20 @@ function withState(e: ElementState): string {
   return e.state ? `${name} ${e.state}` : name;
 }
 
-/** A gone element's ref no longer names anything, so its line leaves it out. */
-function addedLine(e: ElementState): string {
-  if (!e.line) return `+ ${withState(e)}`;
-  return e.ref ? `+ [${e.ref}] ${e.line}` : `+ ${e.line}`;
+/** The element as the tree prints it, else by its name and state. */
+function shown(e: ElementState): string {
+  if (!e.line) return withState(e);
+  return e.ref ? `[${e.ref}] ${e.line}` : e.line;
 }
 
+function addedLine(e: ElementState): string {
+  return `+ ${shown(e)}`;
+}
+
+/** A gone element's ref no longer names anything, so its line gives it as a past one. */
 function goneLine(e: ElementState): string {
   const was = e.ref ? ` (was [${e.ref}])` : "";
-  return `- ${withState({ ...e, ref: undefined })}${was}`;
+  return `- ${shown({ ...e, ref: undefined })}${was}`;
 }
 
 function byKey(elements: readonly ElementState[]): Map<string, ElementState[]> {
@@ -129,7 +133,10 @@ function changeLine(previous: ElementState, e: ElementState): string | undefined
   if (previous.ref) {
     if (previous.ref !== e.ref) was.push(`[${previous.ref}]`);
   } else if (e.ref && was.length === 0) was.push("no ref");
-  return was.length > 0 ? `~ ${withState(e)} (was ${was.join(" ")})` : undefined;
+  const reprinted =
+    previous.line && previous.line !== e.line && sameBounds(previous.frame, e.frame);
+  if (was.length === 0 && reprinted) was.push(previous.line!);
+  return was.length > 0 ? `~ ${shown(e)} (was ${was.join(" ")})` : undefined;
 }
 
 interface ChangeLines {
@@ -210,7 +217,7 @@ function diffLines(before: readonly ElementState[], after: readonly ElementState
     const line = changeLine(p, e);
     if (line) lines.changed.push(line);
     if (!sameBounds(p.frame, e.frame)) lines.moved++;
-    if (p.details !== e.details) lines.other++;
+    if (p.depth !== e.depth) lines.other++;
   }
   for (const e of [...unpaired.values()].flat()) lines.removed.push(goneLine(e));
   return lines;
@@ -290,9 +297,9 @@ export interface ScreenRead {
   root?: DescribeNode;
 }
 
-function screenOf(read: ScreenRead): string {
-  const root = read.root ? `${read.root.role} ${fmtFrame(read.root.frame)}` : "";
-  return `${root}|${read.keyboard ? fmtFrame(read.keyboard) : ""}`;
+function screenOf({ root, keyboard }: ScreenRead): string {
+  const rootLine = root && [root.role, root.label, root.value, root.identifier, root.hint];
+  return JSON.stringify([rootLine, root && fmtFrame(root.frame), keyboard && fmtFrame(keyboard)]);
 }
 
 /**

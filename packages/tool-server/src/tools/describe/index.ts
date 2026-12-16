@@ -32,12 +32,6 @@ import { assignElementRefs } from "../../utils/element-refs";
 import { recordScreenChanges } from "./changes";
 import { consumeSettledTree } from "../../utils/settled-tree-cache";
 
-// Renders the adapter-internal `tree` to text and drops it, so the caller (LLM)
-// never pays for the JSON tree. Most pruning stays in the per-platform adapters.
-// Vega is remote-driven, so nothing there takes a ref.
-// The read an MCP server or `argent run` makes after an action leaves the base
-// of `changes` alone, unless it asks for them, so a later describe with
-// `changes` compares against the describe the agent read.
 function printedNodes(
   items: readonly LayoutItem[],
   source: DescribeSource
@@ -46,6 +40,12 @@ function printedNodes(
   return new Map(nodeItems.map((item) => [item.node, printedNode(item, source)]));
 }
 
+// Renders the adapter-internal `tree` to text and drops it, so the caller (LLM)
+// never pays for the JSON tree. Most pruning stays in the per-platform adapters.
+// Vega is remote-driven, so nothing there takes a ref.
+// The read an MCP server or `argent run` makes after an action leaves the base
+// of `changes` alone, unless it asks for them, so a later describe with
+// `changes` compares against the describe the agent read.
 function withDescription(
   deviceId: string,
   data: DescribeTreeData,
@@ -253,7 +253,7 @@ const zodSchema = z.object({
     .boolean()
     .optional()
     .describe(
-      "Also return `changes`: what appeared (+), went (-), or changed value, state, or label (~) since your last describe of this device (not raw), at most 12 lines, then a line for moved elements or other differences. Absent without an earlier describe."
+      "Also return `changes`: what appeared (+), went (-), or changed value, state, or label (~) since your last describe of this device, or the tree an MCP server attached after your last action (not raw), at most 12 lines, then a line for moved elements or other differences. Absent without an earlier describe."
     ),
 });
 
