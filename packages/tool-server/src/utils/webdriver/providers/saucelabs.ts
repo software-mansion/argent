@@ -1,4 +1,3 @@
-import { readFile } from "node:fs/promises";
 import { basename } from "node:path";
 import {
   getInvalidSauceLabsRegion,
@@ -8,6 +7,7 @@ import {
 } from "@argent/configuration-core";
 import { FAILURE_CODES, FailureError } from "@argent/registry";
 import type { WebDriverProvider } from "../provider";
+import { uploadMultipart, type UploadResponse } from "../upload-body";
 import { basicAuth, networkReason, type Capabilities, type WebDriverHub } from "../wire";
 
 const OPTIONS = "sauce:options";
@@ -93,29 +93,29 @@ async function uploadToAppStorage(
   signal?: AbortSignal
 ): Promise<string> {
   const name = basename(localPath);
-  const form = new FormData();
-  form.append("payload", new Blob([await readFile(localPath)]), name);
-  form.append("name", name);
   const timeout = AbortSignal.timeout(UPLOAD_TIMEOUT_MS);
-  let response: Response;
-  let text: string;
+  let response: UploadResponse;
   try {
-    response = await fetch(`${restBase(hub)}/v1/storage/upload`, {
-      method: "POST",
-      headers: hub.headers,
-      body: form,
-      signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
-    });
-    text = await response.text();
+    response = await uploadMultipart(
+      `${restBase(hub)}/v1/storage/upload`,
+      localPath,
+      { fileField: "payload", fields: { name } },
+      {
+        method: "POST",
+        headers: hub.headers,
+        signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+      }
+    );
   } catch (err) {
     throw uploadFailure(
       `Cannot upload ${name} to Sauce Labs App Storage: ${networkReason(err)}`,
       err
     );
   }
-  if (!response.ok) {
+  const { status, text } = response;
+  if (status < 200 || status >= 300) {
     throw uploadFailure(
-      `Sauce Labs App Storage refused ${name} (HTTP ${response.status}): ${text.slice(0, 300)}`
+      `Sauce Labs App Storage refused ${name} (HTTP ${status}): ${text.slice(0, 300)}`
     );
   }
   const id = storageId(text);
@@ -164,6 +164,7 @@ export const sauceLabsProvider: WebDriverProvider = {
     return { ...capabilities, [OPTIONS]: { ...defaults, ...sauceOptions(capabilities) } };
   },
   uploadApp: uploadToAppStorage,
+  appFileTypes: [".apk", ".aab", ".ipa", ".zip"],
   idleTimeoutSeconds(capabilities: Capabilities) {
     return Math.min(
       positiveNumber(sauceOptions(capabilities).idleTimeout, DEFAULT_IDLE_TIMEOUT_S),
