@@ -1,5 +1,5 @@
 import { RemoteAdbCloudError } from "../adapter";
-import type { GenymotionConfig } from "./config";
+import { GENYMOTION_TOKEN_ENV, type GenymotionConfig } from "./config";
 
 /**
  * The Genymotion SaaS HTTP API (https://developer.genymotion.com/saas/), with
@@ -58,8 +58,12 @@ function errorOf(status: number, body: unknown): RemoteAdbCloudError {
   const text = [b.message, b.detail, b.error].find((v) => typeof v === "string" && v) as
     string | undefined;
   const message = `${text ?? `HTTP ${status}`}${code ? ` (${code})` : ""}`;
-  if (status === 401)
-    return new RemoteAdbCloudError(`the API token was refused: ${message}`, "refused");
+  if (status === 401) {
+    return new RemoteAdbCloudError(
+      `the API token was refused: ${message}. Check ${GENYMOTION_TOKEN_ENV}, then restart the tool server (\`argent server stop\`)`,
+      "refused"
+    );
+  }
   if (/TOO_MANY_RUNNING_VDS|GROUP_ALLOCATION_REACHED|NO_SLOT_AVAILABLE/.test(code)) {
     return new RemoteAdbCloudError(message, "no_device");
   }
@@ -141,18 +145,20 @@ export async function listRecipes(
 /**
  * Starts an instance of `recipe`. The inactivity timeout is off: the cloud
  * counts only web player connections, not adb, so it would stop a device an
- * agent drives. Argent stops it instead.
+ * agent drives. The global timeout (minutes from boot) stops a device that
+ * Argent lost, for example after a crash.
  */
 export async function startInstance(
   config: GenymotionConfig,
   recipe: string,
   name: string
 ): Promise<GenymotionInstance> {
+  const timeouts = { inactivity: 0, global: config.maxRunMinutes };
   const body = await request(
     config,
     "POST",
     `/v1/recipes/${encodeURIComponent(recipe)}/start-disposable`,
-    { body: { instance_name: name, rename_on_conflict: true, timeouts: { inactivity: 0 } } }
+    { body: { instance_name: name, rename_on_conflict: true, timeouts } }
   );
   const instance = parseInstance(body);
   if (!instance) throw new RemoteAdbCloudError("the start answer named no instance", "network");
@@ -177,6 +183,15 @@ export async function listActiveInstances(config: GenymotionConfig): Promise<Gen
   const body = await request(config, "GET", `/v2/instances?${states}&page_size=100`);
   const results = isRecord(body) && Array.isArray(body.results) ? body.results : [];
   return results.map(parseInstance).filter((i): i is GenymotionInstance => i !== null);
+}
+
+/** The active instance named `name`, or one the cloud renamed from it. */
+export async function findInstanceByName(
+  config: GenymotionConfig,
+  name: string
+): Promise<GenymotionInstance | null> {
+  const active = await listActiveInstances(config);
+  return active.find((i) => i.name === name || i.name.startsWith(`${name} `)) ?? null;
 }
 
 export async function stopInstance(config: GenymotionConfig, uuid: string): Promise<void> {

@@ -6,12 +6,14 @@ import {
   type RemoteAdbTarget,
 } from "../adapter";
 import {
+  findInstanceByName,
   getInstance,
   isGoneState,
   listActiveInstances,
   listRecipes,
   startInstance,
   stopInstance,
+  type GenymotionInstance,
   type GenymotionRecipe,
 } from "./api";
 import {
@@ -20,7 +22,7 @@ import {
   GENYMOTION_TOKEN_ENV,
   type GenymotionConfig,
 } from "./config";
-import { adbConnect, adbDisconnect } from "./gmsaas";
+import { adbConnect, adbDisconnect, checkGmsaas } from "./gmsaas";
 
 const ONLINE_POLL_MS = 3_000;
 const RECIPES_TTL_MS = 60_000;
@@ -79,6 +81,25 @@ async function waitOnline(
   }
 }
 
+/**
+ * Starts an instance, or finds the one a start request created when its
+ * answer was lost (a timeout or a dropped connection).
+ */
+async function startOrFind(
+  cfg: GenymotionConfig,
+  target: string,
+  name: string
+): Promise<GenymotionInstance> {
+  try {
+    return await startInstance(cfg, target, name);
+  } catch (err) {
+    if (err instanceof RemoteAdbCloudError) throw err;
+    const created = await findInstanceByName(cfg, name).catch(() => null);
+    if (!created) throw err;
+    return created;
+  }
+}
+
 export const genymotion: RemoteAdbCloud = {
   id: "genymotion",
   label: "Genymotion SaaS",
@@ -100,7 +121,9 @@ export const genymotion: RemoteAdbCloud = {
    */
   async start(target, name, signal) {
     const cfg = config();
-    const started = await startInstance(cfg, target, name);
+    await checkGmsaas(cfg);
+    signal.throwIfAborted();
+    const started = await startOrFind(cfg, target, name);
     const instance = { id: started.uuid, name: started.name || name };
     try {
       signal.throwIfAborted();
@@ -126,7 +149,10 @@ export const genymotion: RemoteAdbCloud = {
 
   async stop(instance) {
     const cfg = config();
-    await adbDisconnect(cfg, instance.id).catch(() => {});
-    await stopInstance(cfg, instance.id);
+    try {
+      await stopInstance(cfg, instance.id);
+    } finally {
+      await adbDisconnect(cfg, instance.id).catch(() => {});
+    }
   },
 };

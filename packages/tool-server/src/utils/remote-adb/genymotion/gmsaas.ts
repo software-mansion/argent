@@ -11,36 +11,56 @@ import { GENYMOTION_TOKEN_ENV, type GenymotionConfig } from "./config";
 
 const ADBCONNECT_TIMEOUT_MS = 60_000;
 const ADBDISCONNECT_TIMEOUT_MS = 10_000;
+const CHECK_TIMEOUT_MS = 20_000;
+const MIN_VERSION = [1, 14, 1];
 
 const GMSAAS_INSTALL_HINT =
-  "Install gmsaas (`pip3 install gmsaas`) and point it at the Android SDK " +
+  "Install gmsaas 1.14.1 or newer (`pip3 install --upgrade gmsaas`) and point it at the Android SDK " +
   "(`gmsaas config set android-sdk-path <sdk path>`), then call boot-device again.";
+
+const CACHED_TOKEN_HINT =
+  "gmsaas may use a token saved with `gmsaas auth token` instead of " +
+  `${GENYMOTION_TOKEN_ENV}: run \`gmsaas auth reset\`, then call boot-device again.`;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
-function lastJson(stdout: string): Record<string, unknown> | null {
-  const line = stdout.trim().split("\n").pop() ?? "";
+function parseObject(text: string): Record<string, unknown> | null {
   try {
-    const parsed: unknown = JSON.parse(line);
+    const parsed: unknown = JSON.parse(text);
     return isRecord(parsed) ? parsed : null;
   } catch {
     return null;
   }
 }
 
-function errorText(out: Record<string, unknown> | null, stderr: string): string {
-  const error = out && isRecord(out.error) ? out.error : null;
-  const message = error && typeof error.message === "string" ? error.message : "";
-  return message || stderr.trim().split("\n").pop() || "no output";
+/** The JSON object gmsaas printed, also when a warning line precedes it. */
+function jsonOf(output: string): Record<string, unknown> | null {
+  const text = output.trim();
+  const whole = parseObject(text);
+  if (whole) return whole;
+  for (const line of text.split("\n").reverse()) {
+    const parsed = parseObject(line.trim());
+    if (parsed) return parsed;
+  }
+  return null;
 }
 
-async function gmsaas(
-  config: GenymotionConfig,
-  args: string[],
-  options: { timeoutMs: number; signal?: AbortSignal }
-): Promise<Record<string, unknown>> {
+function errorText(out: Record<string, unknown> | null, stderr: string, stdout: string): string {
+  const error = out && isRecord(out.error) ? out.error : null;
+  const message = error && typeof error.message === "string" ? error.message : "";
+  const lastLine = (text: string) => text.trim().split("\n").pop()?.trim() ?? "";
+  return message || lastLine(stderr) || lastLine(stdout) || "no output";
+}
+
+function hintFor(message: string): string {
+  return /\b40[14]\b|INVALID_TOKEN|NOT_AUTHENTICATED|INSTANCE_NOT_FOUND/.test(message)
+    ? ` ${CACHED_TOKEN_HINT}`
+    : "";
+}
+
+async function gmsaasBin(): Promise<string> {
   const bin = await commandOnPath("gmsaas");
   if (!bin) {
     throw new RemoteAdbCloudError(
@@ -48,10 +68,19 @@ async function gmsaas(
       "dependency_missing"
     );
   }
+  return bin;
+}
+
+async function gmsaas(
+  config: GenymotionConfig,
+  args: string[],
+  options: { timeoutMs: number; signal?: AbortSignal }
+): Promise<Record<string, unknown>> {
+  const bin = await gmsaasBin();
   return new Promise((resolve, reject) => {
     execFile(
       bin,
-      ["--format", "json", ...args],
+      ["--format", "compactjson", ...args],
       {
         env: { ...process.env, [GENYMOTION_TOKEN_ENV]: config.token },
         timeout: options.timeoutMs,
@@ -59,15 +88,61 @@ async function gmsaas(
         encoding: "utf8",
       },
       (err, stdout, stderr) => {
-        const out = lastJson(stdout);
         if (!err) {
-          resolve(out ?? {});
+          resolve(jsonOf(stdout) ?? {});
           return;
         }
-        reject(new RemoteAdbCloudError(`gmsaas ${args[1]}: ${errorText(out, stderr)}`, "network"));
+        const message = errorText(jsonOf(stderr) ?? jsonOf(stdout), stderr, stdout);
+        reject(
+          new RemoteAdbCloudError(
+            `gmsaas ${args.slice(0, 2).join(" ")}: ${message}${hintFor(message)}`,
+            "network"
+          )
+        );
       }
     );
   });
+}
+
+function setupError(message: string): RemoteAdbCloudError {
+  return new RemoteAdbCloudError(`${message} ${GMSAAS_INSTALL_HINT}`, "dependency_missing");
+}
+
+function olderThanMinimum(version: string): boolean {
+  const parts = version.split(".").map((p) => parseInt(p, 10) || 0);
+  for (let i = 0; i < MIN_VERSION.length; i++) {
+    const have = parts[i] ?? 0;
+    if (have !== MIN_VERSION[i]) return have < MIN_VERSION[i]!;
+  }
+  return false;
+}
+
+let checked = false;
+
+/**
+ * Checks that gmsaas runs, is new enough, and knows the Android SDK, so a
+ * setup problem shows before a billed device starts.
+ */
+export async function checkGmsaas(config: GenymotionConfig): Promise<void> {
+  if (checked) return;
+  const run = (args: string[]) =>
+    gmsaas(config, args, { timeoutMs: CHECK_TIMEOUT_MS }).catch((err: unknown) => {
+      if (err instanceof RemoteAdbCloudError && err.kind === "dependency_missing") throw err;
+      throw setupError(`gmsaas does not run: ${err instanceof Error ? err.message : String(err)}.`);
+    });
+  const about = await run(["--version"]);
+  const version = typeof about.version === "string" ? about.version : "";
+  if (!version || olderThanMinimum(version)) {
+    throw setupError(`gmsaas ${version || "of an unknown version"} is too old.`);
+  }
+  const listed = await run(["config", "list"]);
+  const settings = isRecord(listed.configuration) ? listed.configuration : {};
+  if (!settings["android-sdk-path"]) throw setupError("gmsaas has no Android SDK path.");
+  checked = true;
+}
+
+export function __resetGmsaasCheckForTesting(): void {
+  checked = false;
 }
 
 /** Opens the ADB Tunnel to `uuid` and returns the serial adb reaches it at. */
