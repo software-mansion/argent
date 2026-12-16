@@ -260,7 +260,7 @@ export class DeviceClaims implements LeaseHolder {
   async callWithoutSession(devices: readonly string[]): Promise<() => void> {
     const keys = devices.map(foldCase);
     this.count(this.withoutSession, keys, 1);
-    if (keys.length > 0) await this.leases?.beVisible();
+    if (keys.length > 0) await this.leases?.beVisible(keys);
     return () => this.count(this.withoutSession, keys, -1);
   }
 

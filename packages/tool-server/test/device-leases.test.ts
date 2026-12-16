@@ -140,6 +140,31 @@ describe("device claims across tool-servers", () => {
     expect(await b.claims.claim("b", [EMU])).toMatchObject({ ok: false, hold: { until: "call" } });
     endCall();
     expect(await claimAndEnd(b, "b")).toBe(true);
+    expect(a.freed).toEqual([EMU]);
+  });
+
+  it("stops the services of an ended call without a session before another tool-server takes the device", async () => {
+    const dir = leaseDir();
+    const a = server(dir);
+    const b = server(dir);
+    (await a.claims.callWithoutSession([EMU]))();
+
+    expect(await claimAndEnd(b, "b")).toBe(true);
+    expect(a.freed).toEqual([EMU]);
+  });
+
+  it("stops the services of a call without a session on a device it handed over", async () => {
+    const dir = leaseDir();
+    const a = server(dir);
+    const b = server(dir);
+    expect(await claimAndEnd(a, "a")).toBe(true);
+    a.advance(1_001);
+    expect(await claimAndEnd(b, "b")).toBe(true);
+    b.advance(1_001);
+    (await a.claims.callWithoutSession([EMU]))();
+
+    expect(await claimAndEnd(b, "b")).toBe(true);
+    expect(a.freed).toEqual([EMU, EMU]);
   });
 
   it("keeps a device while a call without a session runs on it next to a claim of another", async () => {

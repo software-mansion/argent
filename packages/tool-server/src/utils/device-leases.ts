@@ -80,7 +80,11 @@ type Reply =
  */
 export class DeviceLeases {
   private readonly states = new Map<string, DeviceState>();
-  /** Devices held before {@link listenAgainIfRemoved}: their services still stop before a hand-over. */
+  /**
+   * Devices this tool-server may run services on without holding them: held
+   * before {@link listenAgainIfRemoved}, or used by a call without a session.
+   * Their services still stop before a hand-over.
+   */
   private readonly dropped = new Set<string>();
   private readonly logged = new Set<string>();
   private readonly nonce = randomBytes(4).toString("hex");
@@ -100,13 +104,12 @@ export class DeviceLeases {
   async take(devices: readonly string[]): Promise<{ device: string; hold: Hold } | undefined> {
     this.listenAgainIfRemoved();
     const sorted = [...devices].sort();
-    const peeked = sorted.length > 1;
-    if (peeked) {
+    if (sorted.length > 1) {
       const refusal = await this.firstHeldElsewhere(sorted);
       if (refusal) return refusal;
     }
     for (const device of sorted) {
-      const hold = await this.takeOne(device, peeked);
+      const hold = await this.takeOne(device);
       if (hold) return { device, hold };
     }
     return undefined;
@@ -140,9 +143,12 @@ export class DeviceLeases {
     return this.peekBatch.holds.then((holds) => holds.get(device));
   }
 
-  /** Lists this tool-server's entry, so the others ask it before they take a device. */
-  async beVisible(): Promise<void> {
+  /** Lists this tool-server's entry for a call without a session on `devices`, so the others ask it before they take one. */
+  async beVisible(devices: readonly string[]): Promise<void> {
     this.listenAgainIfRemoved();
+    for (const device of devices) {
+      if (this.states.get(device)?.kind !== "held") this.dropped.add(device);
+    }
     await this.listen();
   }
 
@@ -152,26 +158,23 @@ export class DeviceLeases {
     this.states.clear();
   }
 
-  /** `peeked`: {@link firstHeldElsewhere} has just asked the others about `device`. */
-  private async takeOne(device: string, peeked: boolean): Promise<Hold | undefined> {
+  /** A device held here without a live claim is asked for again: a call without a session may have run elsewhere. */
+  private async takeOne(device: string): Promise<Hold | undefined> {
     const state = this.states.get(device);
-    if (state?.kind === "held") return peeked ? undefined : this.recheckHeld(device);
+    if (state?.kind === "held") {
+      if (this.holder.holdOf(device)) return undefined;
+      this.forgetHeld(device);
+      return this.takeOne(device);
+    }
     if (state?.kind === "pending") return state.done;
     if (state?.kind === "releasing") {
       await state.done;
-      return this.takeOne(device, peeked);
+      return this.takeOne(device);
     }
     const pending = { kind: "pending", yielded: false } as Pending;
     this.states.set(device, pending);
     pending.done = this.acquire(device, pending);
     return pending.done;
-  }
-
-  /** Forgets a device another tool-server holds now, so the next claim takes it with a hand-over. */
-  private async recheckHeld(device: string): Promise<Hold | undefined> {
-    const hold = await this.peek(device);
-    if (hold && this.states.get(device)?.kind === "held") this.forgetHeld(device);
-    return hold;
   }
 
   private async acquire(device: string, pending: Pending): Promise<Hold | undefined> {
