@@ -491,6 +491,34 @@ describe("gesture-tap element targets", () => {
     expect(sent[0]).toMatchObject({ type: "Down", y: expect.closeTo(0.325) });
   });
 
+  it("taps an iOS search result that shows the text a field holds", async () => {
+    screen = {
+      source: "ax-service",
+      tree: {
+        role: "AXGroup",
+        frame: { x: 0, y: 0, width: 1, height: 1 },
+        children: [
+          {
+            role: "AXTextField",
+            value: "Paris",
+            focused: true,
+            frame: { x: 0.1, y: 0.1, width: 0.8, height: 0.05 },
+            children: [],
+          },
+          {
+            role: "AXStaticText",
+            label: "Paris",
+            frame: { x: 0.1, y: 0.4, width: 0.8, height: 0.05 },
+            children: [],
+          },
+        ],
+      },
+    };
+
+    await tool.execute(services, { udid: UDID, selector: { text: "Paris" } });
+    expect(sent[0]).toMatchObject({ type: "Down", y: expect.closeTo(0.425) });
+  });
+
   it("taps the text that matches, not a control elsewhere whose label only contains it", async () => {
     screen = {
       source: "cdp-dom",
