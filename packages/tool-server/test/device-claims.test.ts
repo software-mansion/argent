@@ -377,6 +377,18 @@ describe("DeviceClaims hold until release", () => {
     expect(claims.isHeldUntilRelease(SIM)).toBe(true);
   });
 
+  it("keeps the hold when a claim that refreshes it is aborted", async () => {
+    const time = clock();
+    const claims = new DeviceClaims(1_000, time.now, noBoot);
+    const call = await claims.claim("a", [SIM]);
+    if (call.ok) call.done(true);
+    claims.holdUntilRelease("a", SIM);
+
+    await expect(claims.claimWithin("a", [SIM], 0, AbortSignal.abort())).rejects.toThrow();
+    expect(claims.isHeldUntilRelease(SIM)).toBe(true);
+    expect((await claims.claim("b", [SIM])).ok).toBe(false);
+  });
+
   it("keeps the hold when the session claims the device again without hold", async () => {
     const time = clock();
     const claims = new DeviceClaims(1_000, time.now, noBoot);
