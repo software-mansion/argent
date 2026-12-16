@@ -18,7 +18,7 @@ export interface FoundAlert {
   source: "system" | "app";
   /** Closes the dialog without pressing any of its buttons. */
   cancel?: AlertButton;
-  /** A popover that a tap outside it closes, with no free point there to tap. */
+  /** A popover that a tap outside it closes, with no free point above or below it to tap. */
   coveredOutside?: true;
 }
 
@@ -453,7 +453,7 @@ export function pickButton(alert: FoundAlert, action: AlertAction): AlertButton 
   if (action === "dismiss" && alert.cancel) return alert.cancel;
   if (action === "dismiss" && alert.coveredOutside) {
     throw new InvalidToolInputError(
-      `Nothing was tapped: the keyboard and the bars leave no point outside the popover to tap. Hide the keyboard and call alert again, or use action "press" with one of the buttons: ${buttonList(alert)}.`
+      `Nothing was tapped: the keyboard and the bars leave no point above or below the popover to tap. Hide the keyboard and call alert again, or use action "press" with one of the buttons: ${buttonList(alert)}.`
     );
   }
   const next = alert.buttons.length > 0 ? ' Use action "press" with one of them.' : "";

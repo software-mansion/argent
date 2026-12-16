@@ -555,9 +555,13 @@ describe("findIosAlert", () => {
       const frame = { x: 0.2, y: 0.1, width: 0.6, height: 0.55 };
       const alert = findIosAlert(app(frame, ["Share", "Duplicate"]))!;
       expect(alert.cancel).toBeUndefined();
-      expect(() => pickButton(alert, "dismiss")).toThrow(/leave no point outside the popover/);
+      expect(() => pickButton(alert, "dismiss")).toThrow(
+        /leave no point above or below the popover/
+      );
       const done = findIosAlert(app(frame, ["Done"]))!;
-      expect(() => pickButton(done, "dismiss")).toThrow(/leave no point outside the popover/);
+      expect(() => pickButton(done, "dismiss")).toThrow(
+        /leave no point above or below the popover/
+      );
       expect(pickButton(findIosAlert(app(frame, ["Share", "Cancel"]))!, "dismiss").label).toBe(
         "Cancel"
       );
