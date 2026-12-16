@@ -75,7 +75,7 @@ function decodeOrRaw(value: string): string {
   }
 }
 
-function basicAuth(user: string, key: string): string {
+export function basicAuth(user: string, key: string): string {
   return `Basic ${Buffer.from(`${user}:${key}`).toString("base64")}`;
 }
 
@@ -88,7 +88,7 @@ function hostOf(hub: WebDriverHub): string {
 }
 
 /** fetch puts the useful part (`ECONNREFUSED 127.0.0.1:4723`) in `cause`. */
-function networkReason(err: unknown): string {
+export function networkReason(err: unknown): string {
   const cause = (err as Error).cause;
   if (cause instanceof Error) return cause.message;
   return err instanceof Error ? err.message : String(err);

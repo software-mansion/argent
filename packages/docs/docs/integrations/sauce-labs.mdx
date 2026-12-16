@@ -1,0 +1,69 @@
+---
+sidebar_position: 2
+sidebar_label: Sauce Labs
+title: Drive Sauce Labs devices with Argent
+description: Connect Argent to Sauce Labs. The agent then reads the screen, taps, types, and runs e2e tests on Sauce Labs real devices, emulators, and simulators.
+sidebar_custom_props:
+  icon: brand-sauce-labs
+---
+
+# Sauce Labs
+
+Argent drives the Android and iOS devices of [Sauce Labs](https://saucelabs.com): real devices, Android emulators, and iOS simulators.
+
+## Prerequisites
+
+- A Sauce Labs account.
+- The user name and the access key of the account, from the **User Settings** page of the Sauce Labs app.
+
+## Connect Argent to Sauce Labs
+
+Set the credentials in the shell that starts your agent client, or in the `env` of the Argent MCP server in the client configuration. Then restart the client and run `argent server stop`.
+
+```bash
+export SAUCE_USERNAME="<user name>"
+export SAUCE_ACCESS_KEY="<access key>"
+```
+
+Argent uses the `us-west-1` data center. To use a different one, set `sauceLabs.region` to `eu-central-1` or `us-east-4`. Emulators and simulators are only in `us-west-1` and `eu-central-1`. When `sauceLabs.region` in a configuration file names no data center, `boot-device` fails and `list-devices` shows a note.
+
+```bash
+argent config set sauceLabs.region eu-central-1
+```
+
+Set the capabilities that every session gets with `sauceLabs.capabilities`. See [Configuration keys](/docs/reference/configuration#available-keys).
+
+## Open a device
+
+Ask the agent to open a device on Sauce Labs. The agent can give capabilities that replace the configured capabilities with the same name. In `sauce:options`, they replace only the options with the same name. Each session needs `platformName`, `appium:automationName`, and `appium:deviceName`. These capabilities open any Google Pixel real device:
+
+```json
+{
+  "platformName": "Android",
+  "appium:automationName": "UiAutomator2",
+  "appium:deviceName": "Google Pixel.*"
+}
+```
+
+For an emulator or a simulator, use a name such as `Android GoogleAPI Emulator` or `iPhone Simulator`, and add the exact `appium:platformVersion`. See the [Sauce Labs test configuration options](https://docs.saucelabs.com/dev/test-configuration-options/) for device names and `sauce:options`.
+
+To let the device reach a server on your computer, such as Metro, start a [Sauce Connect](https://docs.saucelabs.com/secure-connections/sauce-connect-5/) tunnel and set `tunnelName` in `sauce:options` to the name of the tunnel.
+
+## Install your app
+
+Set `appium:app` to one of these:
+
+- The absolute path of a file on your computer, or a path that starts with `~/`. Argent uploads it to Sauce Labs App Storage. The file can be up to 4 GB. Use an `.apk` or `.aab` file for Android, an `.ipa` file for iOS real devices, or a `.zip` file that holds the `.app` bundle for iOS simulators.
+- A file already in App Storage: `storage:<file id>` or `storage:filename=<file name>`.
+
+## What the agent can do
+
+The agent uses the same tools as on an [Appium server](/docs/integrations/appium#what-the-agent-can-do), with the same limits. Sauce Labs keeps the logs and the video of each session.
+
+To give a session more time without commands, set `idleTimeout` in `sauce:options` for emulators and simulators (up to 1000 seconds), or `appium:newCommandTimeout` for real devices (up to 90 seconds).
+
+Sauce Labs ends an emulator or simulator session after `maxDuration` in `sauce:options`. When `appium:deviceName` contains `Emulator` or `Simulator`, Argent asks for the maximum, 3 hours (10800 seconds). For a simulator with a different name, such as `iPad Retina`, set `maxDuration` yourself. When a session ends, Argent opens a new one on the next command and tells the agent that the app restarted.
+
+## Release the device
+
+Ask the agent to release the device, or stop the tool-server. Sauce Labs counts the time of each session.
