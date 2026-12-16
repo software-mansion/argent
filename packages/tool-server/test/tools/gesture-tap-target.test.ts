@@ -552,7 +552,7 @@ describe("gesture-tap element targets", () => {
         frame: { x: 0, y: 0, width: 1, height: 1 },
         children: [
           {
-            role: "searchbox",
+            role: "input",
             label: "Search cities",
             value: "Paris",
             focused: true,
@@ -561,7 +561,7 @@ describe("gesture-tap element targets", () => {
           },
           {
             role: "button",
-            label: "Paris, France",
+            value: "Paris, France",
             clickable: true,
             frame: { x: 0.1, y: 0.2, width: 0.8, height: 0.05 },
             children: [],
