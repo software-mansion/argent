@@ -8,11 +8,12 @@ import {
 } from "../../blueprints/network-inspector";
 import { forgetNativeUnavailableOf, withCaptureSweep } from "../network/network-capture";
 import { forgetSimulatorTarget } from "../../utils/simulator-watcher";
-import { deviceClaims } from "../../utils/device-claims";
+import { claimKey, deviceClaims } from "../../utils/device-claims";
 import {
   DEVICE_OWNED_NAMESPACES,
   PORT_KEYED_NAMESPACES,
   deviceIdOwningUrn,
+  deviceIdsOfServices,
   isDeviceServiceUrn,
   providerOwnedUrns,
   unnameableSessionUrns,
@@ -43,7 +44,7 @@ export function createStopAllSimulatorServersTool(
 > {
   return {
     id: "stop-all-simulator-servers",
-    description: `Stop device-owned background services (simulator-server, devtools, accessibility, TV daemons, Chromium CDP, screen recordings, profilers, network capture/throttle, and JS debugger sessions), freeing their processes and ports.
+    description: `Stop device-owned background services (simulator-server, devtools, accessibility, TV daemons, Chromium CDP, screen recordings, profilers, network capture/throttle, device log captures, and JS debugger sessions), freeing their processes and ports.
 Use when cleaning up or ending a session, or when a skill asks to recycle services — not routinely after every task (services are reused). Use \`network-capture-stop\` to stop network capture while keeping recorded requests.
 Always pass \`devices\` with this session's device IDs (plus any \`logicalDeviceId\` used with \`debugger-connect\` on shared Metro) so other agents' devices aren't torn down; omit \`devices\` only for a machine-wide sweep. \`[]\` stops nothing.
 Returns \`{ stopped, unmatched?, left_running?, aborted? }\` (\`stopped\` leaves out a simulator-server or native devtools agent that Argent did not start, which keeps running; \`left_running\` names unscoped debugger URNs; re-call with the id after \`<ns>:<port>:\` to reap them). Fails if unknown keys (e.g. \`udids\`) are passed.`,
@@ -196,4 +197,16 @@ Returns \`{ stopped, unmatched?, left_running?, aborted? }\` (\`stopped\` leaves
       });
     },
   };
+}
+
+/** Stops what this tool-server runs on `device`, as a scoped call of the tool does. */
+export async function stopDeviceServices(registry: Registry, device: string): Promise<void> {
+  const urns = registry.getSnapshot().services.keys();
+  const spellings = deviceIdsOfServices(urns, DEVICE_OWNED_NAMESPACES).filter(
+    (id) => claimKey(id).toLowerCase() === device
+  );
+  await createStopAllSimulatorServersTool(registry).execute(
+    {},
+    { devices: [device, ...spellings] }
+  );
 }
