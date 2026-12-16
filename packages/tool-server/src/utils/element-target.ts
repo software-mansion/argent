@@ -194,29 +194,53 @@ function showsWhole(n: DescribeNode, text: string): boolean {
 }
 
 interface PickOptions {
-  web: boolean;
+  source: DescribeSource;
   /** Whether a field's text names it first, as for `fill`. */
   byFieldValue: boolean;
 }
 
+// An iOS field with no text shows its placeholder as its value.
+const PLACEHOLDER_AS_VALUE: ReadonlySet<DescribeSource> = new Set([
+  "ax-service",
+  "xcuitest-runner",
+]);
+
+// An iOS field without focus whose shown text, maybe its placeholder, is the
+// selector's text.
+function placeholderNamed(root: DescribeNode, text: string): DescribeNode | undefined {
+  return allNodes(root).find(
+    (n) =>
+      n.typedValue &&
+      !n.focused &&
+      isVisible(n) &&
+      n.value?.trim().toLowerCase() === text.trim().toLowerCase()
+  );
+}
+
 // After typing "Paris", `{ text: Paris }` means a result that shows it, so the
-// text a field holds names it only when nothing else matches. An iOS field
-// with no focus can show its placeholder as its value, so it keeps that name
-// unless other text matches the selector whole.
+// text a field holds names it only when nothing else matches. On iOS a field
+// without focus can show its placeholder, so it keeps that name when it
+// matches the selector whole and the other match does not.
 function pickBySelector(
   root: DescribeNode,
   selector: Selector,
-  { web, byFieldValue }: PickOptions
+  { source, byFieldValue }: PickOptions
 ): DescribeNode | undefined {
-  if (!byFieldValue) {
-    markTypedValues(root, () => true);
-    const pick = selectorToNode(root, selector);
-    const whole = pick && selector.text !== undefined && showsWhole(pick, selector.text);
-    if (pick && (web || whole)) return pick;
-    markTypedValues(root, (n) => web || n.focused === true);
-    const native = selectorToNode(root, selector);
-    if (native) return native;
+  if (byFieldValue) return pickWithFieldValues(root, selector);
+  markTypedValues(root, () => true);
+  const pick = selectorToNode(root, selector);
+  if (!pick) return pickWithFieldValues(root, selector);
+  const text = selector.text;
+  if (text === undefined || !PLACEHOLDER_AS_VALUE.has(source) || showsWhole(pick, text)) {
+    return pick;
   }
+  const placeholder = placeholderNamed(root, text);
+  if (!placeholder) return pick;
+  markTypedValues(root, () => false);
+  return placeholder;
+}
+
+function pickWithFieldValues(root: DescribeNode, selector: Selector): DescribeNode | undefined {
   markTypedValues(root, () => false);
   return selectorToNode(root, selector);
 }
@@ -393,7 +417,7 @@ function findTarget(
   const found = target.ref
     ? locateElementRef(deviceId, target.ref, layoutNodes(items), data.source)
     : findBySelector(data.tree, target.selector!, {
-        web: data.source.includes("cdp"),
+        source: data.source,
         byFieldValue,
       });
   const node = switchInside(found) ?? found;
