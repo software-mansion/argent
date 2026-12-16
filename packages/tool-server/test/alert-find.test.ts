@@ -121,7 +121,7 @@ describe("findAndroidAlert", () => {
     expect(findAndroidAlert(android(appWindow))).toBeUndefined();
   });
 
-  it("finds a list dialog without buttons and dismisses it with back", () => {
+  it("reads the choices of a list dialog as buttons and dismisses it with back", () => {
     const listDialog = node(
       {
         "class": "android.widget.FrameLayout",
@@ -130,13 +130,28 @@ describe("findAndroidAlert", () => {
         "bounds": "[72,900][1008,1500]",
       },
       text("android:id/alertTitle", "Choose a color", "[130,950][950,1020]") +
-        text("android:id/text1", "Red", "[130,1060][950,1180]") +
-        text("android:id/text1", "Green", "[130,1180][950,1300]")
+        node(
+          {
+            "class": "android.widget.ListView",
+            "resource-id": "android:id/select_dialog_listview",
+            "bounds": "[72,1040][1008,1320]",
+          },
+          text("android:id/text1", "Red", "[72,1060][1008,1180]") +
+            text("android:id/text1", "Green", "[72,1180][1008,1300]")
+        )
     );
     const alert = findAndroidAlert(android(listDialog, appWindow))!;
-    expect(alert).toMatchObject({ title: "Choose a color", buttons: [], source: "app" });
+    expect(alert).toMatchObject({
+      title: "Choose a color",
+      buttons: [{ label: "Red" }, { label: "Green" }],
+      source: "app",
+    });
+    expect(alert.message).toBeUndefined();
+    expect(findButtonByLabel(alert, "green").frame.y).toBeCloseTo(1180 / 2400);
     expect(pickButton(alert, "dismiss")).toMatchObject({ label: "back", key: "back" });
-    expect(() => pickButton(alert, "accept")).toThrow("Buttons: none.");
+    expect(() => pickButton(alert, "accept")).toThrow(
+      'No button of the alert reads as "accept". Buttons: "Red", "Green". Use action "press" with one of them.'
+    );
   });
 
   it("finds a progress dialog and a list dialog without titles by their ids", () => {
@@ -176,11 +191,17 @@ describe("findAndroidAlert", () => {
           "bounds": "[72,150][1008,2250]",
         },
         text("android:id/text1", "Red", "[130,200][950,320]") +
-          text("android:id/text1", "Green", "[130,320][950,440]")
+          node(
+            { class: "android.widget.LinearLayout", bounds: "[72,320][1008,440]" },
+            text("com.example:id/name", "Green", "[200,340][950,420]")
+          )
       )
     );
     const alert = findAndroidAlert(android(list, appWindow))!;
-    expect(alert).toMatchObject({ buttons: [], cancel: { key: "back" } });
+    expect(alert).toMatchObject({
+      buttons: [{ label: "Red" }, { label: "Green" }],
+      cancel: { key: "back" },
+    });
     expect(alert.title).toBeUndefined();
   });
 
@@ -193,10 +214,17 @@ describe("findAndroidAlert", () => {
         "bounds": "[72,150][1008,2250]",
       },
       text("com.example:id/alertTitle", "Choose a color", "[130,200][950,270]") +
-        text("android:id/text1", "Red", "[130,300][950,420]")
+        node(
+          {
+            "class": "android.widget.ListView",
+            "resource-id": "com.example:id/select_dialog_listview",
+            "bounds": "[72,280][1008,440]",
+          },
+          text("android:id/text1", "Red", "[130,300][950,420]")
+        )
     );
     const alert = findAndroidAlert(android(listDialog, appWindow))!;
-    expect(alert).toMatchObject({ title: "Choose a color", buttons: [] });
+    expect(alert).toMatchObject({ title: "Choose a color", buttons: [{ label: "Red" }] });
     expect(pickButton(alert, "dismiss").label).toBe("back");
   });
 

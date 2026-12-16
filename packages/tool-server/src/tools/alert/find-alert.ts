@@ -244,6 +244,7 @@ const ANDROID_DIALOG_IDS = new Set([
 ]);
 
 const ANDROID_DIALOG_PANEL_ID = /:id\/(alertTitle|select_dialog_listview)$/;
+const ANDROID_LIST_ID = /:id\/select_dialog_listview$/;
 const ANDROID_PROGRESS_ID = "android:id/progress";
 
 const ANDROID_BACK_KEY: AlertButton = {
@@ -279,8 +280,9 @@ function floats(frame: DescribeFrame | undefined): boolean {
 /**
  * The dialog on Android: the topmost window that is a system dialog, holds the
  * ids of an AlertDialog or a permission prompt, or floats mid-screen with a button,
- * or a list or progress dialog without buttons. Back dismisses all but the floating
- * windows without dialog ids. Roots are in z-order, topmost first.
+ * or a list or progress dialog without buttons, whose list choices count as buttons.
+ * Back dismisses all but the floating windows without dialog ids. Roots are in
+ * z-order, topmost first.
  */
 export function findAndroidAlert(tree: UiTree): FoundAlert | undefined {
   for (const root of tree.roots) {
@@ -304,6 +306,23 @@ function labelOf(root: UiTreeNode, test: (id: string) => boolean): string | unde
   return node && readable(node.label);
 }
 
+/**
+ * The rows of a list dialog (setItems). Tapping one answers the dialog, as an
+ * iOS action sheet's buttons do, so they count as its buttons.
+ */
+function listChoices(root: UiTreeNode): AlertButton[] {
+  const list = findNode(
+    [root],
+    (n) => n.identifier !== undefined && ANDROID_LIST_ID.test(n.identifier)
+  );
+  return (list?.children ?? []).flatMap((row) => {
+    const frame = visibleFrame(row);
+    const label = readable(row.label) ?? collect([row]).texts[0];
+    if (row.covered || !frame || !label) return [];
+    return [{ label, frame, ...(row.disabled ? { disabled: true } : {}) }];
+  });
+}
+
 /** Only the texts with dialog ids: the other texts are list choices or a changing percentage. */
 function buttonlessDialog(root: UiTreeNode, source: FoundAlert["source"]): FoundAlert {
   const texts = [
@@ -314,7 +333,7 @@ function buttonlessDialog(root: UiTreeNode, source: FoundAlert["source"]): Found
   return {
     ...(title !== undefined ? { title } : {}),
     ...(message !== undefined ? { message } : {}),
-    buttons: [],
+    buttons: listChoices(root),
     source,
     cancel: ANDROID_BACK_KEY,
   };
