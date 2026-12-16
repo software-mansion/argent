@@ -179,6 +179,37 @@ describe("gesture-tap element targets", () => {
     });
   });
 
+  it("taps the switch inside a physical iPhone's toggle row, by ref or by its label's text", async () => {
+    const row: DescribeNode = {
+      role: "AXAdjustable",
+      label: "Dark mode, Use dark colors",
+      value: "0",
+      frame: { x: 0.043, y: 0.215, width: 0.915, height: 0.045 },
+      children: [
+        {
+          role: "AXStaticText",
+          label: "Dark mode",
+          frame: { x: 0.043, y: 0.215, width: 0.222, height: 0.025 },
+          children: [],
+        },
+        {
+          role: "AXAdjustable",
+          value: "0",
+          frame: { x: 0.795, y: 0.22, width: 0.168, height: 0.034 },
+          children: [],
+        },
+      ],
+    };
+    assignElementRefs(UDID, show(row), "xcuitest-runner");
+
+    await tool.execute(services, { udid: UDID, ref: "e1" });
+    await tool.execute(services, { udid: UDID, selector: { text: "Dark mode" } });
+    expect(sent.filter((c) => c.type === "Down").map((c) => [c.x, c.y])).toEqual([
+      [expect.closeTo(0.879), expect.closeTo(0.237)],
+      [expect.closeTo(0.879), expect.closeTo(0.237)],
+    ]);
+  });
+
   it("taps a button whose icon and text match the selector", async () => {
     const part = (role: string, x: number): DescribeNode => ({
       role,
