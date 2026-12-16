@@ -133,9 +133,9 @@ Argent keeps one hosted Android emulator per distinct configuration, up to your 
 
 On a WebDriver hub (an Appium server or a device cloud such as BrowserStack), `boot-device` opens a session when `udid` is the `webdriver:<hub>` entry of `list-devices`, for example `webdriver:appium`. It returns the device id (`webdriver-<hub>-<suffix>`) that the other tools take:
 
-| `boot-device` parameter | Description |
-| --- | --- |
-| `capabilities` | Appium capabilities for the session, as an object. A capability here replaces the capability with the same name in the configured capabilities of the hub, for example [`appium.capabilities`](/docs/reference/configuration#available-keys), also inside a `<vendor>:options` object. The session needs `platformName`, `Android` or `iOS` |
+| `boot-device` parameter | Description                                                                                                                                                                                                                                                                                                                                 |
+| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `capabilities`          | Appium capabilities for the session, as an object. A capability here replaces the capability with the same name in the configured capabilities of the hub, for example [`appium.capabilities`](/docs/reference/configuration#available-keys), also inside a `<vendor>:options` object. The session needs `platformName`, `Android` or `iOS` |
 
 `boot-device` refuses `capabilities` for every other `udid`. See [Appium](/docs/integrations/appium) for the tools that work on these devices, and [BrowserStack](/docs/integrations/browserstack) for BrowserStack App Automate.
 
