@@ -17,6 +17,7 @@ import { makeChromiumImpl } from "./platforms/chromium";
 import { makeMacosImpl } from "./platforms/macos";
 import { vegaImpl } from "./platforms/vega";
 import { harmonyImpl } from "./platforms/harmony";
+import { webDriverImpl } from "./platforms/webdriver";
 
 const capability: ToolCapability = {
   apple: { simulator: true, device: true },
@@ -26,6 +27,7 @@ const capability: ToolCapability = {
   vega: { vvd: true },
   harmony: { device: true },
   macos: { app: true, catalyst: true },
+  webdriver: { device: true },
 };
 
 // `text` and `key` are at-most-one, and the advertised JSON Schema cannot say
@@ -115,6 +117,7 @@ export function createKeyboardTool(registry: Registry): ToolDefinition<Params, K
     vega: vegaImpl,
     harmony: harmonyImpl,
     macos: makeMacosImpl(registry),
+    webdriver: webDriverImpl,
   });
   return {
     id: "keyboard",

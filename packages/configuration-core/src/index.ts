@@ -109,6 +109,8 @@ export {
   getAdditionalIosDeviceSets,
   getAndroidSdkRoot,
   getAndroidAdbServerPort,
+  getAppiumCapabilities,
+  getAppiumUrl,
   getE2eBaselinesDirectory,
   isAutoUpdateEnabled,
   UnknownConfigKeyError,

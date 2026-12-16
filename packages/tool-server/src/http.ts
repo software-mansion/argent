@@ -53,6 +53,7 @@ import {
   getActiveScreenRecordings,
 } from "./utils/screen-recording-reminder";
 import { consumePendingSigningDetectionNote } from "./utils/ios-device/team-detect";
+import { takeWebDriverRestartNote } from "./utils/webdriver/sessions";
 import { createPreviewRouter } from "./preview";
 import { makeArtifactListRoute, makeArtifactRoute } from "./artifacts";
 import { FileInputError, resolveFileInputs, type UploadEntry } from "./file-inputs";
@@ -211,10 +212,15 @@ function extractDeviceArg(data: unknown): string | null {
  * target that way, and a session that only replays flows on the phone must
  * still be handed the signing note.
  */
-function targetedIosPhysicalDevice(data: unknown): string | null {
+/** The device a call targets: its device arg, or a flow's `device`. */
+function targetedDeviceArg(data: unknown): string | null {
   const record = data && typeof data === "object" ? (data as Record<string, unknown>) : null;
   const flowDevice = typeof record?.device === "string" ? record.device : null;
-  const deviceArg = extractDeviceArg(data) ?? flowDevice;
+  return extractDeviceArg(data) ?? flowDevice;
+}
+
+function targetedIosPhysicalDevice(data: unknown): string | null {
+  const deviceArg = targetedDeviceArg(data);
   if (deviceArg === null) return null;
   const device = resolveDevice(deviceArg);
   return isIosPhysicalDevice(device) ? device.id : null;
@@ -1447,6 +1453,9 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
         if (signingNote) {
           notes.push(signingNote);
         }
+        const targetedDevice = targetedDeviceArg(parsedData);
+        const restartNote = targetedDevice ? takeWebDriverRestartNote(targetedDevice) : null;
+        if (restartNote) notes.push(restartNote);
         const handOverNote = deviceClaims.handOverNote(def.id, claimTargets(parsedData));
         if (handOverNote) notes.push(handOverNote);
         // A tool can raise a per-call note by returning this reserved key. It

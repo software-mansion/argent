@@ -332,7 +332,8 @@ export interface ToolContext extends InvokeToolOptions {
   artifacts: ArtifactStore;
 }
 
-export type Platform = "ios" | "android" | "ios-remote" | "chromium" | "vega" | "harmony" | "macos";
+export type Platform =
+  "ios" | "android" | "ios-remote" | "chromium" | "vega" | "harmony" | "macos" | "webdriver";
 
 /**
  * `catalyst` is a Mac Catalyst app, an iPad (UIKit) app built for the Mac. It is
@@ -396,6 +397,10 @@ export interface ToolCapability {
   /** `emulator` is a DevEco instance only `boot-device` addresses; interaction tools drive `device`. */
   harmony?: {
     emulator?: boolean;
+    device?: boolean;
+  };
+  /** A device behind a WebDriver (Appium) hub, driven only through the hub's commands. */
+  webdriver?: {
     device?: boolean;
   };
   supports?: (device: DeviceInfo) => boolean;

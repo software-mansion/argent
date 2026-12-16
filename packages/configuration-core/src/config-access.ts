@@ -294,6 +294,24 @@ export function getAndroidAdbServerPort(options: ConfigPathOptions = {}): number
   return typeof value === "number" ? value : null;
 }
 
+const APPIUM_URL_ENV = "ARGENT_APPIUM_URL";
+
+/** The Appium server URL: `ARGENT_APPIUM_URL`, else `appium.url`, else null. */
+export function getAppiumUrl(options: ConfigPathOptions = {}): string | null {
+  const fromEnv = process.env[APPIUM_URL_ENV]?.trim();
+  if (fromEnv) return fromEnv;
+  const value = getConfigValueByKey("appium.url", options);
+  return typeof value === "string" ? value : null;
+}
+
+/** The `appium.capabilities` object, or null when unset. */
+export function getAppiumCapabilities(
+  options: ConfigPathOptions = {}
+): Record<string, unknown> | null {
+  const value = getConfigValueByKey("appium.capabilities", options);
+  return typeof value === "object" && value !== null ? (value as Record<string, unknown>) : null;
+}
+
 const E2E_BASELINES_DIRECTORY_KEY = "e2e.baselinesDirectory";
 
 /**

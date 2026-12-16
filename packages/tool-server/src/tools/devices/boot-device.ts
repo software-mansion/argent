@@ -128,6 +128,8 @@ import {
   type AndroidConfigRequest,
 } from "../../utils/cloud-android/leases";
 import { bootElectronApp, type ElectronBootResult } from "./boot-electron";
+import { bootWebDriver, type WebDriverBootResult } from "./boot-webdriver";
+import { parseWebDriverBootId } from "../../utils/webdriver/sessions";
 import { bootMacosApp, type MacosBootResult } from "./boot-macos";
 
 const execFileAsync = promisify(execFile);
@@ -162,6 +164,7 @@ type BootDeviceResult =
   | HarmonyBootResult
   | ElectronBootResult
   | MacosBootResult
+  | WebDriverBootResult
   | NativeDevtoolsInitFailedResult;
 
 function bootedDeviceId(result: BootDeviceResult): string | undefined {
@@ -2939,7 +2942,13 @@ const zodSchema = z.object({
     .string()
     .optional()
     .describe(
-      "iOS simulator UDID or Argent Cloud Android id (`argent-cloud:android` or `argent-cloud:android:<preset>`) from `list-devices`.<flag:macos-apps> Or Mac app id (`macos-app-<bundle id>`) to relaunch from its last path.</flag:macos-apps>"
+      "iOS simulator UDID, Argent Cloud Android id (`argent-cloud:android` or `argent-cloud:android:<preset>`), or WebDriver hub id (`webdriver:<hub>`) from `list-devices`.<flag:macos-apps> Or Mac app id (`macos-app-<bundle id>`) to relaunch from its last path.</flag:macos-apps>"
+    ),
+  capabilities: z
+    .record(z.string(), z.unknown())
+    .optional()
+    .describe(
+      'WebDriver (`webdriver:<hub>`): Appium capabilities for the session, over the configured ones key by key, also inside `<vendor>:options` (e.g. `{ "platformName": "Android", "appium:udid": "emulator-5554" }`). `appium:app` takes an absolute path.'
     ),
   avdName: z
     .string()
@@ -3114,6 +3123,22 @@ Returns a platform-tagged payload with the target id (\`udid\` / \`serial\` / \`
           })
         );
       }
+      const webDriverProvider = hasUdid ? parseWebDriverBootId(params.udid!) : null;
+      if (webDriverProvider) {
+        return claimBooted(
+          ctx?.session,
+          await bootWebDriver(webDriverProvider, params.capabilities, ctx)
+        );
+      }
+      if (params.capabilities) {
+        throw new InvalidToolInputError(
+          "`capabilities` applies only to a WebDriver hub id (`webdriver:<hub>`) in `udid`.",
+          {
+            error_code: FAILURE_CODES.BOOT_DEVICE_TARGET_SELECTION_INVALID,
+            failure_stage: "boot_device_target_selection",
+          }
+        );
+      }
       const cloudAndroidTarget = hasUdid ? parseCloudAndroidDeviceId(params.udid!) : null;
       if (cloudAndroidTarget) {
         // Without an Android grant this id is answered like any other unknown one below.
@@ -3172,6 +3197,16 @@ Returns a platform-tagged payload with the target id (\`udid\` / \`serial\` / \`
               bootTimeoutMs: params.bootTimeoutMs ?? HARMONY_BOOT_TIMEOUT_MS,
               force: params.force,
             })
+          );
+        }
+        if (platform === "webdriver") {
+          throw new InvalidToolInputError(
+            `'${params.udid}' is a WebDriver session that is already open. To open another, pass ` +
+              "`webdriver:<hub>` from `list-devices`.",
+            {
+              error_code: FAILURE_CODES.BOOT_DEVICE_TARGET_SELECTION_INVALID,
+              failure_stage: "boot_device_target_selection",
+            }
           );
         }
         // A Mac app id never gets here: bootMacosApp took it above.

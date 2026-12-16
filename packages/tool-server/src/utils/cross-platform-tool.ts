@@ -70,6 +70,8 @@ export function dispatchByPlatform<
   harmony?: PlatformImpl<HarmonyServices, Params, Result>;
   /** Native Mac app branch (`macos-app-<bundle id>`); optional like `vega`. */
   macos?: PlatformImpl<{ macosApp: MacosAppApi }, Params, Result>;
+  /** A device behind a WebDriver hub (`webdriver-<provider>-<suffix>`); optional like `vega`. */
+  webdriver?: PlatformImpl<unknown, Params, Result>;
 }): (
   services: Record<string, unknown>,
   params: Params,
@@ -148,6 +150,7 @@ export function dispatchByPlatform<
     if (device.platform === "vega") return run(opts.vega, "vega");
     if (device.platform === "harmony") return run(opts.harmony, "harmony");
     if (device.platform === "macos") return run(opts.macos, "macos");
+    if (device.platform === "webdriver") return run(opts.webdriver, "webdriver");
     return run(opts.chromium, "chromium");
   };
 }

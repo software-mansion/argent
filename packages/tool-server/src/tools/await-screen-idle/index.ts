@@ -25,6 +25,8 @@ import { describeTvFocus, hasTvCursor } from "../describe/platforms/tv-focus";
 import { resolveTvApi } from "../tv/tv-service";
 import type { TvControlApi } from "../../blueprints/tv-control-types";
 import { pollHarmonyTree, harmonyRequires } from "../describe/platforms/harmony";
+import { describeWebDriver } from "../describe/platforms/webdriver";
+import { requireWebDriverDevice } from "../../utils/webdriver/sessions";
 import { describeMacosForJudging } from "../flows/flow-macos-tree";
 
 const AWAIT_SCREEN_IDLE_TOOL_ID = "await-screen-idle";
@@ -82,6 +84,7 @@ const capability: ToolCapability = {
   vega: { vvd: true },
   harmony: { device: true },
   macos: { app: true, catalyst: true },
+  webdriver: { device: true },
 };
 
 // Frames are normalized 0..1, so rounding to 0.01 tolerates sub-pixel jitter
@@ -210,6 +213,9 @@ export function createAwaitScreenIdleTool(registry: Registry): ToolDefinition<Pa
     }
     if (device.platform === "harmony") {
       return pollHarmonyTree(harmonyConnectKey(device.id), budgetMs);
+    }
+    if (device.platform === "webdriver") {
+      return describeWebDriver(requireWebDriverDevice(device.id));
     }
     if (device.platform === "macos") {
       return describeMacosForJudging(registry, device, AWAIT_SCREEN_IDLE_TOOL_ID);

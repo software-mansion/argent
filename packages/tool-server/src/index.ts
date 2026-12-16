@@ -43,6 +43,7 @@ import { pauseJsCapturesOf } from "./blueprints/network-inspector";
 import { withCaptureSweep } from "./tools/network/network-capture";
 import { renderFlagGated } from "./utils/flag-gated-text";
 import { settleAgentReaps } from "./utils/android-agent-reap";
+import { releaseAllWebDriverDevices } from "./utils/webdriver/sessions";
 import { releaseAllRecordingDevices } from "./tools/flows/recording-device";
 
 const PROCESS_TIMEOUT_MS = 5_000;
@@ -345,6 +346,7 @@ export function start(): void {
     // process groups, so only this abort reaps them if the exit is cut short.
     stopWatcher();
     const cloudReleased = releaseCloudAndroidLeases().catch(() => {});
+    const webDriverReleased = releaseAllWebDriverDevices().catch(() => {});
     // A live recording pinned its device's status bar; a restore never throws.
     const recordingsReleased = Promise.race([
       releaseAllRecordingDevices(),
@@ -400,7 +402,7 @@ export function start(): void {
       }
       deviceClaims.stopSharing();
     });
-    await cloudReleased;
+    await Promise.all([cloudReleased, webDriverReleased]);
     await recordingsReleased;
     await settleAgentReaps(EXIT_AGENT_REAP_WAIT_MS);
 

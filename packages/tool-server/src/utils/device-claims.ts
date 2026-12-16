@@ -19,6 +19,7 @@ import {
 import { externalNativeId } from "./external-devices";
 import { isCloudAndroidDeviceId } from "./cloud-android/leases";
 import { DeviceLeases, type Hold, type LeaseHolder } from "./device-leases";
+import { parseWebDriverBootId } from "./webdriver/sessions";
 
 const CLAIM_IDLE_SECONDS = 60;
 const CLAIM_IDLE_TIMEOUT_MS = CLAIM_IDLE_SECONDS * 1_000;
@@ -450,8 +451,8 @@ function captureHoldMs(result: unknown): number | undefined {
 
 /** Refuses a call with `DEVICE_IN_USE`; the HTTP layer answers it with 409. */
 export class DeviceInUseError extends Error {
-  constructor(device: string, hold?: Hold) {
-    super(deviceInUseMessage(device, hold));
+  constructor(device: string, message = deviceInUseMessage(device)) {
+    super(message);
     this.name = "DeviceInUseError";
     withFailureSignal(this, {
       error_code: FAILURE_CODES.DEVICE_IN_USE,
@@ -473,6 +474,11 @@ export function claimKey(deviceId: string): string {
   return id.slice(0, id.length - udid.length) + udid.toUpperCase();
 }
 
+/** Ids that open a new device on each boot; boot-device claims the device it opened instead. */
+function opensNewDevice(id: string): boolean {
+  return isCloudAndroidDeviceId(id) || parseWebDriverBootId(id) !== null;
+}
+
 /** The devices a call acts on: `udid`, `device_id`, `devices`, and e2e-execute's `device`. */
 export function claimTargets(args: unknown): string[] {
   if (!args || typeof args !== "object") return [];
@@ -480,7 +486,7 @@ export function claimTargets(args: unknown): string[] {
   const ids = [record.udid, record.device_id, record.device];
   if (Array.isArray(record.devices)) ids.push(...record.devices);
   const named = ids.filter(
-    (id): id is string => typeof id === "string" && id.length > 0 && !isCloudAndroidDeviceId(id)
+    (id): id is string => typeof id === "string" && id.length > 0 && !opensNewDevice(id)
   );
   return [...new Set(named.map(claimKey))];
 }
@@ -531,7 +537,7 @@ export async function claimPickedDevice(
   if (!session) return deviceClaims.callWithoutSession([claimKey(deviceId)]);
   const claim = await deviceClaims.claim(session, [claimKey(deviceId)]);
   if (!claim.ok) {
-    throw new DeviceInUseError(claim.device, claim.hold);
+    throw new DeviceInUseError(claim.device, deviceInUseMessage(claim.device, claim.hold));
   }
   return claim.done;
 }

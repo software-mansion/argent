@@ -118,6 +118,8 @@ function platformMatrix(
       return capability.harmony;
     case "macos":
       return capability.macos;
+    case "webdriver":
+      return capability.webdriver;
   }
 }
 
@@ -196,6 +198,16 @@ const NO_CAPTURE_START_STOP_REASONS: Partial<Record<Platform, string>> = {
   vega: "a Vega app's network capture has no start or stop: view-network-logs turns it on at its first call",
 };
 
+/**
+ * Why a tool without a `webdriver` block refuses a WebDriver device: Argent
+ * reaches it only through the hub's commands, never the device's own debug
+ * channels.
+ */
+const WEBDRIVER_REFUSAL_REASON =
+  "Argent drives a WebDriver device only through its hub, which offers describe, screenshot, " +
+  "taps, swipes, keyboard, buttons, apps, and URLs; logs, network capture, profiling, and " +
+  "app debugging are not available there";
+
 const CATALYST_NO_APPKIT_VIEWS =
   "a Mac Catalyst app's UIKit views are not in its AppKit view tree: use describe, which " +
   "lists them with their identifiers and frames";
@@ -233,6 +245,7 @@ export function assertSupported(
   if (!matrix) {
     const reason =
       (device.platform === "macos" ? MACOS_REFUSAL_REASONS[toolId] : undefined) ??
+      (device.platform === "webdriver" ? WEBDRIVER_REFUSAL_REASON : undefined) ??
       (toolId === "network-capture-start" || toolId === "network-capture-stop"
         ? NO_CAPTURE_START_STOP_REASONS[device.platform]
         : undefined) ??
