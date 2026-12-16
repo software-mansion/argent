@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { ServiceInitializationError } from "@argent/registry";
+import { ArtifactStore, ServiceInitializationError } from "@argent/registry";
 import type { AXServiceApi, AXDescribeResponse } from "../src/blueprints/ax-service";
 import switchRows from "./fixtures/ios-switch-rows.json";
 import { axDaemonExitError } from "../src/blueprints/ax-service";
@@ -208,7 +208,7 @@ describe("describe tool", () => {
 
     await tool.execute({}, { udid });
     response.elements = [button("Add", 0.1), button("Call mom", 0.2)];
-    await tool.execute({}, { udid }, { reuseSettledTree: true });
+    await tool.execute({}, { udid }, { artifacts: new ArtifactStore(), reuseSettledTree: true });
     const result = await tool.execute({}, { udid, changes: true });
 
     expect(result.changes).toEqual([expect.stringMatching(/^\+ \[e\d+\] AXButton "Call mom"$/)]);

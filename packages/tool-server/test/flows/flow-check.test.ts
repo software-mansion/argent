@@ -387,6 +387,37 @@ describe("e2e-check", () => {
     ]);
   });
 
+  it("reports a tap step that has only one of x and y, and takes a selector in their place", async () => {
+    await write(
+      "half-tap",
+      "steps:\n  - tool: gesture-tap\n    args: { x: 0.5 }\n" +
+        "  - tool: gesture-tap\n    args: { selector: { text: Save } }\n" +
+        "  - tool: gesture-tap\n    args: {}\n" +
+        "  - tool: gesture-tap\n    args: { x: 0.5, y: 0.5, selector: { text: Save } }\n"
+    );
+
+    expect((await check("half-tap")).problems).toEqual([
+      {
+        at: [{ step: 1 }],
+        message: expect.stringContaining(
+          'Invalid params for tool "gesture-tap": `y` is required (number) and was not provided'
+        ),
+      },
+      {
+        at: [{ step: 3 }],
+        message: expect.stringContaining(
+          'Invalid params for tool "gesture-tap": Pass exactly one of: x and y, ref, or selector.'
+        ),
+      },
+      {
+        at: [{ step: 4 }],
+        message: expect.stringContaining(
+          'Invalid params for tool "gesture-tap": Pass exactly one of: x and y, ref, or selector.'
+        ),
+      },
+    ]);
+  });
+
   it("names the nested test and the when: block on the way to a problem", async () => {
     await write(
       "levels",
