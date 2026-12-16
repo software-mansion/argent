@@ -699,15 +699,14 @@ describe("element refs", () => {
     );
   });
 
-  it("fails the ref of a lone web button once its row links another person", () => {
-    const row = (name: string): DescribeNode[] => [
-      { ...node("link", name, frame(0.2, 0.05)), clickable: true },
-      { ...node("button", "Delete", frame(0.2, 0.6)), clickable: true },
+  it("keeps the ref of a toolbar button while the button beside it changes its label", () => {
+    const toolbar = (play: string) => [
+      node("AXButton", play, frame(0.9, 0.05)),
+      node("AXButton", "Next", frame(0.9, 0.6)),
     ];
-    describeText(screen(...row("Alice")), "cdp-dom");
-    expect(failureCode(() => locateElementRef(DEVICE, "e2", row("Bob"), "cdp-dom"))).toBe(
-      FAILURE_CODES.ELEMENT_REF_STALE
-    );
+    describeText(screen(...toolbar("Play")));
+    const paused = toolbar("Pause");
+    expect(locateElementRef(DEVICE, "e2", paused, "ax-service")).toBe(paused[1]);
   });
 
   it("tells web buttons apart by the text they show as their value", () => {
