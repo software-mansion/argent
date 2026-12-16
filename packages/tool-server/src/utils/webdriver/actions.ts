@@ -6,6 +6,7 @@ import { FAILURE_CODES } from "@argent/registry";
 import { InvalidToolInputError } from "../capability";
 import { scaleDecodedPng } from "../png-scale";
 import { webDriverCommand, type WebDriverDevice } from "./sessions";
+import { hubError } from "./wire";
 
 interface WindowRect {
   width: number;
@@ -160,21 +161,36 @@ function noFocusedField(): InvalidToolInputError {
   );
 }
 
+async function setElementValue(device: WebDriverDevice, element: string, text: string) {
+  await webDriverCommand(device, "POST", `/element/${element}/value`, {
+    body: { text, value: [...text] },
+  });
+}
+
+/** UiAutomator2 drivers before 1.44.0 (Appium 1.16 and older) have no `mobile: type`. */
+function isUnknownCommand(err: unknown): boolean {
+  const answer = hubError(err);
+  return answer?.error === "unknown command" || answer?.error === "unknown method";
+}
+
 /**
  * Types at the cursor of the focused field. UiAutomator2 runs the element value
  * command as a replace of the whole text, and its key actions cannot type
  * non-ASCII characters. iOS (XCUITest) types only through the focused element.
  */
 export async function webDriverType(device: WebDriverDevice, text: string): Promise<void> {
-  if (device.os === "android") {
-    await mobile(device, "type", { text });
-    return;
-  }
   const element = await activeElementId(device);
   if (!element) throw noFocusedField();
-  await webDriverCommand(device, "POST", `/element/${element}/value`, {
-    body: { text, value: [...text] },
-  });
+  if (device.os === "ios") {
+    await setElementValue(device, element, text);
+    return;
+  }
+  try {
+    await mobile(device, "type", { text });
+  } catch (err) {
+    if (!isUnknownCommand(err)) throw err;
+    await setElementValue(device, element, text);
+  }
 }
 
 async function webDriverKeyActions(device: WebDriverDevice, values: string[]): Promise<void> {

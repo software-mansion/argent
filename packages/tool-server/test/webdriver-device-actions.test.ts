@@ -13,6 +13,10 @@ vi.mock("../src/utils/webdriver/sessions", () => ({
   requireWebDriverDevice: (id: string) => ({ id, os: "ios" }),
 }));
 
+vi.mock("../src/utils/webdriver/wire", () => ({
+  hubError: (err: unknown) => (err as { answer?: unknown }).answer ?? null,
+}));
+
 const IOS = { id: "webdriver-appium-abc123", os: "ios" } as WebDriverDevice;
 
 function screenshotBase64(): string {
@@ -21,7 +25,9 @@ function screenshotBase64(): string {
   return PNG.sync.write(png).toString("base64");
 }
 
-beforeEach(() => command.mockReset());
+beforeEach(() => {
+  command.mockReset();
+});
 
 describe("WebDriver idle capture", () => {
   it("captures through the hub, never the simulator-server", async () => {
@@ -56,14 +62,55 @@ describe("WebDriver iOS home button", () => {
 });
 
 describe("WebDriver Android typing", () => {
+  const android = { id: "webdriver-appium-def456", os: "android" } as WebDriverDevice;
+  const FIELD = { "element-6066-11e4-a52e-4f8acc5d3cc2": "field-1" };
+
+  function hub(answers: Record<string, () => unknown>) {
+    command.mockImplementation(async (_device, _method, path: string, options) => {
+      const key = options?.body?.script ?? path;
+      const answer = answers[key];
+      if (!answer) throw new Error(`unexpected ${key}`);
+      return answer();
+    });
+  }
+
   it("types at the cursor: UiAutomator2's element value command replaces the field", async () => {
-    const android = { id: "webdriver-appium-def456", os: "android" } as WebDriverDevice;
+    hub({ "/element/active": () => FIELD, "mobile: type": () => null });
 
     await webDriverType(android, "zażółć");
 
-    expect(command).toHaveBeenCalledTimes(1);
     expect(command).toHaveBeenCalledWith(android, "POST", "/execute/sync", {
       body: { script: "mobile: type", args: [{ text: "zażółć" }] },
+    });
+  });
+
+  it("refuses to type when no field has focus: mobile: type would type nowhere", async () => {
+    hub({
+      "/element/active": () => {
+        throw new Error("no such element");
+      },
+      "mobile: type": () => null,
+    });
+
+    await expect(webDriverType(android, "lost")).rejects.toThrow(/No text field has focus/);
+    expect(command).toHaveBeenCalledTimes(1);
+  });
+
+  it("types through the focused element on a driver without mobile: type", async () => {
+    hub({
+      "/element/active": () => FIELD,
+      "mobile: type": () => {
+        throw Object.assign(new Error("Unknown mobile command"), {
+          answer: { status: 404, error: "unknown command", message: "Unknown mobile command" },
+        });
+      },
+      "/element/field-1/value": () => null,
+    });
+
+    await webDriverType(android, "hi");
+
+    expect(command).toHaveBeenLastCalledWith(android, "POST", "/element/field-1/value", {
+      body: { text: "hi", value: ["h", "i"] },
     });
   });
 });
