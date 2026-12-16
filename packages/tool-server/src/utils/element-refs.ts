@@ -26,7 +26,8 @@ interface ElementRefEntry {
 
 /**
  * A text field's role and identifier, how many fields share them, its hint,
- * whether it has focus, and the own identities of the fields of its kind above it.
+ * whether it has focus, and the own identities of the fields of its kind above
+ * and below it.
  */
 interface FieldKind {
   kind: string;
@@ -34,7 +35,8 @@ interface FieldKind {
   hint: string;
   hintDrawn: boolean;
   focused: boolean;
-  before: string;
+  above: string[];
+  below: string[];
 }
 
 interface DeviceRefs {
@@ -151,9 +153,10 @@ function identities(
   const kindOf = (n: DescribeNode) => JSON.stringify([n.role, n.identifier ?? ""]);
   const fields = actionable.filter((n) => labelIsText(n, source));
   const kindCounts = countBy(fields, kindOf);
-  const fieldsBefore = (n: DescribeNode) => {
-    const ofKind = fields.filter((f) => kindOf(f) === kindOf(n));
-    return JSON.stringify(ofKind.slice(0, ofKind.indexOf(n)).map((f) => ownOf.get(f)));
+  const fieldsAround = (n: DescribeNode) => {
+    const ofKind = fields.filter((f) => kindOf(f) === kindOf(n)).map((f) => ownOf.get(f)!);
+    const i = fields.filter((f) => kindOf(f) === kindOf(n)).indexOf(n);
+    return { above: ofKind.slice(0, i), below: ofKind.slice(i + 1) };
   };
   const fieldOf = (n: DescribeNode): FieldKind | undefined =>
     labelIsText(n, source)
@@ -163,7 +166,7 @@ function identities(
           hint: n.hint ?? "",
           hintDrawn: Boolean(n.hintDrawn),
           focused: Boolean(n.focused),
-          before: fieldsBefore(n),
+          ...fieldsAround(n),
         }
       : undefined;
   return new Map(
@@ -180,14 +183,23 @@ function isOnlyField(a: FieldKind | undefined, b: FieldKind | undefined): boolea
   return a.hint === "" || b.hint === "";
 }
 
+function sameList(a: readonly string[], b: readonly string[]): boolean {
+  return a.length === b.length && a.every((x, i) => x === b[i]);
+}
+
+function sameAsFarAsBoth(a: readonly string[], b: readonly string[]): boolean {
+  const shown = Math.min(a.length, b.length);
+  return sameList(a.slice(0, shown), b.slice(0, shown));
+}
+
 // A label a field draws can pass from one field to another as focus moves, so
 // a match on it that a focused field takes part in holds only for the field
-// below the same fields, or the top one of as many fields.
+// with the same fields above it and below it, as far as the keyboard leaves
+// those below on screen.
 function isSameDrawnField(a: FieldKind | undefined, b: FieldKind | undefined): boolean {
-  const drawn = Boolean(a?.hintDrawn || b?.hintDrawn);
-  if (!drawn || !(a?.focused || b?.focused)) return true;
-  if (a?.before !== b?.before) return false;
-  return a?.before !== "[]" || a?.count === b?.count;
+  if (!a || !b) return !a?.hintDrawn && !b?.hintDrawn;
+  if (!(a.hintDrawn || b.hintDrawn) || !(a.focused || b.focused)) return true;
+  return sameList(a.above, b.above) && sameAsFarAsBoth(a.below, b.below);
 }
 
 // An element that alone has its identity also stays itself while look-alikes
