@@ -687,6 +687,29 @@ describe("element refs", () => {
     expect(locateElementRef(DEVICE, "e1", two, "ax-service")).toBe(two[2]);
   });
 
+  it("fails the ref of a lone button once its row shows another person with the same status", () => {
+    const row = (name: string) => [
+      node("AXStaticText", name, frame(0.2, 0.05)),
+      node("AXStaticText", "Online", frame(0.2, 0.3)),
+      node("AXButton", "Call", frame(0.2, 0.6)),
+    ];
+    describeText(screen(...row("Alice")));
+    expect(failureCode(() => locateElementRef(DEVICE, "e1", row("Bob"), "ax-service"))).toBe(
+      FAILURE_CODES.ELEMENT_REF_STALE
+    );
+  });
+
+  it("fails the ref of a lone web button once its row links another person", () => {
+    const row = (name: string): DescribeNode[] => [
+      { ...node("link", name, frame(0.2, 0.05)), clickable: true },
+      { ...node("button", "Delete", frame(0.2, 0.6)), clickable: true },
+    ];
+    describeText(screen(...row("Alice")), "cdp-dom");
+    expect(failureCode(() => locateElementRef(DEVICE, "e2", row("Bob"), "cdp-dom"))).toBe(
+      FAILURE_CODES.ELEMENT_REF_STALE
+    );
+  });
+
   it("tells web buttons apart by the text they show as their value", () => {
     const button = (text: string, y: number): DescribeNode => ({
       role: "button",
