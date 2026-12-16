@@ -105,7 +105,7 @@ describe("WebDriver app upload", () => {
         provider: provider({ uploadApp }),
         capabilities: { "appium:app": app },
       })
-    ).rejects.toThrow(/is a folder.*Zip/);
+    ).rejects.toThrow(/is a folder.*\.ipa/);
     expect(uploadApp).not.toHaveBeenCalled();
     expect(wire.newSession).not.toHaveBeenCalled();
   });
@@ -165,6 +165,100 @@ describe("WebDriver app upload", () => {
       openWebDriverSession({ provider: provider(), capabilities: { "appium:app": "./app.apk" } })
     ).rejects.toThrow(/relative path/);
   });
+
+  it.each(["C:\\apps\\my.apk", "C:/apps/my.apk", "\\\\build-server\\apps\\my.apk"])(
+    "sends the Windows path %s to the Appium server as is",
+    async (app) => {
+      await openWebDriverSession({ provider: provider(), capabilities: { "appium:app": app } });
+
+      expect(sentCapabilities()["appium:app"]).toBe(app);
+    }
+  );
+
+  it("uploads again for another hub account", async () => {
+    const app = join(dir, "accounts.apk");
+    writeFileSync(app, "apk");
+    const uploadApp = vi.fn(async (hub: { headers: Record<string, string> }) => {
+      return `cloud://${hub.headers.Authorization}`;
+    });
+    for (const key of ["one", "two"]) {
+      const hub = { ...HUB, headers: { Authorization: key } };
+      const device = await openWebDriverSession({
+        provider: provider({ uploadApp, hub: () => hub }),
+        capabilities: { "appium:app": app },
+      });
+      await releaseWebDriverDevice(device.id);
+    }
+
+    expect(uploadApp).toHaveBeenCalledTimes(2);
+    expect(sentCapabilities()["appium:app"]).toBe("cloud://two");
+  });
+
+  it("uploads again after the hub refused a session with the uploaded app", async () => {
+    const app = join(dir, "expired.apk");
+    writeFileSync(app, "apk");
+    let uploads = 0;
+    const uploadApp = vi.fn(async () => `cloud://${++uploads}`);
+    wire.newSession.mockRejectedValueOnce(
+      Object.assign(new Error("App cloud://1 not found"), {
+        answer: { status: 500, error: "session not created", message: "App cloud://1 not found" },
+      })
+    );
+    const boot = () =>
+      openWebDriverSession({
+        provider: provider({ uploadApp }),
+        capabilities: { "appium:app": app },
+      });
+
+    await expect(boot()).rejects.toThrow(/not found/);
+    await boot();
+
+    expect(sentCapabilities()["appium:app"]).toBe("cloud://2");
+  });
+
+  it("keeps a shared upload going when one of its callers cancels", async () => {
+    const app = join(dir, "shared.apk");
+    writeFileSync(app, "apk");
+    let finish = (_id: string) => {};
+    const uploadApp = vi.fn(
+      (_hub: unknown, _path: string, signal?: AbortSignal) =>
+        new Promise<string>((resolve, reject) => {
+          finish = resolve;
+          signal?.addEventListener("abort", () => reject(signal.reason as Error));
+        })
+    );
+    const cancelled = new AbortController();
+    const boot = (signal?: AbortSignal) =>
+      openWebDriverSession({
+        provider: provider({ uploadApp }),
+        capabilities: { "appium:app": app },
+        signal,
+      });
+
+    const first = boot(cancelled.signal);
+    const second = boot();
+    await vi.waitFor(() => expect(uploadApp).toHaveBeenCalledTimes(1));
+    cancelled.abort(new Error("call A cancelled"));
+    await expect(first).rejects.toThrow("call A cancelled");
+    finish("cloud://shared");
+
+    await expect(second).resolves.toMatchObject({ id: expect.any(String) });
+    expect(sentCapabilities()["appium:app"]).toBe("cloud://shared");
+  });
+
+  it("refuses a file type the provider does not install, before the upload", async () => {
+    const app = join(dir, "App.zip");
+    writeFileSync(app, "zip");
+    const uploadApp = vi.fn();
+
+    await expect(
+      openWebDriverSession({
+        provider: provider({ uploadApp, appFileTypes: [".apk", ".ipa"] }),
+        capabilities: { "appium:app": app },
+      })
+    ).rejects.toThrow("Test cloud installs .apk or .ipa files, not App.zip.");
+    expect(uploadApp).not.toHaveBeenCalled();
+  });
 });
 
 describe("WebDriver session lifecycle", () => {
@@ -202,7 +296,7 @@ describe("WebDriver session lifecycle", () => {
 
     await webDriverCommand(device, "GET", "/source");
 
-    expect(takeWebDriverRestartNote(device.id)).toMatch(/opened a new one.*app restarted/);
+    expect(takeWebDriverRestartNote(device.id)).toMatch(/opened a new one.*may have restarted/);
     expect(takeWebDriverRestartNote(device.id)).toBeNull();
   });
 
@@ -231,6 +325,20 @@ describe("WebDriver session lifecycle", () => {
     const release = await releaseWebDriverDevice(device.id);
 
     expect(release?.problem).toMatch(/failed: hub answered 500/);
+  });
+
+  it("releases quietly a session the provider says its hub already ended", async () => {
+    const device = await openWebDriverSession({
+      provider: provider({ isSessionGone: (answer) => answer.message.includes("not running") }),
+      capabilities: {},
+    });
+    wire.wireCommand.mockRejectedValueOnce(
+      Object.assign(new Error("not running"), {
+        answer: { status: 404, error: "unknown error", message: "Session is not running" },
+      })
+    );
+
+    expect(await releaseWebDriverDevice(device.id)).toEqual({ id: device.id });
   });
 
   it("says the hub rejected the credentials, and where they are set", async () => {

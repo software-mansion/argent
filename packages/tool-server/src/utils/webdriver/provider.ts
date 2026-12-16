@@ -53,10 +53,15 @@ export interface WebDriverProvider {
   /**
    * Uploads a local `.apk`, `.aab`, `.ipa` or `.zip` and returns what the hub
    * takes as `appium:app` (e.g. `bs://<id>`). Without it a local path is sent
-   * as is, which only a hub on this machine can open. Stream the file
-   * (`openAsBlob`): `readFile` stops at 2 GiB.
+   * as is, which only a hub on this machine can open. Send the file with
+   * `uploadMultipart` or `uploadFile` from `../upload-body`.
    */
   uploadApp?(hub: WebDriverHub, localPath: string, signal?: AbortSignal): Promise<string>;
+  /**
+   * The file extensions `uploadApp` takes, lower case with the dot (`.ipa`).
+   * Other files are refused before the upload. Omit it to upload any file.
+   */
+  readonly appFileTypes?: readonly string[];
   /**
    * Seconds without a command after which the hub ends the session, for the
    * capabilities sent. Argent sends a cheap command well inside it while the

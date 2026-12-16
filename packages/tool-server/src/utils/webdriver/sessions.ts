@@ -3,10 +3,11 @@ import { constants } from "node:fs";
 import { access, stat } from "node:fs/promises";
 import type { Stats } from "node:fs";
 import { homedir } from "node:os";
-import { isAbsolute, join } from "node:path";
+import { basename, extname, isAbsolute, join, win32 } from "node:path";
 import { FAILURE_CODES, FailureError } from "@argent/registry";
 import { WEBDRIVER_ID_PREFIX } from "../device-info";
 import type { WebDriverOs, WebDriverProvider, WebDriverSessionLinks } from "./provider";
+import { fileChangedDuringUpload } from "./upload-body";
 import {
   hubError,
   isAuthRejected,
@@ -154,12 +155,17 @@ function mergeCapabilities(
 
 const APP_FILE_EXTENSION = /\.(apk|aab|ipa|zip|app)$/i;
 
+/** Absolute here or on a Windows Appium server (`C:\apps\my.apk`, `\\server\apps\my.apk`). */
+function isAbsolutePath(app: string): boolean {
+  return isAbsolute(app) || win32.isAbsolute(app);
+}
+
 /**
  * A file path, as opposed to a hub reference (`bs://<id>`, `storage:<id>`, an
  * http(s) URL) or a bare app id some clouds take (`MyApp`).
  */
 function isAppPath(app: string): boolean {
-  if (isAbsolute(app)) return true;
+  if (isAbsolutePath(app)) return true;
   if (/^[a-z][a-z0-9+.-]+:/i.test(app)) return false;
   return app === "~" || /[/\\]/.test(app) || APP_FILE_EXTENSION.test(app);
 }
@@ -174,7 +180,7 @@ function appPathFailure(message: string, kind: "not_found" | "validation"): Fail
  */
 function resolveAppPath(capabilities: Capabilities): Capabilities {
   const app = capabilities[APP_CAPABILITY];
-  if (typeof app !== "string" || isAbsolute(app) || !isAppPath(app)) return capabilities;
+  if (typeof app !== "string" || isAbsolutePath(app) || !isAppPath(app)) return capabilities;
   if (app === "~" || app.startsWith("~/")) {
     return { ...capabilities, [APP_CAPABILITY]: join(homedir(), app.slice(1)) };
   }
@@ -190,8 +196,8 @@ async function uploadableFile(path: string): Promise<Stats> {
   if (!info) throw appPathFailure(`File not found: ${path} (\`${APP_CAPABILITY}\`).`, "not_found");
   if (info.isDirectory()) {
     throw appPathFailure(
-      `\`${APP_CAPABILITY}\` is a folder (${path}). Zip an \`.app\` folder and pass the \`.zip\`, ` +
-        "or pass the id of an app already uploaded to the hub.",
+      `\`${APP_CAPABILITY}\` is a folder (${path}). Pass the \`.ipa\` file, a \`.zip\` of the ` +
+        "`.app` folder where the hub takes simulator builds, or the id of an app already uploaded to the hub.",
       "validation"
     );
   }
@@ -206,18 +212,95 @@ async function uploadableFile(path: string): Promise<Stats> {
   return info;
 }
 
-/** Uploads by provider, path, size, and mtime, so a retried boot-device sends a file once. */
-const uploads = new Map<string, Promise<string>>();
+interface SharedUpload {
+  result: Promise<string>;
+  controller: AbortController;
+  waiting: number;
+}
 
-function uploadOnce(key: string, upload: () => Promise<string>): Promise<string> {
-  const cached = uploads.get(key);
-  if (cached) return cached;
-  const pending = upload().catch((err: unknown) => {
-    uploads.delete(key);
-    throw err;
+/**
+ * Uploads by provider, hub, credentials, path, size, and mtime, so a retried
+ * boot-device sends a file once.
+ */
+const uploads = new Map<string, SharedUpload>();
+
+function uploadKey(
+  provider: WebDriverProvider,
+  hub: WebDriverHub,
+  path: string,
+  file: Stats
+): string {
+  return [provider.id, hub.url, JSON.stringify(hub.headers), path, file.size, file.mtimeMs].join(
+    "\0"
+  );
+}
+
+function forgetUpload(key: string, upload: SharedUpload): void {
+  if (uploads.get(key) === upload) uploads.delete(key);
+}
+
+function startUpload(key: string, upload: (signal: AbortSignal) => Promise<string>): SharedUpload {
+  const controller = new AbortController();
+  const shared: SharedUpload = {
+    controller,
+    waiting: 0,
+    result: upload(controller.signal).catch((err: unknown) => {
+      forgetUpload(key, shared);
+      throw err;
+    }),
+  };
+  shared.result.catch(() => {});
+  uploads.set(key, shared);
+  return shared;
+}
+
+function abortedWith(signal: AbortSignal | undefined): { promise: Promise<never>; stop(): void } {
+  if (!signal) return { promise: new Promise<never>(() => {}), stop: () => {} };
+  let onAbort = () => {};
+  const promise = new Promise<never>((_, reject) => {
+    onAbort = () => reject(signal.reason as Error);
+    signal.addEventListener("abort", onAbort, { once: true });
   });
-  uploads.set(key, pending);
-  return pending;
+  return { promise, stop: () => signal.removeEventListener("abort", onAbort) };
+}
+
+/** Waits for the shared upload; it is cancelled only once every caller waiting for it was. */
+async function uploadOnce(
+  key: string,
+  upload: (signal: AbortSignal) => Promise<string>,
+  signal?: AbortSignal
+): Promise<string> {
+  signal?.throwIfAborted();
+  const shared = uploads.get(key) ?? startUpload(key, upload);
+  const aborted = abortedWith(signal);
+  shared.waiting += 1;
+  try {
+    return await Promise.race([shared.result, aborted.promise]);
+  } finally {
+    aborted.stop();
+    shared.waiting -= 1;
+    if (shared.waiting === 0 && signal?.aborted) {
+      forgetUpload(key, shared);
+      shared.controller.abort(signal.reason);
+    }
+  }
+}
+
+const FILE_TYPE_LIST = new Intl.ListFormat("en", { type: "disjunction" });
+
+function refuseFileType(provider: WebDriverProvider, path: string): void {
+  const accepted = provider.appFileTypes;
+  if (!accepted || accepted.includes(extname(path).toLowerCase())) return;
+  throw appPathFailure(
+    `${provider.name} installs ${FILE_TYPE_LIST.format(accepted)} files, not ${basename(path)}.`,
+    "validation"
+  );
+}
+
+interface LocalApp {
+  capabilities: Capabilities;
+  /** Set when `appium:app` is an upload this tool-server may reuse. */
+  uploadKey?: string;
 }
 
 async function uploadLocalApp(
@@ -225,23 +308,29 @@ async function uploadLocalApp(
   hub: WebDriverHub,
   capabilities: Capabilities,
   signal?: AbortSignal
-): Promise<Capabilities> {
+): Promise<LocalApp> {
   const app = capabilities[APP_CAPABILITY];
   const uploadApp = provider.uploadApp?.bind(provider);
-  if (!uploadApp || typeof app !== "string" || !isAppPath(app)) return capabilities;
+  if (!uploadApp || typeof app !== "string" || !isAppPath(app)) return { capabilities };
   const file = await uploadableFile(app);
-  const key = [provider.id, app, file.size, file.mtimeMs].join("\0");
-  const uploaded = await uploadOnce(key, () =>
-    uploadApp(hub, app, signal).catch((err: unknown) => {
-      if (err instanceof FailureError || signal?.aborted) throw err;
-      throw failure(
-        `Uploading ${app} to ${provider.name} failed: ${errorMessage(err)}`,
-        FAILURE_CODES.WEBDRIVER_SESSION_START_FAILED,
-        "webdriver_app_upload"
-      );
-    })
+  refuseFileType(provider, app);
+  const key = uploadKey(provider, hub, app, file);
+  const uploaded = await uploadOnce(
+    key,
+    (uploadSignal) =>
+      uploadApp(hub, app, uploadSignal).catch((err: unknown) => {
+        const changed = fileChangedDuringUpload(err);
+        if (changed) throw appPathFailure(changed.message, "validation");
+        if (err instanceof FailureError || uploadSignal.aborted) throw err;
+        throw failure(
+          `Uploading ${app} to ${provider.name} failed: ${errorMessage(err)}`,
+          FAILURE_CODES.WEBDRIVER_SESSION_START_FAILED,
+          "webdriver_app_upload"
+        );
+      }),
+    signal
   );
-  return { ...capabilities, [APP_CAPABILITY]: uploaded };
+  return { capabilities: { ...capabilities, [APP_CAPABILITY]: uploaded }, uploadKey: key };
 }
 
 /**
@@ -378,9 +467,14 @@ async function startSession(
   merged: Capabilities,
   signal?: AbortSignal
 ): Promise<WebDriverDevice> {
-  const request = provider.prepareCapabilities(await uploadLocalApp(provider, hub, merged, signal));
+  const app = await uploadLocalApp(provider, hub, merged, signal);
+  const request = provider.prepareCapabilities(app.capabilities);
   // Not aborted with the call: the hub opens the session anyway, and only its answer has the id to end it.
-  const session = await requestSession(provider, hub, request);
+  const session = await requestSession(provider, hub, request).catch((err: unknown) => {
+    // The hub may refuse an upload it deleted or that has expired: the next boot-device uploads again.
+    if (app.uploadKey && hubError(err)) uploads.delete(app.uploadKey);
+    throw err;
+  });
   const links = await provider.sessionLinks?.(hub, session.sessionId).catch(() => undefined);
   if (signal?.aborted || stopping) {
     await endSession(hub, session.sessionId).catch(() => {});
@@ -457,7 +551,7 @@ export function takeWebDriverRestartNote(deviceId: string): string | null {
   device.restartUnreported = false;
   return (
     `The hub ended the session of ${device.id}, so Argent opened a new one. ` +
-    "The app restarted and its state (sign-in, screen, typed text) is gone."
+    "The app may have restarted and lost its state: describe the screen before you continue."
   );
 }
 
@@ -523,7 +617,7 @@ export async function releaseWebDriverDevice(id: string): Promise<WebDriverRelea
     .beforeRelease?.(device.hub, device.sessionId)
     .catch((err: unknown) => errors.push(errorMessage(err)));
   await endSession(device.hub, device.sessionId).catch((err: unknown) => {
-    if (!isSessionGone(err)) errors.push(errorMessage(err));
+    if (!sessionGone(device, err)) errors.push(errorMessage(err));
   });
   if (errors.length === 0) return { id };
   const problem =
