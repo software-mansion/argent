@@ -24,7 +24,7 @@ const WEBDRIVER_BOOT_PREFIX = "webdriver:";
 
 const APP_CAPABILITY = "appium:app";
 const UDID_CAPABILITY = "appium:udid";
-const NEW_SESSION_TIMEOUT_MS = 10 * 60_000;
+const DEFAULT_NEW_SESSION_TIMEOUT_S = 10 * 60;
 const COMMAND_TIMEOUT_MS = 90_000;
 const RELEASE_TIMEOUT_MS = 15_000;
 /** Past this long without a tool call, Argent stops keeping the session alive and the hub's idle timeout ends it. */
@@ -153,7 +153,7 @@ function mergeCapabilities(
   return merged;
 }
 
-const APP_FILE_EXTENSION = /\.(apk|aab|ipa|zip|app)$/i;
+const APP_FILE_EXTENSION = /\.(apk|aab|xapk|ipa|zip|app)$/i;
 
 /** Absolute here or on a Windows Appium server (`C:\apps\my.apk`, `\\server\apps\my.apk`). */
 function isAbsolutePath(app: string): boolean {
@@ -359,6 +359,10 @@ function reserveDevice(provider: WebDriverProvider, capabilities: Capabilities):
   return () => opening.delete(key);
 }
 
+function newSessionTimeoutMs(provider: WebDriverProvider): number {
+  return (provider.newSessionTimeoutSeconds ?? DEFAULT_NEW_SESSION_TIMEOUT_S) * 1000;
+}
+
 function endSession(hub: WebDriverHub, sessionId: string): Promise<unknown> {
   return wireCommand(hub, "DELETE", `/session/${sessionId}`, undefined, RELEASE_TIMEOUT_MS);
 }
@@ -449,7 +453,7 @@ async function requestSession(
   request: Capabilities
 ): Promise<NewSessionResult> {
   try {
-    return await newSession(hub, request, NEW_SESSION_TIMEOUT_MS);
+    return await newSession(hub, request, newSessionTimeoutMs(provider));
   } catch (err) {
     if (!isAuthRejected(err)) throw err;
     throw failure(
@@ -523,7 +527,11 @@ export function requireWebDriverDevice(id: string): WebDriverDevice {
 }
 
 async function reopen(device: WebDriverDevice): Promise<void> {
-  const session = await newSession(device.hub, device.request, NEW_SESSION_TIMEOUT_MS);
+  const session = await newSession(
+    device.hub,
+    device.request,
+    newSessionTimeoutMs(device.provider)
+  );
   device.sessionId = session.sessionId;
   device.capabilities = { ...device.request, ...session.capabilities };
   device.recoveries += 1;

@@ -160,10 +160,19 @@ describe("WebDriver app upload", () => {
     expect(sentCapabilities()["appium:app"]).toBe("MyApp");
   });
 
-  it("refuses a relative path", async () => {
+  it.each(["./app.apk", "game.xapk"])("refuses the relative path %s", async (app) => {
     await expect(
-      openWebDriverSession({ provider: provider(), capabilities: { "appium:app": "./app.apk" } })
+      openWebDriverSession({ provider: provider(), capabilities: { "appium:app": app } })
     ).rejects.toThrow(/relative path/);
+  });
+
+  it("waits for a queued session as long as the provider allows", async () => {
+    await openWebDriverSession({
+      provider: provider({ newSessionTimeoutSeconds: 900 }),
+      capabilities: {},
+    });
+
+    expect(wire.newSession.mock.calls.at(-1)![2]).toBe(900_000);
   });
 
   it.each(["C:\\apps\\my.apk", "C:/apps/my.apk", "\\\\build-server\\apps\\my.apk"])(

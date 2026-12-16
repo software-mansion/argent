@@ -63,6 +63,11 @@ export interface WebDriverProvider {
    */
   readonly appFileTypes?: readonly string[];
   /**
+   * How long the hub may queue a new session before Argent gives up, in
+   * seconds. Defaults to 600. Set it to the hub's own queue limit.
+   */
+  readonly newSessionTimeoutSeconds?: number;
+  /**
    * Seconds without a command after which the hub ends the session, for the
    * capabilities sent. Argent sends a cheap command well inside it while the
    * device is in use.
