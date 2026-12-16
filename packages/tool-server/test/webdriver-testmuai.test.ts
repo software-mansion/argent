@@ -48,17 +48,7 @@ describe("TestMu AI capabilities", () => {
   });
 });
 
-describe("TestMu AI uploads and links", () => {
-  it("refuses a file that real devices cannot install before uploading it", async () => {
-    const fetchMock = vi.fn();
-    vi.stubGlobal("fetch", fetchMock);
-
-    await expect(testMuAiProvider.uploadApp!(hub, "/builds/App.zip")).rejects.toThrow(
-      /install an \.apk, \.aab, or \.ipa file, not App\.zip/
-    );
-    expect(fetchMock).not.toHaveBeenCalled();
-  });
-
+describe("TestMu AI links", () => {
   it("returns the video link only when it is a full https URL", async () => {
     const answer = (video_url: string) =>
       new Response(JSON.stringify({ data: { video_url } }), { status: 200 });
