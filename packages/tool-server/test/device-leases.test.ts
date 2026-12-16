@@ -4,7 +4,7 @@ import * as net from "node:net";
 import * as os from "node:os";
 import * as path from "node:path";
 import * as readline from "node:readline";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { DeviceClaims } from "../src/utils/device-claims";
 
 const EMU = "emulator-5554";
@@ -13,6 +13,7 @@ const noBoot = async () => null;
 
 interface Server {
   claims: DeviceClaims;
+  freeing: string[];
   freed: string[];
   advance: (ms: number) => void;
 }
@@ -33,13 +34,15 @@ function leaseDir(): string {
 
 function server(dir: string, freeMs = 0): Server {
   let time = 0;
+  const freeing: string[] = [];
   const freed: string[] = [];
   const claims = new DeviceClaims(1_000, () => time, noBoot);
   claims.shareAcrossServers(dir, async (device) => {
+    freeing.push(device);
     await new Promise((resolve) => setTimeout(resolve, freeMs));
     freed.push(device);
   });
-  const created = { claims, freed, advance: (ms: number) => (time += ms) };
+  const created = { claims, freeing, freed, advance: (ms: number) => (time += ms) };
   servers.push(created);
   return created;
 }
@@ -182,7 +185,7 @@ describe("device claims across tool-servers", () => {
     (await a.claims.callWithoutSession([EMU]))();
 
     const taken = b.claims.claim("b", [EMU]);
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    await vi.waitFor(() => expect(a.freeing).toEqual([EMU]));
     const endCall = await a.claims.callWithoutSession([EMU]);
     expect(await taken).toMatchObject({ ok: false, hold: { until: "call" } });
     endCall();
@@ -208,6 +211,20 @@ describe("device claims across tool-servers", () => {
     } finally {
       silent.close();
     }
+  }, 10_000);
+
+  it("stops the services of a call without a session when the holder's session claims the device during its own such call", async () => {
+    const dir = leaseDir();
+    const a = server(dir);
+    const b = server(dir);
+    expect(await claimAndEnd(a, "a")).toBe(true);
+    a.advance(1_001);
+    (await b.claims.callWithoutSession([EMU]))();
+
+    const endCall = await a.claims.callWithoutSession([EMU]);
+    expect(await claimAndEnd(a, "a")).toBe(true);
+    endCall();
+    expect(b.freed).toEqual([EMU]);
   });
 
   it("keeps a device for its earlier holder when both take it at once", async () => {

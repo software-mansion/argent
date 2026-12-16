@@ -331,6 +331,10 @@ export class DeviceClaims implements LeaseHolder {
     return this.taking.has(device);
   }
 
+  isClaimed(device: string): boolean {
+    return this.liveClaim(device) !== undefined;
+  }
+
   holdOf(device: string): Hold | undefined {
     const claim = this.liveClaim(device);
     if (!claim) return this.withoutSession.has(device) ? { until: "call" } : undefined;

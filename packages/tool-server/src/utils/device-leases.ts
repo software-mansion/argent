@@ -32,6 +32,8 @@ export interface LeaseHolder {
   holdOf(device: string): Hold | undefined;
   /** Whether a claim of `device` is under way. */
   isTaking(device: string): boolean;
+  /** Whether a session holds a live claim on `device`. */
+  isClaimed(device: string): boolean;
 }
 
 interface Take {
@@ -165,7 +167,7 @@ export class DeviceLeases {
   /** A device held here without a live claim is asked for again: a call without a session may have run elsewhere. */
   private async takeOne(device: string): Promise<Hold | undefined> {
     const state = this.states.get(device);
-    if (state?.kind === "held" && this.holder.holdOf(device)) return undefined;
+    if (state?.kind === "held" && this.holder.isClaimed(device)) return undefined;
     if (state?.kind === "held") this.forgetHeld(device);
     if (state?.kind === "pending") return state.done;
     if (state?.kind === "releasing") {
