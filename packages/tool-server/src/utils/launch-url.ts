@@ -1,5 +1,4 @@
 import type { DeviceInfo, InvokeToolOptions } from "@argent/registry";
-import { isOpenableUrl } from "../tools/open-url";
 import { isApksim, unsupportedOnApksim } from "./apksim";
 import { InvalidToolInputError } from "./capability";
 import { isIosPhysicalDevice, resolveDevice } from "./device-info";
@@ -29,6 +28,11 @@ function assertUrlSupported(device: DeviceInfo): void {
       "physical iPhones, and Android. Launch without `url`.",
     { failure_stage: "launch_url_platform", error_kind: "unsupported" }
   );
+}
+
+/** False for an http(s) URL that does not parse; true for any other scheme. */
+export function isOpenableUrl(value: string): boolean {
+  return !/^https?:/i.test(value) || URL.canParse(value);
 }
 
 /**
