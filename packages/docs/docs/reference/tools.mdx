@@ -91,7 +91,7 @@ The SDK and `argent run` return the full JSON object.
 | Target                  | How Argent opens the link                                                                                                  |
 | ----------------------- | -------------------------------------------------------------------------------------------------------------------------- |
 | iOS and tvOS simulators | `simctl openurl`, after Argent approves the scheme for the app. The simulator then shows no “Open in” prompt.              |
-| Physical iPhone         | `devicectl device process launch --payload-url`                                                                            |
+| Physical iPhone         | `devicectl device process launch --payload-url`, also with `launchArgs`                                                    |
 | Android                 | `am start -W -a android.intent.action.VIEW -d <url> <package>`. With `activity`, Argent sends the intent to that activity. |
 | Other targets           | Not supported. The tool fails and names the platform.                                                                      |
 
@@ -105,7 +105,7 @@ On iOS and tvOS simulators, these rules apply:
 - If Argent cannot read which app is in front, as on tvOS, the tool fails only when the app does not run.
 - Argent Cloud simulators do not support `url`.
 
-On Android without `activity`, the intent goes to the package and does not name an activity, so the intent filter of the app must accept the link. The tool fails when no activity of the app accepts the link, or when the app is not installed. `restart-app` checks the link before it stops the app, so in these cases the app keeps running. With `activity`, the intent goes to that activity whatever its intent filter. An `https` link reaches the app also when Android has not verified the domain of the app. Thus a test with an `https` link does not test App Links verification. On apksim, the tool fails, because apksim does not open URLs. On a physical iPhone, `launchArgs` and `url` can be used together.
+On Android without `activity`, the intent goes to the package and does not name an activity, so the intent filter of the app must accept the link. The tool fails when no activity of the app accepts the link, or when the app is not installed. `restart-app` checks the link before it stops the app, so in these cases the app keeps running. With `activity`, the intent goes to that activity whatever its intent filter. An `https` link reaches the app also when Android has not verified the domain of the app. Thus a test with an `https` link does not test App Links verification. On apksim, the tool fails, because apksim does not open URLs.
 
 `list-apps` returns `apps`, sorted by `bundleId`. Each app has a `bundleId` and `system`. By default, the list has only the apps that the user installed. Set `includeSystem: true` to also list the apps of the operating system. On an iOS or Apple TV simulator, each app also has a `name` and a `version`. On Android, Argent does not read the name or the version, and the list includes the helper apps that Argent installs. On Android, `includeSystem: true` lists every package, including packages with no app to open, such as resource overlays. `list-apps` works on local iOS and Apple TV simulators and on Android emulators and devices, including Android TV. It does not support Fire TV (Vega).
 
