@@ -21,10 +21,8 @@ For a standalone test, record a leading `launch:`. Startup `system-settings`, ec
 - launch: { native: com.example.notes, chromium: ../../app }
 - launch: { ios: { app: com.example.notes, args: ["--demo"] }, android: com.example.notes }
 - launch:
-    {
-      ios: { app: com.example.notes, url: "notes://note/{{var:noteId}}" },
-      android: { app: com.example.notes, url: "notes://note/{{var:noteId}}" },
-    }
+    ios: { app: com.example.notes, url: "notes://note/{{var:noteId}}" }
+    android: { app: com.example.notes, url: "notes://note/{{var:noteId}}" }
 - launch: { chromium: { path: ../../app, args: ["--enable-feature-flag"] } }
 ```
 
