@@ -122,6 +122,11 @@ function byKey(elements: readonly ElementState[]): Map<string, ElementState[]> {
   return groups;
 }
 
+function onlyRenumbered(previous: ElementState, e: ElementState): boolean {
+  const renumbered = previous.ref !== undefined && e.ref !== undefined && previous.ref !== e.ref;
+  return renumbered && changeLine({ ...previous, ref: e.ref }, e) === undefined;
+}
+
 function changeLine(previous: ElementState, e: ElementState): string | undefined {
   const was: string[] = [];
   const bothLeftLabelOut = previous.label !== undefined && e.label !== undefined;
@@ -143,6 +148,8 @@ interface ChangeLines {
   added: string[];
   changed: string[];
   removed: string[];
+  /** Old and new refs of elements whose only change is their ref. */
+  renumbered: string[];
   moved: number;
   other: number;
 }
@@ -207,15 +214,25 @@ function pairUp(
 
 function diffLines(before: readonly ElementState[], after: readonly ElementState[]): ChangeLines {
   const { previous, unpaired } = pairUp(before, after);
-  const lines: ChangeLines = { added: [], changed: [], removed: [], moved: 0, other: 0 };
+  const lines: ChangeLines = {
+    added: [],
+    changed: [],
+    removed: [],
+    renumbered: [],
+    moved: 0,
+    other: 0,
+  };
   for (const e of after) {
     const p = previous.get(e);
     if (!p) {
       lines.added.push(addedLine(e));
       continue;
     }
-    const line = changeLine(p, e);
-    if (line) lines.changed.push(line);
+    if (onlyRenumbered(p, e)) lines.renumbered.push(`${p.ref} -> ${e.ref}`);
+    else {
+      const line = changeLine(p, e);
+      if (line) lines.changed.push(line);
+    }
     if (!sameBounds(p.frame, e.frame)) lines.moved++;
     if (p.depth !== e.depth) lines.other++;
   }
@@ -258,8 +275,17 @@ function otherLine(other: number): string[] {
   return other > 0 ? ["… other details changed; call describe for them"] : [];
 }
 
+function renumberedLine(renumbered: readonly string[]): string[] {
+  return renumbered.length > 0 ? [`~ refs renumbered: ${renumbered.join(", ")}`] : [];
+}
+
 function changeText(lines: ChangeLines): string[] {
-  return [...capped(lines), ...movedLine(lines.moved), ...otherLine(lines.other)];
+  return [
+    ...capped(lines),
+    ...renumberedLine(lines.renumbered),
+    ...movedLine(lines.moved),
+    ...otherLine(lines.other),
+  ];
 }
 
 function remember(key: string, baseline: Baseline): void {

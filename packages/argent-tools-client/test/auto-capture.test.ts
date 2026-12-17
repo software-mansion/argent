@@ -807,6 +807,21 @@ describe("evaluateAdaptiveScreenshot", () => {
     ).toEqual({ capture: false, reason: "rich-tree" });
   });
 
+  it("counts a tree whose lines changed only their refs as unchanged", () => {
+    const feed = (likeRefs: string[], updated: string) =>
+      [
+        "Source: ax-service | Mode: flat | Coords: @(x,y) tap, (x,y,w,h) bounds [0,1]",
+        `  AXStaticText "${updated}" @(0.5,0.05)`,
+        ...likeRefs.map((ref, i) => `  [${ref}] AXButton "Like" @(0.5,0.${i + 2})`),
+        '  [e9] AXButton "Color" @(0.5,0.9)',
+      ].join("\n");
+    const before = feed(["e1", "e2", "e3", "e4"], "Updated 1 min ago");
+    const after = feed(["e11", "e12", "e13", "e14"], "Updated 2 min ago");
+
+    expect(isEffectivelyUnchangedTree(before, after)).toBe(true);
+    expect(isEffectivelyUnchangedTree(before, after.replace('"Color"', '"Colour"'))).toBe(false);
+  });
+
   it("ignores a leading Hint line that comes or goes between otherwise identical trees", () => {
     const tree = [
       "Source: ax-service | Mode: flat | Coords: @(x,y) tap, (x,y,w,h) bounds [0,1]",

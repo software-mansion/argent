@@ -10,7 +10,8 @@ import { InvalidToolInputError } from "./capability";
  * its element stays on screen; a new element gets the next unused number.
  * Elements that look alike (same role, label and identifier) are told apart
  * by the text on their row, such as the name of a list row with a "Delete"
- * button. Look-alikes that even that leaves alike are told apart by place,
+ * button, then by the first text of their item, such as the author of a post
+ * with a row of Reply and Like buttons. Look-alikes that even that leaves alike are told apart by place,
  * and only while the screen shows everything where it was: any change could
  * have moved another one into an element's place.
  */
@@ -181,6 +182,11 @@ function identities(
     const rowLabels = textsOf(onRow.filter((o) => !rowFields.some((f) => isWithin(o, f))));
     return { n, row, rowLabels, identity: ownCounts.get(own)! > 1 ? row : own };
   });
+  const items = itemTexts(withRows, nodes);
+  for (const w of withRows) {
+    const item = items.get(w.n);
+    if (item !== undefined) w.identity = w.row = JSON.stringify([w.row, item]);
+  }
   const counts = countBy(withRows, ({ identity }) => identity);
   const kindOf = (n: DescribeNode) => JSON.stringify([n.role, n.identifier ?? ""]);
   const fields = actionable.filter((n) => labelIsText(n, source));
@@ -205,6 +211,45 @@ function identities(
       { identity, row, rowLabels, count: counts.get(identity)!, field: fieldOf(n) },
     ])
   );
+}
+
+function bottomOf(frame: DescribeFrame): number {
+  return frame.y + frame.height;
+}
+
+/**
+ * The first text of each item whose rows repeat, such as a post's author above
+ * the post's Reply and Like buttons: the first text between the row of the
+ * look-alike above and its own row. The first item takes the same height.
+ */
+function itemTexts(
+  withRows: readonly { n: DescribeNode; identity: string; row: string }[],
+  nodes: readonly DescribeNode[]
+): Map<DescribeNode, string> {
+  const groups = new Map<string, DescribeNode[]>();
+  for (const { n, identity, row } of withRows) {
+    if (identity === row) groups.set(row, [...(groups.get(row) ?? []), n]);
+  }
+  const texts = new Map<DescribeNode, string>();
+  for (const group of groups.values()) {
+    if (group.length < 2) continue;
+    const rows = [...group].sort((a, b) => a.frame.y - b.frame.y);
+    const pitch = rows[1]!.frame.y - rows[0]!.frame.y;
+    for (const [i, n] of rows.entries()) {
+      const top = i > 0 ? bottomOf(rows[i - 1]!.frame) : bottomOf(n.frame) - pitch;
+      texts.set(n, firstTextBetween(nodes, top, n.frame.y));
+    }
+  }
+  return texts;
+}
+
+function firstTextBetween(nodes: readonly DescribeNode[], top: number, bottom: number): string {
+  const inBand = (o: DescribeNode) => {
+    const middle = o.frame.y + o.frame.height / 2;
+    return middle > top && middle < bottom && hasArea(o.frame) && Boolean(shownText(o));
+  };
+  const first = nodes.find(inBand);
+  return first ? shownText(first)! : "";
 }
 
 // A placeholder a field draws can go once it holds text, which leaves it no hint.

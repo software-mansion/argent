@@ -238,10 +238,14 @@ function isHeaderOrSummaryLine(trimmed: string): boolean {
 }
 
 // The `[eN]` element ref that `describe` puts before an actionable element's role.
-const ELEMENT_REF_PREFIX_RE = /^\[e\d+\] /;
+const ELEMENT_REF_RE = /^(\s*)\[e\d+\] /;
+
+function withoutRef(line: string): string {
+  return line.replace(ELEMENT_REF_RE, "$1");
+}
 
 function elementText(line: string): string {
-  return line.trimStart().replace(ELEMENT_REF_PREFIX_RE, "");
+  return withoutRef(line).trimStart();
 }
 
 function stripFocusedFlag(line: string): string {
@@ -302,7 +306,8 @@ function comparableTree(tree: string): string {
 
 /**
  * True when `nextTree` matches `prevTree` (ignoring a single trailing newline
- * and the leading `Hint:` line) or differs only in 1–2 lines that gained/lost
+ * and the leading `Hint:` line and element refs, which a new describe can
+ * renumber) or differs only in 1–2 lines that gained/lost
  * `[focused]` (such as a clicked button in Chromium) or non-interactive
  * static-text lines whose digits ticked (such as a live clock, timer, or
  * counter).
@@ -322,14 +327,12 @@ export function isEffectivelyUnchangedTree(
 
   let diffCount = 0;
   for (let i = 0; i < linesA.length; i++) {
-    const la = linesA[i]!;
-    const lb = linesB[i]!;
-    if (la === lb) continue;
+    if (withoutRef(linesA[i]!) === withoutRef(linesB[i]!)) continue;
     diffCount++;
     if (diffCount > 2) return false;
 
-    const ta = elementText(la);
-    const tb = elementText(lb);
+    const ta = elementText(linesA[i]!);
+    const tb = elementText(linesB[i]!);
     if (isHeaderOrSummaryLine(ta) || isHeaderOrSummaryLine(tb)) return false;
     // On Chromium, tapping a button that only changes visual styling/canvas
     // still adds `[focused]` to that button; treat lone focus flips as unchanged
@@ -366,7 +369,7 @@ export function isEffectivelyUnchangedTree(
     }
   }
 
-  return diffCount > 0;
+  return true;
 }
 
 function inspectTreeForVisualNeed(

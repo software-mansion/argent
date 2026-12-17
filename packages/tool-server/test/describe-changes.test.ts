@@ -219,7 +219,7 @@ describe("describe changes", () => {
     );
     const saveAgain = el("AXButton", "Save", 0.1);
     const lines = recordScreenChanges("d", [saveAgain], new Map([[saveAgain, "e7"]]), "ax-service");
-    expect(lines).toEqual(['~ [e7] AXButton "Save" (was [e1])', '- AXButton "Close" (was [e2])']);
+    expect(lines).toEqual(['- AXButton "Close" (was [e2])', "~ refs renumbered: e1 -> e7"]);
   });
 
   it("compares a session's describe with that session's last one", () => {

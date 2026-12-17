@@ -741,6 +741,54 @@ describe("element refs", () => {
     expect(locateElementRef(DEVICE, "e2", renamed, "cdp-dom")).toBe(renamed[1]);
   });
 
+  describe("items whose button rows repeat", () => {
+    const BUTTONS = ["Reply", "Repost", "Like", "Share"];
+    const post = (author: string, i: number) => {
+      const y = 0.15 + 0.2 * i;
+      return [
+        node("AXStaticText", author, frame(y, 0.05)),
+        node("AXStaticText", "Shipped it", frame(y + 0.05, 0.05)),
+        ...BUTTONS.map((label, b) =>
+          node("AXButton", label, { x: 0.05 + 0.22 * b, y: y + 0.1, width: 0.2, height: 0.05 })
+        ),
+      ];
+    };
+    const feed = (updated: string, ...authors: string[]) => [
+      node("AXStaticText", updated, frame(0.02)),
+      ...authors.flatMap(post),
+    ];
+    const refOf = (text: string, author: string, label: string) =>
+      new RegExp(`${author}[\\s\\S]*?\\[(e\\d+)\\] AXButton "${label}"`).exec(text)![1]!;
+
+    it("keeps each item's button refs while text elsewhere on screen changes", () => {
+      const before = describeText(screen(...feed("Updated 1 min ago", "Ann", "Bob", "Cy")));
+      const bobLike = refOf(before, "Bob", "Like");
+      const later = feed("Updated 2 min ago", "Ann", "Bob", "Cy");
+      expect(locateElementRef(DEVICE, bobLike, later, "ax-service")).toBe(later[11]);
+      expect(describeText(screen(...later))).toBe(
+        before.replace("Updated 1 min ago", "Updated 2 min ago")
+      );
+    });
+
+    it("fails the ref of a button whose item now shows other content", () => {
+      const before = describeText(screen(...feed("Updated", "Order #1001", "Order #1002")));
+      const like = refOf(before, "Order #1002", "Like");
+      const paged = feed("Updated", "Order #1011", "Order #1012");
+      expect(failureCode(() => locateElementRef(DEVICE, like, paged, "ax-service"))).toBe(
+        FAILURE_CODES.ELEMENT_REF_STALE
+      );
+    });
+
+    it("refuses buttons of identical items once anything on the screen changed", () => {
+      const before = describeText(screen(...feed("Updated 1 min ago", "Ann", "Ann")));
+      const like = refOf(before, "Ann", "Like");
+      const later = feed("Updated 2 min ago", "Ann", "Ann");
+      expect(failureCode(() => locateElementRef(DEVICE, like, later, "ax-service"))).toBe(
+        FAILURE_CODES.ELEMENT_REF_AMBIGUOUS
+      );
+    });
+  });
+
   it("keeps each device's refs apart", () => {
     describeText(screen(node("AXButton", "A", frame(0.1))));
     expect(failureCode(() => locateElementRef("sim-2", "e1", [], "ax-service"))).toBe(
