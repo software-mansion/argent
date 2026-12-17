@@ -306,7 +306,7 @@ To target an app, set `bundleId` to its bundle ID or Android package name. On lo
 - On a physical iPhone, specify `bundleId` for custom schemes. HTTP and HTTPS links default to Safari. The receiving app becomes the active app for automation.
 - On Argent Cloud simulators, omit `bundleId`. Otherwise, the tool fails before it opens the link.
 
-On a local iOS simulator, the system can ask “Open in …?” before opening a custom link. If `open-url` detects this prompt, it returns `opened: false` even with `bundleId`. `pendingAlert` lists the title and buttons. Check the app name. Use `alert` with `action: "accept"` to open the link or `action: "dismiss"` to cancel.
+On a local iOS simulator, the system can ask “Open in …?” before opening a custom link. If `open-url` detects this prompt, it returns `opened: false` even with `bundleId`. `pendingAlert` lists the title and buttons. Check the app name, then answer the prompt with `gesture-tap` using the attached element tree, or call `describe` first if none is attached. CLI and SDK callers can also use `alert`.
 
 ### Accessibility on a pre-booted iOS simulator
 

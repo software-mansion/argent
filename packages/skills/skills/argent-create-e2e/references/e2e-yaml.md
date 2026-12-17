@@ -39,7 +39,7 @@ To test a running app, `await` its initial screen, send the link with `tool: ope
 - The system chooses if no app was launched, the app was uninstalled, or it rejects the link. It also handles web links and, on Apple simulators, `sms` and `maps`.
 - On Apple simulators, the calling test's version governs routing, even in fragments. Versions 1 and 2 leave app selection to the system when you omit `bundleId`.
 
-On a local iOS simulator, a step can pass while an "Open in …?" prompt blocks the link. Version 3 reports a warning. Check the app name, then use `tool: alert` with `args: { action: accept }` to open the link or `args: { action: dismiss }` to cancel.
+On a local iOS simulator, a step can pass while an "Open in …?" prompt blocks the link. Version 3 reports a warning. Check the app name, then add `tap: { text: Open }` to open the link or `tap: { text: Cancel }` to cancel. If the link opens another app, switch to it with `tool: launch-app` before you check it.
 
 Chromium and Electron recordings attach to the booted window. Save its path and arguments for replay. Relative paths resolve from the YAML directory. On replay, a leading launch attaches to an explicit device or boots from the saved path. Later launches can start a fresh window. Keep app window dimensions consistent for snapshots.
 

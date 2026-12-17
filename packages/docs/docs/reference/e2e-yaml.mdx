@@ -650,7 +650,7 @@ If you omit `bundleId` on Android or a local Apple simulator, Argent uses these 
 
 On Apple simulators, only version 3 tests select the last app automatically. Versions 1 and 2 pass the step to [`open-url`](/docs/reference/tools#open-a-url) as written. A fragment uses the calling test’s version and last launched app. Record the fragment after launching that app.
 
-On a local iOS simulator, an “Open in …?” prompt can leave the link unopened even when the step passes. Version 3 reports a warning. Check the app name before you add a `tool: alert` step with `args: { action: accept }`.
+On a local iOS simulator, an “Open in …?” prompt can leave the link unopened even when the step passes. Version 3 reports a warning. Check the app name, then add a `tap` step on a button of the prompt: `tap: { text: Open }` opens the link, and `tap: { text: Cancel }` cancels it. If the link opens another app, switch to that app with a `tool: launch-app` step before you check it. In versions 1 and 2, the runner does not see the prompt, so answer it with a `tool: alert` step.
 
 ### Launch a Mac app
 
