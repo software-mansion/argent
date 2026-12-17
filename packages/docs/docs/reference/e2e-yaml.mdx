@@ -91,7 +91,7 @@ Argent reads a file without `version` as version 1. Set `version: 3` in a new fi
 
 ### Repair or update an existing test
 
-On every platform, selector state fields, `has` scopes, `text: { equals: … }`, and `scroll-to.from` require `version: 3`. A [launch `url`](#launch-with-a-deep-link) works in every version.
+On every platform, selector state fields, `has` scopes, `text: { equals: … }`, and `scroll-to.from` require `version: 3`.
 
 On iOS simulators, Argent resolves the selectors of a version 1 or 2 E2E test against the app’s native view hierarchy. A selector from `e2e-tree` can miss in that hierarchy. The runner tree, keyboard, and scroll rules in this reference describe version 3.
 
@@ -442,7 +442,7 @@ Each step contains one directive. See [Shutdown](#shutdown) for cleanup after a 
 
 | Directive         | Shape                                                              | Description                                                                                                                          |
 | ----------------- | ------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------ |
-| `launch`          | `<app id>` or `{ native, ios, android, vega, chromium, macos }`    | Terminate and start the app, optionally with a deep link, then wait until the app is ready                                           |
+| `launch`          | `<app id>` or `{ native, ios, android, vega, chromium, macos }`    | Restart the app, optionally with a [deep link](#launch-with-a-deep-link), and wait for startup                                       |
 | `tap`             | `<selector>`, `{ x, y }`, or `{ on, times, button, modifiers }`    | Tap an element or a point at normalized coordinates. `times: 2` double-taps (double-clicks on Chromium and Mac apps)                 |
 | `long-press`      | `<selector>`, `{ x, y }`, or `{ on, duration }`                    | Press and hold. `duration` in milliseconds, at most 10000                                                                            |
 | `swipe`           | `<direction>` or `{ from, direction, to, by, momentum, duration }` | Move one finger across the screen. `direction` is the travel of the finger. See [Swipe](#swipe)                                      |
@@ -582,7 +582,18 @@ Use the map form for an E2E test that runs on more than one platform:
 - launch: { ios: { app: com.acme.app, args: [-FeatureFlag, YES] }, android: com.acme.app }
 ```
 
-`native` is one id for iOS, Android, Vega, and macOS. A per-platform key replaces the whole `native` entry for that platform. `macos` takes the bundle id of a [Mac app](/docs/features/mac-apps). `chromium` accepts a relative or absolute app path, or `{ path, args }`. `ios` accepts a bundle id, or `{ app, args, url }`. `android` and `native` accept an app id, or `{ app, url }`. `macos` accepts a bundle id, or `{ app, args }`. On an iOS simulator, a physical iPhone, or a Mac app, Argent passes `args` to the app process at launch. A Mac app gets no arguments when the launch step has no `args`. Each arg must be a string, so quote a number or boolean: `"5"`, not `5`. A launch that has no id for the platform of the run is an error.
+A platform entry replaces the entire `native` entry. The launch fails if Argent finds no entry for the platform and no default.
+
+| Key        | Value                                                                |
+| ---------- | -------------------------------------------------------------------- |
+| `native`   | App ID or `{ app, url }`. Default for all platforms except Chromium. |
+| `ios`      | Bundle ID or `{ app, args, url }`                                    |
+| `android`  | Package name or `{ app, url }`                                       |
+| `vega`     | App ID                                                               |
+| `macos`    | [Mac app](/docs/features/mac-apps) bundle ID or `{ app, args }`      |
+| `chromium` | Relative or absolute app path or `{ path, args }`                    |
+
+`args` and `url` are optional. On an iOS simulator, a physical iPhone, or a Mac app, Argent passes `args` to the app at startup. A Mac app receives no arguments if you omit `args`. Quote numbers and booleans in `args` so that each argument is a string.
 
 A run on a remote simulator uses the `ios` entry. If the map has no `ios` entry, the run uses the `native` entry.
 
@@ -594,24 +605,26 @@ On Android, a slow cold start can take longer than Android waits for the first s
 
 #### Launch with a deep link
 
-Add `url` to an `ios`, `android`, or `native` entry to start the app from a deep link. Argent stops the app, then starts it with the URL as the link that opened it. The app reads the URL as its launch link, for example with `Linking.getInitialURL()` in React Native.
+In any file version, add `url` to `ios`, `android`, or `native` to restart the app with a deep link. Use `await` to check that the destination screen appears.
 
 ```yaml
 - launch:
-    ios: { app: com.acme.app, url: "acme://scenario/{{var:scenario}}" }
-    android: { app: com.acme.app, url: "acme://scenario/{{var:scenario}}" }
-- await: { visible: { id: scenario-root }, timeout: 30000 }
+    native: { app: com.acme.app, url: "acme://orders/42" }
+- await: { visible: { id: order-42 } }
 ```
 
-- The URL needs a scheme, such as `acme://`. Argent checks a URL that holds a reference after the reference resolves.
-- `url` takes [var references](#var-references), [output references](#script-output), and `{{secret:NAME}}` placeholders. The report shows a placeholder, not the secret. A run resolves and requires only the references of the entry its platform reads. A script before the launch can produce only that platform's link, and a var that only another platform's entry uses can stay unset. `argent e2e check` has no device, so it reports a launch `url` var as unset only when every entry uses it. The app id and `args` take literal values only.
-- `url` works on iOS and tvOS simulators, physical iPhones, and Android. A `url` fails on a Mac app, Vega, HarmonyOS, apksim, or an Argent Cloud simulator before Argent stops the app. For a Mac app or Vega, give that platform its own entry without `url`. HarmonyOS reads the `native` entry, so remove `url` from it. An Argent Cloud simulator reads the `ios` entry, so run such an E2E test on a local simulator. apksim reads the `android` or `native` entry, so run such an E2E test on an Android emulator.
-- On an iOS simulator, one entry can combine `args` with a `url` that has a custom scheme. With an `http` or `https` URL, or when the Argent launch helper is missing or cannot run with the installed Xcode or macOS, the step fails before it stops the app. See [`url` on `restart-app`](/docs/reference/tools#devices-and-apps).
-- The `launch` step waits until the app is in front. Put an `await` for an element of the target screen after it.
+Include a scheme in the URL. You can use [vars](#var-references), [script outputs](#script-output), and `{{secret:NAME}}` placeholders in `url`. Reports show the placeholder. Use literal values for `app` and `args`.
 
-On Android, Argent sends the link to the package of the app. An `https` link then reaches the app also when Android has not verified the domain for the app. A test with an `https` link does not prove that App Links verification works.
+Argent resolves references only in the URL for the current platform. It checks the scheme after substitution. Without a device, `argent e2e check` reports a missing launch variable only if every entry requires it.
 
-For how each platform starts the app with the link, see [`url` on `restart-app`](/docs/reference/tools#devices-and-apps).
+`url` works on local iOS and tvOS simulators, physical iPhones, and Android devices and emulators except apksim. On unsupported targets, Argent rejects the URL before it stops the app.
+
+- For Mac apps or Vega, override `native` with a platform entry that omits `url`. For HarmonyOS, omit `url` from `native`.
+- For Argent Cloud simulators, switch to a local simulator. For apksim, switch to an Android emulator.
+- On Apple simulators, combining `args` and `url` requires a custom scheme and the Argent launch helper. Otherwise, the step fails before it stops the app.
+- On Android, the link goes directly to the package. A successful launch does not confirm App Links verification.
+
+See [Deep links](/docs/reference/tools#deep-links) for scheme registration and troubleshooting.
 
 ### Launch a Mac app
 
@@ -1221,9 +1234,9 @@ Use references in tool arguments, selectors and their scopes, `type` text, `equa
 
 - When a tool argument is exactly one reference, Argent keeps its JSON type. Return a string from the script if the argument requires text. The `vars` argument of `tool: e2e-execute` accepts a reference to a whole map or references in individual values.
 - In text fields, Argent converts numbers and booleans to text. A fallback uses its written form, so `1.10` remains `"1.10"`. Reference a scalar inside an object or list to use it as text.
-- After substitution, each selector value needs a visible character. The `type` text and `contains` value must be non-empty. A `launch` URL needs a scheme.
+- After substitution, each selector value needs a visible character. The `type` text and `contains` value must be non-empty. A `launch` URL must include a scheme.
 
-Use literal values for `echo`, the app id and `args` of `launch`, `run`, `snapshot.cropOn`, and `matches` regular expressions. For `tool: e2e-execute`, only `vars` accepts references. The same fields take [var references](#var-references).
+Use literal values for `echo`, all `launch` fields except `url`, `run`, `snapshot.cropOn`, and `matches` regular expressions. For `tool: e2e-execute`, only `vars` accepts references. The same fields take [var references](#var-references).
 
 #### Check an output
 

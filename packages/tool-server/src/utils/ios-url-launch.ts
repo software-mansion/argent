@@ -328,11 +328,9 @@ function whyNotOpened(url: string, byHelper: boolean, running = false): string {
 }
 
 const COVERED_NOTE =
-  "A system alert is showing over the app: the app's own prompt, or one that asks to open " +
-  "the URL in another app while the link waits behind it. Read the screen with describe.";
-/** The launch helper gives the URL to the app itself, so no prompt to open it elsewhere shows. */
+  "A system alert covers the app. Use `describe` to check whether the app needs input or the system is waiting for permission to open the URL in another app.";
 const HELPER_COVERED_NOTE =
-  "A system alert is showing over the app, such as a prompt of the app. Read the screen with describe.";
+  "A system alert covers the app. Use `describe` to read it before continuing.";
 
 /** What is in front, for an error. */
 function frontText(bundleId: string, front: AXForegroundAppResponse): string {

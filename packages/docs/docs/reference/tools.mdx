@@ -80,36 +80,6 @@ The SDK and `argent run` return the full JSON object.
 
 `launch-app` and `restart-app` accept `launchArgs`, a list of arguments that Argent passes to the app process at launch. For example, `["-FeatureFlag", "YES"]` overrides a UserDefaults value. `launchArgs` works on Apple simulators, physical iPhones, and Mac apps. Other targets ignore it. If the app already runs, `launch-app` terminates it first, so that the app gets the arguments. On a local iOS simulator, the tool fails if that termination does not finish within 15 seconds. On a remote simulator, `launch-app` and `restart-app` fail if the termination fails for a reason other than the app not running, and launch nothing. On a physical iPhone, the app sees `--` before the arguments. UserDefaults overrides still apply. On a Mac app, `launch-app` applies `launchArgs` only when it starts the app. See [Mac apps](#mac-apps).
 
-`launch-app` and `restart-app` accept `url`, a deep link for the app. The app receives the link as a link that a user opens:
-
-- `restart-app` stops the app, then starts it with the link. The app gets the link at launch (for example, from `Linking.getInitialURL()` in React Native).
-- `launch-app` does not stop the app unless it has `launchArgs`. A stopped app gets the link at launch. A running app gets the link while it runs. With `launchArgs`, `launch-app` stops the app first, as `restart-app` does.
-
-`url` must have a scheme (for example, `myapp://screen` or `https://example.com`), and an `http` or `https` URL must be valid. Argent removes spaces around `url`. `url` can contain `{{secret:NAME}}` placeholders. Argent puts the value into the device command only. The result does not contain the value, and an error shows the placeholder.
-
-| Target                  | How Argent opens the link                                                                                                  |
-| ----------------------- | -------------------------------------------------------------------------------------------------------------------------- |
-| iOS and tvOS simulators | A custom scheme: the Argent launch helper starts the app with the link. `http` and `https`: `simctl openurl`.              |
-| Physical iPhone         | `devicectl device process launch --payload-url`, also with `launchArgs`                                                    |
-| Android                 | `am start -W -a android.intent.action.VIEW -d <url> <package>`. With `activity`, Argent sends the intent to that activity. |
-| Other targets           | Not supported. The tool fails and names the platform.                                                                      |
-
-On iOS and tvOS simulators, these rules apply:
-
-- The app must declare a custom scheme in `CFBundleURLTypes` of its `Info.plist`. If it does not, the tool fails before it stops the app.
-- With the launch helper, no “Open in” prompt shows for a custom scheme, and Argent writes nothing to the simulator.
-- If the launch helper is missing, or cannot run with the installed Xcode or macOS, Argent approves the scheme for the app and uses `simctl openurl`. The approval stays on the simulator. Later `simctl openurl` calls for that scheme also show no prompt.
-- If the launch helper fails or does not finish within 30 seconds, the tool fails and does not retry with `simctl openurl`, because the helper may already have stopped or started the app.
-- For `http` and `https` links, Argent writes no approval. The system opens the link in the app only if the app is associated with the domain.
-- `launchArgs` and `url` can be used together with a custom scheme. With an `http` or `https` link, or when Argent uses `simctl openurl` in place of the launch helper, the tool fails and launches nothing. The error says why the launch helper could not be used.
-- On iOS, the tool waits up to 15 seconds for the app in front. If another app, the home screen, or no app is in front at the end, the tool fails and says which. This can occur when another app declares the same scheme. With `restart-app`, the error also says when the app was stopped and does not run, as when Safari opens an `https` link.
-- If a system alert shows over the app, the tool succeeds with a `note` when the app runs, and fails when it does not. The alert can be a prompt of the app. When Argent uses `simctl openurl`, it can also ask to open the link in another app while the link waits. After such a note, read the screen with `describe`.
-- When `launch-app` opens a link through `simctl openurl` for an app that runs, the app can be in front before the system opens the link in another app. So once the app is in front, no other app may come to the front for 2 seconds, or for 6 seconds when another app started after the link. For an app that was already in front, the tool shows only that no other app came to the front, not that the app handled the link.
-- If Argent cannot read which app is in front, as on tvOS, the tool fails only when the app does not run.
-- Argent Cloud simulators do not support `url`.
-
-On Android without `activity`, the intent goes to the package and does not name an activity, so the intent filter of the app must accept the link. The tool fails when no activity of the app accepts the link, or when the app is not installed. `restart-app` checks the link before it stops the app, so in these cases the app keeps running. When more than one activity of the app accepts the link, Android shows a chooser and the tool fails. Then pass `activity`. With `activity`, the intent goes to that activity whatever its intent filter. If the same link started the task of a standard-mode activity, sending it again may only bring the app forward. An `https` link reaches the app also when Android has not verified the domain of the app. Thus a test with an `https` link does not test App Links verification. On apksim, the tool fails, because apksim does not open URLs.
-
 `list-apps` returns `apps`, sorted by `bundleId`. Each app has a `bundleId` and `system`. By default, the list has only the apps that the user installed. Set `includeSystem: true` to also list the apps of the operating system. On an iOS or Apple TV simulator, each app also has a `name` and a `version`. On Android, Argent does not read the name or the version, and the list includes the helper apps that Argent installs. On Android, `includeSystem: true` lists every package, including packages with no app to open, such as resource overlays. `list-apps` works on local iOS and Apple TV simulators and on Android emulators and devices, including Android TV. It does not support Fire TV (Vega).
 
 `reinstall-app` uninstalls the app first, so Argent checks the app at `appPath` before the uninstall. The tool fails and keeps the installed app when one of these checks fails:
@@ -289,6 +259,41 @@ A HarmonyOS device never gets the fields. On a Vega device, only debugger tools 
 Another program can read when Argent last used each device, without a tool call. See [`GET /device-usage`](/docs/reference/tool-server-api#get-device-usage).
 
 With `macos-apps` enabled, `list-devices` includes Mac apps that Argent started and that are still running. See [Mac app IDs and kinds](#start-and-restart-an-app).
+
+### Deep links
+
+Pass `url` to `launch-app` or `restart-app` on a local iOS or tvOS simulator, a physical iPhone, or Android. Argent Cloud simulators and apksim do not support this option.
+
+- Use `restart-app` to test how the app handles a link at startup. Argent stops the app first.
+- Use `launch-app` to open the link without stopping a running app. If the app is stopped, the link starts it. On Apple devices and simulators, `launchArgs` forces a restart.
+
+Include a scheme, as in `acme://orders/42` or `https://example.com/orders/42`. Argent trims surrounding whitespace and checks that HTTP and HTTPS URLs are valid. Use `{{secret:NAME}}` for [secrets](/docs/reference/configuration#secrets). Argent sends the value to the device and shows the placeholder in errors.
+
+**Local iOS and tvOS simulators**
+
+Declare custom schemes in `CFBundleURLTypes` in the app’s `Info.plist`. If a scheme is missing, Argent fails before it stops the app. Rebuild and reinstall the app after you add the scheme.
+
+The Argent launch helper sends custom links directly to the app without an “Open in …?” prompt. You can include `launchArgs` with a custom scheme.
+
+- If the helper is missing or incompatible with Xcode or macOS, Argent uses `simctl openurl`. Argent saves a scheme approval on the simulator. The approval suppresses future prompts for that scheme, but another app can still handle the link.
+- For HTTP and HTTPS links, the system always selects the app. The app must have an association with the domain.
+- Only the helper can pass `launchArgs` with a URL. If you include arguments, Argent fails before it stops the app. Omit the arguments or use a custom scheme with the helper.
+
+If the helper fails during launch or reaches its 30-second timeout, Argent does not retry. Check the app before you retry because the helper may already have stopped or started it.
+
+On iOS, Argent waits up to 15 seconds for the app to come to the foreground. If the system routes a link to a running app, Argent watches for a switch to another app for 2 seconds. This check can extend to 6 seconds if another app starts. Check the destination screen even if the app stays in the foreground.
+
+- The tool fails if another app, the home screen, or no app remains in the foreground. The error indicates if the app stopped and did not restart.
+- If a system alert covers the running app, the tool returns a `note`. Use `describe` to check whether the alert asks to open the link in another app. If the app is no longer running, the tool fails.
+- If Argent cannot read the foreground app, as on tvOS, the check fails only if the app is not running.
+
+**Android**
+
+Argent sends a `VIEW` intent to the specified package. If the link fails, check that the app is installed and that an intent filter matches the URL. `restart-app` checks for a matching activity before it stops the app. To bypass the filters, specify `activity`.
+
+If several activities match, Android can show a chooser and the tool fails. Press Back to close the chooser and retry with `activity`. If the link started a task with a standard-mode activity, Android can bring that task forward without sending the link again.
+
+Android can deliver HTTPS links to the package even if the domain is unverified. Use `open-url` without an app ID to check which app Android selects.
 
 ### Accessibility on a pre-booted iOS simulator
 

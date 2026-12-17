@@ -591,16 +591,9 @@ export function autoDescribeEnabled(options?: FlagsPathOptions): boolean {
 export const PROFILING_CAPTURE_SKIPPED_NOTE =
   "Auto-screenshot and element tree skipped while a profiler is recording on this device. Call screenshot or describe if you need to see the screen.";
 
-/**
- * Appended instead of the screenshot and element tree after a call whose args
- * hold a secret placeholder: a typed secret, or a URL that `launch-app`,
- * `restart-app`, or `open-url` opened. Every instruction must be safe to follow
- * AFTER the call used the secret: hence it forbids re-sending the call (a
- * rebuilt `run-sequence` would type the secret a second time) and states that
- * only this call is skipped, the decision being per call's args.
- */
+/** The action has already run. A retry could type the secret twice or reopen a link. */
 export const SECRET_CAPTURE_SKIPPED_NOTE =
-  "Auto-screenshot and element tree skipped: the input contains a {{secret:…}} placeholder, and a capture of this screen could reveal the secret. The call already used the secret, so do not send it again: a typing step would type it twice. Submit or navigate away, then verify the resulting screen as usual. Only this call is covered: the next call is captured normally, and shows the secret if it is still on screen. To cover a submit after typing a secret, put the typing and the submit in ONE `run-sequence`.";
+  "Argent skipped the automatic screenshot and element tree for this call because the input contains {{secret:NAME}}. Do not repeat the action. Submit or navigate away before checking the screen. The next capture could reveal the secret. Next time, group typing and submission in one `run-sequence` to skip capture for both.";
 
 /** Header line that introduces the element tree appended after an action. */
 export const AUTO_DESCRIBE_HEADER = "--- Elements after action (describe) ---";
