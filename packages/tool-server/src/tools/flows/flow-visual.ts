@@ -330,9 +330,9 @@ export async function runSnapshot(
       ...captureWarned,
       status: "fail",
       reason:
-        `snapshot "${opts.name}" was already captured in this run from a different app ` +
-        `(${priorApp}) — both captures would share the baseline ${key}, nothing was ` +
-        `compared. Give per-app snapshots distinct names`,
+        `snapshot "${opts.name}" was already captured in this run on another device or ` +
+        `from another app (${priorApp}) — both captures would share the baseline ${key}, ` +
+        `nothing was compared. Give each device and app its own snapshot names`,
       snapshotKey,
     };
   }

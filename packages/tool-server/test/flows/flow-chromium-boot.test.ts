@@ -2276,8 +2276,10 @@ describe("multi-device chromium boot", () => {
   }, 30_000);
 
   it("retires only the device's own instance when it relaunches the app", async () => {
+    // Alice's instance is the first one the run owns, so a relaunch that took
+    // the first instance of the app would retire hers instead of bob's.
     const flowFile = await writeFlow(
-      `${TWO}steps:\n${block("alice", 2)}${block("bob", 2)}${block("alice", 0)}      - echo: back\n`
+      `${TWO}steps:\n${block("alice", 1)}${block("bob", 2)}${block("alice", 0)}      - echo: back\n`
     );
     const result = await runFlow(makeRegistry(), {
       name: "chat",
@@ -2288,14 +2290,10 @@ describe("multi-device chromium boot", () => {
     const relaunches = result.steps.filter((s) => s.reason?.includes("same app relaunched"));
     expect(relaunches.map((s) => [s.device, s.reason])).toEqual([
       [
-        "alice",
-        "booted chromium instance chromium-cdp-12347 — retired chromium-cdp-12345 (same app relaunched)",
-      ],
-      [
         "bob",
-        "booted chromium instance chromium-cdp-12348 — retired chromium-cdp-12346 (same app relaunched)",
+        "booted chromium instance chromium-cdp-12347 — retired chromium-cdp-12346 (same app relaunched)",
       ],
     ]);
-    expect(result.devices).toEqual({ alice: "chromium-cdp-12347", bob: "chromium-cdp-12348" });
+    expect(result.devices).toEqual({ alice: "chromium-cdp-12345", bob: "chromium-cdp-12347" });
   }, 30_000);
 });

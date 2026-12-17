@@ -171,7 +171,7 @@ describe("flow-execute cross-app snapshot collision", () => {
     ]);
     const collided = result.steps[3]!;
     expect(collided.reason).toContain(
-      'snapshot "shot" was already captured in this run from a different app'
+      'snapshot "shot" was already captured in this run on another device or from another app'
     );
     // Names the app the key was first captured from, and the shared file.
     expect(collided.reason).toContain(path.join(path.dirname(flowFile), "app-a"));
@@ -280,7 +280,7 @@ describe("flow-execute cross-app snapshot collision", () => {
     const collided = result.steps[3]!;
     expect(collided.status).toBe("fail");
     expect(collided.reason).toContain(
-      'snapshot "shot" was already captured in this run from a different app'
+      'snapshot "shot" was already captured in this run on another device or from another app'
     );
     expect(collided.reason).toContain(path.join(path.dirname(flowFile), "app-a"));
   });
@@ -313,6 +313,34 @@ describe("flow-execute cross-app snapshot collision", () => {
     expect(result.ok).toBe(true);
     expect(bootElectronApp).not.toHaveBeenCalled();
     expect(result.steps[2]!.reason).toContain("baseline updated");
+  });
+
+  it("fails the second device's capture of a shared key when both devices run one app", async () => {
+    const flowFile = await writeFlow(
+      "two-devices",
+      "version: 3\n" +
+        "devices:\n  alice: { platform: chromium }\n  bob: { platform: chromium }\n" +
+        "steps:\n" +
+        "  - device: alice\n    steps:\n      - launch: { chromium: ./app-a }\n      - snapshot: shot\n" +
+        "  - device: bob\n    steps:\n      - launch: { chromium: ./app-a }\n      - snapshot: shot\n"
+    );
+
+    const result = await runFlow(makeRegistry(), {
+      name: "two-devices",
+      project_root: PROJECT_ROOT,
+      e2e_test_file: flowFile,
+      updateBaselines: true,
+    });
+
+    expect(result.ok).toBe(false);
+    const snapshots = result.steps.filter((s) => s.kind === "snapshot");
+    expect(snapshots.map((s) => `${s.device}:${s.status}`)).toEqual(["alice:pass", "bob:fail"]);
+    expect(snapshots[1]!.reason).toContain(
+      `on another device or from another app (device alice: ${path.join(path.dirname(flowFile), "app-a")})`
+    );
+    // Alice's baseline survived — bob's capture wrote nothing.
+    const file = path.join(baselineDir(flowFile, "two-devices"), "shot__chromium-600x372.png");
+    await expect(baselineMarker(file)).resolves.toBe(1);
   });
 
   it("does not fire for the same key captured twice without moving", async () => {

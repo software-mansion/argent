@@ -2039,23 +2039,31 @@ async function runFlowDirectory(
         ]
   );
   // deviceArgsFor drops a binding no test declares, so a misspelled name
-  // would otherwise leave its device auto-picked and the run green. Only the
-  // tests the run tries count: an invalid suite's tests never run.
-  const runNames = new Set(
-    runOrder.flatMap((entry) =>
-      entry.kind === "test" && entry.invalidManifest === undefined
-        ? (declaredNames.get(entry.path) ?? [])
-        : []
-    )
-  );
-  const unmatched = Object.entries(args.deviceMap ?? {}).filter(([name]) => !runNames.has(name));
-  if (unmatched.length > 0) {
+  // would otherwise leave its device auto-picked and the run green. A test this
+  // CLI cannot read may declare any name: the run then goes ahead and reports it.
+  const knownNames = new Set([...declaredNames.values()].flat());
+  const unreadable = found.files.some((file) => file.warning === "syntax-error");
+  const unmatched = Object.entries(args.deviceMap ?? {}).filter(([name]) => !knownNames.has(name));
+  if (unmatched.length > 0 && !unreadable) {
     const flags = unmatched.map(([name, id]) => `--device ${name}=${id}`).join(", ");
     const verb = unmatched.length === 1 ? "names" : "name";
     return reject(
-      runNames.size > 0
-        ? `${flags} ${verb} no device of the multi-device e2e tests in ${dir}. Their devices: ${[...runNames].sort().join(", ")}.`
+      knownNames.size > 0
+        ? `${flags} ${verb} no device of the multi-device e2e tests in ${dir}. Their devices: ${[...knownNames].sort().join(", ")}.`
         : `${flags} ${verb} no device: no e2e test in ${dir} declares a devices: map.`
+    );
+  }
+  // A plain id goes only to one-device tests; with none to take it, it would be dropped.
+  const tests = runOrder.filter((entry) => entry.kind === "test");
+  if (
+    args.device !== undefined &&
+    !unreadable &&
+    tests.length > 0 &&
+    tests.every((entry) => declaredNames.has(entry.path))
+  ) {
+    return reject(
+      `--device ${args.device} goes to one-device e2e tests, and every e2e test in ${dir} declares a devices: map. ` +
+        "Bind each of their names with --device <name>=<id>."
     );
   }
 
@@ -2105,7 +2113,15 @@ async function runFlowDirectory(
         path: rel,
         headline: verdict,
         detail: entry.message,
-        rerun: rerunCommand(path.join(dir, entry.dir), rel, projectRoot, args),
+        rerun: rerunCommand(path.join(dir, entry.dir), rel, projectRoot, {
+          ...args,
+          // Only the bindings its own tests declare: the re-run refuses the rest.
+          deviceMap: Object.fromEntries(
+            Object.entries(args.deviceMap ?? {}).filter(([name]) =>
+              entry.tests.some((file) => declaredNames.get(file)?.includes(name))
+            )
+          ),
+        }),
       });
       continue;
     }

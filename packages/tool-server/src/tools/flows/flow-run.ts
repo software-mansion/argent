@@ -805,8 +805,10 @@ async function runChromiumLaunch(state: ExecState, app: Launch): Promise<Directi
   // equal in the snapshot guard — and fold captures already attributed to the
   // anonymous attached identity into it: attaching restarts nothing.
   state.attachedAppPath = await resolveAppPath(spec.path, state.flowsDir);
+  const anonymous = laneIdentity(state, `attached:${device.id}`);
+  const named = laneIdentity(state, state.attachedAppPath);
   for (const [key, appId] of state.snapshotApps) {
-    if (appId === `attached:${device.id}`) state.snapshotApps.set(key, state.attachedAppPath);
+    if (appId === anonymous) state.snapshotApps.set(key, named);
   }
   if (!(await sleepOrAbort(POST_LAUNCH_SETTLE_MS, signal))) return ABORTED_OUTCOME;
   return { ok: true };
@@ -1025,11 +1027,20 @@ function ownedInstance(state: ExecState): BootedChromium | undefined {
 function snapshotAppIdentity(state: ExecState): string {
   // Only reached from a `snapshot` step, which acts on a device — `deviceEnv`
   // is the contradiction guard, not an expected path.
-  return (
+  return laneIdentity(
+    state,
     ownedInstance(state)?.appPath ??
-    state.attachedAppPath ??
-    `attached:${deviceEnv(state).device.id}`
+      state.attachedAppPath ??
+      `attached:${deviceEnv(state).device.id}`
   );
+}
+
+/**
+ * In a multi-device test, the device name is part of the identity, so two
+ * devices on one app never share a baseline.
+ */
+function laneIdentity(state: ExecState, app: string): string {
+  return state.activeLane !== undefined ? `device ${state.activeLane}: ${app}` : app;
 }
 
 /**
@@ -1868,7 +1879,7 @@ const zodSchema = z
       .string()
       .optional()
       .describe(
-        "Target device id from `list-devices` (iOS UDID, Android/Vega serial, Chromium id<flag:macos-apps>, Mac app id</flag:macos-apps>). Auto-detected only when one booted device matches; pass explicitly if multiple are booted."
+        "Target device id from `list-devices` (iOS UDID, Android/Vega serial, Chromium id<flag:macos-apps>, Mac app id</flag:macos-apps>). Auto-detected only when one booted device matches; pass explicitly if multiple are booted. Not for a test with `devices:`; use `device_map`."
       ),
     platform: z
       .enum(SELECTABLE_PLATFORMS)
@@ -1881,7 +1892,7 @@ const zodSchema = z
       .record(z.string(), z.string())
       .optional()
       .describe(
-        "Multi-device tests only: a device id from `list-devices` for each name in the test's `devices:`, in place of `device`. Bind every name; a name left out takes the first free booted device its requirements match."
+        "Multi-device tests only: a device id from `list-devices` for each name in the test's `devices:`, in place of `device`. Bind every name. A name left out whose first block starts with a Chromium<flag:macos-apps> or Mac</flag:macos-apps> `launch` gets that app; any other takes the first booted device its requirements match, passing over devices other sessions hold."
       ),
     updateBaselines: z
       .boolean()
@@ -2110,12 +2121,11 @@ Fails before the first step if a recording of the test is still open (call \`e2e
       const resolved = lanes
         ? { device: null, booted: null }
         : await resolveRunDevice(registry, ctx, flow, params, flowsDir, seed, viaUpload, project);
-      // Claimed as a picked run device is below. A device the call binds is
-      // claimed by the call itself (claimTargets reads `device_map`).
+      // Every device of a multi-device test is claimed for the run, also one the
+      // call binds: a nested run does not pass the claim gate of an HTTP call.
       const laneClaims = new Map<string, () => void>();
       try {
         for (const lane of lanes?.values() ?? []) {
-          if (lane.explicit) continue;
           laneClaims.set(lane.device.id, await claimPickedDevice(ctx?.session, lane.device.id));
         }
       } catch (error) {

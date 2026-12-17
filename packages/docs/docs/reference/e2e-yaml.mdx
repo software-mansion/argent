@@ -950,7 +950,7 @@ steps:
 - A file with `devices:` has no top-level `requires`.
 - The file holds no device ids. The run binds each name to a device. See [Bind the names to devices](#bind-the-names-to-devices).
 - A `run:` fragment cannot declare `devices:`.
-- An older Argent refuses the file, because `devices` is an unknown top-level key for it.
+- An older Argent refuses the file, because it reads files up to version 2.
 
 ### Device blocks
 
@@ -979,7 +979,7 @@ Use `await` with a `timeout` on the device that receives a change from another d
 
 ### Snapshots on two devices
 
-Argent keys a baseline by the snapshot name, the platform, and the capture geometry. The key does not include the device. Thus two devices with the same platform and capture geometry would share the baseline of a snapshot name. In one run, the second capture of that key fails, and Argent compares nothing. Give each device its own snapshot names, for example `alice-inbox` and `bob-inbox`.
+Argent keys a baseline by the snapshot name, the platform, and the capture geometry. The key does not include the device. Thus two devices with the same platform and capture geometry would share the baseline of a snapshot name, also when they run the same app. In one run, the second capture of that key fails, and Argent compares nothing. Give each device its own snapshot names, for example `alice-inbox` and `bob-inbox`.
 
 ### Bind the names to devices
 
@@ -995,10 +995,10 @@ argent e2e run chat.yaml --device alice=<UDID> --device bob=<SERIAL>
 Bind each name, so that you know which device plays which part. For each name that you do not bind, Argent picks a device:
 
 - When the first block of the name starts with a Chromium `launch`, Argent starts an instance of that app for the name, as for a one-device E2E test. When it starts with a Mac `launch`, the name gets that Mac app.
-- Otherwise, Argent picks from the booted devices that satisfy the requirements of the name, except the devices that are already bound. A device that another session claims is picked only when no other device is left.
+- Otherwise, Argent picks from the booted devices that satisfy the requirements of the name, except the devices that are already bound. Argent passes over a device that another session claims (`claim: another session` in `list-devices`). When such a device is the only one left, Argent picks it, and a run with a session is refused with `DEVICE_IN_USE`.
 - Argent binds the names in the order of `devices:`. Names with the same requirements (for example, two iOS simulators) get the matching devices in order.
 - Argent never picks a physical iPhone. Bind it to its name.
-- `--platform` (or `platform`) limits the pick to that platform. When the platform does not satisfy the requirements of a name, Argent does not run the E2E test.
+- `--platform` (or `platform`) limits the pick to that platform. When the platform does not satisfy the requirements of a name that you do not bind, Argent does not run the E2E test. It does not apply to bound names.
 
 Argent refuses the run before step 1 in these cases:
 
@@ -1012,7 +1012,10 @@ When no booted device that satisfies the requirements of a name is left, Argent 
 
 When a bound device does not satisfy the requirements of its name, Argent does not run the E2E test, as when no device is left for a name.
 
-In a directory run, `--device <name>=<id>` applies to each multi-device E2E test that has that name in `devices:`. A plain `--device <id>` applies to the one-device E2E tests. Thus one command can run multi-device E2E tests that use different names. When no multi-device E2E test of the run has the name, the run fails before the first E2E test.
+In a directory run, `--device <name>=<id>` applies to each multi-device E2E test that has that name in `devices:`. A plain `--device <id>` applies to the one-device E2E tests. Thus one command can run multi-device E2E tests that use different names. The run fails before the first E2E test in these cases:
+
+- No E2E test in the directory has the name. When Argent cannot read an E2E test (for example, it has a YAML syntax error), the run goes ahead and reports that E2E test.
+- The run gives a plain `--device <id>`, and every E2E test of the run is a multi-device E2E test.
 
 ### Multi-device report
 
@@ -1763,6 +1766,7 @@ When Argent finds no E2E test and no invalid `suite.config.yaml` file, the array
   - A `device:` block names a device that `devices:` does not declare.
   - A device block is in a `when:` block or in another device block.
   - A step that acts on a device is outside a device block.
+  - A cleanup tool such as `stop-all-simulator-servers` is outside a device block and names no `devices` of its own.
   - `devices:` names fewer than two devices.
   - The file has `devices:` and a top-level `requires` block.
   - The file has `devices:` and a `version` lower than 3.

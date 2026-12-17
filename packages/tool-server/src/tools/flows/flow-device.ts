@@ -6,7 +6,7 @@ import { isIosPhysicalDevice, resolveDevice } from "../../utils/device-info";
 import { externalNativeId } from "../../utils/external-devices";
 import { getSimulatorRuntimeKind } from "../../utils/ios-devices";
 import { getRemoteSimulatorRuntimeKind } from "../../utils/sim-remote";
-import { claimKey, heldByAnotherSession } from "../../utils/device-claims";
+import { claimKey, deviceClaims } from "../../utils/device-claims";
 import { invokeSubTool } from "../../utils/sub-invoke";
 import {
   authoringPlatform,
@@ -453,8 +453,10 @@ export async function bindTestDevices(
     for (const entry of eligible) {
       const id = deviceEntryId(entry);
       if (id === undefined || holder.has(claimKey(resolveDevice(id).id))) continue;
-      if (await heldByAnotherSession(ctx?.session, id)) held.push(id);
-      else free.push(id);
+      // As list-devices reports it: a call with no session sees every claim as another's.
+      if ((await deviceClaims.ownerOf(claimKey(id), ctx?.session)) === "another session") {
+        held.push(id);
+      } else free.push(id);
     }
     const pick = free[0] ?? held[0];
     if (pick === undefined) unbound.push(name);

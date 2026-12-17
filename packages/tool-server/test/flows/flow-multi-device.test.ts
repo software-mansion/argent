@@ -5,7 +5,7 @@ import * as path from "node:path";
 import { FAILURE_CODES, getFailureSignal, type Registry } from "@argent/registry";
 import { createRunFlowTool, type FlowRunResult } from "../../src/tools/flows/flow-run";
 import { parseFlow } from "../../src/tools/flows/flow-utils";
-import { deviceClaims } from "../../src/utils/device-claims";
+import { claimKey, deviceClaims } from "../../src/utils/device-claims";
 import { useMacosAppsFlag } from "../helpers/macos-apps-flag";
 
 const runtimeKinds = new Map<string, "mobile" | "tv">();
@@ -228,6 +228,41 @@ describe("binding with other sessions and launches", () => {
     } finally {
       if (held.ok) held.done(true);
       deviceClaims.release("other");
+      deviceClaims.release("me");
+    }
+  });
+
+  it("picks past a device another session holds for a run with no session", async () => {
+    await writeTest("chat", chat(IOS_TWO));
+    const { registry } = mockRegistry([ios(IOS_A), ios(IOS_B), ios(IOS_C)]);
+    const held = await deviceClaims.claim("other", [IOS_A]);
+    try {
+      const result = await run(registry, "chat");
+      expect(result.devices).toEqual({ alice: IOS_B, bob: IOS_C });
+    } finally {
+      if (held.ok) held.done(true);
+      deviceClaims.release("other");
+    }
+  });
+
+  // The HTTP gate claims an HTTP call's device_map; a nested run never passes it.
+  it("claims the devices of device_map, and refuses one another session holds", async () => {
+    await writeTest("chat", chat(IOS_TWO));
+    const { registry, taps } = mockRegistry([ios(IOS_A), ios(IOS_B)]);
+    const device_map = { alice: IOS_A, bob: IOS_B };
+    const held = await deviceClaims.claim("other", [IOS_B]);
+    try {
+      const refused = await refusal(run(registry, "chat", { device_map }, "me"));
+      expect(refused.code).toBe("DEVICE_IN_USE");
+      expect(taps()).toEqual([]);
+    } finally {
+      if (held.ok) held.done(true);
+      deviceClaims.release("other");
+    }
+    try {
+      expect((await run(registry, "chat", { device_map }, "me")).ok).toBe(true);
+      expect(await deviceClaims.ownerOf(claimKey(IOS_A), "other")).toBe("another session");
+    } finally {
       deviceClaims.release("me");
     }
   });
