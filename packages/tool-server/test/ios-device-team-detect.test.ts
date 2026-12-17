@@ -234,6 +234,30 @@ describe("buildSigningDetectionNote", () => {
       );
     });
 
+    it("counts only the teams signed into Xcode when some are", () => {
+      expect(
+        buildSigningDetectionNote(THREE_TEAMS, MIDDLE, { udid: UDID, coveringTeams: 1 }, 2)
+      ).toContain(
+        "team ABCDE12345 (Apple Development (ALICEKEY01)), the only one of 2 teams signed " +
+          `into Xcode with a provisioning profile that lists phone ${UDID}. `
+      );
+      expect(
+        buildSigningDetectionNote(THREE_TEAMS, NEWEST, { udid: UDID, coveringTeams: 0 }, 2)
+      ).toContain(
+        "the newest of 2 teams signed into Xcode; none has a provisioning profile that " +
+          `lists phone ${UDID}. `
+      );
+      expect(
+        buildSigningDetectionNote(THREE_TEAMS, NEWEST, { udid: UDID, coveringTeams: 2 }, 2)
+      ).toContain(
+        "the newest of the 2 teams signed into Xcode with a provisioning profile that lists " +
+          `phone ${UDID}. `
+      );
+      expect(buildSigningDetectionNote(THREE_TEAMS, NEWEST, undefined, 2)).toContain(
+        "the newest of 2 teams signed into Xcode. "
+      );
+    });
+
     it("names the phone when no team lists it", () => {
       expect(
         buildSigningDetectionNote(THREE_TEAMS, NEWEST, { udid: UDID, coveringTeams: 0 })

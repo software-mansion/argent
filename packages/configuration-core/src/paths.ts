@@ -3,7 +3,7 @@ import * as path from "node:path";
 import { resolveProjectRoot, type FlagScope } from "./flags.js";
 import { argentHomeDir, resolveHomeDir, type ConfigPathOptions } from "./home.js";
 
-export { argentHomeDir, resolveHomeDir, type ConfigPathOptions } from "./home.js";
+export { argentHomeDir, argentHomeFrom, resolveHomeDir, type ConfigPathOptions } from "./home.js";
 
 // Filesystem locations under the shared `~/.argent` home. config.json is shared
 // (telemetry consent, first-run notices, Lens preferences), so these paths live
