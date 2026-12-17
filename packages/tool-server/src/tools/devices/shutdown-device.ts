@@ -116,7 +116,13 @@ export function createShutdownDeviceTool(
     Record<string, never>,
     Params,
     ShutdownDeviceResult
-  >({ toolId: "shutdown-device", capability, ios: iosImpl, android: androidImpl });
+  >({
+    toolId: "shutdown-device",
+    capability,
+    armsSimulator: false,
+    ios: iosImpl,
+    android: androidImpl,
+  });
 
   return {
     id: "shutdown-device",
@@ -136,7 +142,8 @@ Returns \`{ shutDown: true }\`. Fails on physical devices.`,
     async execute(services, params, ctx) {
       await registry.invokeTool("stop-all-simulator-servers", { devices: [params.udid] });
       const result = await dispatch(services, params, ctx);
-      if (ctx?.session) deviceClaims.release(ctx.session, claimKey(params.udid));
+      if (ctx?.session)
+        deviceClaims.release(ctx.session, claimKey(params.udid), { keepHeld: true });
       return result;
     },
   };

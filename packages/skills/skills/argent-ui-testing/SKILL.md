@@ -18,4 +18,4 @@ Choose the matching reference for the verification task.
 
 1. For reusable regression tests or repeating 3+ interactions, load `argent-create-e2e` before the first action instead of running a one-off check.
 2. Call `screenshot` explicitly when verifying visual layout, clipping, colors, or rendering, because `describe` returns only the element tree.
-3. Always answer the app's own permission dialog when possible rather than bypassing it with `settings-permissions`.
+3. Always answer the app's own permission dialog with `alert` when possible rather than bypassing it with `settings-permissions`.

@@ -22,10 +22,12 @@ vi.mock("../src/utils/android-binary", async (importOriginal) => ({
 }));
 
 import { spawn } from "node:child_process";
+import { adbShell } from "../src/utils/adb";
 import { deviceLogCaptureBlueprint, LogBuffer } from "../src/blueprints/device-log-capture";
 import { createDeviceLogsStartTool } from "../src/tools/device-logs/device-logs-start";
 import { createDeviceLogsTool } from "../src/tools/device-logs/device-logs";
 import { createDeviceLogsStopTool } from "../src/tools/device-logs/device-logs-stop";
+import { __resetTypedSecretsForTesting, noteTypedSecrets } from "../src/utils/typed-secrets";
 
 class FakeLogProcess extends EventEmitter {
   stdout = new PassThrough();
@@ -75,7 +77,10 @@ beforeEach(() => {
   }) as never);
 });
 
-afterEach(() => vi.clearAllMocks());
+afterEach(() => {
+  vi.clearAllMocks();
+  __resetTypedSecretsForTesting();
+});
 
 describe("LogBuffer", () => {
   it("keeps cursors stable while it trims, and counts lines lost before `since`", () => {
@@ -174,6 +179,85 @@ describe("device-logs tools", () => {
     expect(newest).toEqual({ lines: ["b", "c"], cursor: 3, omitted: 1 });
   });
 
+  it("shows a secret the client sent as its placeholder and does not match `grep` on its value", async () => {
+    const { start, read } = tools();
+    const ctx = { clientSecrets: new Map([["LOG_PW", "Hunter2-log"]]) } as never;
+
+    await startWithHeader(start);
+    processes[0]!.print("login password=Hunter2-log");
+    await flush();
+
+    await expect(read.execute({}, { udid: UDID, since: 0 }, ctx)).resolves.toEqual({
+      lines: ["login password={{secret:LOG_PW}}"],
+      cursor: 1,
+    });
+    await expect(read.execute({}, { udid: UDID, since: 0, grep: "Hunter2" }, ctx)).resolves.toEqual(
+      {
+        lines: [],
+        cursor: 1,
+      }
+    );
+  });
+
+  it("redacts the start of a secret that `log stream` cut, and leaves the line's time and IDs as logged", async () => {
+    const { start, read } = tools();
+    const ctx = {
+      clientSecrets: new Map([
+        ["PW", "Hunter2-log"],
+        ["CODE", "2026"],
+        ["PID", "9017"],
+        ["TAG", "Probe"],
+      ]),
+    } as never;
+    const iosHeader = "2026-12-16 13:30:35.771 Df {{secret:TAG}}[9017:2026] ";
+    const logcatHeader = "12-16 13:30:35.771  9017  9017 I {{secret:TAG}}   : ";
+
+    await startWithHeader(start);
+    processes[0]!.print(
+      "2026-12-16 13:30:35.771 Df Probe[9017:2026] (Foundation) zzz pw=Hunt<…>",
+      "12-16 13:30:35.771  9017  9017 I Probe   : code 2026 pid 9017"
+    );
+    await flush();
+
+    const ios = `${iosHeader}(Foundation) zzz pw={{secret:PW}}<…>`;
+    const logcat = `${logcatHeader}code {{secret:CODE}} pid {{secret:PID}}`;
+    await expect(
+      read.execute({}, { udid: UDID, since: 0, grep: "^2026-12-16 .*pw=" }, ctx)
+    ).resolves.toEqual({ lines: [ios], cursor: 2 });
+    await expect(read.execute({}, { udid: UDID, since: 0 }, ctx)).resolves.toEqual({
+      lines: [ios, logcat],
+      cursor: 2,
+    });
+  });
+
+  it("counts the read's character budget on the redacted lines", async () => {
+    const { start, read } = tools();
+    const ctx = { clientSecrets: new Map([["CODE", "2026"]]) } as never;
+
+    await startWithHeader(start);
+    processes[0]!.print(...Array.from({ length: 200 }, () => "2026 ".repeat(50)));
+    await flush();
+
+    const { lines, omitted } = await read.execute({}, { udid: UDID, since: 0 }, ctx);
+    expect(lines.join("").length).toBeLessThanOrEqual(50_000);
+    expect(lines[0]).toMatch(/^\{\{secret:CODE\}\} /);
+    expect(omitted).toBeGreaterThan(0);
+  });
+
+  it("keeps a line by the start `grep` only where the placeholder matches", async () => {
+    const { start, read } = tools();
+    noteTypedSecrets(UDID, [{ name: "LOG_PW", value: "Hunter2-log" }]);
+
+    await startWithHeader(start, "password=H");
+    processes[0]!.print("login password=Hunter2-log");
+    await flush();
+
+    await expect(read.execute({}, { udid: UDID, since: 0 })).resolves.toEqual({
+      lines: [],
+      cursor: 0,
+    });
+  });
+
   it("clears only the lines a paged read returned", async () => {
     const { start, read } = tools();
 
@@ -189,20 +273,100 @@ describe("device-logs tools", () => {
     });
   });
 
-  it("starts logcat at the device clock, so a quiet phone needs no first line", async () => {
+  it("anchors logcat on a line it logs after reading the clock, and starts once that line arrives", async () => {
     const { start, read } = tools();
     const serial = `emulator-${5500 + deviceNumber}`;
 
-    await expect(start.execute({}, { udid: serial })).resolves.toEqual({ cursor: 0 });
+    let started = false;
+    const starting = start.execute({}, { udid: serial }).then((result) => {
+      started = true;
+      return result;
+    });
+    await vi.waitFor(() => expect(processes.length).toBe(1));
+    const shellCommand = vi.mocked(adbShell).mock.calls[0]![1];
+    const marker = /^date \+%s\.%N; log -t argent (device-logs-start \S+)$/.exec(shellCommand)?.[1];
+    expect(marker).toBeDefined();
     expect(vi.mocked(spawn).mock.calls[0]![1]).toEqual(
       expect.arrayContaining(["logcat", "-T", "1797354234.828271525"])
     );
+
     processes[0]!.print("--------- beginning of main", "12-15 18:03:54.858  9017  9017 I App: hi");
     await flush();
+    expect(started).toBe(false);
+
+    processes[0]!.print(`12-15 18:03:54.860  9020  9020 I argent  : ${marker}`);
+    const { cursor } = await starting;
+    processes[0]!.print("12-15 18:03:54.900  9017  9017 I App: there");
+    await flush();
     await expect(read.execute({}, { udid: serial, since: 0 })).resolves.toEqual({
-      lines: ["12-15 18:03:54.858  9017  9017 I App: hi"],
-      cursor: 1,
+      lines: [
+        "12-15 18:03:54.858  9017  9017 I App: hi",
+        "12-15 18:03:54.900  9017  9017 I App: there",
+      ],
+      cursor: 2,
     });
+    expect(cursor).toBe(1);
+  });
+
+  it("starts on the anchor line of toolbox `log`, which ends the message with a space", async () => {
+    const { start } = tools();
+    const serial = `emulator-${5500 + deviceNumber}`;
+
+    const starting = start.execute({}, { udid: serial });
+    await vi.waitFor(() => expect(processes.length).toBe(1));
+    const marker = vi.mocked(adbShell).mock.calls[0]![1].split("log -t argent ")[1];
+    processes[0]!.print(`12-15 18:03:54.860  9020  9020 I argent  : ${marker} `);
+
+    await expect(starting).resolves.toEqual({ cursor: 0 });
+  });
+
+  it("starts without the anchor line when the device does not show it, and keeps logcat's lines", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const { start, read } = tools();
+      const serial = `emulator-${5500 + deviceNumber}`;
+
+      let started = false;
+      const starting = start.execute({}, { udid: serial }).then((result) => {
+        started = true;
+        return result;
+      });
+      await vi.waitFor(() => expect(processes.length).toBe(1));
+      processes[0]!.print("12-15 18:03:54.858  9017  9017 W App: careful");
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(started).toBe(false);
+
+      await vi.advanceTimersByTimeAsync(1_000);
+      await expect(starting).resolves.toEqual({ cursor: 1 });
+      processes[0]!.print("12-15 18:03:57.900  9017  9017 E App: failed");
+      await vi.advanceTimersByTimeAsync(10);
+      await expect(read.execute({}, { udid: serial, since: 0 })).resolves.toEqual({
+        lines: [
+          "12-15 18:03:54.858  9017  9017 W App: careful",
+          "12-15 18:03:57.900  9017  9017 E App: failed",
+        ],
+        cursor: 2,
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("fails an iOS start whose `log stream` prints no header within 30 s", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const { start } = tools();
+
+      const starting = start.execute({}, { udid: UDID });
+      const failed = expect(starting).rejects.toThrow(/printed nothing within 30000 ms/);
+      await vi.waitFor(() => expect(processes.length).toBe(1));
+      await vi.advanceTimersByTimeAsync(30_000);
+
+      await failed;
+      expect(processes[0]!.kill).toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("fails the start when logcat exits at once", async () => {

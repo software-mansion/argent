@@ -42,7 +42,7 @@ When a flow works, ask the agent to record it as an E2E test with [Argent E2E](/
 
 ## Open apps and links
 
-The agent opens your app by its bundle ID or package name. It can also open a deep link, restart the app, or reinstall it with clean data to test the first run. On iOS simulators and Android, it lists the installed apps to find a bundle ID. On Apple simulators, physical iPhones, and Mac apps, it can give launch arguments (for example, to turn on a feature flag).
+The agent opens your app by its bundle ID or package name. It can also open a deep link, restart the app, or reinstall it with clean data to test the first run. On iOS and Apple TV simulators and on Android, including Android TV, it lists the installed apps to find a bundle ID. On Apple simulators, physical iPhones, and Mac apps, it can give launch arguments (for example, to turn on a feature flag).
 
 To test a first install, the agent uninstalls the app from an iOS simulator, iPhone, or Android device. On iOS, the keychain items of the app stay.
 
@@ -59,6 +59,8 @@ To sign in, give the agent a placeholder for the password (for example, `{{secre
 ## Permissions
 
 The agent grants, denies, or resets a permission such as location, camera, or contacts. After a reset, the app shows the permission prompt again, so you can test the first-run flow as often as you need.
+
+When a permission prompt or an alert opens, the agent reads its text and buttons. Then the agent allows, denies, or taps the button that the test needs.
 
 <Video
   src="/video/permissions.mp4"
@@ -92,7 +94,7 @@ The agent also controls the device:
 
 ## Several agents at the same time
 
-Each agent works on its own device, and another agent selects a different device. Subagents in one editor share the devices of that editor. Argent frees a device when the agent disconnects or stops using it. See [Device claims](/docs/reference/tools#device-claims).
+Each agent works on its own device, and another agent selects a different device. This also holds for agents on different Argent installs or Argent homes of one user. Subagents in one editor share the devices of that editor. Argent frees a device when the agent disconnects or stops using it, unless a script holds it with `claim-device`. See [Device claims](/docs/reference/tools#device-claims).
 
 ## Limits
 
