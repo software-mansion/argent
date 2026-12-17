@@ -71,6 +71,17 @@ function app() {
     },
   });
   registry.registerTool({
+    id: "await-network-request",
+    zodSchema: z.object({ udid: z.string() }),
+    services: () => ({}),
+    async execute(_services: Record<string, unknown>, _params: unknown, ctx?: ToolContext) {
+      await new Promise<void>((_, reject) => {
+        ctx?.signal?.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+      });
+      return {};
+    },
+  });
+  registry.registerTool({
     id: "pick",
     zodSchema: z.object({}),
     services: () => ({}),
@@ -333,8 +344,8 @@ describe("device claims over HTTP", () => {
 
   describe("after another tool-server took the device", () => {
     const HAND_OVER = `Another Argent tool-server took device ${SIM} at`;
-    let other: DeviceClaims;
-    let dir: string;
+    let other: DeviceClaims | undefined;
+    let dir: string | undefined;
 
     /** Lets another tool-server take SIM once session "a" left it idle, and keeps it there. */
     async function handOver(server: ReturnType<typeof app>): Promise<void> {
@@ -356,9 +367,12 @@ describe("device claims over HTTP", () => {
     }
 
     afterEach(() => {
-      other.stopSharing();
+      other?.stopSharing();
+      other = undefined;
       deviceClaims.stopSharing();
-      fs.rmSync(dir, { recursive: true, force: true });
+      deviceClaims.handOverNote("device-logs", [SIM]);
+      if (dir) fs.rmSync(dir, { recursive: true, force: true });
+      dir = undefined;
     });
 
     it("tells a refused call that reads captured data once", async () => {
@@ -375,13 +389,47 @@ describe("device claims over HTTP", () => {
     it("tells a failed call that reads captured data once", async () => {
       const server = app();
       await handOver(server);
-      other.release("b");
+      other!.release("b");
 
       const failed = await readLogs(server);
       expect(failed.status).toBe(400);
       expect(failed.body.error).toContain(`No log capture runs on ${SIM}.`);
       expect(failed.body.error).toContain(HAND_OVER);
       expect((await readLogs(server)).body.error).not.toContain(HAND_OVER);
+    });
+
+    it("keeps the note when a caller hangs up before a failed read answers", async () => {
+      const server = app();
+      await handOver(server);
+      other!.release("b");
+
+      const listener = server.listen(0, "127.0.0.1");
+      try {
+        await new Promise((resolve) => listener.once("listening", resolve));
+        const { port } = listener.address() as AddressInfo;
+        const abort = new AbortController();
+        const hungUp = new Promise<void>((resolve) =>
+          listener.once("connection", (socket) => socket.once("close", () => resolve()))
+        );
+        const call = fetch(`http://127.0.0.1:${port}/tools/await-network-request`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "x-argent-session": "a" },
+          body: JSON.stringify({ udid: SIM }),
+          signal: abort.signal,
+        }).catch(() => undefined);
+        await vi.waitFor(async () =>
+          expect(await deviceClaims.ownerOf(SIM, "a")).toBe("this session")
+        );
+        abort.abort();
+        await Promise.all([call, hungUp]);
+        await new Promise((resolve) => setImmediate(resolve));
+
+        const next = await readLogs(server);
+        expect(next.status).toBe(400);
+        expect(next.body.error).toContain(HAND_OVER);
+      } finally {
+        listener.close();
+      }
     });
   });
 });

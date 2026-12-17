@@ -1288,6 +1288,10 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
       // Nobody is left to read the result.
       if (callerGone) return;
 
+      // Consuming the note when the caller already hung up would drop it before anyone reads it.
+      const takeHandOverNote = (): string | undefined =>
+        callerGone ? undefined : deviceClaims.handOverNote(def.id, claimTargets(parsedData));
+
       let endClaim: ((succeeded: boolean, result: unknown) => void) | undefined;
       const managesClaims = def.id === RELEASE_DEVICE_TOOL_ID || def.id === CLAIM_DEVICE_TOOL_ID;
       if (session && !managesClaims) {
@@ -1310,7 +1314,7 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
           res.status(409).json({
             error: withNote(
               deviceInUseMessage(claim.device, session, claim.hold),
-              deviceClaims.handOverNote(def.id, claimTargets(parsedData))
+              takeHandOverNote()
             ),
             error_code: FAILURE_CODES.DEVICE_IN_USE,
             error_kind: "validation",
@@ -1462,7 +1466,7 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
         if (signingNote) {
           notes.push(signingNote);
         }
-        const handOverNote = deviceClaims.handOverNote(def.id, claimTargets(parsedData));
+        const handOverNote = takeHandOverNote();
         if (handOverNote) notes.push(handOverNote);
         // A tool can raise a per-call note by returning this reserved key. It
         // rides the envelope rather than the result body because clients render
@@ -1511,7 +1515,7 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
           return `${message.trimEnd()}${separator}${hint}`;
         };
         // A failed call learns of a hand-over as a successful one does.
-        const handOverNote = deviceClaims.handOverNote(def.id, claimTargets(parsedData));
+        const handOverNote = takeHandOverNote();
         const explain = (message: string): string => withNote(attribute(message), handOverNote);
         if (wantsStream) {
           writeLine({
