@@ -839,7 +839,8 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
 
   // Not activity, so a program that polls it keeps no tool-server alive.
   app.get("/device-usage", (_req: Request, res: Response) => {
-    res.json({ devices: deviceUsage(registry.getSnapshot().services) });
+    const { services } = registry.getSnapshot();
+    res.json({ devices: deviceUsage(services, deviceClaims.heldUntilRelease()) });
   });
 
   // Not activity either, for the same reason.

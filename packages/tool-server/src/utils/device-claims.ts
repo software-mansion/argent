@@ -139,6 +139,15 @@ export interface Holder {
   hold: Hold;
 }
 
+/** A device that a session holds with `claim-device` `hold`, and when that hold lapses. */
+export interface HeldDevice {
+  device: string;
+  session: string;
+  lastUsedAt: number;
+  busy: boolean;
+  until: number;
+}
+
 export type ClaimResult =
   | { ok: true; done: (succeeded?: boolean, result?: unknown) => void }
   | { ok: false; device: string; hold?: Hold };
@@ -330,6 +339,18 @@ export class DeviceClaims implements LeaseHolder {
     const hold = this.holdOf(device);
     if (!claim || claim.session === session || !hold) return undefined;
     return { session: claim.session, since: claim.claimedAt, hold };
+  }
+
+  heldUntilRelease(): HeldDevice[] {
+    return [...this.claims.keys()].flatMap((key) => {
+      const claim = this.liveClaim(key);
+      const hold = this.holdOf(key);
+      if (!claim || hold?.until === "call" || !hold?.untilRelease) return [];
+      const { device, session, lastUsedAt, activeCalls } = claim;
+      return [
+        { device, session, lastUsedAt, busy: activeCalls > 0, until: this.now() + hold.inMs },
+      ];
+    });
   }
 
   /** The session first in line for `device`, unless it is `session`. */

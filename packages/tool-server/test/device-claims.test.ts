@@ -542,6 +542,29 @@ describe("DeviceClaims wait", () => {
     });
   });
 
+  it("lists only the devices held until release, with their session and when the hold lapses", async () => {
+    let now = 1_000_000;
+    const claims = new DeviceClaims(60_000, () => now, noBoot);
+    const held = await claims.claim("a", [SIM]);
+    if (held.ok) held.done(true);
+    claims.holdUntilRelease("a", SIM);
+    const plain = await claims.claim("b", [EMU]);
+    if (plain.ok) plain.done(true);
+    now += 5_000;
+
+    expect(claims.heldUntilRelease()).toEqual([
+      {
+        device: SIM,
+        session: "a",
+        lastUsedAt: 1_000_000,
+        busy: false,
+        until: 1_000_000 + 3_600_000,
+      },
+    ]);
+    claims.release("a", SIM);
+    expect(claims.heldUntilRelease()).toEqual([]);
+  });
+
   it("reports a claim released during a call as ending with that call, also while recording", async () => {
     let now = 1_000_000;
     const claims = new DeviceClaims(60_000, () => now, noBoot);

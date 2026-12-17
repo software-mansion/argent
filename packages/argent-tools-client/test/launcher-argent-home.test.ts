@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { redirectHomeTo } from "./helpers/home-redirect.js";
 
 let TEST_HOME: string;
@@ -63,4 +63,34 @@ describe("ARGENT_HOME_DIR", () => {
     expect(await relocated.link.readLinkConfig()).toBeNull();
     expect(await defaultHome.launcher.readToolsServerState(BUNDLE)).toEqual(state);
   });
+
+  it(
+    "starts and stops the tool-server of a home passed in, leaving the default home's",
+    { timeout: 30_000 },
+    async () => {
+      vi.stubEnv("ARGENT_HOME_DIR", "");
+      vi.stubEnv("FAKE_TTL_MS", "60000");
+      const { launcher } = await importFresh();
+      const other = join(TEST_HOME, "other-home");
+      const paths = {
+        bundlePath: resolve(__dirname, "fixtures/fake-tool-server.cjs"),
+        simulatorServerDir: "/unused/sim",
+        nativeDevtoolsDir: "/unused/dylibs",
+      };
+      await launcher.writeToolsServerState({ ...state, bundlePath: paths.bundlePath });
+
+      const handle = await launcher.ensureToolsServer(paths, process.env, other);
+      const started = await launcher.readToolsServerState(paths.bundlePath, undefined, other);
+
+      expect(handle.url).toBe(launcher.formatToolsServerUrl("127.0.0.1", started!.port));
+      expect(existsSync(join(other, "tool-server.log"))).toBe(true);
+      expect(await launcher.killToolServer(paths.bundlePath, undefined, other)).toBe(true);
+      expect(launcher.isToolsServerProcessAlive(started!.pid)).toBe(false);
+      expect(await launcher.readToolsServerState(paths.bundlePath, undefined, other)).toBeNull();
+      expect(await launcher.readToolsServerState(paths.bundlePath)).toEqual({
+        ...state,
+        bundlePath: paths.bundlePath,
+      });
+    }
+  );
 });
