@@ -58,7 +58,7 @@ const zodSchema = z.object({
     .min(1)
     .optional()
     .describe(
-      "Deep link to start the app with (iOS, tvOS, Android). The app receives it as its launch URL. Supports {{secret:NAME}}."
+      "Deep link to open at startup, such as acme://orders/42. Supports {{secret:NAME}}. Use on local iOS/tvOS simulators (omit launchArgs), physical iPhones, or Android except apksim."
     ),
 });
 
