@@ -30,7 +30,10 @@ const URL_IN_FRONT_TIMEOUT_MS = 15_000;
 export interface IosSimulatorUrlLaunch {
   udid: string;
   bundleId: string;
-  /** Resolved: secret placeholders already substituted. */
+  /**
+   * Resolved: secret placeholders already substituted. Has a scheme: callers
+   * check it first, as `withLaunchUrl` does, and own the message for a URL without one.
+   */
   url: string;
   /** Stops the app first, so the URL is its launch link. Without it a running app receives the URL. */
   stop?: () => Promise<void>;
@@ -57,8 +60,7 @@ export interface IosSimulatorUrlLaunch {
  */
 export async function launchIosSimulatorAppWithUrl(launch: IosSimulatorUrlLaunch): Promise<void> {
   const { udid, bundleId, url } = launch;
-  const scheme = urlScheme(url);
-  if (!scheme) throw new InvalidToolInputError("`url` has no scheme, such as myapp://.");
+  const scheme = urlScheme(url)!;
   if (!isWebScheme(scheme)) {
     await assertAppDeclaresScheme(udid, bundleId, scheme, launch.errorCode);
     await simctl(udid, [
