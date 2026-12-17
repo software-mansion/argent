@@ -119,16 +119,22 @@ describe("uninstall-app on Android", () => {
   const SERIAL = "emulator-5554";
   const CLOCK = "com.google.android.deskclock";
 
-  function deviceLists(...versionCodes: number[]): void {
-    vi.mocked(adbShell).mockImplementation(async (_serial, command) =>
-      command.includes("--show-versioncode")
-        ? `package:${CLOCK} versionCode:${versionCodes.shift()}\n`
-        : `package:${CLOCK}\n`
-    );
+  function deviceLists(...installs: Array<[path: string, versionCode: number]>): void {
+    vi.mocked(adbShell).mockImplementation(async (_serial, command) => {
+      if (!command.includes("--show-versioncode")) return `package:${CLOCK}\n`;
+      const [path, versionCode] = installs.shift()!;
+      return (
+        `package:/data/app/~~t1==/${CLOCK}.tests-t2==/base.apk=${CLOCK}.tests versionCode:1\n` +
+        `package:${path}=${CLOCK} versionCode:${versionCode}\n`
+      );
+    });
   }
 
+  const UPDATE = "/data/app/~~a1b==/com.google.android.deskclock-c2d==/base.apk";
+  const PREINSTALLED = "/product/app/DeskClock/DeskClock.apk";
+
   it("reports a removed update of a system app, and its deleted data, instead of failing", async () => {
-    deviceLists(74001498, 61000000);
+    deviceLists([UPDATE, 74001498], [PREINSTALLED, 61000000]);
     vi.mocked(runAdb).mockResolvedValue({ stdout: "Success\n", stderr: "" });
 
     const result = await uninstallAppTool.execute({}, { udid: SERIAL, bundleId: CLOCK });
@@ -147,8 +153,43 @@ describe("uninstall-app on Android", () => {
     expect(result.note).toContain("Android deletes its data when the update was a newer version.");
   });
 
+  it("fails for a system app with no update that Android unpacks to /data again", async () => {
+    const unpacked = (dir: string) => `/data/app/~~${dir}==/${CLOCK}-${dir}==/DeskClock.apk`;
+    deviceLists([unpacked("e3f"), 74001498], [unpacked("g4h"), 74001498]);
+    vi.mocked(runAdb).mockResolvedValue({ stdout: "Success\n", stderr: "" });
+
+    const err = await uninstallAppTool
+      .execute({}, { udid: SERIAL, bundleId: CLOCK })
+      .catch((e: unknown) => e);
+
+    expect(getFailureSignal(err)).toMatchObject({
+      error_code: FAILURE_CODES.ANDROID_UNINSTALL_APP_FAILED,
+      failure_stage: "android_uninstall_app_preinstalled",
+    });
+  });
+
+  it("reports a removed same-version update of a system app that Android unpacks to /data", async () => {
+    deviceLists([UPDATE, 74001498], [`/data/app/~~e3f==/${CLOCK}-g4h==/DeskClock.apk`, 74001498]);
+    vi.mocked(runAdb).mockResolvedValue({ stdout: "Success\n", stderr: "" });
+
+    const result = await uninstallAppTool.execute({}, { udid: SERIAL, bundleId: CLOCK });
+
+    expect(result).toMatchObject({ uninstalled: false, updateRemoved: true });
+    expect(result.note).toContain("Its data was kept.");
+  });
+
+  it("reports a removed same-version update of a system app, and its kept data", async () => {
+    deviceLists([UPDATE, 74001498], [PREINSTALLED, 74001498]);
+    vi.mocked(runAdb).mockResolvedValue({ stdout: "Success\n", stderr: "" });
+
+    const result = await uninstallAppTool.execute({}, { udid: SERIAL, bundleId: CLOCK });
+
+    expect(result).toMatchObject({ uninstalled: false, updateRemoved: true });
+    expect(result.note).toContain("Its data was kept.");
+  });
+
   it("fails when adb could not uninstall the app", async () => {
-    deviceLists(74001498);
+    deviceLists([UPDATE, 74001498]);
     vi.mocked(runAdb).mockResolvedValue({
       stdout: "Failure [DELETE_FAILED_INTERNAL_ERROR]\n",
       stderr: "",
