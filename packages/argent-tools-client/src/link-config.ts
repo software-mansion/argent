@@ -20,9 +20,9 @@ export interface LinkConfig {
   token?: string;
 }
 
-export async function readLinkConfig(): Promise<LinkConfig | null> {
+export async function readLinkConfig(home: string = LINK_DIR): Promise<LinkConfig | null> {
   try {
-    const raw = await readFile(LINK_FILE, "utf8");
+    const raw = await readFile(path.join(home, "link.json"), "utf8");
     const parsed = JSON.parse(raw) as Partial<LinkConfig>;
     if (
       !parsed ||
@@ -75,12 +75,13 @@ export interface ResolvedToolsUrl {
 
 /**
  * Precedence: ARGENT_TOOLS_URL (token from ARGENT_AUTH_TOKEN) > <argent-home>/link.json
- * (token from the file) > null, where the caller falls back to auto-spawn.
+ * (token from the file) > null, where the caller falls back to auto-spawn. A
+ * `home` passed in skips ARGENT_TOOLS_URL.
  */
-export async function getResolvedToolsUrl(): Promise<ResolvedToolsUrl> {
-  const envUrl = process.env.ARGENT_TOOLS_URL;
+export async function getResolvedToolsUrl(home?: string): Promise<ResolvedToolsUrl> {
+  const envUrl = home === undefined ? process.env.ARGENT_TOOLS_URL : undefined;
   if (envUrl) {
-    const link = await readLinkConfig();
+    const link = await readLinkConfig(home);
     const envToken = process.env[AUTH_TOKEN_ENV];
     return {
       url: envUrl.replace(/\/+$/, ""),
@@ -89,7 +90,7 @@ export async function getResolvedToolsUrl(): Promise<ResolvedToolsUrl> {
       ...(link ? { shadowedLink: link } : {}),
     };
   }
-  const link = await readLinkConfig();
+  const link = await readLinkConfig(home);
   if (link) {
     return { url: link.url, source: "link", ...(link.token ? { token: link.token } : {}) };
   }

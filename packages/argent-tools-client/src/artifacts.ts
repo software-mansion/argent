@@ -181,10 +181,10 @@ const RECORDINGS_SAVE_DIR = normalize(".argent/recordings");
  * `saveDir` hint this comes from the client's own config, so it is trusted to
  * name any directory the user can write to.
  */
-function configuredRecordingsDir(): string | null {
+function configuredRecordingsDir(argentHome: string | undefined): string | null {
   let value: unknown;
   try {
-    value = getConfigValueByKey("recordings.directory");
+    value = getConfigValueByKey("recordings.directory", { argentHome });
   } catch {
     // Unknown key can't happen (it's on the schema); a broken config file or
     // an unparsable value degrades to the default location.
@@ -288,7 +288,8 @@ async function writeDurableUnique(
  * absolute/`..` checks stay as defense in depth.
  */
 export function durableSaveTarget(
-  handle: ArtifactHandle
+  handle: ArtifactHandle,
+  argentHome?: string
 ): { dir: string; path: string; base: string; rel: string } | null {
   // `saveDir` is unvalidated wire JSON. A truthy non-string would make
   // `normalize()` throw `ERR_INVALID_ARG_TYPE`, and this runs *outside* the
@@ -313,7 +314,7 @@ export function durableSaveTarget(
   // check degenerates to "it resolves to itself" — a user-chosen path may
   // legitimately be, or traverse, a symlink, exactly as the default base may.
   if (rel === RECORDINGS_SAVE_DIR) {
-    const configured = configuredRecordingsDir();
+    const configured = configuredRecordingsDir(argentHome);
     if (configured) {
       return {
         dir: configured,
@@ -370,6 +371,8 @@ export interface MaterializeContext {
   fetchImpl?: typeof fetch;
   /** Aborts the downloads; an aborted artifact reads as missing, like a failed one. */
   signal?: AbortSignal;
+  /** The Argent home whose `recordings.directory` applies, in place of `ARGENT_HOME_DIR`. */
+  argentHome?: string;
 }
 
 interface MaterializeResult {
@@ -470,7 +473,7 @@ export async function materializeArtifacts(
       // Durable destination (e.g. `.argent/recordings`) instead of the
       // disposable temp cache: copy when the file is already local, download
       // otherwise — so an `argent link` recording ends up on the *client* host.
-      const saveTarget = durableSaveTarget(value);
+      const saveTarget = durableSaveTarget(value, ctx.argentHome);
       if (saveTarget) {
         const filename = basename(saveTarget.path);
         try {

@@ -56,7 +56,7 @@ With more than two booted simulators, the session can stop starting new processe
 
 The CLI runs a background daemon on your computer. The daemon holds the login token in memory, sends heartbeats to the server, and keeps the tunnels open.
 
-With CLI 1.9.0 or later, a terminal sign-in and the `status`, `list`, and `configs` commands can work without a daemon. Background sign-in and API-key login start the daemon. The `acquire`, `attach`, `keepalive`, and `simctl` commands can start the daemon and restore a saved sign-in.
+A terminal sign-in and the `status`, `list`, and `configs` commands can work without a daemon. Background sign-in and API-key login start the daemon. The `acquire`, `attach`, `keepalive`, and `simctl` commands can start the daemon and restore a saved sign-in.
 
 The `reverse start` and `forward start` commands start the daemon but cannot restore a saved sign-in. After a restart, run `argent cloud acquire --platform ios` before you start a tunnel.
 

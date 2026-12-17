@@ -28,7 +28,7 @@ import { MACOS_APP_NAMESPACE } from "../../blueprints/macos-app";
 import { DEVICE_LOG_CAPTURE_NAMESPACE } from "../../blueprints/device-log-capture";
 import { ANDROID_NETWORK_INSPECTOR_NAMESPACE } from "../../blueprints/android-network-inspector";
 import { isLogicalKeyedDevice } from "../../utils/debugger/device-alias";
-import { claimKey } from "../../utils/device-claims";
+import { claimKey, type HeldDevice } from "../../utils/device-claims";
 import { externalNativeId, isExternalDeviceUrn, isExternalId } from "../../utils/external-devices";
 
 /**
@@ -394,16 +394,21 @@ export interface DeviceUsage {
   /** Epoch ms of the last use; now while `busy`. */
   lastUsedAt: number;
   busy: boolean;
+  /** The session holding the device until release, and the epoch ms its hold lapses without a call. */
+  heldBy?: { session: string; until: number };
 }
 
 /**
- * {@link lastDeviceUse} for every device that has a stamp, with no device list
- * to match against. A provider's `ext:` id and its raw udid / serial are one
+ * {@link lastDeviceUse} for every device that has a stamp or is in `held`, with
+ * no device list to match against. A provider's `ext:` id and its raw udid / serial are one
  * device, and so are ids that differ only in case. A UDID is upper case, as
  * simctl and devicectl list it; any other id keeps the spelling of the latest
  * use.
  */
-export function deviceUsage(services: ReadonlyMap<string, ServiceSnapshot>): DeviceUsage[] {
+export function deviceUsage(
+  services: ReadonlyMap<string, ServiceSnapshot>,
+  held: readonly HeldDevice[] = []
+): DeviceUsage[] {
   const byId = new Map<string, DeviceUsage>();
   for (const [urn, { lastUsedAt, busy }] of services) {
     if (lastUsedAt === undefined) continue;
@@ -419,6 +424,16 @@ export function deviceUsage(services: ReadonlyMap<string, ServiceSnapshot>): Dev
       id: seen && seen.lastUsedAt > lastUsedAt ? seen.id : id,
       lastUsedAt: Math.max(seen?.lastUsedAt ?? 0, lastUsedAt),
       busy: (seen?.busy ?? false) || busy === true,
+    });
+  }
+  for (const { device, session, lastUsedAt, busy, until } of held) {
+    const key = device.toLowerCase();
+    const seen = byId.get(key);
+    byId.set(key, {
+      id: seen?.id ?? device,
+      lastUsedAt: Math.max(seen?.lastUsedAt ?? 0, lastUsedAt),
+      busy: (seen?.busy ?? false) || busy,
+      heldBy: { session, until },
     });
   }
   return [...byId.values()];
