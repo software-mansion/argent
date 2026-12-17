@@ -420,8 +420,27 @@ describe("url on Android, an app that does not take the link", () => {
     );
 
     expect(err.message).toContain("The app was not stopped");
-    expect(getFailureSignal(err)?.failure_stage).toBe("android_launch_url_unresolved");
+    expect(getFailureSignal(err)?.failure_stage).toBe("android_restart_url_not_taken");
     expect(adb.calls.some((cmd) => cmd.startsWith("am force-stop"))).toBe(false);
+  });
+
+  it("restart-app keeps the launch stage for a link am start refuses after the stop", async () => {
+    adb.reply = (cmd) =>
+      cmd === QUERY
+        ? ACCEPTED
+        : cmd.startsWith("am start")
+          ? UNRESOLVED
+          : cmd.startsWith("pm path")
+            ? `package:/data/app/${BUNDLE_ID}/base.apk\n`
+            : "";
+    const tool = createRestartAppTool(makeRegistry());
+
+    const err = await failure(
+      tool.execute!({}, { udid: EMULATOR, bundleId: BUNDLE_ID, url: "myapp://x" })
+    );
+
+    expect(adb.calls).toContain(`am force-stop '${BUNDLE_ID}'`);
+    expect(getFailureSignal(err)?.failure_stage).toBe("android_launch_url_unresolved");
   });
 
   it("restart-app checks the link, then stops the app and starts it", async () => {
