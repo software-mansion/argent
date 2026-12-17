@@ -50,11 +50,14 @@ const bootDevice = {
   name: "boot-device",
   inputSchema: {
     type: "object",
-    properties: Object.fromEntries(
-      ["udid", "avdName", "vvdImage", "harmonyInstance", "electronAppPath", "macosAppPath"].map(
-        (name) => [name, { type: "string" }]
-      )
-    ),
+    properties: {
+      ...Object.fromEntries(
+        ["udid", "avdName", "vvdImage", "harmonyInstance", "electronAppPath", "macosAppPath"].map(
+          (name) => [name, { type: "string" }]
+        )
+      ),
+      port: { type: "number" },
+    },
   },
 };
 
@@ -163,6 +166,18 @@ describe("ARGENT_UDID in argent run", () => {
       expect(toolsClientMock.callTool).toHaveBeenCalledWith("boot-device", { [field]: "X" });
     }
   );
+
+  it("leaves boot-device alone when the call passes an Android emulator option", async () => {
+    toolsClientMock.fetchTool.mockResolvedValue(bootDevice);
+    await invoke(["boot-device", "--port", "5556"]);
+    expect(toolsClientMock.callTool).toHaveBeenCalledWith("boot-device", { port: 5556 });
+  });
+
+  it("leaves boot-device alone when the call has a stray argument", async () => {
+    toolsClientMock.fetchTool.mockResolvedValue(bootDevice);
+    await invoke(["boot-device", "Pixel"]);
+    expect(toolsClientMock.callTool).toHaveBeenCalledWith("boot-device", {});
+  });
 
   it("leaves another tool's optional device field alone", async () => {
     toolsClientMock.fetchTool.mockResolvedValue({

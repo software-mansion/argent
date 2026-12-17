@@ -13,6 +13,15 @@ const BOOT_TARGET_FIELDS = [
   "macosAppPath",
 ] as const;
 
+const NON_UDID_BOOT_OPTIONS = [
+  "port",
+  "sound",
+  "guestVulkan",
+  "readOnly",
+  "electronPort",
+  "electronArgs",
+] as const;
+
 const DEVICE_FLAG_SPELLINGS = new Set(["udid", "deviceid", "device", "serial", "id", "uuid"]);
 
 const LEADING_DASH = /^[-\u2013\u2014]/;
@@ -40,7 +49,8 @@ export function envDeviceWhen(toolName: string): string {
 }
 
 function choosesTarget(toolName: string, payload: Record<string, unknown>, field: string): boolean {
-  const fields: readonly string[] = toolName === "boot-device" ? BOOT_TARGET_FIELDS : [field];
+  const fields: readonly string[] =
+    toolName === "boot-device" ? [...BOOT_TARGET_FIELDS, ...NON_UDID_BOOT_OPTIONS] : [field];
   return fields.some((name) => Object.hasOwn(payload, name));
 }
 
@@ -64,7 +74,8 @@ function findMistypedDeviceFlag(
 }
 
 // Optional device fields stay untouched: leaving one out has its own meaning. `boot-device`
-// takes the variable as `udid` only when the call names no other target, such as `avdName`.
+// takes the variable as `udid` only when the call names no other target or option of one,
+// such as `avdName` or `port`, and has no stray arguments.
 export function applyDeviceFromEnv(
   toolName: string,
   payload: Record<string, unknown>,
@@ -78,6 +89,7 @@ export function applyDeviceFromEnv(
   if (!field || choosesTarget(toolName, payload, field)) return undefined;
   const mistyped = findMistypedDeviceFlag(payload, positional, schema);
   if (mistyped) return mistyped;
+  if (toolName === "boot-device" && positional.length > 0) return undefined;
   payload[field] = deviceId;
   return undefined;
 }

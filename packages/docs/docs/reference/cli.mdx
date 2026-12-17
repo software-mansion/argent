@@ -145,7 +145,7 @@ The value is a device ID from `list-devices` (for example, an iOS simulator UDID
 A flag or a field in `--args` takes precedence over the variable.
 If the call passes a common misspelling of the device flag, `argent run` exits with code 2 and does not use the variable.
 It catches `--udid` and `--device_id` in another case or with other separators (for example, `--device-id` or `--UDID`), the flags `--device`, `--serial`, `--id`, and `--uuid`, and any of these typed with one dash, an en dash, or an em dash.
-`boot-device` also uses the variable as `--udid` when the call passes no target (such as `--avdName`).
+`boot-device` also uses the variable as `--udid` when the call passes no target (such as `--avdName`), no Android emulator or Electron option (such as `--port`), and no stray argument.
 An Android emulator still boots through `--avdName`.
 `argent run` does not use the variable for another optional device field or for a tool without a device field.
 `argent e2e` does not read `ARGENT_UDID`.

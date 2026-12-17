@@ -157,6 +157,16 @@ describe("describe tool", () => {
     expect(registry.resolveService).not.toHaveBeenCalled();
   });
 
+  it("rejects bundleId on a physical iPhone", async () => {
+    const registry = makeMockRegistry({});
+    const tool = createDescribeTool(registry);
+
+    await expect(
+      tool.execute({}, { udid: "00008110-001A2C3E0E12801E", bundleId: "com.example.app" })
+    ).rejects.toThrow("`bundleId` works only on an iOS simulator");
+    expect(registry.resolveService).not.toHaveBeenCalled();
+  });
+
   it("returns elements from ax-service daemon", async () => {
     const axApi = makeAXServiceApi({
       alertVisible: false,

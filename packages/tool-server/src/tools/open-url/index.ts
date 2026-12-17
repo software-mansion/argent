@@ -28,7 +28,7 @@ function safeDestination(value: string): string {
 }
 
 function isOpenableUrl(value: string): boolean {
-  return !/^\s*https?:/i.test(value) || URL.canParse(value.trim());
+  return !/^https?:/i.test(value) || URL.canParse(value);
 }
 
 const capability: ToolCapability = {
@@ -49,6 +49,8 @@ const zodSchema = z.object({
     ),
   url: z
     .string()
+    .trim()
+    .min(1)
     .refine(isOpenableUrl, { message: "Not a valid http(s) URL." })
     .describe("URL or custom scheme (e.g. https://example.com, myapp://path)."),
   bundleId: z

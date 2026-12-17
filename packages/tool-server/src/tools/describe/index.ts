@@ -53,10 +53,10 @@ interface ChromiumServices {
   chromium: ChromiumCdpApi;
 }
 
-function rejectAndroidBundleId(params: Params): void {
+function rejectBundleId(params: Params): void {
   if (params.bundleId === undefined) return;
   throw new InvalidToolInputError(
-    "`bundleId` works only on an iOS simulator. On Android, call `describe` without it."
+    "`bundleId` works only on an iOS simulator. Call `describe` without it."
   );
 }
 
@@ -113,11 +113,13 @@ function makeDescribeExecute(
     },
     iosDevice: {
       requires: iosRequires,
-      handler: async (_services, params, device, options) =>
-        withDescription(
+      handler: async (_services, params, device, options) => {
+        rejectBundleId(params);
+        return withDescription(
           tryCached(device.id, params, options) ?? (await describeIosDevice(registry, device)),
           params.raw
-        ),
+        );
+      },
     },
     iosRemote: {
       // Both the ax-service and native-devtools blueprints route through
@@ -137,7 +139,7 @@ function makeDescribeExecute(
     android: {
       requires: androidRequires,
       handler: async (_services, params, device, options) => {
-        rejectAndroidBundleId(params);
+        rejectBundleId(params);
         // Resolve the form factor once and thread the known `isTv: false`
         // through so describeAndroid doesn't re-probe.
         return (await isAndroidTv(device.id))
@@ -188,7 +190,7 @@ const zodSchema = z.object({
     .string()
     .optional()
     .describe(
-      "iOS simulator only (Android rejects it): fallback bundle id when AX-service returns empty (auto-detects frontmost if omitted)."
+      "iOS simulator only (Android and physical iOS reject it): fallback bundle id when AX-service returns empty (auto-detects frontmost if omitted)."
     ),
   raw: z
     .boolean()

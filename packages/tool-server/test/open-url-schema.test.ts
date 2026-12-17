@@ -8,7 +8,7 @@ function parses(url: string): boolean {
 }
 
 describe("open-url url validation", () => {
-  it.each(["http://", "https://", "HTTP://", "http:// /path"])("rejects %s", (url) => {
+  it.each(["", "  ", "http://", "https://", "HTTP://", "http:// /path"])("rejects %s", (url) => {
     expect(parses(url)).toBe(false);
   });
 
@@ -21,5 +21,11 @@ describe("open-url url validation", () => {
     "mailto:a@example.com",
   ])("accepts %s", (url) => {
     expect(parses(url)).toBe(true);
+  });
+
+  it("trims surrounding whitespace", () => {
+    expect(schema.parse({ udid: "emulator-5554", url: "  https://example.com \n" }).url).toBe(
+      "https://example.com"
+    );
   });
 });
