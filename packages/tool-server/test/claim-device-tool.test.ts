@@ -1,7 +1,7 @@
 import { afterEach, describe, it, expect, vi } from "vitest";
-import type { Registry } from "@argent/registry";
+import { getFailureSignal, type Registry } from "@argent/registry";
 import { createClaimDeviceTool } from "../src/tools/devices/claim-device";
-import { deviceClaims } from "../src/utils/device-claims";
+import { DeviceInUseError, deviceClaims } from "../src/utils/device-claims";
 
 const SIM = "11111111-2222-3333-4444-555555555555";
 const CHROMIUM = "chromium-cdp-9222";
@@ -65,8 +65,9 @@ describe("claim-device", () => {
 
   it("says how long it waited when the device stays busy", async () => {
     await call({ udid: SIM, hold: true });
-    await expect(call({ udid: SIM, waitSeconds: 1 }, "other")).rejects.toThrow(
-      /^Still in use after waiting \d+ s\. Device .* is held by another Argent session/
-    );
+    const error = await call({ udid: SIM, waitSeconds: 1 }, "other").catch((err: unknown) => err);
+    expect(error).toBeInstanceOf(DeviceInUseError);
+    expect(getFailureSignal(error)?.error_code).toBe("DEVICE_IN_USE");
+    expect((error as Error).message).toMatch(/^Still in use after waiting \d+ s\. \S/);
   });
 });
