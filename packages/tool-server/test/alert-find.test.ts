@@ -229,6 +229,17 @@ describe("findAndroidAlert", () => {
     expect(findAndroidAlert(android(window("4"), appWindow))).toBeUndefined();
     expect(findAndroidAlert(android(window("3", "false"), appWindow))).toBeUndefined();
     expect(findAndroidAlert(android(window("3"), appWindow))).toMatchObject({ source: "app" });
+
+    const floatingKeyboard = node(
+      {
+        "class": "android.widget.FrameLayout",
+        "window-type": "2",
+        "package": "com.example.keyboard",
+        "bounds": "[72,900][1008,1500]",
+      },
+      button("com.example.keyboard:id/key_q", "q", "[100,1000][200,1100]")
+    );
+    expect(findAndroidAlert(android(floatingKeyboard, appWindow))).toBeUndefined();
   });
 
   it("finds nothing on a plain app screen", () => {

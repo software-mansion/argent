@@ -435,6 +435,7 @@ const ANDROID_POSITIVE_ID = "android:id/button1";
 const DECLINE_LABELS = new Set([
   ...PREFERRED.dismiss.labels,
   "no thanks",
+  "no, thanks",
   "decline",
   "skip",
   "keep",
