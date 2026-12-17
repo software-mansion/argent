@@ -14,6 +14,7 @@ const RECHECK_AFTER_FAILURE_MS = 1_000;
 const FAILURE_PROBE_LIMIT_MS = 3_000;
 const LISTED_ADB_SERIAL = /^(emulator-\d+|[^:\s]+:\d+|[A-Za-z0-9_-]+)$/;
 const SIMULATOR_GONE_STATES = new Set(["Shutdown", "Shutting Down"]);
+const ADB_SERVER_STARTED = "daemon started successfully";
 
 const RUNS_ON_ABSENT_DEVICE = new Set([
   "boot-device",
@@ -75,7 +76,8 @@ async function isDevicePresent(device: string): Promise<boolean | undefined> {
 }
 
 async function isAndroidDevicePresent(serial: string): Promise<boolean | undefined> {
-  const { stdout } = await runAdb(["devices"], { timeoutMs: ADB_DEVICES_TIMEOUT_MS });
+  const { stdout, stderr } = await runAdb(["devices"], { timeoutMs: ADB_DEVICES_TIMEOUT_MS });
+  if (stderr.includes(ADB_SERVER_STARTED)) return undefined;
   const listed = parseAdbDevices(stdout).find((device) => device.serial === serial);
   if (!listed || listed.state === "offline") return false;
   return listed.state === "device" ? true : undefined;

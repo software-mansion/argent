@@ -14,6 +14,7 @@ const devices = vi.hoisted(() => ({
   simListed: true,
   listingTimedOut: false,
   adbDevices: "List of devices attached\nemulator-5554\tdevice\n",
+  adbStderr: "",
 }));
 vi.mock("../src/utils/ios-devices", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../src/utils/ios-devices")>()),
@@ -29,7 +30,7 @@ vi.mock("../src/utils/ios-devices", async (importOriginal) => ({
 }));
 vi.mock("../src/utils/adb", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../src/utils/adb")>()),
-  runAdb: async () => ({ stdout: devices.adbDevices, stderr: "" }),
+  runAdb: async () => ({ stdout: devices.adbDevices, stderr: devices.adbStderr }),
 }));
 
 let waitAborted = false;
@@ -74,6 +75,7 @@ afterEach(() => {
   devices.simListed = true;
   devices.listingTimedOut = false;
   devices.adbDevices = "List of devices attached\nemulator-5554\tdevice\n";
+  devices.adbStderr = "";
   waitAborted = false;
   for (const session of ["a", "b"]) deviceClaims.release(session);
 });
@@ -126,6 +128,15 @@ describe("a device that goes away", () => {
     devices.adbDevices = `List of devices attached\n${EMU}\toffline\n`;
     const res = await request(app()).post("/tools/tap").send({ udid: EMU });
     expect(res.body.error_code).toBe("DEVICE_NOT_CONNECTED");
+  });
+
+  it("keeps the tool's error when adb just restarted its server", async () => {
+    devices.adbDevices = `List of devices attached\n${EMU}\toffline\n`;
+    devices.adbStderr =
+      "* daemon not running; starting now at tcp:5037\n* daemon started successfully\n";
+    const res = await request(app()).post("/tools/tap").send({ udid: EMU });
+    expect(res.status).toBe(500);
+    expect(res.body.error).toContain(`device '${EMU}' not found`);
   });
 
   it("keeps the tool's error when a simulator listing timed out", async () => {
