@@ -34,7 +34,7 @@ import {
 } from "./run-validation.js";
 import { exitAfterFlush } from "./e2e.js";
 import { captureAfterAction } from "./run-capture.js";
-import { applyDeviceFromEnv, requiredDeviceField } from "./run-device-env.js";
+import { applyDeviceFromEnv, envDeviceField, envDeviceWhen } from "./run-device-env.js";
 
 export interface RunCommandOptions {
   paths: ToolsServerPaths;
@@ -112,7 +112,9 @@ function printToolHelp(meta: ToolMeta): void {
   console.log(formatSchemaUsage(withoutGlobalFlags(schema)));
   console.log("\nGlobal flags:");
   if (!hasOwnArgsField) {
-    console.log("  --args <json>          Pass the entire payload as JSON (overrides flags)");
+    console.log(
+      "  --args <json>          Pass the entire payload as JSON (flags override its fields)"
+    );
     console.log("  --args -               Read the entire payload as JSON from stdin");
   }
   console.log("  --<field>-json <json>  Pass a single field as JSON (objects/nested arrays)");
@@ -131,8 +133,8 @@ function printToolHelp(meta: ToolMeta): void {
     console.log("  --out <path>           Save the screen after the action to <path>");
   }
   console.log("  --help, -h             Show this help");
-  const deviceField = requiredDeviceField(schema);
-  if (deviceField) console.log(`\nARGENT_UDID sets --${deviceField} when the call leaves it out.`);
+  const deviceField = envDeviceField(meta.name, schema);
+  if (deviceField) console.log(`\nARGENT_UDID sets --${deviceField} ${envDeviceWhen(meta.name)}.`);
 }
 
 function withoutGlobalFlags(schema: JsonSchema | undefined): JsonSchema | undefined {
@@ -266,7 +268,7 @@ Pass --capture for a settled screenshot path and element tree on stderr, or
 --out <path> to save the screenshot. Both options work with --json.
 
 Set ARGENT_UDID to use that device when a tool needs --udid or --device_id
-and the call does not pass one.
+and the call does not pass one, or when boot-device gets no target.
 
 Exits 1 when the tool fails, when an image result is not saved to --out or
 a payload \`out\`, or when --out gets no screen after an action. Also exits 1
@@ -316,7 +318,7 @@ settled=false or debugger-status's not_connected.
   }
 
   const schema = meta.inputSchema as JsonSchema | undefined;
-  const deviceField = requiredDeviceField(schema);
+  const deviceField = envDeviceField(meta.name, schema);
 
   // The one place a rejected invocation is reported, so the three ways one can be refused
   // (unparseable flags, locally detected, server-reported) cannot drift apart in wording, output
@@ -343,8 +345,9 @@ settled=false or debugger-status's not_connected.
         )
       );
     } else {
-      console.error(`Error: ${summary}\n`);
       printToolHelp(meta);
+      console.log();
+      console.error(`Error: ${summary}`);
     }
     await trackRunFailure(toolName, startedAt, {
       ...failure,
@@ -413,7 +416,7 @@ settled=false or debugger-status's not_connected.
   for (const [k, v] of Object.entries(parsed.args)) {
     payload[k] = v;
   }
-  const mistypedDeviceFlag = applyDeviceFromEnv(payload, schema, parsed.positional);
+  const mistypedDeviceFlag = applyDeviceFromEnv(meta.name, payload, schema, parsed.positional);
   if (mistypedDeviceFlag) {
     await failInvocation(
       `unknown flag ${mistypedDeviceFlag} (did you mean --${deviceField}?)`,

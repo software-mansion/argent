@@ -16,6 +16,7 @@ import { helperManifest } from "@argent/native-devtools-android";
 import { adbForward, runAdb } from "../utils/adb";
 import { resolveAndroidBinary } from "../utils/android-binary";
 import { ensureAndroidDevtoolsInstalled } from "../utils/android-helper-install";
+import { apksimDevtoolsInstance, isApksim, isApksimDeviceChanged } from "../utils/apksim";
 import {
   connectAndroidDevtoolsClient,
   type AndroidDevtoolsClient,
@@ -409,6 +410,8 @@ export const androidDevtoolsBlueprint: ServiceBlueprint<AndroidDevtoolsApi, Devi
     return `${ANDROID_DEVTOOLS_NAMESPACE}:${device.id}`;
   },
 
+  recoverable: isApksimDeviceChanged,
+
   async factory(_deps, _payload, options) {
     const opts = options as unknown as AndroidDevtoolsFactoryOptions | undefined;
     if (!opts?.device) {
@@ -449,6 +452,7 @@ export const androidDevtoolsBlueprint: ServiceBlueprint<AndroidDevtoolsApi, Devi
     }
 
     const serial = device.id;
+    if (await isApksim(serial)) return apksimDevtoolsInstance(serial);
     const events = new TypedEventEmitter<ServiceEvents>();
 
     const spawned = await spawnHelperWithRepair(serial);

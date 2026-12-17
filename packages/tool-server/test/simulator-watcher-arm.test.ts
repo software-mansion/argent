@@ -12,6 +12,8 @@ vi.mock("node:child_process", async (importOriginal) => ({
   },
 }));
 
+vi.mock("../src/utils/check-deps", () => ({ ensureDeps: vi.fn(async () => {}) }));
+
 vi.mock("../src/utils/xcode-first-launch", async () => {
   const actual = await vi.importActual<typeof import("../src/utils/xcode-first-launch")>(
     "../src/utils/xcode-first-launch"
@@ -29,7 +31,8 @@ vi.mock("../src/utils/simctl-exec", async () => {
   };
 });
 
-import { ServiceState, type DeviceInfo } from "@argent/registry";
+import { ServiceState, type DeviceInfo, type Registry } from "@argent/registry";
+import { createShutdownDeviceTool } from "../src/tools/devices/shutdown-device";
 import { iosImpl as openUrlIos } from "../src/tools/open-url/platforms/ios";
 import { dispatchByPlatform } from "../src/utils/cross-platform-tool";
 import { armSimulator, startSimulatorWatcher } from "../src/utils/simulator-watcher";
@@ -202,6 +205,17 @@ describe("armSimulator", () => {
     });
 
     await execute({}, { udid: "emulator-5554" });
+
+    expect(resolveService).not.toHaveBeenCalled();
+  });
+
+  it("is not started by shutdown-device on an iOS simulator", async () => {
+    listsBooted();
+    const resolveService = vi.fn(async () => ({ ensureEnvReady: async () => {} }));
+    ({ stop } = startSimulatorWatcher(watcherRegistry({ resolveService })));
+    const registry = { invokeTool: vi.fn(async () => ({})) } as unknown as Registry;
+
+    await createShutdownDeviceTool(registry).execute({}, { udid: UDID });
 
     expect(resolveService).not.toHaveBeenCalled();
   });

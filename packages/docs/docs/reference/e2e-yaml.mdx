@@ -2,20 +2,20 @@
 sidebar_position: 6
 sidebar_label: E2E YAML
 title: E2E YAML reference
-description: "Reference for the Argent e2e test file: the YAML shape, the selectors, the directives, and the argent e2e command."
+description: "Reference for the Argent E2E test file: the YAML shape, the selectors, the directives, and the argent e2e command."
 sidebar_custom_props:
   icon: scroll-text
 ---
 
 # E2E YAML reference
 
-An e2e test is a YAML file in `.argent/e2e/<name>.yaml`. The agent records the file with the e2e tools. You can also write or edit the file by hand. This page lists the file shape, the selectors, the directives, and the `argent e2e` command. For the concept, see [Record and replay e2e tests](/docs/features/e2e).
+An E2E test is a YAML file in `.argent/e2e/<name>.yaml`. The agent records the file with the E2E tools. You can also write or edit the file by hand. This page lists the file shape, the selectors, the directives, and the `argent e2e` command. For the concept, see [Argent E2E](/docs/features/e2e).
 
 <Video
   src="/video/e2e-yaml.mp4"
   width={1600}
   height={900}
-  caption="Argent replays an e2e YAML file step by step on an iOS simulator"
+  caption="Argent replays an E2E YAML file step by step on an iOS simulator"
 />
 
 :::info Formerly Argent flows
@@ -36,17 +36,17 @@ Earlier versions of Argent called this feature Argent flows. The old names still
 | `flows` array of `--json`  | `e2eTests` array of `--json` |
 | `.argent-flow-source` file | `.argent-e2e-source` file    |
 
-Argent reads an e2e test from `.argent/e2e/` first, then from `.argent/flows/`. When both directories hold an e2e test with the same name, Argent runs the file in `.argent/e2e/` and prints a warning that names the other file. Argent writes a new e2e test to `.argent/e2e/`. Argent does not move the existing files. When you move an e2e test by hand, also move its baselines (see [Snapshots](#snapshots)).
+Argent reads an E2E test from `.argent/e2e/` first, then from `.argent/flows/`. When both directories hold an E2E test with the same name, Argent runs the file in `.argent/e2e/` and prints a warning that names the other file. Argent writes a new E2E test to `.argent/e2e/`. Argent does not move the existing files. When you move an E2E test by hand, also move its baselines (see [Snapshots](#snapshots)).
 
-The results of the e2e tools and the `--json` document of `argent e2e run` hold each old field beside the new field, with the same value. An older tool-server sends only the old field.
+The results of the E2E tools and the `--json` document of `argent e2e run` hold each old field beside the new field, with the same value. An older tool-server sends only the old field.
 
-`argent e2e run --output` marks each test directory that it writes with a `.argent-e2e-source` file. The file names the e2e test that wrote the directory. The CLI also reads the `.argent-flow-source` file that an older CLI wrote.
+`argent e2e run --output` marks each test directory that it writes with a `.argent-e2e-source` file. The file names the E2E test that wrote the directory. The CLI also reads the `.argent-flow-source` file that an older CLI wrote.
 
 :::
 
 ## Example
 
-This e2e test starts a small demo app, searches the team list, and adds a person to the favorites. Select a step to see the screen at that step and the result of the step. Edit a selector to see which element on that screen it matches.
+This E2E test starts a small demo app, searches the team list, and adds a person to the favorites. Select a step to see the screen at that step and the result of the step. Edit a selector to see which element on that screen it matches.
 
 <E2EPlayground>
 
@@ -81,8 +81,8 @@ The file has six top-level keys:
 | `steps`                 | yes      | The list of steps. Argent runs the steps in order                                 |
 | `shutdown`              | no       | Steps that run after `steps`, also when a step failed. See [Shutdown](#shutdown)  |
 | `executionPrerequisite` | no       | One sentence that names the start state. Only a fragment can declare it           |
-| `requires`              | no       | The targets that the e2e test supports. See [Requirements](#requirements)         |
-| `vars`                  | no       | The inputs of the e2e test, with their default values. See [Vars](#vars)          |
+| `requires`              | no       | The targets that the E2E test supports. See [Requirements](#requirements)         |
+| `vars`                  | no       | The inputs of the E2E test, with their default values. See [Vars](#vars)          |
 | `version`               | no       | The file format version. Use `3`. Argent sets this key when it starts a recording |
 
 Argent reads a file without `version` as version 1. Set `version: 3` in a new file you write by hand. See [Repair or update an existing test](#repair-or-update-an-existing-test) before changing an existing file. Argent refuses a file with an unsupported version.
@@ -91,11 +91,11 @@ Argent reads a file without `version` as version 1. Set `version: 3` in a new fi
 
 ### Repair or update an existing test
 
-On every platform, selector state fields, `has` scopes, and `scroll-to.from` require `version: 3`.
+On every platform, selector state fields, `has` scopes, `text: { equals: … }`, and `scroll-to.from` require `version: 3`.
 
-On iOS simulators, Argent resolves the selectors of a version 1 or 2 e2e test against the app’s native view hierarchy. A selector from `e2e-tree` can miss in that hierarchy. The runner tree, keyboard, and scroll rules in this reference describe version 3.
+On iOS simulators, Argent resolves the selectors of a version 1 or 2 E2E test against the app’s native view hierarchy. A selector from `e2e-tree` can miss in that hierarchy. The runner tree, keyboard, and scroll rules in this reference describe version 3.
 
-The version of the e2e test that you run sets the runner on an iOS simulator. A `run:` fragment uses the same runner, whatever its own version. A version 1 or 2 e2e test refuses a fragment that needs version 3. When you update an e2e test to version 3, also check the selectors of its older fragments.
+The version of the E2E test that you run sets the runner on an iOS simulator. A `run:` fragment uses the same runner, whatever its own version. A version 1 or 2 E2E test refuses a fragment that needs version 3. When you update an E2E test to version 3, also check the selectors of its older fragments.
 
 On a rotated iOS simulator, a version 1 file keeps point gestures in the native portrait space of the screen. Version 2 and 3 files keep them in the space of the `describe` frames.
 
@@ -107,9 +107,9 @@ Keep the original file while you validate a copy. For an older file, set a singl
 
 Keep relative paths to fragments valid. If you rename the candidate, review the baseline paths and verify the test at its new location. For snapshot baseline locations, see [Snapshots](#snapshots).
 
-A standalone e2e test starts its own app with a leading `launch:` step. A fragment uses the app in its existing state.
+A standalone E2E test starts its own app with a leading `launch:` step. A fragment uses the app in its existing state.
 
-Setup before `launch:` can include `echo`, `script`, [output assertions](#check-an-output), and [`system-settings`](#system-settings). A `when` block can also precede launch if it has a platform or output guard and every nested step qualifies as setup. Put the named start state of a standalone e2e test in a leading `echo` step.
+Setup before `launch:` can include `echo`, `script`, [output assertions](#check-an-output), and [`system-settings`](#system-settings). A `when` block can also precede launch if it has a platform or output guard and every nested step qualifies as setup. Put the named start state of a standalone E2E test in a leading `echo` step.
 
 A file does not store a device id. The runner selects the device. A `launch:` restarts the process but does not clear the app data, the account, or the backend data.
 
@@ -117,7 +117,7 @@ A failure in `steps` skips the remaining entries in that list. Argent then runs 
 
 ### Shutdown
 
-Use `shutdown` for cleanup that should run after `steps` pass or fail. The two lists accept the same directives. Only `steps` determines whether the file is a standalone e2e test or a fragment.
+Use `shutdown` for cleanup that should run after `steps` pass or fail. The two lists accept the same directives. Only `steps` determines whether the file is a standalone E2E test or a fragment.
 
 ```yaml
 steps:
@@ -162,7 +162,7 @@ If cancellation interrupts deferred cleanup, the affected fragments stay queued 
 
 ### Requirements
 
-The `requires` block names the targets that an e2e test supports. An e2e test without the block runs on all targets.
+The `requires` block names the targets that an E2E test supports. An E2E test without the block runs on all targets.
 
 ```yaml
 requires:
@@ -172,30 +172,30 @@ steps:
   - launch: com.example.notes
 ```
 
-| Key           | Value                                                                                                                                 |
-| ------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
-| `platform`    | `ios`, `android`, `chromium`, `vega`, or `macos`, or a list of them. `ios` also covers a remote simulator, where the audio tools fail |
-| `runtimeKind` | `mobile` for mobile targets and Chromium. `tv` for TV runtimes. Mac apps match neither                                                |
+| Key           | Value                                                                                                     |
+| ------------- | --------------------------------------------------------------------------------------------------------- |
+| `platform`    | `ios`, `android`, `chromium`, `vega`, or `macos`, or a list of them. `ios` also covers a remote simulator |
+| `runtimeKind` | `mobile` for mobile targets and Chromium. `tv` for TV runtimes. Mac apps match neither                    |
 
 The block must have one key or both keys. A target must satisfy all keys in the block. Parsing rejects an unknown key and an unknown value.
 
-Argent supports TV e2e tests on Fire TV (Vega). Apple TV and Android TV are unsupported.
+Argent supports TV E2E tests on Fire TV (Vega). Apple TV and Android TV are unsupported.
 
 The requirements change how Argent selects the device:
 
 - Argent selects and checks the device before it asks for the execution prerequisite. When the block excludes the target, the run fails with `FLOW_REQUIREMENTS_UNMET`.
-- Without `--device`, Argent selects only from the booted devices that satisfy the requirements. An iOS-only e2e test selects the simulator when an Android emulator is also booted.
-- When devices are booted but none satisfies the requirements, the run fails with `FLOW_REQUIREMENTS_UNMET`. A directory run skips that e2e test. See [The `argent e2e` command](#the-argent-e2e-command).
-- When `runtimeKind` is set and Argent cannot read the runtime kind of a device that it must check, the run fails with `FLOW_DEVICE_RESOLUTION`. A directory run does not skip that e2e test.
-- An e2e test that has no step that acts on a device runs without a device. Argent checks its requirements only against `--platform` or `--device`.
+- Without `--device`, Argent selects only from the booted devices that satisfy the requirements. An iOS-only E2E test selects the simulator when an Android emulator is also booted.
+- When devices are booted but none satisfies the requirements, the run fails with `FLOW_REQUIREMENTS_UNMET`. A directory run skips that E2E test. See [The `argent e2e` command](#the-argent-e2e-command).
+- When `runtimeKind` is set and Argent cannot read the runtime kind of a device that it must check, the run fails with `FLOW_DEVICE_RESOLUTION`. A directory run does not skip that E2E test.
+- An E2E test that has no step that acts on a device runs without a device. Argent checks its requirements only against `--platform` or `--device`.
 
 A `run:` fragment can also declare `requires`. When the run device does not satisfy the requirements of the fragment, the `run:` step fails.
 
-`e2e-start-recording` replaces the whole file, including the `requires` block. To keep the block when you record an e2e test again, pass it in the `requires` argument of the tool.
+`e2e-start-recording` replaces the whole file, including the `requires` block. To keep the block when you record an E2E test again, pass it in the `requires` argument of the tool.
 
-When the file already holds a saved e2e test with steps, and no recording of it is live, `e2e-start-recording` fails with `FLOW_FILE_EXISTS` and changes nothing. Pass `overwrite: true` to replace the test. A recording that the client keeps (see [the tool-server API](/docs/reference/tool-server-api)) is not checked, because the tool-server cannot read the file.
+When the file already holds a saved E2E test with steps, and no recording of it is live, `e2e-start-recording` fails with `FLOW_FILE_EXISTS` and changes nothing. Pass `overwrite: true` to replace the test. A recording that the client keeps (see [the tool-server API](/docs/reference/tool-server-api)) is not checked, because the tool-server cannot read the file.
 
-While a recording of an e2e test is open, `e2e-execute` of that e2e test fails with `FLOW_RECORDING_OPEN`, and no step runs. This is true for a run by `name` and for a run by path. Call `e2e-finish-recording` first. A run that a `tool: e2e-execute` step starts, in a recording or in a replay, is not refused. `argent e2e run` reports the e2e test as `not run (recording open)`, and `argent e2e check` reports the open recording as a problem.
+While a recording of an E2E test is open, `e2e-execute` of that E2E test fails with `FLOW_RECORDING_OPEN`, and no step runs. This is true for a run by `name` and for a run by path. Call `e2e-finish-recording` first. A run that a `tool: e2e-execute` step starts, in a recording or in a replay, is not refused. `argent e2e run` reports the E2E test as `not run (recording open)`, and `argent e2e check` reports the open recording as a problem.
 
 ## Selectors
 
@@ -206,13 +206,14 @@ A selector finds an element on the screen. Write a selector as an explicit map:
 { text: Save }
 { role: button }
 { id: settings-row, text: Notifications }
+{ text: { equals: Follow } }
 { text: { matches: '^Order #\d+$' } }
 ```
 
 | Field      | Match                                                                                           |
 | ---------- | ----------------------------------------------------------------------------------------------- |
 | `id`       | Exact, case-insensitive. The test id or accessibility id                                        |
-| `text`     | Case-insensitive substring, or `{ matches: <regex> }`                                           |
+| `text`     | Case-insensitive substring, `{ equals: <text> }`, or `{ matches: <regex> }`                     |
 | `role`     | Case-insensitive substring of the element role                                                  |
 | `any`      | Any element. Takes only `true`. Pair it with a relational scope                                 |
 | `selected` | `true`: The element is selected. `false`: It is not selected. See [State fields](#state-fields) |
@@ -221,16 +222,22 @@ A selector finds an element on the screen. Write a selector as an explicit map:
 
 All fields in a selector must match. A run of whitespace, including a no-break space, matches one space in `id` and `text`. An unqualified Android id also matches its qualified resource id. `identifier` is an alias of `id`. Use single quotes for a regex with a backslash. `any: true` is the only selector without its own `id`, `text`, or `role`, so it needs a relational scope (for example, `{ any: true, next: { text: Danger zone } }`).
 
+A plain `text` also matches a longer label. For example, `{ text: Follow }` matches “Following.” Thus `hidden: { text: Follow }` fails while “Following” shows. `{ equals: <text> }` matches only the whole label or the whole value of the element, without regard to case. Use `equals` when the screen can show a longer text that holds the expected text. `equals` takes a [var reference](#var-references). `matches` does not. The `await-ui-element` tool does not take `equals` or `matches` in a selector. Its `textMatch: equals` applies only to `condition: text`. With a different condition, Argent rejects it.
+
+While you record a `visible` or `exists` check with `e2e-add-step`, the answer can have a warning. The warning comes when the plain `text` of the selector matches only a part of the text of the element that the answer names. It does not come when a match that the check reads holds the text whole. A `visible` check reads only the shown matches. The warning names the whole text and the `equals` form, with the var reference that the step holds. It comes only for a step that the E2E test file saves, and not for the steps of a `run:` fragment.
+
 A bare string (for example, `tap: Save`) is a loose selector. It tries `id` first, then `text`. Prefer the map form.
 
 When several elements match:
 
-| Directive type                                                                | Chosen element                                                                                                                                                                                                                                                                                |
-| ----------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Action (`tap`, `long-press`, `swipe`, `type`, `scroll-to`, `pinch`, `rotate`) | The most specific visible match: an app element before a key of the on-screen keyboard, then an element the user sees before one that Android reports as hidden, then exact text or id, then an element that nothing covers before a covered one, then the smallest frame, then reading order |
-| Condition (`await`, `assert`)                                                 | `exists` and `visible` hold when any match qualifies. `hidden` holds when no match qualifies. `text` reads the first visible match                                                                                                                                                            |
+| Directive type                                                                | Chosen element                                                                                                                                                                                                                                                                                                                                     |
+| ----------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Action (`tap`, `long-press`, `swipe`, `type`, `scroll-to`, `pinch`, `rotate`) | The most specific visible match: an app element before an element of a notification banner, and that before a key of the on-screen keyboard, then an element the user sees before one that Android reports as hidden, then exact text or id, then an element that nothing covers before a covered one, then the smallest frame, then reading order |
+| Condition (`await`, `assert`)                                                 | `exists` and `visible` hold when any match qualifies. `hidden` holds when no match qualifies. `text` reads the first visible match                                                                                                                                                                                                                 |
 
-While you record a step with `e2e-add-step`, an action whose selector matches several elements fails, and the answer lists the matches as `e2e-tree` lines. This applies to the element that the action presses: the target of `tap` and `long-press`, the `into` of `type`, the element of `pinch` and `rotate`, the `from` of `swipe` and `scroll-to`, and the `within` container of `scroll-to`. Add `within`, `next`, `has`, or a `role` until the selector matches only the element you mean. Matches that the selector names less well do not count: a less exact match (`Tasks` beside `{ text: Task }`) and a key of the keyboard beside an app element. Matches that hold one another count as one (a row and its button). A match inside the chosen element still counts: the step chose the larger one only because the smaller one is covered or hidden, and the smaller one takes the action once it shows. It does not count when it carries the id of the chosen element (SwiftUI gives a row's id to the views inside it). A covered or hidden match counts when it matches as exactly as the chosen element. For a bare string, a covered or hidden element that its id names counts beside an element that its text names. An `any: true` selector counts every element of its region, so in a recording it needs a scope that leaves one element, such as `next`. A replay, and a `run:` fragment in a recording, do not check this: they take the element in the table.
+While you record a step with `e2e-add-step`, an action whose selector matches several elements fails, and the answer lists the matches as `e2e-tree` lines. This applies to the element that the action presses: the target of `tap` and `long-press`, the `into` of `type`, the element of `pinch` and `rotate`, the `from` of `swipe` and `scroll-to`, and the `within` container of `scroll-to`. Add `within`, `next`, `has`, or a `role` until the selector matches only the element you mean. Matches that the selector names less well do not count: a less exact match (`Tasks` beside `{ text: Task }`) and a key of the keyboard or an element of a notification banner beside an app element. Matches that hold one another count as one (a row and its button). A match inside the chosen element still counts: the step chose the larger one only because the smaller one is covered or hidden, and the smaller one takes the action once it shows. It does not count when it carries the id of the chosen element (SwiftUI gives a row's id to the views inside it). A covered or hidden match counts when it matches as exactly as the chosen element. For a bare string, a covered or hidden element that its id names counts beside an element that its text names. An `any: true` selector counts every element of its region, so in a recording it needs a scope that leaves one element, such as `next`. A replay, and a `run:` fragment in a recording, do not check this: they take the element in the table.
+
+On an iOS simulator, a notification banner over the app is in the runner tree. Select it by text that the app does not show. When the app shows the same text, an action takes the app element, and waits while the banner covers it. `scroll-to` does not stop on a banner. Conditions see a banner: `assert: { hidden: { text: Alice } }` fails while a banner shows “Alice.”
 
 ### State fields
 
@@ -311,7 +318,7 @@ Use `describe` for general UI inspection. The runner tree can differ from the di
 | Mac app         | The elements of the app tree that have an id, a label, a value, a clickable role, or focus | The full app tree, nested  |
 | HarmonyOS       | None                                                                                       | `uitest` layout dump       |
 
-On an iOS simulator and on a physical iPhone, the runner and `describe` read one tree. On an iOS simulator, a toggle has the role `AXSwitch` in e2e tests, `describe`, `await-ui-element` and `ui-tree`. The runner tree on an iOS simulator has these differences:
+On an iOS simulator and on a physical iPhone, the runner and `describe` read one tree. On an iOS simulator, a toggle has the role `AXSwitch` in E2E tests, `describe`, `await-ui-element` and `ui-tree`. The runner tree on an iOS simulator has these differences:
 
 - The runner removes the elements that are scrolled or clipped out of view.
 - In a web page scrolled by more than the height of its web view, the runner also removes the web elements of which no part shows: an element that a CSS `overflow` clips, and an element under a fixed header or footer.
@@ -322,11 +329,11 @@ On an iOS simulator and on a physical iPhone, the runner and `describe` read one
   - A control in a view with no size (for example, a header button in a React Native view 0 points high).
   - A control in an element that the accessibility tree shows as one element (for example, a button in a list row).
 
-  Select such a control by its id or by its text. In React Native, its id can also be its `nativeID`. The runner does not add a control that has no id and no text, or a control that something covers. When the row shows the control's text, select the control by its id. Without an id, the runner does not add it.
+  Select such a control by its id or by its text. In React Native, its id can also be its `nativeID`. The runner does not add a control that has no id and no text, or a control that another element of the app covers. A control under a notification banner is added with the mark `covered`. When the row shows the control's text, select the control by its id. Without an id, the runner does not add it.
 
 - A selector does not match a text field by the text in the field. `describe` shows that text as the field's `value`. After a step types `Paris`, `tap: { text: Paris }` taps the element that shows `Paris`, not the field. Select the field by its id, its label or its role. Select an empty field also by its placeholder. To check the text in the field, use a `text` condition on the field. The `into` of a `type` step can also select the field by the text in it.
 
-On Android and on Chromium, an id absent from `describe` can still resolve in an e2e test. Find the id with `e2e-tree`.
+On Android and on Chromium, an id absent from `describe` can still resolve in an E2E test. Find the id with `e2e-tree`.
 
 On Android, the runner tree and `describe` contain the system UI that the user opened, for example the notification shade, quick settings or the lock screen. They do not contain the status bar, the volume panel or a heads-up notification.
 
@@ -336,7 +343,7 @@ On Android, a view that the user can tap is an element of the runner tree. When 
 - The text of a button or a switch inside the view.
 - The text of a child that is not on the screen.
 
-Thus a label copied from `describe` can miss in an e2e test. A `text` selector matches a part of a label, so `{ role: LinearLayout, text: Network & internet }` selects the row. A `text` condition and a `next` scope on the title of such a row take the title, not the row. A `within` scope can be the row, for example `{ role: Switch, within: { text: Airplane mode } }`. An `any: true` selector takes an element inside the row, such as its title, not the row. While you record, an `any: true` selector with a `within` or `after` scope fails when its region holds more than one element.
+Thus a label copied from `describe` can miss in an E2E test. A `text` selector matches a part of a label, so `{ role: LinearLayout, text: Network & internet }` selects the row. A `text` condition and a `next` scope on the title of such a row take the title, not the row. A `within` scope can be the row, for example `{ role: Switch, within: { text: Airplane mode } }`. An `any: true` selector takes an element inside the row, such as its title, not the row. While you record, an `any: true` selector with a `within` or `after` scope fails when its region holds more than one element.
 
 On Android, the runner keeps a control that the app draws outside a parent with no height or no width. A React Native app can draw a header in such a parent, for example. Android clips the bounds of the control to the parent. Thus the bounds are empty. `describe` does not show a control with empty bounds. The runner gives the control the frame where the app draws it. Android reports the control as hidden from the user, but the runner ignores this report. Another window over the control still hides it. The runner keeps only a control with these properties:
 
@@ -371,7 +378,7 @@ A cut tree alone does not change the result of a step. When the part past the cu
 | Step                                                              | Result on a cut tree                                                                         |
 | ----------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
 | A `hidden` condition that no element before the cut matches       | Passes. The warning says that the result does not prove that the element is absent           |
-| A `when:` guard with no match                                     | Skips its block. The warning is on the `when` step, and the e2e test continues               |
+| A `when:` guard with no match                                     | Skips its block. The warning is on the `when` step, and the E2E test continues               |
 | An action whose `text` matches only a part of a label             | Acts on that element. The warning says to use the full text or the id                        |
 | A `text` condition that reads the text of a container             | Keeps its result. The warning says that the text holds only the elements before the cut      |
 | A step that finds no element (`tap`, `visible`, `scroll-to`, ...) | Fails. The reason says that the tree was cut, in place of the hint to add a `scroll-to` step |
@@ -424,6 +431,7 @@ To enter text, use a `type` step, not taps on the letter keys. The `type` step a
 Copy control identifiers and `AX` roles from `e2e-tree`, which prints the runner tree.
 
 - **Select controls inside a window or dialog.** Windows, sheets, alerts, popovers, and scroll bars cannot be selector targets, even with an identifier. To wait for a sheet, select a button inside it.
+- **Select React Native text by its text.** In react-native-macos, a `Text` without a `testID` is an `AXStaticText` element. Text that names the nearest accessibility element around it is only in the label of that element. The text names the element when the label contains it as whole words, such as `Save` in a button named `Save draft`. It also names the element when it is the label plus symbols, such as `＋ New task` in a button named `New task`.
 - **Use identifiers for password fields.** Password fields expose no text value. An `id` or `role` selector can match them.
 - **Expect foreground controls to take priority.** When several elements match, menus and combo box lists come first, then the uppermost dialog, then the window. While you record, a match behind them still counts, so the step fails until a scope leaves one element. Text checks prefer a matching paragraph over its containing editor.
 - **Tap a point when position matters.** A click on a slider, a stepper, a disclosure triangle, or a canvas can do something different at the center of the element. For such a click, write `tap: { x, y }`. Find the point with a direct `gesture-tap` first, because `e2e-add-step` saves each step that passes. Then bring the control back to its start state before the agent sends the step.
@@ -438,7 +446,7 @@ Each step contains one directive. See [Shutdown](#shutdown) for cleanup after a 
 | `tap`             | `<selector>`, `{ x, y }`, or `{ on, times, button, modifiers }`    | Tap an element or a point at normalized coordinates. `times: 2` double-taps (double-clicks on Chromium and Mac apps)                 |
 | `long-press`      | `<selector>`, `{ x, y }`, or `{ on, duration }`                    | Press and hold. `duration` in milliseconds, at most 10000                                                                            |
 | `swipe`           | `<direction>` or `{ from, direction, to, by, momentum, duration }` | Move one finger across the screen. `direction` is the travel of the finger. See [Swipe](#swipe)                                      |
-| `type`            | `{ into: <selector>, text, submit }`                               | Focus a field and type. Use `submit: false` to skip Enter. See [Replace text in a field](#replace-text-in-a-field)                   |
+| `type`            | `{ into: <selector>, text, clear, submit }`                        | Focus a field and type. Use `clear: true` to [replace its text](#replace-text-in-a-field). Use `submit: false` to skip Enter         |
 | `scroll-to`       | `{ target: <selector>, direction, within, from }`                  | Scroll until the target is visible and no other element covers its center. `direction` is `down` (default), `up`, `left`, or `right` |
 | `pinch`           | `{ on: <selector>, scale }`                                        | Pinch around the element, or the screen center when `on` is absent. `scale` > 1 zooms in                                             |
 | `rotate`          | `{ on: <selector>, by }`                                           | Two-finger rotation in degrees, clockwise positive. This is a gesture, not the device orientation                                    |
@@ -448,7 +456,7 @@ Each step contains one directive. See [Shutdown](#shutdown) for cleanup after a 
 | `assert`          | `{ <condition> }`                                                  | Check a condition now, with a fixed 1000 ms grace. Rejects `timeout`                                                                 |
 | `wait`            | `<milliseconds>`                                                   | Pause for a fixed time                                                                                                               |
 | `snapshot`        | `<name>` or `{ name, maxMismatch, cropOn }`                        | Compare a screenshot with a stored baseline. See [Snapshots](#snapshots)                                                             |
-| `run`             | `<path>`                                                           | Run another e2e test file inline. See [Composition](#composition)                                                                    |
+| `run`             | `<path>`                                                           | Run another E2E test file inline. See [Composition](#composition)                                                                    |
 | `script`          | `{ path, timeout, env }`                                           | Run a local JavaScript or TypeScript file in a new Node process. See [Local scripts](#local-scripts)                                 |
 | `when`            | `{ <condition> }` or `{ platform }`, with `steps:`                 | Run the nested steps only when the condition holds. See [Optional steps](#optional-steps)                                            |
 | `echo`            | `<message>`                                                        | Print a message in the report                                                                                                        |
@@ -481,7 +489,7 @@ An element that another element covers at its center, where a tap there would go
 
 Argent finds such covers on:
 
-- An iOS simulator: an alert, a sheet, or a popover over the element, a system alert over the app, and the keyboard. Argent also finds covers with the hit test of the app, from the Argent library in the app. The hit test does not see a cover inside web, SwiftUI, or Flutter content. In an app built with SwiftUI, that includes its tab and navigation bars.
+- An iOS simulator: an alert, a sheet, or a popover over the element, a system alert over the app, a notification banner, and the keyboard. Argent also finds covers with the hit test of the app, from the Argent library in the app. The hit test does not see a cover inside web, SwiftUI, or Flutter content. In an app built with SwiftUI, that includes its tab and navigation bars.
 - A physical iPhone: only the keyboard.
 - Android: a view drawn over the element, a window above it, a system bar, and the keyboard. Argent calculates the cover from the touch area of each window and the draw order of the views. A view that draws above the element but does not take touches can give a false cover. A view that takes taps without being clickable does not count as a cover. Argent does not see a cover inside web content. In Flutter, which does not report the order it draws in, Argent does not mark one element over another; it still marks a window or a system bar over them.
 - Chromium, from the browser's own hit test. Argent does not see a cover inside a cross-origin frame or a closed shadow root. An element that shows nothing at that point, such as a transparent click target, is not a cover. Each read checks a bounded number of points, so on a crowded page some covers go unseen.
@@ -489,7 +497,7 @@ Argent finds such covers on:
 
 On an iOS simulator, the hit test needs the Argent library in the app. The controls that the accessibility tree leaves out also need it. The library connects a few seconds after the app starts. Until it connects, these steps wait for it:
 
-- A `tap`, `long-press`, `type`, `pinch`, or `rotate` step on an element, and the `from` end of a `swipe`. The step waits up to 15000 ms from its start. A key of the on-screen keyboard does not need the library.
+- A `tap`, `long-press`, `type`, `pinch`, or `rotate` step on an element, and the `from` end of a `swipe`. The step waits up to 15000 ms from its start. A key of the on-screen keyboard and an element of a notification banner do not need the library.
 - A condition whose selector has no match, because the element can be a control that only the library finds.
 - A `scroll-to` step when it would stop on its target. It does not scroll while it waits.
 - A `visible`, `hidden`, or `text` condition whose result a cover could change.
@@ -526,16 +534,13 @@ A gesture that resolves no selector passes with a warning when the runner cannot
 
 ### Replace text in a field
 
-The `type` step enters text at the cursor. To replace the entire value, tap the field, clear it with `keyboard`, and then type.
+The `type` step enters text at the cursor. To replace the entire value, add `clear: true`. The step focuses the field, clears it, and then types.
 
 ```yaml
-- tap: { id: name }
-- tool: keyboard
-  args: { clear: true }
-- type: { into: { id: name }, text: Ada, submit: false }
+- type: { into: { id: name }, text: Ada, clear: true, submit: false }
 ```
 
-`clear` requires a focused, editable field. Mac apps, HarmonyOS, TV targets, and Vega do not support it. On a physical iPhone, `clear` deletes up to 100 characters before the cursor. Check that the field is empty before typing.
+The step fails, without clearing, when another field keeps the focus after the tap on `into`. It reports an error when no field has the focus. HarmonyOS, TV targets, and Vega do not support `clear`. On a physical iPhone, the step cannot tell which field has the focus, and `clear` deletes up to 100 characters before the cursor without verification. Check the value of the field after the step.
 
 ### Typed secrets in a report
 
@@ -555,7 +560,7 @@ element matched id="token" but its text was "Token [text withheld: a secret was 
 
 The second rule applies to each text field on that simulator. It also applies to an empty field, which reads as its placeholder. The label of the field and the text of other elements stay in the quoted text. The check reads the text of the field as before. Only the quoted text changes.
 
-Argent keeps the values in memory, for each device, until the tool-server stops. Thus the two rules also apply in a later e2e test of a directory run, in a nested `e2e-execute` run, and in the run around it. The rules also apply after the app starts again.
+Argent keeps the values in memory, for each device, until the tool-server stops. Thus the two rules also apply in a later E2E test of a directory run, in a nested `e2e-execute` run, and in the run around it. The rules also apply after the app starts again.
 
 Argent changes only the text that the reason quotes from the screen. The other words of the reason and the text that the check expects do not change. The first rule also applies to the note of a failed `text` check of the `await-ui-element` tool.
 
@@ -564,12 +569,12 @@ A report can show a typed secret in these cases:
 - An element that is not a text field shows a text that the app derives from the secret (for example, a capitalized name).
 - A `tool:` step reads the screen (for example, with `describe`). The result of the step contains the text of the screen.
 - On a physical iPhone, Android, Chromium, or a Mac app, a text field shows the secret in a changed form. The second rule applies only on an iOS simulator.
-- A later e2e test of a directory run fails. That e2e test typed no secret, so Argent takes the screenshot of the failed step.
+- A later E2E test of a directory run fails. That E2E test typed no secret, so Argent takes the screenshot of the failed step.
 - A different tool-server typed the secret, or no Argent tool typed it.
 
 ### Launch map
 
-Use the map form for an e2e test that runs on more than one platform:
+Use the map form for an E2E test that runs on more than one platform:
 
 ```yaml
 - launch: { native: com.acme.app, chromium: ../../app }
@@ -583,7 +588,7 @@ A run on a remote simulator uses the `ios` entry. If the map has no `ios` entry,
 
 To record a launch with arguments on iOS, write the `launch` step with an `ios: { app, args }` entry.
 
-An Android app that starts from a non-launcher activity has no `launch:` form. Record `restart-app` with `activity` as a `tool` step and keep the e2e test as a fragment.
+An Android app that starts from a non-launcher activity has no `launch:` form. Record `restart-app` with `activity` as a `tool` step and keep the E2E test as a fragment.
 
 On Android, a slow cold start can take longer than Android waits for the first screen of the app (10 seconds on most devices). Then the `launch` step passes with a warning, and the app can still be starting. Put an `await` for an element of the first screen after the `launch` step. For details, see [`launch-app` and `restart-app` on Android](/docs/reference/tools#devices-and-apps).
 
@@ -878,7 +883,7 @@ The tag names the block of the step. It is not a condition that must be true whe
 
 To open a block, Argent runs the step inside a block of one step, as a replay does. When the guard is false, the step does not run, and Argent saves nothing. Bring the app into the state of the guard, and send the step again. The same rule applies to a `when:` block in one `e2e-add-step` call: Argent saves the block only when its guard is true.
 
-A platform guard for a different platform is the exception. During a recording on an iOS simulator, the steps under `platform: android` cannot run. Argent checks the step and the file, and saves the step without running it. The answer has a `warning`. `e2e-finish-recording` lists each such block in `notRun`. Replay the e2e test on a device of that platform before you use it.
+A platform guard for a different platform is the exception. During a recording on an iOS simulator, the steps under `platform: android` cannot run. Argent checks the step and the file, and saves the step without running it. The answer has a `warning`. `e2e-finish-recording` lists each such block in `notRun`. Replay the E2E test on a device of that platform before you use it.
 
 The answer names the block of the step, for example `Recorded step 2 of when block 1 (visible text="Got it")`.
 
@@ -915,11 +920,11 @@ A list with one guard works like one guard. A file can have at most 20 levels of
 - run: ../shared/login.yaml
 ```
 
-A `run:` path resolves against the directory of the e2e test file that contains the step. When nothing is there, the e2e test file is in `.argent/e2e/` or `.argent/flows/`, and the path has no `/`, Argent looks in the other of these directories. The `.yaml` suffix is optional.
+A `run:` path resolves against the directory of the E2E test file that contains the step. When nothing is there, the E2E test file is in `.argent/e2e/` or `.argent/flows/`, and the path has no `/`, Argent looks in the other of these directories. The `.yaml` suffix is optional.
 
 | Platform     | Behavior                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| iOS, Android | A nested fragment or standalone e2e test runs inline. A nested launch restarts the app                                                                                                                                                                                                                                                                                                                                               |
+| iOS, Android | A nested fragment or standalone E2E test runs inline. A nested launch restarts the app                                                                                                                                                                                                                                                                                                                                               |
 | Chromium     | Each `launch` step boots one instance. A later launch boots a fresh instance and stops the previous one of that app. Argent runs `swipe` as a mouse drag. `pinch` and `rotate` are rejected                                                                                                                                                                                                                                          |
 | macOS        | A nested launch restarts the app. Argent runs `swipe` as a mouse drag and `long-press` as a press and hold. `pinch` and `rotate` are rejected                                                                                                                                                                                                                                                                                        |
 | Vega         | Use `tool: tv-remote` and `tool: keyboard`. The touch directives are unsupported                                                                                                                                                                                                                                                                                                                                                     |
@@ -927,7 +932,7 @@ A `run:` path resolves against the directory of the e2e test file that contains 
 
 A fragment whose `run:` chain reaches a launch cannot declare `executionPrerequisite`. Parsing accepts the file, the run rejects it.
 
-A `tool: e2e-execute` step runs a different e2e test as a nested run. `run:` steps and nested runs make one chain of e2e tests. Argent stops the run at a step that closes a cycle in this chain (for example, an e2e test that runs itself through `tool: e2e-execute`). The reason of the step contains `cyclic e2e test reference:` and the chain of e2e tests. Argent also stops the run at a step that makes the chain longer than 20 e2e tests. The reason contains `max run depth exceeded`. These rules apply with and without a link.
+A `tool: e2e-execute` step runs a different E2E test as a nested run. `run:` steps and nested runs make one chain of E2E tests. Argent stops the run at a step that closes a cycle in this chain (for example, an E2E test that runs itself through `tool: e2e-execute`). The reason of the step contains `cyclic e2e test reference:` and the chain of E2E tests. Argent also stops the run at a step that makes the chain longer than 20 E2E tests. The reason contains `max run depth exceeded`. These rules apply with and without a link.
 
 ## Vars
 
@@ -1000,13 +1005,13 @@ For 2 seconds after the start of the test or after a step that can change the sc
 
 The step compares screenshots for a maximum of 3 seconds. In portrait, the status bar and the home indicator do not count as a change. A caret or a spinner counts as a change for the first 300 ms only.
 
-Baselines live in `__baselines__/<test>/` beside the e2e test file (for example, `.argent/e2e/__baselines__/checkout/`). Argent keys a baseline by platform and capture geometry, plus the selector for `cropOn`. A run on a remote simulator uses `ios` in the key. It uses the same baseline as a local iOS run with the same capture geometry. Run `argent e2e run <name> --update-baselines` to write the baselines from a known-good state. A run on a remote simulator with `--update-baselines` rewrites the same baseline file that a local run uses. The step reason then says that a remote simulator wrote the baseline. Review each baseline before you commit it.
+Baselines live in `__baselines__/<test>/` beside the E2E test file (for example, `.argent/e2e/__baselines__/checkout/`). Argent keys a baseline by platform and capture geometry, plus the selector for `cropOn`. A run on a remote simulator uses `ios` in the key. It uses the same baseline as a local iOS run with the same capture geometry. Run `argent e2e run <name> --update-baselines` to write the baselines from a known-good state. A run on a remote simulator with `--update-baselines` rewrites the same baseline file that a local run uses. The step reason then says that a remote simulator wrote the baseline. Review each baseline before you commit it.
 
 When the agent records a `snapshot:` step with `e2e-add-step`, the step writes its baseline from the current screen, in the directory that a replay uses. Argent writes the file only when it saves the step, so a recorded step that fails or is not saved writes no baseline. When the baseline file already exists, Argent replaces it, and the answer says `Baseline updated` in place of `Baseline written`. Review each baseline before you commit it.
 
 - A `snapshot:` step in a `when:` block or a `run:` fragment of the recorded step also writes its baseline when Argent saves the step.
 - A `snapshot:` step in the `shutdown:` block of a fragment recorded in `steps:` runs when the recording finishes, and compares. Over a link, it runs at the end of the call that records the fragment.
-- An e2e test that a `tool: e2e-execute` step runs compares, as in any replay.
+- An E2E test that a `tool: e2e-execute` step runs compares, as in any replay.
 - A later snapshot of the same recording with the same name and `cropOn` compares with the image that the earlier step took.
 - Over a link, Argent sends the baselines with the call and writes the new baseline on the computer of the agent.
 
@@ -1016,7 +1021,7 @@ To keep the baselines in another directory, set `e2e.baselinesDirectory` in the 
 argent config set e2e.baselinesDirectory ../app-baselines --scope project
 ```
 
-Argent then keeps the baselines of an e2e test in `<directory>/<path of the e2e test in .argent/e2e, without .yaml>/`. For an e2e test in `.argent/flows`, Argent uses its path in `.argent/flows`:
+Argent then keeps the baselines of an E2E test in `<directory>/<path of the e2e test in .argent/e2e, without .yaml>/`. For an E2E test in `.argent/flows`, Argent uses its path in `.argent/flows`:
 
 | E2E test                        | Baselines                        |
 | ------------------------------- | -------------------------------- |
@@ -1024,15 +1029,15 @@ Argent then keeps the baselines of an e2e test in `<directory>/<path of the e2e 
 | `.argent/e2e/auth/login.yaml`   | `../app-baselines/auth/login/`   |
 | `.argent/e2e/signup/login.yaml` | `../app-baselines/signup/login/` |
 
-Thus you can put e2e tests in subdirectories, and two e2e tests with the same name do not share baselines. An e2e test outside `.argent/e2e` and `.argent/flows` keeps its baselines in `__baselines__/<test>/` beside the file. Argent does not move the baselines that exist. When you set `e2e.baselinesDirectory`, move them by hand or write them again with `--update-baselines`. When the directory is outside the Git repository of the project, also through a symbolic link, the e2e test fails before the first step. Without a Git repository, the directory must be in the project.
+Thus you can put E2E tests in subdirectories, and two E2E tests with the same name do not share baselines. An E2E test outside `.argent/e2e` and `.argent/flows` keeps its baselines in `__baselines__/<test>/` beside the file. Argent does not move the baselines that exist. When you set `e2e.baselinesDirectory`, move them by hand or write them again with `--update-baselines`. When the directory is outside the Git repository of the project, also through a symbolic link, the E2E test fails before the first step. Without a Git repository, the directory must be in the project.
 
 Mac snapshots capture the app window and attached dialogs or menus at one pixel per point. Baseline names include `macos` and the capture size, such as `summary__macos-900x640.png`. Keep the window size consistent between runs. After an intentional resize, update and review the baseline.
 
-An e2e test that a `tool: e2e-execute` step runs uses its own baselines: in `__baselines__/<test>/` beside the real file of that e2e test, or in its directory under `e2e.baselinesDirectory`. A run with `--update-baselines` also writes the baselines of each e2e test that a `tool: e2e-execute` step runs. When the step sets `updateBaselines`, Argent uses the value of the step.
+An E2E test that a `tool: e2e-execute` step runs uses its own baselines: in `__baselines__/<test>/` beside the real file of that E2E test, or in its directory under `e2e.baselinesDirectory`. A run with `--update-baselines` also writes the baselines of each E2E test that a `tool: e2e-execute` step runs. When the step sets `updateBaselines`, Argent uses the value of the step.
 
-Over a link, the baselines stay in the same directory in the project on the client. This is also true for the baselines of an e2e test that a `tool: e2e-execute` step runs. With the call, the client sends the baselines that the run compares. With `--update-baselines`, the client writes each new baseline when the run ends. See [E2E tests over a link](#e2e-tests-over-a-link).
+Over a link, the baselines stay in the same directory in the project on the client. This is also true for the baselines of an E2E test that a `tool: e2e-execute` step runs. With the call, the client sends the baselines that the run compares. With `--update-baselines`, the client writes each new baseline when the run ends. See [E2E tests over a link](#e2e-tests-over-a-link).
 
-Use a snapshot for layout, color, spacing, typography, clipping, and icons. Do not use a snapshot as the only proof of navigation, data, or network behavior. Avoid timestamps, live data, ads, and animation in the captured region. The runner pins the mobile status bar during a visual run, and during a recording from `e2e-start-recording` to `e2e-finish-recording`.
+Use a snapshot for layout, color, spacing, typography, clipping, and icons. Do not use a snapshot as the only proof of navigation, data, or network behavior. Avoid timestamps, live data, ads, and animation in the captured region. The runner pins the mobile status bar during a visual run, and during a recording from `e2e-start-recording` to `e2e-finish-recording`. On an iOS simulator with a status bar override you set yourself, the runner keeps your override. When it cannot read the overrides of an iOS simulator, it does not pin the bar.
 
 ## Local scripts
 
@@ -1053,7 +1058,7 @@ Use a `script` step for setup or cleanup that device steps cannot do. The script
 
 Parsing rejects each other extension, such as `.cjs` or `.tsx`. See [Module type](#module-type) for a `.js` or `.ts` file, and [TypeScript scripts](#typescript-scripts) for the limits of a `.ts` or `.mts` file.
 
-Over a link, the tool-server rejects an e2e test with a `script` step, and the `e2e-add-script` tool refuses to record one. Record and replay an e2e test with a `script` step without a link. An Argent client that is older than the tool-server can record a `script` step when the computer of the tool-server has the `project_root` path (for example, over a link to `127.0.0.1`). A replay over the link then rejects the e2e test. See [E2E tests over a link](#e2e-tests-over-a-link).
+Over a link, the tool-server rejects an E2E test with a `script` step, and the `e2e-add-script` tool refuses to record one. Record and replay an E2E test with a `script` step without a link. An Argent client that is older than the tool-server can record a `script` step when the computer of the tool-server has the `project_root` path (for example, over a link to `127.0.0.1`). A replay over the link then rejects the E2E test. See [E2E tests over a link](#e2e-tests-over-a-link).
 
 Scripts and output checks can run without a device. A test that calls a fragment with `run:` or uses a UI or platform guard still needs a target.
 
@@ -1061,7 +1066,7 @@ The value is always a map. Parsing rejects a bare `script: scripts/seed.mjs`.
 
 | Key       | Required | Description                                                                                                                                                     |
 | --------- | -------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `path`    | yes      | An `.mjs`, `.mts`, `.js`, or `.ts` file, relative to the e2e test file that holds the step. Write the extension in lowercase, and match the letter case on disk |
+| `path`    | yes      | An `.mjs`, `.mts`, `.js`, or `.ts` file, relative to the E2E test file that holds the step. Write the extension in lowercase, and match the letter case on disk |
 | `timeout` | no       | The time limit of the step in milliseconds. The minimum is 100, and the default is 30000                                                                        |
 | `env`     | no       | Environment variables for this script only. See [Script environment](#script-environment)                                                                       |
 
@@ -1089,7 +1094,7 @@ Argent also gives the script the device of the run in three environment variable
 | `ARGENT_DEVICE_PLATFORM` | `ios`, `ios-remote`, `android`, `chromium`, `vega`, `harmony`, or `macos`                                             |
 | `ARGENT_DEVICE_KIND`     | `simulator`, `emulator`, `device`, `vvd` for a Vega Virtual Device, `app`, or `catalyst` for a Mac Catalyst app       |
 
-The kind `device` is a physical iPhone, a physical Android device, or a physical Fire TV. On HarmonyOS, `device` is each target that `hdc` connects to, also a booted emulator. `ARGENT_DEVICE_KIND` is `app` for a Chromium app and for a Mac app. The kind is `catalyst` for a Mac Catalyst app, as in `list-devices`.
+The kind `device` is a physical iPhone or a physical Android device. On HarmonyOS, `device` is each target that `hdc` connects to, also a booted emulator. `ARGENT_DEVICE_KIND` is `app` for a Chromium app and for a Mac app. The kind is `catalyst` for a Mac Catalyst app, as in `list-devices`.
 
 The script reads the variables from `process.env`. This script adds a photo to an iOS simulator and clears the data of an Android app:
 
@@ -1113,9 +1118,9 @@ A HarmonyOS id is `harmony-` and then the `hdc` connect key. Remove `harmony-` b
 
 A simulator in an additional device set of [`ios.additionalDeviceSets`](/docs/reference/configuration#available-keys) (for example, a Radon IDE simulator) is only in that set. `xcrun simctl` finds the simulator only with `--set <dir>`, where `<dir>` is the directory of the set.
 
-Argent reads the device when the step starts. A `launch` step that boots a new Chromium instance moves the run to that instance. A later `script` step then gets the id of the new instance. A run without a device sets none of the three variables. An e2e test of script steps alone has no device, unless you pass `--device`. Argent sets these variables itself. A value with the same name in the environment of the tool-server does not reach the script. A [var](#vars) or an `env` value with the same name replaces the value of Argent.
+Argent reads the device when the step starts. A `launch` step that boots a new Chromium instance moves the run to that instance. A later `script` step then gets the id of the new instance. A run without a device sets none of the three variables. An E2E test of script steps alone has no device, unless you pass `--device`. Argent sets these variables itself. A value with the same name in the environment of the tool-server does not reach the script. A [var](#vars) or an `env` value with the same name replaces the value of Argent.
 
-When the agent records a `script` step in an e2e test that runs on a device, the agent gives `e2e-add-script` that device in `udid`. The script then gets the same three variables as on a replay. For an e2e test of script steps alone, the agent omits `udid`, because a replay of that e2e test has no device. Argent does not write the device to the e2e test file. A replay gives the script the device of that run.
+When the agent records a `script` step in an E2E test that runs on a device, the agent gives `e2e-add-script` that device in `udid`. The script then gets the same three variables as on a replay. For an E2E test of script steps alone, the agent omits `udid`, because a replay of that E2E test has no device. Argent does not write the device to the E2E test file. A replay gives the script the device of that run.
 
 The verdict identifies whether the script or the host caused the failure.
 
@@ -1210,7 +1215,7 @@ Output checks need no device. To check the screen against a script value, use a 
 
 #### Secrets in output
 
-Argent redacts resolved secrets from output strings using the same rules as script logs. Object keys can still expose secrets. Argent errors if substituting an output reference would create a secret placeholder. Put secret placeholders directly in the e2e test file.
+Argent redacts resolved secrets from output strings using the same rules as script logs. Object keys can still expose secrets. Argent errors if substituting an output reference would create a secret placeholder. Put secret placeholders directly in the E2E test file.
 
 #### Record a script output
 
@@ -1257,7 +1262,7 @@ When the Node of the tool-server does not run TypeScript, the result depends on 
 
 | Place                                       | Result                                                                                                                           |
 | ------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
-| A `.ts` or `.mts` step of the e2e test      | Argent rejects the e2e test before step 1, also when the step is in a `when` block. `argent e2e run` prints `not run (rejected)` |
+| A `.ts` or `.mts` step of the E2E test      | Argent rejects the E2E test before step 1, also when the step is in a `when` block. `argent e2e run` prints `not run (rejected)` |
 | A `.ts` or `.mts` step of a `run:` fragment | The `run` step is errored, and no step of the fragment runs                                                                      |
 | A `.ts` or `.mts` file for `e2e-add-script` | The script does not start, and the tool records no step                                                                          |
 | A TypeScript file that a script imports     | The step is errored when Node loads the file                                                                                     |
@@ -1324,36 +1329,36 @@ Without these options, `tsc` rejects an import that ends in `.ts` or `.mts`, and
 
 ## The `argent e2e` command
 
-`argent e2e run` replays an e2e test without an agent and exits non-zero on failure. The command sends the e2e test to the tool-server that the CLI uses. See [E2E tests over a link](#e2e-tests-over-a-link).
+`argent e2e run` replays an E2E test without an agent and exits non-zero on failure. The command sends the E2E test to the tool-server that the CLI uses. See [E2E tests over a link](#e2e-tests-over-a-link).
 
 | Command                        | Description                                                                                                                                 |
 | ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------- |
 | `argent e2e run <name>`        | Run `.argent/e2e/<name>.yaml`, or `.argent/flows/<name>.yaml` when the first file does not exist                                            |
-| `argent e2e run <path>.yaml`   | Run any e2e test file. The path must not contain `..`                                                                                       |
-| `argent e2e run <dir>`         | Run the e2e tests in the directory. Only a suite has a set order. See [Suites](#suites)                                                     |
-| `argent e2e list`              | List the e2e test files in `.argent/e2e` and `.argent/flows`                                                                                |
-| `argent e2e list <dir>`        | List the e2e tests that `argent e2e run <dir>` runs. The path must not contain `..`                                                         |
-| `argent e2e list <dir> -r`     | List the e2e tests that `argent e2e run <dir> -r` runs                                                                                      |
+| `argent e2e run <path>.yaml`   | Run any E2E test file. The path must not contain `..`                                                                                       |
+| `argent e2e run <dir>`         | Run the E2E tests in the directory. Only a suite has a set order. See [Suites](#suites)                                                     |
+| `argent e2e list`              | List the E2E test files in `.argent/e2e` and `.argent/flows`                                                                                |
+| `argent e2e list <dir>`        | List the E2E tests that `argent e2e run <dir>` runs. The path must not contain `..`                                                         |
+| `argent e2e list <dir> -r`     | List the E2E tests that `argent e2e run <dir> -r` runs                                                                                      |
 | `argent e2e list --json`       | Print the same list as a JSON document. See [The `argent e2e list` JSON document](#the-argent-e2e-list-json-document)                       |
-| `argent e2e check <name>`      | Check the e2e test that `argent e2e run <name>` runs, without a device. See [The `argent e2e check` command](#the-argent-e2e-check-command) |
-| `argent e2e check <path>.yaml` | Check any e2e test file without a device. The path must not contain `..`                                                                    |
+| `argent e2e check <name>`      | Check the E2E test that `argent e2e run <name>` runs, without a device. See [The `argent e2e check` command](#the-argent-e2e-check-command) |
+| `argent e2e check <path>.yaml` | Check any E2E test file without a device. The path must not contain `..`                                                                    |
 
 `argent e2e list` skips the same subdirectories as `argent e2e run <dir> --recursive`: `__baselines__`, `node_modules`, and dot-directories other than `.argent`, at any depth. Argent always reads the directory that you name, also when it is one of these directories.
 
-`argent e2e list` and `argent e2e run <dir>` skip a YAML file that is not an e2e test. Such a file has no top-level `steps` key (for example, a `docker-compose.yaml`). Argent does not skip an empty file. Argent does not skip a file that has a YAML syntax error and holds `steps` or a top-level `version:` line. A directory run reports such a file as a failed e2e test. Argent does not skip a file with a newer `version`. `argent e2e run <name>` and `argent e2e run <path>.yaml` always run the file that you name.
+`argent e2e list` and `argent e2e run <dir>` skip a YAML file that is not an E2E test. Such a file has no top-level `steps` key (for example, a `docker-compose.yaml`). Argent does not skip an empty file. Argent does not skip a file that has a YAML syntax error and holds `steps` or a top-level `version:` line. A directory run reports such a file as a failed E2E test. Argent does not skip a file with a newer `version`. `argent e2e run <name>` and `argent e2e run <path>.yaml` always run the file that you name.
 
 `argent e2e list` writes a warning on stderr for an empty file and for a file with a YAML syntax error (for example, `warning: <path> is empty`). Stdout holds only the paths.
 
-`argent e2e list` prints the e2e tests of a [suite](#suites) in the run order of the suite. Stdout does not hold an e2e test file that `tests` does not name, or an e2e test of a suite with an invalid `suite.config.yaml` file. `argent e2e list` reports them on stderr:
+`argent e2e list` prints the E2E tests of a [suite](#suites) in the run order of the suite. Stdout does not hold an E2E test file that `tests` does not name, or an E2E test of a suite with an invalid `suite.config.yaml` file. `argent e2e list` reports them on stderr:
 
-- An e2e test file that `tests` does not name gets the same warning as in a directory run.
-- A suite with an invalid `suite.config.yaml` file gets one warning with the reason of the rejection. A `not listed: <path>` line follows for each e2e test of the suite.
+- An E2E test file that `tests` does not name gets the same warning as in a directory run.
+- A suite with an invalid `suite.config.yaml` file gets one warning with the reason of the rejection. A `not listed: <path>` line follows for each E2E test of the suite.
 
-Argent writes no file warning, such as `is empty`, for an e2e test that stdout does not hold.
+Argent writes no file warning, such as `is empty`, for an E2E test that stdout does not hold.
 
-The exit code stays 0. When Argent leaves all e2e tests out of stdout, Argent writes only the warnings.
+The exit code stays 0. When Argent leaves all E2E tests out of stdout, Argent writes only the warnings.
 
-When neither `.argent/e2e` nor `.argent/flows` exists, `argent e2e list` writes `warning: no .argent/e2e or .argent/flows directory in the current working directory` on stderr. When the directories hold no e2e test and no invalid `suite.config.yaml` file, `argent e2e list` writes `No e2e tests found in .argent/e2e or .argent/flows` on stderr. In both cases, stdout is empty and the exit code is 0. When one of the directories exists but Argent cannot read it, `argent e2e list` writes `Could not read e2e test directory: <dir>` on stderr and gives exit code 2.
+When neither `.argent/e2e` nor `.argent/flows` exists, `argent e2e list` writes `warning: no .argent/e2e or .argent/flows directory in the current working directory` on stderr. When the directories hold no E2E test and no invalid `suite.config.yaml` file, `argent e2e list` writes `No e2e tests found in .argent/e2e or .argent/flows` on stderr. In both cases, stdout is empty and the exit code is 0. When one of the directories exists but Argent cannot read it, `argent e2e list` writes `Could not read e2e test directory: <dir>` on stderr and gives exit code 2.
 
 `argent e2e list <dir>` prints paths relative to the current directory for a relative `<dir>`, and absolute paths for an absolute `<dir>`. `argent e2e run` accepts each printed path. Argent puts `./` in front of a printed path that starts with `-`, so that `argent e2e run` does not read the path as an option.
 
@@ -1367,20 +1372,20 @@ Argent writes an error on stderr and gives exit code 2 when `<dir>`:
 
 When you give `-r` without `<dir>`, Argent writes `e2e list --recursive requires a directory path` on stderr and gives exit code 2.
 
-When Argent finds no e2e test and no invalid `suite.config.yaml` file in `<dir>`, Argent writes `No e2e tests found in <dir>` on stderr, prints nothing on stdout, and gives exit code 0. Without `-r`, Argent writes `Pass -r/--recursive to include subdirectories.` on the next line. With `--json`, Argent prints `{ "e2eTests": [] }`.
+When Argent finds no E2E test and no invalid `suite.config.yaml` file in `<dir>`, Argent writes `No e2e tests found in <dir>` on stderr, prints nothing on stdout, and gives exit code 0. Without `-r`, Argent writes `Pass -r/--recursive to include subdirectories.` on the next line. With `--json`, Argent prints `{ "e2eTests": [] }`.
 
 | Option                  | Description                                                                                                                                                                                                                                                                                                                                                               |
 | ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `--device <id>`         | The device to run on. Argent detects the device when you omit the option. A physical iPhone is never detected; name it here                                                                                                                                                                                                                                               |
 | `--platform <p>`        | `ios`, `android`, `chromium`, `vega`, `macos`, or `ios-remote`. Narrows the detection. `ios` still never picks a physical iPhone, and never picks a remote simulator either                                                                                                                                                                                               |
-| `--update-baselines`    | Write the snapshot baselines instead of comparing them. Also writes the baselines of the e2e tests that `tool: e2e-execute` steps run, unless the step sets `updateBaselines`                                                                                                                                                                                             |
+| `--update-baselines`    | Write the snapshot baselines instead of comparing them. Also writes the baselines of the E2E tests that `tool: e2e-execute` steps run, unless the step sets `updateBaselines`                                                                                                                                                                                             |
 | `--var NAME=value`      | Set a var for this run. The value starts after the first `=`. Repeat for more names. For one name, the last value wins. See [Vars](#vars)                                                                                                                                                                                                                                 |
 | `--secrets-file <path>` | Read `{{secret:NAME}}` values from the `ARGENT_SECRET_<NAME>` keys of this dotenv file first. The other sources supply the other names. See [Secrets file for one run](/docs/reference/configuration#secrets-file-for-one-run)                                                                                                                                            |
-| `--output <dir>`        | Write the failed baseline, current, and diff images and the screenshots of failed steps to `<dir>/<test>/`, for a CI artifact upload. A directory run adds the subdirectory of the e2e test (for example, `<dir>/auth/<test>/`). When another e2e test file with the same name already uses `<dir>/<test>/`, Argent writes to `<dir>/<test>-<hash>/` and prints a warning |
-| `-r, --recursive`       | With a directory, also run the e2e tests in subdirectories. Argent skips `__baselines__`, `node_modules`, and dot-directories other than `.argent`                                                                                                                                                                                                                        |
-| `--json`                | Print the JSON report of the e2e test, or the JSON aggregate of the directory                                                                                                                                                                                                                                                                                             |
-| `--json-stream`         | Print one JSON record per line: each step, then the result. One e2e test, and not with `--json`                                                                                                                                                                                                                                                                           |
-| `--`                    | End of options, for an e2e test name that starts with `-`                                                                                                                                                                                                                                                                                                                 |
+| `--output <dir>`        | Write the failed baseline, current, and diff images and the screenshots of failed steps to `<dir>/<test>/`, for a CI artifact upload. A directory run adds the subdirectory of the E2E test (for example, `<dir>/auth/<test>/`). When another E2E test file with the same name already uses `<dir>/<test>/`, Argent writes to `<dir>/<test>-<hash>/` and prints a warning |
+| `-r, --recursive`       | With a directory, also run the E2E tests in subdirectories. Argent skips `__baselines__`, `node_modules`, and dot-directories other than `.argent`                                                                                                                                                                                                                        |
+| `--json`                | Print the JSON report of the E2E test, or the JSON aggregate of the directory                                                                                                                                                                                                                                                                                             |
+| `--json-stream`         | Print one JSON record per line: each step, then the result. One E2E test, and not with `--json`                                                                                                                                                                                                                                                                           |
+| `--`                    | End of options, for an E2E test name that starts with `-`                                                                                                                                                                                                                                                                                                                 |
 
 ```bash
 argent e2e run checkout --platform ios
@@ -1396,42 +1401,42 @@ The file name without `.yaml` names the report and the artifacts. It contains on
 
 When a step fails, Argent takes a screenshot of the device. Argent shows its path under the step as `screen`. Argent takes no screenshot when an earlier step or the failed step types a `{{secret:…}}` value, because the value can be on the screen. The rule also counts the steps of nested `tool: e2e-execute` runs and of the runs around them. With `--output`, Argent writes the screenshot to `<dir>/<test>/step-<n>-screen.png`, where `<n>` is the number of the step in the report.
 
-Each step line shows the time of the step before the reason (for example, `(1.2s)`). A step that did not run shows no time. The time of a `when` or `run` step does not include the steps in its block or fragment. The last line of an e2e test run shows the time of the run. The summary of a directory run shows the time of all e2e tests (for example, `(1m 32s)`).
+Each step line shows the time of the step before the reason (for example, `(1.2s)`). A step that did not run shows no time. The time of a `when` or `run` step does not include the steps in its block or fragment. The last line of an E2E test run shows the time of the run. The summary of a directory run shows the time of all E2E tests (for example, `(1m 32s)`).
 
-A directory run prints a numbered header for each e2e test. Under the header Argent prints each step of that e2e test that failed or carries a warning, with its artifact paths. Argent then prints one outcome line. After the last e2e test, Argent prints a `Failed e2e tests` section when one or more e2e tests failed. Argent prints a summary of all e2e tests at the end.
+A directory run prints a numbered header for each E2E test. Under the header Argent prints each step of that E2E test that failed or carries a warning, with its artifact paths. Argent then prints one outcome line. After the last E2E test, Argent prints a `Failed e2e tests` section when one or more E2E tests failed. Argent prints a summary of all E2E tests at the end.
 
-A directory run skips an e2e test when the target does not satisfy its `requires` block. The outcome line is `skipped (requires not met)`. The next line gives the reason. When the directory run skips all e2e tests, the summary starts with `NONE RAN` and the exit code is 2.
+A directory run skips an E2E test when the target does not satisfy its `requires` block. The outcome line is `skipped (requires not met)`. The next line gives the reason. When the directory run skips all E2E tests, the summary starts with `NONE RAN` and the exit code is 2.
 
-An e2e test that fails its steps lets the directory run continue. So does an e2e test that the tool-server rejects up front, such as an invalid file or a device that Argent cannot resolve. So does an e2e test when the upload of one of its fragments fails. A transport failure ends the directory run. So does a rejection that the tool-server does not mark as a validation error, and a reply that is not a report. Argent counts the e2e tests after the failure as skipped.
+An E2E test that fails its steps lets the directory run continue. So does an E2E test that the tool-server rejects up front, such as an invalid file or a device that Argent cannot resolve. So does an E2E test when the upload of one of its fragments fails. A transport failure ends the directory run. So does a rejection that the tool-server does not mark as a validation error, and a reply that is not a report. Argent counts the E2E tests after the failure as skipped.
 
-The outcome line of an e2e test that produced a report gives the result, the step counts, and the time of that e2e test. The outcome line of an e2e test that produced no report states the reason. A single e2e test run prints the same reason under the name of the e2e test.
+The outcome line of an E2E test that produced a report gives the result, the step counts, and the time of that E2E test. The outcome line of an E2E test that produced no report states the reason. A single E2E test run prints the same reason under the name of the E2E test.
 
 | Outcome line                        | Meaning                                                                                   |
 | ----------------------------------- | ----------------------------------------------------------------------------------------- |
-| `not run (invalid e2e test)`        | The tool-server rejected the e2e test file or one of its steps                            |
-| `not run (needs a newer Argent)`    | The e2e test file has a `version` that is higher than the version this Argent reads       |
-| `not run (no device resolved)`      | Argent did not resolve one device for the e2e test                                        |
-| `not run (requires not met)`        | The target does not satisfy the `requires` block. Single e2e test runs only               |
-| `not run (recording open)`          | A recording of the e2e test is open. Call `e2e-finish-recording` first                    |
+| `not run (invalid e2e test)`        | The tool-server rejected the E2E test file or one of its steps                            |
+| `not run (needs a newer Argent)`    | The E2E test file has a `version` that is higher than the version this Argent reads       |
+| `not run (no device resolved)`      | Argent did not resolve one device for the E2E test                                        |
+| `not run (requires not met)`        | The target does not satisfy the `requires` block. Single E2E test runs only               |
+| `not run (recording open)`          | A recording of the E2E test is open. Call `e2e-finish-recording` first                    |
 | `skipped (requires not met)`        | The target does not satisfy the `requires` block. Directory runs only                     |
-| `not run (rejected)`                | The tool-server rejected the e2e test for another reason                                  |
-| `not run (upload failed)`           | The upload of a `run:` fragment failed, so the CLI did not send the e2e test              |
+| `not run (rejected)`                | The tool-server rejected the E2E test for another reason                                  |
+| `not run (upload failed)`           | The upload of a `run:` fragment failed, so the CLI did not send the E2E test              |
 | `did not finish (run error)`        | The run failed before it produced a report                                                |
 | `did not finish (no run report)`    | The tool-server answered without a run report                                             |
 | `not run (batch stopped)`           | An earlier failure ended the directory run. Directory runs only                           |
-| `skipped (earlier test failed)`     | An earlier e2e test of the same suite failed. Directory runs only                         |
-| `skipped (invalid suite config)`    | The e2e test is in a suite with an invalid `suite.config.yaml` file. Directory runs only  |
+| `skipped (earlier test failed)`     | An earlier E2E test of the same suite failed. Directory runs only                         |
+| `skipped (invalid suite config)`    | The E2E test is in a suite with an invalid `suite.config.yaml` file. Directory runs only  |
 | `not run (invalid suite config)`    | The outcome line of an invalid `suite.config.yaml` file. Directory runs only              |
 | `not run (tool-server unreachable)` | The CLI did not connect to the tool-server that `argent link` or `ARGENT_TOOLS_URL` names |
 
-The `Failed e2e tests` section has one entry for each e2e test that failed. Each entry holds these items:
+The `Failed e2e tests` section has one entry for each E2E test that failed. Each entry holds these items:
 
-- The e2e test path.
-- The first step that failed or errored, with its number. An e2e test without a report gives its outcome line instead.
-- The reason of that step, or the error message of an e2e test without a report. Then each baseline that the CLI could not write, with the path and the reason.
-- A `re-run:` command that runs only that e2e test. The command uses the same `--device`, `--platform`, `--update-baselines`, `--var`, and `--secrets-file` options as the directory run. If the directory run has `--output`, the command writes the images of that e2e test to the same directory as the directory run.
+- The E2E test path.
+- The first step that failed or errored, with its number. An E2E test without a report gives its outcome line instead.
+- The reason of that step, or the error message of an E2E test without a report. Then each baseline that the CLI could not write, with the path and the reason.
+- A `re-run:` command that runs only that E2E test. The command uses the same `--device`, `--platform`, `--update-baselines`, `--var`, and `--secrets-file` options as the directory run. If the directory run has `--output`, the command writes the images of that E2E test to the same directory as the directory run.
 
-The section does not include the e2e tests that Argent skipped.
+The section does not include the E2E tests that Argent skipped.
 
 The section also has one entry for each invalid `suite.config.yaml` file. See [Suites](#suites).
 
@@ -1451,17 +1456,17 @@ Failed e2e tests (2)
 FAIL — 4 e2e tests: 2 passed, 2 failed, 0 skipped (10.2s)
 ```
 
-When a single e2e test run fails its steps, Argent prints the first step that failed or errored, and its reason, again above the last line.
+When a single E2E test run fails its steps, Argent prints the first step that failed or errored, and its reason, again above the last line.
 
 `--json` and `--json-stream` print no header, no outcome line, no `Failed e2e tests` section, and no summary.
 
-A directory run with `--json` writes one document. The document holds `ok`, `total`, `passed`, `failed`, `skipped`, `durationMs`, and an `e2eTests` array. `durationMs` is the time of the directory run in milliseconds. The array holds one entry for each e2e test of the run, and one entry for each invalid `suite.config.yaml` file. Each entry holds the `path` and the `status`. An entry holds `report` when the e2e test produced one, whether it passed or failed its steps. An entry holds `error` instead when the tool call produced no report: a rejected run, a run error, or a reply that is not a report. Such an entry also holds `error_code` and `error_kind` when the tool-server or the CLI sets them. `--json-stream` puts the same two fields on its `error` record. An entry with the status `skip` holds neither. An entry that Argent skipped for its `requires` block or for its suite holds `reason`. `ok` is `false` when the directory run skipped all e2e tests.
+A directory run with `--json` writes one document. The document holds `ok`, `total`, `passed`, `failed`, `skipped`, `durationMs`, and an `e2eTests` array. `durationMs` is the time of the directory run in milliseconds. The array holds one entry for each E2E test of the run, and one entry for each invalid `suite.config.yaml` file. Each entry holds the `path` and the `status`. An entry holds `report` when the E2E test produced one, whether it passed or failed its steps. An entry holds `error` instead when the tool call produced no report: a rejected run, a run error, or a reply that is not a report. Such an entry also holds `error_code` and `error_kind` when the tool-server or the CLI sets them. `--json-stream` puts the same two fields on its `error` record. An entry with the status `skip` holds neither. An entry that Argent skipped for its `requires` block or for its suite holds `reason`. `ok` is `false` when the directory run skipped all E2E tests.
 
-A single e2e test run with `--json` writes the report of that e2e test. The report holds `e2eTest`, the name of the e2e test, and `startedAt`, the start of the run in epoch milliseconds, and `durationMs`, the time of the run in milliseconds. Each step holds `e2eTest`, the e2e test or fragment that the step belongs to. Each step that ran holds its own `startedAt`, in epoch milliseconds, and `durationMs`. Each `progress` record of `--json-stream` holds one step, with the same `startedAt` and `durationMs`. When the run gets no report, Argent writes one JSON object on stderr instead. The object holds `event` and `error`. It also holds `error_code` and `error_kind` when the tool-server or the CLI sets them. `--json-stream` writes the same object on stdout.
+A single E2E test run with `--json` writes the report of that E2E test. The report holds `e2eTest`, the name of the E2E test, and `startedAt`, the start of the run in epoch milliseconds, and `durationMs`, the time of the run in milliseconds. Each step holds `e2eTest`, the E2E test or fragment that the step belongs to. Each step that ran holds its own `startedAt`, in epoch milliseconds, and `durationMs`. Each `progress` record of `--json-stream` holds one step, with the same `startedAt` and `durationMs`. When the run gets no report, Argent writes one JSON object on stderr instead. The object holds `event` and `error`. It also holds `error_code` and `error_kind` when the tool-server or the CLI sets them. `--json-stream` writes the same object on stdout.
 
 With `--json`, Argent writes these objects on stderr, one on each line. Argent writes one object for each of these errors:
 
-- an e2e test in a directory run that failed without a report
+- an E2E test in a directory run that failed without a report
 - an invalid `suite.config.yaml` file in a directory run
 - a usage error, such as an unknown flag
 
@@ -1471,7 +1476,7 @@ Pin `--platform` and `--device` on iOS, Android, and Vega. On Chromium, pass `--
 
 ### Suites
 
-A suite is a directory with a `suite.config.yaml` file. The e2e tests of a suite run in a set order. By default, when an e2e test of a suite fails, Argent skips the later e2e tests of the suite. Use a suite when an e2e test needs the state that an earlier e2e test makes. For example, an e2e test deletes the post that an earlier e2e test adds.
+A suite is a directory with a `suite.config.yaml` file. The E2E tests of a suite run in a set order. By default, when an E2E test of a suite fails, Argent skips the later E2E tests of the suite. Use a suite when an E2E test needs the state that an earlier E2E test makes. For example, an E2E test deletes the post that an earlier E2E test adds.
 
 ```text
 .argent/e2e/
@@ -1492,12 +1497,12 @@ tests:
   - delete-post
 ```
 
-A suite holds only the e2e test files directly in its directory. A subdirectory is a suite only when it has its own `suite.config.yaml` file.
+A suite holds only the E2E test files directly in its directory. A subdirectory is a suite only when it has its own `suite.config.yaml` file.
 
 | Key                 | Default                                                 | Description                                                                      |
 | ------------------- | ------------------------------------------------------- | -------------------------------------------------------------------------------- |
-| `tests`             | All e2e test files of the directory, in file name order | The names of the e2e tests of the suite, in run order. A name can end in `.yaml` |
-| `continueOnFailure` | `false`                                                 | `true` runs the later e2e tests of the suite after a failure                     |
+| `tests`             | All E2E test files of the directory, in file name order | The names of the E2E tests of the suite, in run order. A name can end in `.yaml` |
+| `continueOnFailure` | `false`                                                 | `true` runs the later E2E tests of the suite after a failure                     |
 
 Both keys are optional. An empty `suite.config.yaml` file makes the directory a suite with the default values.
 
@@ -1509,13 +1514,13 @@ YAML reads an unquoted name such as `2024` or `true` as a number or a boolean. P
 
 #### Order
 
-Argent runs the e2e tests of a suite one after the other. Argent does not guarantee the order of the suites in a run. Without a `suite.config.yaml` file, the e2e tests in a directory are independent. They have no set order, and a failed e2e test does not skip the others.
+Argent runs the E2E tests of a suite one after the other. Argent does not guarantee the order of the suites in a run. Without a `suite.config.yaml` file, the E2E tests in a directory are independent. They have no set order, and a failed E2E test does not skip the others.
 
-`argent e2e run <name>` and `argent e2e run <path>.yaml` run one e2e test. They ignore the `suite.config.yaml` file. `argent e2e list` prints the e2e tests of a suite in run order. See [The `argent e2e` command](#the-argent-e2e-command).
+`argent e2e run <name>` and `argent e2e run <path>.yaml` run one E2E test. They ignore the `suite.config.yaml` file. `argent e2e list` prints the E2E tests of a suite in run order. See [The `argent e2e` command](#the-argent-e2e-command).
 
 #### Files that `tests` does not name
 
-When `tests` is set, an e2e test file in the directory that `tests` does not name does not run. Before the first e2e test, Argent writes one warning on stderr for each such file:
+When `tests` is set, an E2E test file in the directory that `tests` does not name does not run. Before the first E2E test, Argent writes one warning on stderr for each such file:
 
 ```text
 warning: posts/draft.yaml is not listed in the tests of posts/suite.config.yaml and does not run
@@ -1525,13 +1530,13 @@ With `--json`, each warning is a warning object: `{ "event": "warning", "warning
 
 #### Failures in a suite
 
-An e2e test of a suite fails in these cases:
+An E2E test of a suite fails in these cases:
 
-- The e2e test fails its steps.
-- The tool-server rejects the e2e test with a validation error (for example, an invalid file).
-- The CLI cannot write a baseline of the e2e test.
+- The E2E test fails its steps.
+- The tool-server rejects the E2E test with a validation error (for example, an invalid file).
+- The CLI cannot write a baseline of the E2E test.
 
-Argent then skips the later e2e tests of the suite. The outcome line of each one is `skipped (earlier test failed)`. The next line names the e2e test that failed:
+Argent then skips the later E2E tests of the suite. The outcome line of each one is `skipped (earlier test failed)`. The next line names the E2E test that failed:
 
 ```text
 [3/4] posts/edit-post.yaml
@@ -1539,11 +1544,11 @@ Argent then skips the later e2e tests of the suite. The outcome line of each one
     earlier test failed: posts/add-post.yaml
 ```
 
-With `--json`, the `reason` of the entry is `earlier test failed: <path>`. The e2e tests outside the suite still run. With `continueOnFailure: true`, the later e2e tests of the suite also run.
+With `--json`, the `reason` of the entry is `earlier test failed: <path>`. The E2E tests outside the suite still run. With `continueOnFailure: true`, the later E2E tests of the suite also run.
 
-An e2e test that Argent skips for its `requires` block is not a failure. The suite continues.
+An E2E test that Argent skips for its `requires` block is not a failure. The suite continues.
 
-The `re-run:` command of a failed e2e test runs only that e2e test, without the earlier e2e tests of the suite. To run the suite again, run the suite directory.
+The `re-run:` command of a failed E2E test runs only that E2E test, without the earlier E2E tests of the suite. To run the suite again, run the suite directory.
 
 #### Invalid `suite.config.yaml` file
 
@@ -1555,16 +1560,16 @@ Argent rejects a `suite.config.yaml` file in these cases:
 - `continueOnFailure` is not `true` or `false`.
 - `tests` is not a list, or the list is empty.
 - An entry in `tests` is not a string.
-- An entry in `tests` is not a valid e2e test name (for example, a name with a `/`).
-- `tests` names the same e2e test two times.
-- An entry in `tests` names no e2e test file directly in the directory.
+- An entry in `tests` is not a valid E2E test name (for example, a name with a `/`).
+- `tests` names the same E2E test two times.
+- An entry in `tests` names no E2E test file directly in the directory.
 
-Argent also checks a `suite.config.yaml` file in a directory that has no e2e test file.
+Argent also checks a `suite.config.yaml` file in a directory that has no E2E test file.
 
-Argent does not run the e2e tests of a rejected suite. The e2e tests outside the suite still run. The output shows the rejection in these items:
+Argent does not run the E2E tests of a rejected suite. The E2E tests outside the suite still run. The output shows the rejection in these items:
 
 - The `suite.config.yaml` file has its own numbered header and the outcome line `not run (invalid suite config)`. Argent writes the reason on stderr.
-- Each e2e test of the suite has the outcome line `skipped (invalid suite config)`. The next line names the `suite.config.yaml` file.
+- Each E2E test of the suite has the outcome line `skipped (invalid suite config)`. The next line names the `suite.config.yaml` file.
 - The `Failed e2e tests` section has an entry for the `suite.config.yaml` file. Its `re-run:` command runs the suite directory.
 - The summary counts the `suite.config.yaml` file as one failed entry. The exit code is 1. After a batch stop, the exit code can be different.
 
@@ -1577,17 +1582,17 @@ posts/suite.config.yaml: unknown key "bogus"; the allowed keys are tests and con
     invalid suite config: posts/suite.config.yaml
 ```
 
-With `--json`, the `e2eTests` array has an entry for the `suite.config.yaml` file: `{ "path": "posts/suite.config.yaml", "status": "fail", "error": <reason>, "error_code": "FLOW_FILE_INVALID", "error_kind": "validation" }`. Argent writes the same `error`, `error_code`, and `error_kind` in an error object on stderr. The `reason` of each skipped e2e test is `invalid suite config: <path>`.
+With `--json`, the `e2eTests` array has an entry for the `suite.config.yaml` file: `{ "path": "posts/suite.config.yaml", "status": "fail", "error": <reason>, "error_code": "FLOW_FILE_INVALID", "error_kind": "validation" }`. Argent writes the same `error`, `error_code`, and `error_kind` in an error object on stderr. The `reason` of each skipped E2E test is `invalid suite config: <path>`.
 
 When an earlier failure stopped the directory run, Argent still reports the `suite.config.yaml` file as above. These items are different:
 
-- Each e2e test of the suite has the outcome line `not run (batch stopped)`. No line names the `suite.config.yaml` file.
-- With `--json`, the entry of each e2e test of the suite has no `reason`.
+- Each E2E test of the suite has the outcome line `not run (batch stopped)`. No line names the `suite.config.yaml` file.
+- With `--json`, the entry of each E2E test of the suite has no `reason`.
 - When the CLI did not connect to the tool-server, the exit code is 2.
 
 ### The `argent e2e list` JSON document
 
-`argent e2e list --json` writes one document on stdout. The document holds an `e2eTests` array. The array has the same order as the plain output. The array also holds the e2e test files that the plain output leaves out, and each invalid `suite.config.yaml` file in a directory that has no e2e test file. Each entry holds these fields:
+`argent e2e list --json` writes one document on stdout. The document holds an `e2eTests` array. The array has the same order as the plain output. The array also holds the E2E test files that the plain output leaves out, and each invalid `suite.config.yaml` file in a directory that has no E2E test file. Each entry holds these fields:
 
 | Field        | Description                                                                                                                      |
 | ------------ | -------------------------------------------------------------------------------------------------------------------------------- |
@@ -1602,7 +1607,7 @@ When an earlier failure stopped the directory run, Argent still reports the `sui
 | ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `empty`                | The file is empty or holds only whitespace                                                                                                                         |
 | `syntax-error`         | The file has a YAML syntax error                                                                                                                                   |
-| `invalid-suite-config` | The e2e test is in a suite with an invalid `suite.config.yaml` file. A directory run skips it. The entry of an invalid `suite.config.yaml` file also has this code |
+| `invalid-suite-config` | The E2E test is in a suite with an invalid `suite.config.yaml` file. A directory run skips it. The entry of an invalid `suite.config.yaml` file also has this code |
 | `not-in-suite`         | The `tests` list of the suite does not name the file. A directory run does not run it                                                                              |
 
 When a file has a suite code and a file code, the entry holds the suite code.
@@ -1622,22 +1627,22 @@ When a file has a suite code and a file code, the entry holds the suite code.
 }
 ```
 
-When Argent finds no e2e test and no invalid `suite.config.yaml` file, the array is empty and the exit code is 0. When neither `.argent/e2e` nor `.argent/flows` exists, the document also holds a top-level `warning` field with the code `no-e2e-directory`. The top-level `warning` field is not the `warning` field of an entry. With `--json`, Argent writes no notes on stderr. With `--json`, a usage error writes one JSON object with `event` and `error` on stderr and gives exit code 2.
+When Argent finds no E2E test and no invalid `suite.config.yaml` file, the array is empty and the exit code is 0. When neither `.argent/e2e` nor `.argent/flows` exists, the document also holds a top-level `warning` field with the code `no-e2e-directory`. The top-level `warning` field is not the `warning` field of an entry. With `--json`, Argent writes no notes on stderr. With `--json`, a usage error writes one JSON object with `event` and `error` on stderr and gives exit code 2.
 
 `argent e2e list <dir> --json` gives each entry only the `path` field, and the `suite` and `warning` fields when they apply. With `--json`, Argent writes each `<dir>` error as the JSON error object on stderr.
 
 ### The `argent e2e check` command
 
-`argent e2e check` checks one e2e test without a device. The command runs no step. The command accepts a name or a path, and applies the same path rules as `argent e2e run`. The command finds the problems that make `argent e2e run` reject the e2e test before the first step:
+`argent e2e check` checks one E2E test without a device. The command runs no step. The command accepts a name or a path, and applies the same path rules as `argent e2e run`. The command finds the problems that make `argent e2e run` reject the E2E test before the first step:
 
-- The file is not a valid e2e test file.
+- The file is not a valid E2E test file.
 - A `tool:` step gives an argument that its tool no longer accepts.
 - A `script:` step runs a TypeScript file, and the Node.js of the tool-server cannot run TypeScript.
-- The e2e test sets `executionPrerequisite`, and its leading `run:` chain reaches a `launch` step.
-- A step or a `shutdown` step references a var that the e2e test and the `--var` options do not set, and the reference has no fallback. See [Vars](#vars).
-- The tool-server is remote, and the e2e test is not self-contained. For example, the e2e test has a `script:` step.
+- The E2E test sets `executionPrerequisite`, and its leading `run:` chain reaches a `launch` step.
+- A step or a `shutdown` step references a var that the E2E test and the `--var` options do not set, and the reference has no fallback. See [Vars](#vars).
+- The tool-server is remote, and the E2E test is not self-contained. For example, the E2E test has a `script:` step.
 - The project sets an `e2e.baselinesDirectory` outside its Git repository, or outside the project when there is no Git repository.
-- A recording of the e2e test is still open on the tool-server.
+- A recording of the E2E test is still open on the tool-server.
 
 When a file has steps that are not valid, the command reports each of these steps, also in `when:` blocks and in the `shutdown` list. Then the command does no other check of that file. For example, the command does not check the `requires` block, the other steps, or the files that the steps reach. A problem with the full file (for example, a YAML syntax error or an unknown top-level key) is one problem.
 
@@ -1648,20 +1653,20 @@ The command also finds the problems that make a step fail when it runs:
 - A `script:` step names a file that does not exist, or a file name with the wrong case.
 - A selector, a compared text, or an output check references a var that contains a `{{secret:NAME}}` placeholder. See [Secrets in vars](#secrets-in-vars).
 
-The command checks the vars with the same rules as a run: The `--var` options replace the `vars` of the e2e test. Give the command the `--var` options that you give `argent e2e run`. Without them, the command reports a var reference that only the run sets. The command does not read the values of secret placeholders. When several steps reach the same fragment or e2e test, the command checks its vars for the first of these steps only.
+The command checks the vars with the same rules as a run: The `--var` options replace the `vars` of the E2E test. Give the command the `--var` options that you give `argent e2e run`. Without them, the command reports a var reference that only the run sets. The command does not read the values of secret placeholders. When several steps reach the same fragment or E2E test, the command checks its vars for the first of these steps only.
 
 A `tool:` step does not need the device arguments `udid`, `device_id`, `device`, and `devices`. The run sets them.
 
-The command also checks the files that the steps and the `shutdown` steps of the e2e test reach, at all depths and also in `when:` blocks:
+The command also checks the files that the steps and the `shutdown` steps of the E2E test reach, at all depths and also in `when:` blocks:
 
 - For a `run:` fragment, the command finds the problems that make the `run:` step fail before the fragment runs: a missing file, a file name with the wrong case, a cycle, too many nested runs, a file that is not valid, the argument and TypeScript problems above, and a var reference without a value.
-- For an e2e test that a `tool: e2e-execute` step runs, the command does all the checks of an e2e test. The command reads only an e2e test that the step names by an absolute `e2e_test_path`, or by `name` with an absolute `project_root`. The command checks the vars of that e2e test with the `vars` argument of the step. When the `vars` argument is a reference, the command does not check the vars of that e2e test.
+- For an E2E test that a `tool: e2e-execute` step runs, the command does all the checks of an E2E test. The command reads only an E2E test that the step names by an absolute `e2e_test_path`, or by `name` with an absolute `project_root`. The command checks the vars of that E2E test with the `vars` argument of the step. When the `vars` argument is a reference, the command does not check the vars of that E2E test.
 
-In each file that the e2e test reaches, the command also finds the problems that make a step fail.
+In each file that the E2E test reaches, the command also finds the problems that make a step fail.
 
-The command reports the problems of a file that the e2e test reaches more than one time only one time. The command reports a problem in a file that the e2e test reaches on the step that reaches the file.
+The command reports the problems of a file that the E2E test reaches more than one time only one time. The command reports a problem in a file that the E2E test reaches on the step that reaches the file.
 
-The tool-server that the CLI uses does the check. Thus the check uses the tools, the feature flags, and the Node.js of that tool-server. For a remote tool-server, the CLI sends the e2e test, its `run:` fragments, and its nested e2e tests, as `argent e2e run` does.
+The tool-server that the CLI uses does the check. Thus the check uses the tools, the feature flags, and the Node.js of that tool-server. For a remote tool-server, the CLI sends the E2E test, its `run:` fragments, and its nested E2E tests, as `argent e2e run` does.
 
 The command does not do the checks that depend on the target of a run:
 
@@ -1672,21 +1677,21 @@ The command checks the tool arguments with the same rules as the tool uses in a 
 
 Argent writes each problem on stderr as `<path>: <position>: <message>`, or as `<path>: <message>` when the problem has no position. The message is the same message that `argent e2e run` gives. One exception: for a step that is not valid in a `run:` fragment, the position names that step, and the message has no `could not load fragment` prefix. Then Argent prints a summary line on stdout.
 
-The position names the steps from the e2e test to the problem (for example, `step 7 > run: login.yaml: step 2`, `step 4 > when: step 2`, or `shutdown step 1 > run: logout.yaml: step 3`). Argent counts the steps as the file gives them, `echo` steps included.
+The position names the steps from the E2E test to the problem (for example, `step 7 > run: login.yaml: step 2`, `step 4 > when: step 2`, or `shutdown step 1 > run: logout.yaml: step 3`). Argent counts the steps as the file gives them, `echo` steps included.
 
 | Exit code | Meaning                                                                                                                                                    |
 | --------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 0         | The e2e test has no problem                                                                                                                                |
-| 1         | The e2e test has one or more problems                                                                                                                      |
+| 0         | The E2E test has no problem                                                                                                                                |
+| 1         | The E2E test has one or more problems                                                                                                                      |
 | 2         | A usage error, a directory, a file that Argent cannot read, a tool-server that is not reachable, or a tool-server from an Argent version without the check |
 
 `argent e2e check --json` writes one document on stdout. The document holds `ok` and an `e2eTests` array with one entry. The entry holds `path`, `ok`, and a `problems` array. Each problem holds these fields:
 
 | Field     | Description                                                                                                                                                                                                                                                                                              |
 | --------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `file`    | The path of the e2e test                                                                                                                                                                                                                                                                                 |
-| `at`      | The position of the problem, as a list with one entry for each level from the e2e test to the problem. See the next table. Not for a problem of the full file. Not for the retired argument, TypeScript, leading launch, and unset var problems of the e2e test itself: Their message gives the location |
-| `code`    | The error code that `argent e2e run` gives when it rejects the e2e test before the first step. Only for a problem of the e2e test itself. Not for a problem that makes one step fail, or for a problem in a file that the e2e test reaches                                                               |
+| `file`    | The path of the E2E test                                                                                                                                                                                                                                                                                 |
+| `at`      | The position of the problem, as a list with one entry for each level from the E2E test to the problem. See the next table. Not for a problem of the full file. Not for the retired argument, TypeScript, leading launch, and unset var problems of the E2E test itself: Their message gives the location |
+| `code`    | The error code that `argent e2e run` gives when it rejects the E2E test before the first step. Only for a problem of the E2E test itself. Not for a problem that makes one step fail, or for a problem in a file that the E2E test reaches                                                               |
 | `message` | The problem                                                                                                                                                                                                                                                                                              |
 
 Each entry of `at` holds these fields:
@@ -1696,7 +1701,7 @@ Each entry of `at` holds these fields:
 | `step`     | The number of the step in its list, from 1. Argent counts the steps as the file gives them, `echo` steps included |
 | `shutdown` | `true`. Only when the step is in the `shutdown` list of its file                                                  |
 | `run`      | The `run:` target of the step, as the file gives it. Only when the next entry is in that fragment                 |
-| `e2e`      | The name or the `e2e_test_path` of the `tool: e2e-execute` step. Only when the next entry is in that e2e test     |
+| `e2e`      | The name or the `e2e_test_path` of the `tool: e2e-execute` step. Only when the next entry is in that E2E test     |
 | `when`     | `true`. Only when the next entry is in the `when:` block of the step                                              |
 
 ```json
@@ -1727,58 +1732,57 @@ With `--json`, an error that gives exit code 2 writes one JSON object with `even
 
 `argent link` and the `ARGENT_TOOLS_URL` variable route the CLI to a tool-server. In this section, both are a link. Over a link, `argent e2e run` uploads these files with the call:
 
-- the e2e test file
-- each `run:` fragment and each nested e2e test that the e2e test reaches. A nested e2e test is an e2e test that a `tool: e2e-execute` step runs
+- the E2E test file
+- each `run:` fragment and each nested E2E test that the E2E test reaches. A nested E2E test is an E2E test that a `tool: e2e-execute` step runs
 - the snapshot baselines of each run
 - the file arguments of the `tool:` steps
 
 The other files stay on the client.
 
-A `tool:` step can name a single file by an absolute path. Argent supports these extensions for file arguments, regardless of case:
+A file argument is an argument that a `tool:` step reads as one file, named by an absolute path with one of these extensions, in any case of letters:
 
-- `.png` or `.yaml`
-- `.wav`, `.mp3`, `.m4a`, `.aac`, `.caf`, `.aif`, `.aiff`, or `.flac` for audio
-
-For example, `baselinePath` of `screenshot-diff` takes a PNG file.
+- `.png`, for example `baselinePath` of `screenshot-diff`
+- `.yaml`, for example `e2e_test_path` of `e2e-read-prerequisite`
+- `.wav`, `.mp3`, `.m4a`, `.aac`, `.caf`, `.aif`, `.aiff`, or `.flac`, for the audio file of `audio-input`
 
 | E2E test content                                                                                                                                                               | Over a link                                                                                                                                                                                                                             |
 | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Directives that drive the device, `echo`, `when`                                                                                                                               | Runs                                                                                                                                                                                                                                    |
-| `run:`, `snapshot:`, a `tool:` step with a file argument                                                                                                                       | Runs. When the CLI or the tool-server is an older version, the tool-server rejects the e2e test before the first step                                                                                                                   |
-| `script:`                                                                                                                                                                      | The tool-server rejects the e2e test before the first step                                                                                                                                                                              |
-| A `tool:` step with a relative file path or an unsupported extension                                                                                                           | The tool-server rejects the e2e test before the first step. Use an absolute path with a supported extension                                                                                                                             |
-| A `tool:` step that takes a directory, an app, or an output directory (for example, `react-profiler-component-source`, `reinstall-app`, or `screenshot-diff` with `outputDir`) | The tool-server rejects the e2e test before the first step                                                                                                                                                                              |
-| A `tool:` step that builds a file path from two or more arguments (for example, `e2e-read-prerequisite` with `name`)                                                           | The tool-server rejects the e2e test before the first step                                                                                                                                                                              |
-| `tool: e2e-execute` with `name` and an absolute `project_root` without a `..` segment                                                                                          | Runs. The CLI also uploads the e2e test that the step names, with its own files. The same rules apply to that e2e test. When the CLI or the tool-server is an older version, the tool-server rejects the e2e test before the first step |
-| `tool: e2e-execute` with `e2e_test_path`, or with `name` and a `project_root` that is relative or has a `..` segment                                                           | The tool-server rejects the e2e test before the first step                                                                                                                                                                              |
-| A `tool:` step that records an e2e test (for example, `e2e-add-step`)                                                                                                          | The tool-server rejects the e2e test before the first step                                                                                                                                                                              |
+| `run:`, `snapshot:`, a `tool:` step with a file argument                                                                                                                       | Runs. When the CLI or the tool-server is an older version, the tool-server rejects the E2E test before the first step                                                                                                                   |
+| `script:`                                                                                                                                                                      | The tool-server rejects the E2E test before the first step                                                                                                                                                                              |
+| A `tool:` step that names a file by a relative path, or a file with a different extension                                                                                      | The tool-server rejects the E2E test before the first step. Use an absolute path to a file with one of the extensions above                                                                                                             |
+| A `tool:` step that takes a directory, an app, or an output directory (for example, `react-profiler-component-source`, `reinstall-app`, or `screenshot-diff` with `outputDir`) | The tool-server rejects the E2E test before the first step                                                                                                                                                                              |
+| A `tool:` step that builds a file path from two or more arguments (for example, `e2e-read-prerequisite` with `name`)                                                           | The tool-server rejects the E2E test before the first step                                                                                                                                                                              |
+| `tool: e2e-execute` with `name` and an absolute `project_root` without a `..` segment                                                                                          | Runs. The CLI also uploads the E2E test that the step names, with its own files. The same rules apply to that E2E test. When the CLI or the tool-server is an older version, the tool-server rejects the E2E test before the first step |
+| `tool: e2e-execute` with `e2e_test_path`, or with `name` and a `project_root` that is relative or has a `..` segment                                                           | The tool-server rejects the E2E test before the first step                                                                                                                                                                              |
+| A `tool:` step that records an E2E test (for example, `e2e-add-step`)                                                                                                          | The tool-server rejects the E2E test before the first step                                                                                                                                                                              |
 | A relative `launch: { chromium: <path> }`                                                                                                                                      | The launch fails. Use an absolute path on the tool-server                                                                                                                                                                               |
 
-The rejections in the table apply to the e2e test file and to each fragment and nested e2e test that the CLI uploads. For each rejection, the error lists the steps that caused it. When an older CLI sends an e2e test with `run:` steps, `snapshot:` steps, nested e2e tests, or file arguments, the error also tells you to update the Argent CLI. For a `tool:` step that names a file by a relative path, the error tells you to use an absolute path. For an unsupported extension, check the list above.
+The rejections in the table apply to the E2E test file and to each fragment and nested E2E test that the CLI uploads. For each rejection, the error lists the steps that caused it. When an older CLI sends an E2E test with `run:` steps, `snapshot:` steps, nested E2E tests, or file arguments, the error also tells you to update the Argent CLI. For a `tool:` step that names a file by a relative path, the error tells you to use an absolute path. For a file with a different extension, the error lists the extensions that a `tool:` step can name over a link.
 
-The CLI uploads each fragment that a `run:` step names, and each nested e2e test that a `tool: e2e-execute` step names with `name`. This includes the steps in fragments, in nested e2e tests, and in `when:` blocks. The CLI uploads a fragment or a nested e2e test only when its real location is under one of these directories:
+The CLI uploads each fragment that a `run:` step names, and each nested E2E test that a `tool: e2e-execute` step names with `name`. This includes the steps in fragments, in nested E2E tests, and in `when:` blocks. The CLI uploads a fragment or a nested E2E test only when its real location is under one of these directories:
 
 - the project root, which is the working directory of the CLI
-- the project of an e2e test saved under `<project>/.argent/e2e/` or `<project>/.argent/flows/`
+- the project of an E2E test saved under `<project>/.argent/e2e/` or `<project>/.argent/flows/`
 - the `.argent/e2e` and `.argent/flows` directories of the project root
-- the directory of the e2e test file, and the directory of its real file when the e2e test file is a symlink
+- the directory of the E2E test file, and the directory of its real file when the E2E test file is a symlink
 
-The CLI does not upload these fragments and nested e2e tests:
+The CLI does not upload these fragments and nested E2E tests:
 
 - a file outside these directories
 - a `.yaml` name that links to a file that is not a YAML file
 - a directory, or a file that the CLI cannot read
 - a file larger than 32 MiB
 
-The tool-server then rejects the e2e test before the first step. The error gives the reason for each such file.
+The tool-server then rejects the E2E test before the first step. The error gives the reason for each such file.
 
-A fragment or a nested e2e test that does not exist in these directories does not stop the e2e test before the first step. Its step reports `error` when the step runs. A `when:` block that does not run does not need its files.
+A fragment or a nested E2E test that does not exist in these directories does not stop the E2E test before the first step. Its step reports `error` when the step runs. A `when:` block that does not run does not need its files.
 
-For an e2e test with `snapshot:` steps, the CLI also uploads baselines from the directory that a run without a link uses (see [Snapshots](#snapshots)). A `snapshot:` step in a fragment uses the baselines of the e2e test file, as in a run without a link. A nested e2e test is a run of its own, with its own baselines. It updates its baselines as [Snapshots](#snapshots) describes. The upload depends on the run:
+For an E2E test with `snapshot:` steps, the CLI also uploads baselines from the directory that a run without a link uses (see [Snapshots](#snapshots)). A `snapshot:` step in a fragment uses the baselines of the E2E test file, as in a run without a link. A nested E2E test is a run of its own, with its own baselines. It updates its baselines as [Snapshots](#snapshots) describes. The upload depends on the run:
 
 | Run                           | The CLI uploads                                                                                                                                                                          |
 | ----------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| A run that compares baselines | The baselines of the `snapshot:` steps in the e2e test and its fragments, also with `cropOn`. With `--platform`, or a Chromium device in `--device`, only the baselines of that platform |
+| A run that compares baselines | The baselines of the `snapshot:` steps in the E2E test and its fragments, also with `cropOn`. With `--platform`, or a Chromium device in `--device`, only the baselines of that platform |
 | A run that updates baselines  | The name of each baseline, without its content                                                                                                                                           |
 
 When a run that compares and a run that updates use the same directory, the CLI uploads the content of each baseline that the run that compares reads. It uploads the name of each other baseline.
@@ -1787,54 +1791,46 @@ When a run updates baselines, the tool-server returns each new baseline in the r
 
 The CLI also uploads baselines from the directory that `e2e.baselinesDirectory` names, and writes baselines there. The CLI does not upload a baseline that links out of these directories, or a `.png` name that links to a file that is not a PNG file. A `snapshot:` step that reads or writes such a baseline reports `error`. When the baseline directory itself links out of these directories, the CLI uploads no baseline and writes none.
 
-The CLI also uploads each file argument of the `tool:` steps in the e2e test, its fragments, and its nested e2e tests, in each `when:` block. Only an argument that the tool declares as a file counts: an absolute `.png` path that a `keyboard` step types is not uploaded. When a step reads a baseline that an earlier step of the same call wrote, the step gets the new baseline. This is also true in a nested run.
+The CLI also uploads each file argument of the `tool:` steps in the E2E test, its fragments, and its nested E2E tests, in each `when:` block. Only an argument that the tool declares as a file counts: an absolute `.png` path that a `keyboard` step types is not uploaded. When a step reads a baseline that an earlier step of the same call wrote, the step gets the new baseline. This is also true in a nested run.
 
 The CLI does not upload these file arguments:
 
 - a file argument whose real location is outside the directories above
-- a name that links to a file with an unsupported extension
+- a name that links to a file without one of the extensions above
 - a file argument that is not on the client
 
-Such a file argument does not stop the e2e test before the first step. Its `tool:` step reports `error` when it runs. The tool-server never uses a file at the same path on its own computer.
+Such a file argument does not stop the E2E test before the first step. Its `tool:` step reports `error` when it runs. The tool-server never uses a file at the same path on its own computer.
 
-The CLI puts fragments, nested e2e tests, baselines, and file arguments in the call until they are 256 KiB in total. The call carries the e2e test file and these files as base64 text, which is about 4/3 of their size. The CLI sends each other file in a separate request to `POST /upload`. Thus a reverse proxy in front of the tool-server must accept these request bodies:
+The CLI puts fragments, nested E2E tests, baselines, and file arguments in the call until they are 256 KiB in total. The call carries the E2E test file and these files as base64 text, which is about 4/3 of their size. The CLI sends each other file in a separate request to `POST /upload`. Thus a reverse proxy in front of the tool-server must accept these request bodies:
 
-- on `POST /tools/e2e-execute`, the e2e test file and about 350 KiB more
+- on `POST /tools/e2e-execute`, the E2E test file and about 350 KiB more
 - on `POST /upload`, one file at a time
 
-When the proxy refuses a file with the status 413, the e2e test does not run. The error gives the body size that the proxy must accept on `POST /upload`. When the proxy refuses the call with the status 413, the error gives only the status. The [Tool-server API reference](/docs/reference/tool-server-api) documents the upload.
+When the proxy refuses a file with the status 413, the E2E test does not run. The error gives the body size that the proxy must accept on `POST /upload`. When the proxy refuses the call with the status 413, the error gives only the status. The [Tool-server API reference](/docs/reference/tool-server-api) documents the upload.
 
-Set `ARGENT_E2E_FILES_LOG=1` to see what the CLI does with each fragment, nested e2e test, baseline, and file argument. The CLI then prints one `[e2e-files]` line on stderr for each file before the call, and one line for each baseline that it writes. With `--json`, each line is a warning object: `{ "event": "warning", "warning": <text> }`.
+Set `ARGENT_E2E_FILES_LOG=1` to see what the CLI does with each fragment, nested E2E test, baseline, and file argument. The CLI then prints one `[e2e-files]` line on stderr for each file before the call, and one line for each baseline that it writes. With `--json`, each line is a warning object: `{ "event": "warning", "warning": <text> }`.
 
 The tool-server runs the uploaded copy even when it has a file at the same path. This is also true over a link to `127.0.0.1`. Only the copy from the client is certain to be the latest. Without a link, the tool-server reads the file in place, and all step kinds run.
 
-A rejected e2e test gives exit code 1. With `--json`, the CLI writes one JSON object for each rejected e2e test on stderr: `{ "event": "error", "error": <message>, "error_code": "FLOW_FILE_INVALID", "error_kind": "validation" }`. With `--json-stream`, the same object is the last line on stdout. For a file with a `version` that is higher than the version this Argent reads, the object holds `"error_code": "FLOW_FILE_NEWER_VERSION"`. A directory run continues with the next e2e test and keeps the rejected e2e test in its `e2eTests` array.
+A rejected E2E test gives exit code 1. With `--json`, the CLI writes one JSON object for each rejected E2E test on stderr: `{ "event": "error", "error": <message>, "error_code": "FLOW_FILE_INVALID", "error_kind": "validation" }`. With `--json-stream`, the same object is the last line on stdout. For a file with a `version` that is higher than the version this Argent reads, the object holds `"error_code": "FLOW_FILE_NEWER_VERSION"`. A directory run continues with the next E2E test and keeps the rejected E2E test in its `e2eTests` array.
 
-When the upload of a fragment to `POST /upload` fails, the e2e test does not run. The CLI prints the reason. The exit code is 1. The JSON object holds `"error_code": "FILE_INPUT_UPLOAD_FAILED"` and `"error_kind": "validation"`. A directory run continues with the next e2e test.
+When the upload of a fragment to `POST /upload` fails, the E2E test does not run. The CLI prints the reason. The exit code is 1. The JSON object holds `"error_code": "FILE_INPUT_UPLOAD_FAILED"` and `"error_kind": "validation"`. A directory run continues with the next E2E test.
 
-When the CLI cannot connect to the tool-server that a link names, the e2e test does not run. The CLI prints the address of that tool-server, the setting that names it, and the reason (for example, `connection refused`). The exit code is 2. The JSON object holds `"error_code": "TOOL_SERVER_UNREACHABLE"` and `"error_kind": "network"`. A directory run stops at that e2e test and marks the e2e tests after it as skipped.
+When the CLI cannot connect to the tool-server that a link names, the E2E test does not run. The CLI prints the address of that tool-server, the setting that names it, and the reason (for example, `connection refused`). The exit code is 2. The JSON object holds `"error_code": "TOOL_SERVER_UNREACHABLE"` and `"error_kind": "network"`. A directory run stops at that E2E test and marks the E2E tests after it as skipped.
 
 ## Remote runs
 
-The `e2e-execute` tool takes one e2e test source: `name` for a saved e2e test, or `e2e_test_path` for any file. Without a link, the tool-server reads the file in place, and all step kinds run.
+The `e2e-execute` tool takes one E2E test source: `name` for a saved E2E test, or `e2e_test_path` for any file. Without a link, the tool-server reads the file in place, and all step kinds run.
 
-Over a link, both sources send these files with the call, and the tool-server runs those copies:
+Over a link, the client sends the same files as `argent e2e run`, with the rules of [E2E tests over a link](#e2e-tests-over-a-link), and the tool-server runs those copies. This applies to both sources. The `project_root` argument is the project root. When a run of the call updates baselines, the client writes each new baseline into the baseline directory of its E2E test when the run ends. When the client cannot write a baseline, the report shows `baseline not written` with the path and the reason, and the run fails. When the call sets `updateBaselines`, a `tool: e2e-execute` step in the E2E test also updates the baselines of its E2E test, unless the step sets `updateBaselines` itself.
 
-- the e2e test file
-- each `run:` fragment that the e2e test reaches
-- each nested e2e test, that is an e2e test that a `tool: e2e-execute` step names with `name` and an absolute `project_root`
-- the snapshot baselines of each run
-- the file arguments of the `tool:` steps
-
-The client sends these files with the rules of [E2E tests over a link](#e2e-tests-over-a-link). The `project_root` argument is the project root. When a run of the call updates baselines, the client writes each new baseline into the baseline directory of its e2e test when the run ends. When the client cannot write a baseline, the report shows `baseline not written` with the path and the reason, and the run fails. When the call sets `updateBaselines`, a `tool: e2e-execute` step in the e2e test also updates the baselines of its e2e test, unless the step sets `updateBaselines` itself.
-
-Before the first step, Argent checks the e2e test and each fragment and nested e2e test that the client sends, at any depth. Argent rejects these:
+Before the first step, Argent checks the E2E test and each fragment and nested E2E test that the client sends, at any depth. Argent rejects these:
 
 - each step that the table in [E2E tests over a link](#e2e-tests-over-a-link) rejects
-- a fragment or a nested e2e test that the client does not send, except one that does not exist
+- a fragment or a nested E2E test that the client does not send, except one that does not exist
 
-The error lists each such step. A fragment, a nested e2e test, or a file argument that does not exist fails its step when that step runs. See [E2E tests over a link](#e2e-tests-over-a-link) for the `argent e2e run` command.
+The error lists each such step. A fragment, a nested E2E test, or a file argument that does not exist fails its step when that step runs. See [E2E tests over a link](#e2e-tests-over-a-link) for the `argent e2e run` command.
 
 ## YAML safety
 
-Quote a string that contains `#`, `:`, or quotes. Quote a number, `true`, or `false` in a text slot. Use single quotes for a regex with backslashes. Parsing rejects an unknown directive, an invalid selector, an invalid regex, `else`, an unsupported option, and a standalone e2e test that declares `executionPrerequisite`.
+Quote a string that contains `#`, `:`, or quotes. Quote a number, `true`, or `false` in a text slot. Use single quotes for a regex with backslashes. Parsing rejects an unknown directive, an invalid selector, an invalid regex, `else`, an unsupported option, and a standalone E2E test that declares `executionPrerequisite`.

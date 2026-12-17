@@ -2,7 +2,7 @@
 sidebar_position: 7
 sidebar_label: Visual regression
 title: Visual regression testing for mobile apps
-description: Compare a screen of your app with a stored baseline, through the agent or in an e2e test. Argent finds visual changes that you did not intend.
+description: Compare a screen of your app with a stored baseline, through the agent or in an E2E test. Argent finds visual changes that you did not intend.
 sidebar_custom_props:
   icon: images
 ---
@@ -11,8 +11,6 @@ sidebar_custom_props:
 
 Argent compares a screen of your app with a stored baseline and shows what changed. Use it to find a visual change that you did not intend, such as a moved button, a new color, or a different font.
 
-When the agent compares two screens, Argent also reads the text on both. Thus the result names a label with new words, and text that changed its color, size, or weight.
-
 <Video
   src="/video/visual-regression.mp4"
   width={1600}
@@ -20,24 +18,19 @@ When the agent compares two screens, Argent also reads the text on both. Thus th
   caption="Argent compares the Everso home screen with a baseline. It finds the renamed heading and the card titles that turned gray."
 />
 
-You can use visual checks in two ways:
-
-- **Ask the agent** to compare a screen before and after a change.
-- **Add a snapshot step** to an e2e test. The e2e test runs in CI without an agent.
+Ask the agent to compare a screen before and after a change, or add a snapshot step to an E2E test that runs in CI.
 
 ## Check a change with the agent
 
 Ask the agent to save a baseline screenshot before you change the app. After the change, the agent compares the live screen with the baseline. The result shows:
 
-- The areas of the screen that changed, and the percentage of pixels that are different
-- Text that appeared, disappeared, or moved
-- Text with new words, or with a new color, size, or weight
+- the areas that changed, and the percentage of different pixels,
+- text that appeared, disappeared, or moved,
+- text with new words, or with a new color, size, or weight.
 
-Argent also writes a diff image that marks each changed area. The agent can open the image to show you the change.
+Argent also writes a diff image that marks each changed area. To keep a baseline for a later session, tell the agent where to save it.
 
-The agent saves the baseline at a temporary path. To use a baseline in a later session, tell the agent where to save it.
-
-Argent reads the text with Tesseract. Install Tesseract on your computer (for example, `brew install tesseract`). Without Tesseract, the result shows the changed areas only.
+To compare text, install Tesseract (for example, `brew install tesseract`). Without it, the result shows the changed areas only.
 
 Example instructions:
 
@@ -47,18 +40,16 @@ Example instructions:
 <a id="baselines-in-e2e-tests" />
 <a id="baselines-in-flows" />
 
-## Catch regressions in e2e tests
+## Catch regressions in E2E tests
 
-A `snapshot` step in an [e2e test](/docs/features/e2e) compares the screen with a baseline image that you commit with the project. The step fails when the difference is above a small tolerance. Thus a CI job finds a visual regression before you merge the change.
+A `snapshot` step in an [Argent E2E](/docs/features/e2e) test compares the screen with a baseline image that you commit with the project. The step fails when the difference is above a small tolerance, so a CI job finds a visual regression before you merge.
 
-1. Ask the agent to add the step: “Add a snapshot step to the checkout e2e test for the summary screen.”
-2. Bring the app to a known-good state. Run the e2e test with `--update-baselines` to write the baselines.
+1. Ask the agent to add the step: “Add a snapshot step to the checkout E2E test for the summary screen.”
+2. Bring the app to a known-good state. Run the E2E test with `--update-baselines` to write the baselines.
 3. Review the baselines and commit them.
-4. Run the e2e test in CI. With `--output`, Argent keeps the baseline, current, and diff images of each failed step.
+4. Run the E2E test in CI. With `--output`, Argent keeps the baseline, current, and diff images of each failed step.
 
-Before the capture, the step waits until the screen stops changing. Argent keeps a different baseline for each platform and screen size. A step can compare one element instead of the full screen. A missing baseline fails the step. When the agent records a snapshot step, Argent writes the baseline from the current screen. Review it before you commit it.
-
-The `snapshot` step compares pixels only. It does not read the text.
+Argent keeps a baseline for each platform and screen size. A step can compare one element instead of the full screen. A missing baseline fails the step. The `snapshot` step compares pixels only, not text.
 
 ## Get stable results
 
@@ -71,4 +62,4 @@ The `snapshot` step compares pixels only. It does not read the text.
 - The `snapshot` step works on each platform where Argent captures screenshots, Chromium and Vega included.
 - Comparisons by the agent work on iOS simulators, physical iPhones, Android, HarmonyOS, and [Mac apps](/docs/features/mac-apps). They are not available on Chromium, Vega, or remote iOS simulators. On an Apple TV simulator, the agent can compare saved screenshots only.
 
-See [Snapshots](/docs/reference/e2e-yaml#snapshots) in the e2e YAML reference for the step options and the baseline location. See [Screenshot comparisons](/docs/reference/tools#screenshot-comparisons) in the tools reference for the result of `screenshot-diff`.
+See [Snapshots](/docs/reference/e2e-yaml#snapshots) for the step options and the baseline location, and [Screenshot comparisons](/docs/reference/tools#screenshot-comparisons) for the comparison result.

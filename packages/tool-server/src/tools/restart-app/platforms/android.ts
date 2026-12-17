@@ -1,6 +1,7 @@
 import { FAILURE_CODES, FailureError } from "@argent/registry";
 import type { PlatformImpl } from "../../../utils/cross-platform-tool";
 import { adbShell, shellQuote, isAndroidTv } from "../../../utils/adb";
+import { rememberLaunchedApp } from "../../../utils/apksim";
 import {
   assertAmStartOk,
   followNativeNetworkCapture,
@@ -46,6 +47,7 @@ export const androidImpl: PlatformImpl<
         { cause: err instanceof Error ? err : new Error(String(err)) }
       );
     }
+    rememberLaunchedApp(udid, bundleId);
     const capture = await followNativeNetworkCapture(udid, bundleId);
     return { restarted: true, bundleId, ...(note && { note }), ...capture };
   },

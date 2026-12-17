@@ -101,7 +101,7 @@ const zodSchema = z.object({
     .boolean()
     .optional()
     .describe(
-      "Replace a saved test at this name that holds steps. Without it, the call refuses such a file and changes nothing. Not needed to restart a live recording. Checked only when the tool-server writes the file itself; a recording your client keeps (over a link) is not checked."
+      "Allow replacing a saved host file with steps or unreadable content. Restarting a live host recording needs no overwrite. Client-side files bypass this check."
     ),
   vars: nameRecordSchema(z.string(), "vars")
     .optional()
@@ -125,9 +125,9 @@ export const flowStartRecordingTool: ToolDefinition<
   }
 > = {
   id: "e2e-start-recording",
-  description: `Start a recording in \`.argent/e2e/<name>.yaml\`. Use when authoring a reusable e2e test, before the first action. Load \`argent-create-e2e\` (or call \`get-skill\`) for the workflow. Vega supports TV e2e tests. Apple TV and Android TV are unsupported.
-Starting replaces the named file; a saved test with steps on the tool-server's host only with \`overwrite: true\`. Restarting an open recording can run pending fragment cleanup. The recording holds the device and pins supported status bars until finish or 30 minutes of inactivity.
-Returns the initial \`e2eTestFile\` and \`savedTo\`, with restart and cleanup details when applicable. Fails if a saved test with steps exists and \`overwrite\` is not true, another recording holds the device, the target fails \`requires\`, or the server cannot write the file.`,
+  description: `Start a recording in \`.argent/e2e/<name>.yaml\`. Use when authoring a reusable test, before the first action. Load \`argent-create-e2e\` via your host or \`get-skill\`. Use \`e2e-add-step\` for actions and checks. Vega supports TV tests. Apple TV and Android TV are unsupported.
+Use a fresh name. The host protects saved tests with steps unless \`overwrite\` is true. Client files can be replaced without warning. Restarting discards the live take and can run pending fragment cleanup. Holds the device and pins supported status bars until finish or 30 minutes idle.
+Returns \`e2eTestFile\`, \`savedTo\`, and any restart or cleanup details. Fails on a protected file, busy device, unmet \`requires\`, or write error.`,
   zodSchema,
   aliases: ["flow-start-recording"],
   // A restart runs the discarded take's fragment shutdown steps, which can call any tool or script.

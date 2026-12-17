@@ -107,10 +107,13 @@ function selectorLabel(sel: FlowSelector): string {
   // file, so `escapeInline` keeps a newline or an escape byte in one from
   // breaking the line or driving the terminal. `text` is JSON-quoted first —
   // the module's convention for literals (see `yamlTextConditionLabel`), and
-  // alone among the four it carries no `key=` or `/…/` marker to hold it apart
-  // from its neighbours.
+  // alone among the own fields it carries no `key=`, `/…/` or `==` marker to
+  // hold it apart from its neighbours.
   if (sel.text !== undefined) parts.push(escapeInline(JSON.stringify(sel.text)));
   if (sel.textMatches !== undefined) parts.push(`/${escapeInline(sel.textMatches)}/`);
+  // An exact text prints as a text condition's `equals` does, apart from a substring.
+  if (sel.textEquals !== undefined)
+    parts.push(`== ${escapeInline(JSON.stringify(sel.textEquals))}`);
   if (sel.identifier) parts.push(`id=${escapeInline(sel.identifier)}`);
   if (sel.role) parts.push(`role=${escapeInline(sel.role)}`);
   for (const state of SELECTOR_STATES) {
@@ -415,8 +418,11 @@ const FLOW_STEP_DEFINITIONS: {
   },
   "type": {
     role: "other",
+    // `clear` changes what the field holds after replay, so the summary spells
+    // it the way swipe spells `momentum`.
     summary: (step) =>
-      `${yamlSelectorLabel(step.into)} ← ${escapeInline(JSON.stringify(step.text))}`,
+      `${yamlSelectorLabel(step.into)} ← ${escapeInline(JSON.stringify(step.text))}` +
+      (step.clear === true ? " (clear first)" : ""),
     // The typed text rides along, the way an await/assert target carries its
     // expectation: two steps into the same field with different text would
     // otherwise render identical targets.

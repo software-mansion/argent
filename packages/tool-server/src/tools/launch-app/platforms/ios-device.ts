@@ -10,10 +10,10 @@ import type { LaunchAppParams, LaunchAppResult } from "../types";
 
 /**
  * Latency bound for the post-launch signing probe. Resolution is the env var
- * or the process-memoized keychain detection, plus reading provisioning profiles
- * when the keychain holds several teams; a wedged `security` must not gate the
- * launch result, so a slow probe reports nothing and the next runner tool call
- * tells the full story.
+ * or the process-memoized keychain detection, plus reading Xcode's accounts and
+ * provisioning profiles when the keychain holds several teams; a wedged
+ * `security` or `defaults` must not gate the launch result, so a slow probe
+ * reports nothing and the next runner tool call tells the full story.
  */
 const SIGNING_PROBE_TIMEOUT_MS = 1_500;
 

@@ -14,7 +14,7 @@ import TabItem from "@theme/TabItem";
 
 ## Prerequisites
 
-Every setup needs **Node.js 22.18** or later, except 23.0 to 23.7. To run [TypeScript scripts](/docs/reference/e2e-yaml#typescript-scripts) in e2e tests, Node.js must include TypeScript support. The `nodejs` package of Debian and of Ubuntu does not include it.
+Every setup needs **Node.js 22.18** or later, except 23.0 to 23.7. To run [TypeScript scripts](/docs/reference/e2e-yaml#typescript-scripts) in E2E tests, Node.js must include TypeScript support. The `nodejs` package of Debian and of Ubuntu does not include it.
 
 Each platform needs its own tools:
 
@@ -22,38 +22,36 @@ Each platform needs its own tools:
 <TabItem value="ios" label="iOS">
 
 - macOS with **Xcode**.
-- For Apple TV, Argent drives tvOS simulators only. Install the tvOS simulator runtime in the Components settings of Xcode.
+- For Apple TV, install the tvOS simulator runtime in the Components settings of Xcode. Argent drives tvOS simulators only.
 - If simulators or physical iPhones disappear after you install or update Xcode, see [After an Xcode update](#after-an-xcode-update).
 
 </TabItem>
 <TabItem value="android" label="Android">
 
-- **Android SDK Platform Tools** (`adb`).
+- **Android SDK Platform Tools** (`adb`). Android TV uses the same tools.
 - The **Android Emulator** package, to boot AVDs from Argent. Create AVDs in Android Studio or with `avdmanager`.
-- Argent finds the SDK on `PATH`, in `$ANDROID_HOME`, or in the default SDK folder. The [`android.sdkRoot`](/docs/reference/configuration) config key sets another location.
-- Android TV uses the same tools.
-- On Linux, the emulator needs KVM access to run at full speed. Add your user to the `kvm` group with `sudo usermod -aG kvm "$USER"`, then log out and log in again.
-- On Linux, the touch, screenshot, rotate, and paste tools need glibc 2.28 or later. Run `ldd --version` to see the glibc version.
+- To use an SDK outside `PATH`, `$ANDROID_HOME`, and the default SDK folder, set the [`android.sdkRoot`](/docs/reference/configuration) config key.
+- On Linux, add your user to the `kvm` group so the emulator runs at full speed: `sudo usermod -aG kvm "$USER"`. Then log out and log in again.
+- On Linux, the touch, screenshot, rotate, and paste tools need glibc 2.28 or later (check with `ldd --version`).
 
 </TabItem>
 <TabItem value="fire-tv" label="Fire TV">
 
-- Argent drives Vega Virtual Devices only. It does not drive physical Fire TV devices.
+- Argent drives Vega Virtual Devices only, not physical Fire TV devices.
 - The **Vega SDK** (`vega` CLI) on `PATH`.
-- **Android SDK Platform Tools** (`adb`) on `PATH`. Most Vega tools, including UI inspection and screenshots, run over `adb`.
+- **Android SDK Platform Tools** (`adb`) on `PATH`.
 
 </TabItem>
 <TabItem value="harmonyos" label="HarmonyOS">
 
 - Run `argent enable harmonyos` to turn on HarmonyOS support.
-- **DevEco Studio**, which ships `hdc` (the device connector) and the `Emulator` manager. A phone needs only `hdc`.
-- Argent looks for both tools in `$DEVECO_STUDIO_HOME` first, then in `/Applications/DevEco-Studio.app` on macOS.
-- Argent also finds `hdc` on `PATH`, for hosts with the OpenHarmony command-line tools and without the IDE.
+- **DevEco Studio**, which ships `hdc` and the emulator manager. A phone needs only `hdc`, which can also come from the OpenHarmony command-line tools on `PATH`.
+- Argent finds DevEco Studio in `$DEVECO_STUDIO_HOME` or, on macOS, in `/Applications/DevEco-Studio.app`.
 
 </TabItem>
 <TabItem value="chromium" label="Electron">
 
-- Nothing extra to control an Electron or Chromium app that already runs. Launch the app with `--remote-debugging-port`, or let Argent start your Electron app.
+- Nothing extra. Launch the app or browser with `--remote-debugging-port`, or let Argent start your Electron app.
 
 </TabItem>
 <TabItem value="mac" label="Mac apps">
@@ -86,14 +84,12 @@ Change the command for your setup:
 
 </InstallBuilder>
 
-The `argent` package on npm is a short alias for `@swmansion/argent` and runs the same version. The alias refuses global installs. To install Argent globally yourself, see [Install without the wizard](#install-without-the-wizard).
-
 The wizard does these steps:
 
-1. On the first run, it asks if Argent can send telemetry. See [Telemetry and privacy](/docs/reference/telemetry).
-2. It asks how to install Argent: globally (the default) or in this project only. See [Choose an install type](#choose-an-install-type).
-3. It detects your editors and registers the Argent MCP server in the editors that you select.
-4. It asks to add the Argent tools to the auto-approve list of your editors. Then the editor does not ask you before each tool call.
+1. On the first run, it asks if Argent can send [telemetry](/docs/reference/telemetry).
+2. It asks for the [install type](#choose-an-install-type): global (the default) or this project only.
+3. It registers the Argent MCP server in the editors that you select.
+4. It asks to add the Argent tools to the auto-approve list of your editors, so the editor does not ask you before each tool call.
 5. It copies the agent skills.
 
 <Video
@@ -103,36 +99,23 @@ The wizard does these steps:
   caption="The wizard detects your editors, then asks where the MCP server should live"
 />
 
-By default, the wizard registers the MCP server and copies the skills for all projects. `--yes` uses the same default. To set them up in the current project only, select **Local**. See [Config scope](/docs/reference/editors#config-scope) for the details.
-
-`--yes` also keeps telemetry on and adds the Argent tools to the auto-approve lists. To turn these off, add `--no-telemetry` or `--no-allowlist`. With `--yes`, the wizard does not update an older global install. Run `argent update` to update it.
-
-The MCP server gives the agent its usage guidance in the server instructions. For all projects, the wizard writes no rule file. For one project, the wizard also writes a short rule into that project. This rule tells the agent what to do when the project uses Argent but Argent is not installed.
-
-<details>
-<summary>The wizard cannot install the skills</summary>
-
-When the wizard finds no package runner (`npx`, `pnpm dlx`, `bunx`, or `yarn dlx`) on your `PATH`, it cannot install the skills. It prints the commands to copy the skills manually. The agent can still use the skills through the Argent MCP server. To install the skills, install npm (it comes with Node.js), pnpm, or Bun. Then run the [installation wizard](#install-argent) again.
-
-</details>
+`--yes` keeps telemetry on and adds the Argent tools to the auto-approve lists. Add `--no-telemetry` or `--no-allowlist` to turn these off. With `--yes`, the wizard does not update an older global install: Run `argent update` for that. See [`argent init`](/docs/reference/cli#argent-init) for all options and [Config scope](/docs/reference/editors#config-scope) for where the wizard writes the config.
 
 ## Choose an install type
 
-| Install type                                              | What it does                                                                                                                                | Choose it when                                                                         |
-| --------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------- |
-| Global install (default)                                  | Installs `@swmansion/argent` globally, so the `argent` command is on your `PATH`. Registers the MCP server and copies the skills.           | You want one Argent version for all your projects.                                     |
-| [Project install](#share-argent-with-your-team)           | Adds `@swmansion/argent` to the `devDependencies` of the project. Writes the MCP config and the skills into the project, for you to commit. | Your team shares one Argent version through the repository.                            |
-| [Install without the wizard](#install-without-the-wizard) | Installs `@swmansion/argent` globally. Registers nothing in your editors.                                                                   | You install global packages yourself, or your agent uses the `argent` CLI without MCP. |
+| Install type                                              | What it does                                                                        | Choose it when                                       |
+| --------------------------------------------------------- | ----------------------------------------------------------------------------------- | ---------------------------------------------------- |
+| Global install (default)                                  | Puts `argent` on your `PATH`, registers the MCP server, and copies the skills       | You want one Argent version for all your projects    |
+| [Project install](#share-argent-with-your-team)           | Adds Argent to the `devDependencies` and writes the MCP config and skills to commit | Your team shares one Argent version                  |
+| [Install without the wizard](#install-without-the-wizard) | Puts `argent` on your `PATH` and registers nothing in your editors                  | You install global packages yourself, or use the CLI |
 
 ## Share Argent with your team
 
-A project install versions Argent with your repository, so every teammate gets the same setup. To skip the install type question and choose a project install, run:
+A project install versions Argent with your repository, so every teammate gets the same setup. In a project with a `package.json`, run:
 
 ```bash
 npx argent@latest init --local
 ```
-
-The project needs a `package.json`. The wizard adds `@swmansion/argent` to the `devDependencies` of the project with the package manager of the project. The MCP config that it writes starts the copy of Argent in the project.
 
 Commit these files:
 
@@ -141,14 +124,10 @@ Commit these files:
 - `.argent/install.json`
 - the skills and rules files
 
-Teammates then install the project dependencies (for example, with `npm install`). They do not run `argent init`.
-
-Pass `--global` to force the default install type in scripts. `--local` and `--global` are mutually exclusive. A non-interactive (`--yes`) run makes a global install, unless the project already has a project install.
-
-Add `--no-telemetry` to also commit a telemetry opt-out for the repository. A project install then writes `.argent/config.json` with `telemetry.enabled: false`, which turns telemetry off on every clone. See [Telemetry and privacy](/docs/reference/telemetry#opt-out-for-a-whole-repository).
+Teammates then install the project dependencies (for example, with `npm install`). They do not run `argent init`. Add `--no-telemetry` to commit a [telemetry opt-out](/docs/reference/telemetry#opt-out-for-a-whole-repository) for every clone.
 
 :::note
-With a project install, the bare `argent` command is **not** on the `PATH` of your teammates. Run `npx argent <command>` in the project instead. The dependency install builds the native dependencies of Argent (`tree-sitter`) on each computer. These are prebuilt for macOS, Linux x64, and Windows x64. Other targets compile from source and need a C/C++ toolchain.
+With a project install, the bare `argent` command is **not** on the `PATH` of your teammates. Run `npx argent <command>` in the project instead. The native dependencies are prebuilt for macOS, Linux x64, and Windows x64. Other targets need a C/C++ toolchain.
 :::
 
 ## Install without the wizard
@@ -159,75 +138,51 @@ Install the `@swmansion/argent` package globally:
 npm install -g @swmansion/argent
 ```
 
-This command puts the `argent` command on your `PATH`. It does not register the MCP server or copy the skills. Then do one of these steps:
+The `argent` package on npm is a short alias that refuses global installs, so use the full name here. This command does not register the MCP server or copy the skills. Then do one of these steps:
 
-- Run `argent init`. The wizard uses this installation, registers the MCP server, and copies the skills.
-- Register the MCP server in your editor config. The server command is `argent mcp`. See [Register the MCP server by hand](/docs/reference/editors#register-the-mcp-server-by-hand). Without skills on disk, the agent reads the bundled skills through the `get-skill` MCP tool.
-- Tell your agent to use the `argent` command without MCP. The agent runs `argent tools` to list the tools and `argent run <tool>` to call one. See the [CLI reference](/docs/reference/cli).
+- Run `argent init` to register the MCP server and copy the skills.
+- [Register the MCP server by hand](/docs/reference/editors#register-the-mcp-server-by-hand) with the command `argent mcp`.
+- Tell your agent to use the `argent` command without MCP: `argent tools` lists the tools and `argent run <tool>` calls one. See the [CLI reference](/docs/reference/cli).
 
 ### Install from a GitHub release
 
-Every release on [GitHub](https://github.com/software-mansion/argent/releases) carries the package tarball as an asset (for example, `swmansion-argent-0.38.0.tgz`). It is the same file npm serves. Download it and install it globally:
+Every [GitHub release](https://github.com/software-mansion/argent/releases) carries the same package tarball that npm serves. Download it and install it globally:
 
 ```bash
 npm install -g ./swmansion-argent-0.38.0.tgz
 argent init
 ```
 
-Argent’s own dependencies still come from your configured npm registry.
-
 ## Update Argent
 
-Argent checks npm for a new version when it starts and every 24 hours. What happens next depends on the install type:
+Argent checks for a new version on its own:
 
-- **Global install:** Argent installs the update in the background when the agent has not used Argent for 10 minutes.
-- **Project install:** The agent asks you before it updates Argent. Commit the files that the update changes, so that your team gets the same version.
+- **Global install:** Argent installs the update in the background while the agent does not use it.
+- **Project install:** The agent asks you before it updates Argent. Commit the changed files, so that your team gets the same version.
 
-If you start the tool server yourself with `argent server start`, the agent also asks before it updates Argent.
-
-To update now, run `argent update`. With a project install, run `npx argent update` in the project.
-
-To make the agent ask before every update, run `argent config set autoUpdate.enabled false`. To stay on one version, set [`ARGENT_DISABLE_UPDATE_CHECK=1`](/docs/reference/configuration#tool-server) in the environment of the tool server.
+To update now, run `argent update` (or `npx argent update` in a project install). To make the agent ask before every update, run `argent config set autoUpdate.enabled false`. To stay on one version, set [`ARGENT_DISABLE_UPDATE_CHECK=1`](/docs/reference/configuration#tool-server).
 
 ## Argent Cloud CLI
 
-[Argent Cloud](/docs/cloud/fundamentals/getting-started) hosts iOS simulators and Android emulators. Argent 0.38.0 and later include the Argent Cloud CLI on these platforms:
-
-- macOS with Apple silicon
-- Linux on x86_64 or arm64 with glibc 2.35 or later
-
-You do not install the CLI separately. To use a hosted device, run `argent cloud login`. For an iOS simulator, then run `argent cloud acquire --platform ios`. For an Android emulator, the agent reserves one when it needs it. See [Argent Cloud with Argent](/docs/cloud/integrations/argent).
+[Argent Cloud](/docs/cloud/fundamentals/getting-started) hosts iOS simulators and Android emulators. Argent 0.38.0 and later include the Argent Cloud CLI on macOS with Apple silicon, and on Linux (x86_64 or arm64) with glibc 2.35 or later. Run `argent cloud login`. For an iOS simulator, then run `argent cloud acquire --platform ios`. The agent reserves an Android emulator when it needs one. See [Argent Cloud with Argent](/docs/cloud/integrations/argent).
 
 ## Check the installation
 
-Run `argent doctor` when the agent cannot use Argent:
+Run `argent doctor` when the agent cannot use Argent (or `npx argent doctor` in a project install):
 
 ```bash
 argent doctor
 ```
 
-The command checks these items:
-
-- the `argent` command and the project install,
-- the Argent home (`~/.argent` or `ARGENT_HOME_DIR`),
-- the Argent MCP entry of each editor,
-- the skills and rules,
-- Xcode and the Android SDK Platform Tools (`adb`),
-- the Argent Cloud client and, when its daemon runs, its login.
-
-The command changes nothing, except as any Argent Cloud client command does. See [`argent doctor`](/docs/reference/cli). When all checks pass, it prints only the version line and one summary line. When a check fails, it prints a summary, then the failed checks with advice for each. Add `--verbose` to also list the passed checks.
-
-With a project install, run `npx argent doctor` in the project. With a global install, run `argent doctor` directly: Under `npx`, the `PATH` check also finds the copy that `npx` started, which your editors may not find.
+The command checks the install, the Argent MCP entry of each editor, the skills, Xcode, `adb`, and the Argent Cloud client. It prints advice for each failed check and changes nothing. Add `--verbose` to also list the passed checks. See [`argent doctor`](/docs/reference/cli#argent-doctor).
 
 ## After an Xcode update
 
-After you install or update Xcode, Xcode must install its system components. Until then, Argent does not list local iOS simulators or physical iPhones. The tools that use them fail with a message that names the Xcode to set up.
+After you install or update Xcode, Xcode must install its system components. Until then, Argent does not list local iOS simulators or physical iPhones, and the tools that use them name the Xcode to set up.
 
-If you run `xcrun simctl` or `xcrun devicectl` yourself, the command starts the install. Commands that call them (for example, `npx react-native run-ios`) also start it. The install waits for an administrator password, even when no prompt is visible.
+Do one of these steps:
 
-To install the components, do one of these steps:
+- Open that Xcode and let it install the components.
+- Run its `xcodebuild` with `sudo` (for example, `sudo /Applications/Xcode.app/Contents/Developer/usr/bin/xcodebuild -runFirstLaunch`).
 
-- Open the Xcode that Argent names and let it install the components.
-- Run the `xcodebuild` of that Xcode with `sudo` (for example, `sudo /Applications/Xcode.app/Contents/Developer/usr/bin/xcodebuild -runFirstLaunch`).
-
-Argent finds the components at the next tool call. You do not need to restart Argent.
+A command such as `xcrun simctl` or `npx react-native run-ios` can also start the install. It then waits for an administrator password, even when no prompt is visible. You do not need to restart Argent afterward.

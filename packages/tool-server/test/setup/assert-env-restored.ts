@@ -7,10 +7,11 @@ import { afterAll } from "vitest";
 // each file gets its own fork, so a suite that leaves a variable naming a
 // deleted directory takes the evidence with it when the fork exits.
 //
-// Registered as a setup file, this afterAll is the last one to run for every
-// test file — vitest's default `sequence.hooks: "stack"` unwinds in reverse
+// Registered as a setup file, this afterAll runs after every hook of the test
+// file itself — vitest's default `sequence.hooks: "stack"` unwinds in reverse
 // registration order, and a setup file registers before the test module is
-// imported — so it sees whatever the file's own hooks left behind.
+// imported — so it sees whatever the file's own hooks left behind. Setup files
+// listed before this one unwind after it.
 
 /** The variables a suite here changes and must put back. */
 export const SCOPED_ENV_VARS = ["HOME", "USERPROFILE", "PATH"];

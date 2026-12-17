@@ -2,44 +2,55 @@
 sidebar_position: 2
 sidebar_label: Tools
 title: Tools reference
-description: Argent gives the AI coding agent its capabilities as MCP tools. This page lists the tools for devices, interaction, debugging, profiling, e2e tests, and more.
+description: Argent gives the AI coding agent its capabilities as MCP tools. This page lists the tools for devices, interaction, debugging, profiling, E2E tests, and more.
 sidebar_custom_props:
   icon: wrench
 ---
 
 # Tools reference
 
-Argent exposes its capabilities to the coding agent as MCP tools. You rarely call these by hand, but knowing what exists tells you what you can ask for.
+Argent gives the coding agent its capabilities as MCP tools. This page lists each tool with its parameters, limits, and platform support, so you know what you can ask the agent to do.
 
 Run `argent tools` to list them from the terminal, `argent tools describe <name>` for the full schema of one, and `argent run <name>` to invoke one directly.
 
 ## Devices and apps
 
-| Tool                         | Description                                                                                                                                                                                                             |
-| ---------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `list-devices`               | List iOS simulators, Android emulators and devices, Chromium apps, Mac apps, Vega (Fire TV) devices, and, with the `harmonyos` flag, HarmonyOS phones and emulators                                                     |
-| `boot-device`                | Boot a simulator, emulator, Vega Virtual Device, or, with the `harmonyos` flag, a HarmonyOS emulator, spawn an Electron app, or start a Mac app                                                                         |
-| `release-device`             | End the [device claim](#device-claims) of the session                                                                                                                                                                   |
-| `launch-app`                 | Open an app by bundle id (iOS) or package name (Android)                                                                                                                                                                |
-| `restart-app`                | Terminate then relaunch an app                                                                                                                                                                                          |
-| `reinstall-app`              | Install or reinstall an app, clearing app data and runtime permissions                                                                                                                                                  |
-| `open-url`                   | Open a URL or URL scheme on the device                                                                                                                                                                                  |
-| `settings-permissions`       | Grant, deny, or reset a runtime permission without navigating the Settings UI                                                                                                                                           |
-| `system-settings`            | Read or change [device-wide settings](#system-settings)                                                                                                                                                                 |
-| `rotate`                     | Set the device orientation to portrait or either landscape                                                                                                                                                              |
-| `fold`                       | Fold or unfold a foldable iOS simulator or Android emulator to a posture or a hinge angle                                                                                                                               |
-| `shake`                      | Shake the device                                                                                                                                                                                                        |
-| `network-conditions`         | Add latency, limit the download and upload speed, or set the network offline                                                                                                                                            |
-| `button`                     | Press a hardware button: home, back, power, volume, app switch, action button                                                                                                                                           |
-| `tv-remote`                  | Press a TV remote or D-pad button on Apple TV, Android TV, or Vega                                                                                                                                                      |
-| `stop-simulator-server`      | Stop the transport session for one device and free its resources                                                                                                                                                        |
-| `stop-all-simulator-servers` | Stop the services Argent runs for a device: simulator servers, native devtools, TV daemons, screen recordings, profilers, debugger sessions, network capture and its requests (not on Vega), the Android throttle proxy |
-| `stop-metro`                 | Stop the Metro bundler listening on a given port                                                                                                                                                                        |
+| Tool                         | Description                                                                                                                                                                                                                             |
+| ---------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `list-devices`               | List iOS simulators, Android emulators and devices, Chromium apps, Mac apps, Vega (Fire TV) devices, and, with the `harmonyos` flag, HarmonyOS phones and emulators                                                                     |
+| `boot-device`                | Boot a simulator, emulator, Vega Virtual Device, or, with the `harmonyos` flag, a HarmonyOS emulator, spawn an Electron app, or start a Mac app                                                                                         |
+| `shutdown-device`            | Shut down an iOS simulator or Android emulator. Argent first stops the services that it runs for the device                                                                                                                             |
+| `release-device`             | End the [device claim](#device-claims) of the session                                                                                                                                                                                   |
+| `launch-app`                 | Open an app by bundle id (iOS) or package name (Android)                                                                                                                                                                                |
+| `list-apps`                  | List the apps installed on an iOS or Apple TV simulator or an Android device                                                                                                                                                            |
+| `restart-app`                | Terminate then relaunch an app                                                                                                                                                                                                          |
+| `reinstall-app`              | Install or reinstall an app, clearing app data and runtime permissions                                                                                                                                                                  |
+| `clear-app-data`             | Delete the data of an installed app without a reinstall, and optionally reset the iOS simulator keychain                                                                                                                                |
+| `uninstall-app`              | Uninstall an app and its data from an iOS simulator, iPhone, or Android device. On iOS, its keychain items stay                                                                                                                         |
+| `open-url`                   | Open a URL or URL scheme on the device                                                                                                                                                                                                  |
+| `settings-permissions`       | Grant, deny, or reset a runtime permission without navigating the Settings UI                                                                                                                                                           |
+| `system-settings`            | Read or change [device-wide settings](#system-settings)                                                                                                                                                                                 |
+| `rotate`                     | Set the device orientation: portrait, either landscape, or upside down                                                                                                                                                                  |
+| `fold`                       | Fold or unfold a foldable iOS simulator or Android emulator to a posture or a hinge angle                                                                                                                                               |
+| `shake`                      | Shake the device                                                                                                                                                                                                                        |
+| `biometrics`                 | Simulate Face ID, Touch ID, or a fingerprint: enroll, then present a matching or a different face or finger                                                                                                                             |
+| `network-conditions`         | Add latency, limit the download and upload speed, or set the network offline                                                                                                                                                            |
+| `button`                     | Press a hardware button: home, back, power, volume, app switch, action button                                                                                                                                                           |
+| `tv-remote`                  | Press a TV remote or D-pad button on Apple TV, Android TV, or Vega                                                                                                                                                                      |
+| `stop-simulator-server`      | Stop the transport session for one device and free its resources                                                                                                                                                                        |
+| `stop-all-simulator-servers` | Stop the services Argent runs for a device: simulator-server, native devtools, accessibility, TV daemons, Chromium CDP, screen recordings, profilers, debugger sessions, network capture (not on Vega), throttling, device log captures |
+| `stop-metro`                 | Stop the Metro bundler listening on a given port                                                                                                                                                                                        |
+| `device-logs-start`          | Start a capture of the native system log of an iOS simulator or Android device. See [Device logs](#device-logs)                                                                                                                         |
+| `device-logs`                | Read the captured native log lines, filtered and from a cursor                                                                                                                                                                          |
+| `device-logs-stop`           | Stop the native log capture and drop its lines                                                                                                                                                                                          |
 
 `list-devices` returns `devices` and, when one applies, `notes`. Each device has a `platform`, a `kind`, and a `state`:
 
 - An Android AVD that does not run is an entry with kind `avd`, state `stopped`, and no serial. `boot-device` starts it by its `avdName`.
 - An AVD that runs is listed once, as its emulator with kind `emulator` and a serial.
+- An Argent Cloud Android preset has kind `cloud`, state `stopped`, `cloud: true`, and `udid` set to `argent-cloud:android:<preset>`. Each preset includes `formFactor`, `screen`, `apiLevels`, and `foldable: true` on foldables.
+- Without a catalog, `list-devices` shows one generic entry (`udid: "argent-cloud:android"`) while no hosted Android emulator runs.
+- A running Argent Cloud Android emulator has kind `device`, `cloud: true`, `instanceId`, optional `config`, and `foldable: true` when foldable.
 - A Chromium app has kind `app`. An iOS simulator, local or remote, has kind `simulator`.
 
 `notes` is a list of short texts for the agent. Each note applies only to this call:
@@ -69,10 +80,15 @@ The SDK and `argent run` return the full JSON object.
 
 `launch-app` and `restart-app` accept `launchArgs`, a list of arguments that Argent passes to the app process at launch. For example, `["-FeatureFlag", "YES"]` overrides a UserDefaults value. `launchArgs` works on Apple simulators, physical iPhones, and Mac apps. Other targets ignore it. If the app already runs, `launch-app` terminates it first, so that the app gets the arguments. On a local iOS simulator, the tool fails if that termination does not finish within 15 seconds. On a remote simulator, `launch-app` and `restart-app` fail if the termination fails for a reason other than the app not running, and launch nothing. On a physical iPhone, the app sees `--` before the arguments. UserDefaults overrides still apply. On a Mac app, `launch-app` applies `launchArgs` only when it starts the app. See [Mac apps](#mac-apps).
 
+`list-apps` returns `apps`, sorted by `bundleId`. Each app has a `bundleId` and `system`. By default, the list has only the apps that the user installed. Set `includeSystem: true` to also list the apps of the operating system. On an iOS or Apple TV simulator, each app also has a `name` and a `version`. On Android, Argent does not read the name or the version, and the list includes the helper apps that Argent installs. On Android, `includeSystem: true` lists every package, including packages with no app to open, such as resource overlays. `list-apps` works on local iOS and Apple TV simulators and on Android emulators and devices, including Android TV. It does not support Fire TV (Vega).
+
 `reinstall-app` uninstalls the app first, so Argent checks the app at `appPath` before the uninstall. The tool fails and keeps the installed app when one of these checks fails:
 
 - `appPath` does not exist, or it is not a `.app` directory (iOS), an `.apk` file (Android), a `.vpkg` file (Vega), or a `.hap` file (HarmonyOS).
 - `bundleId` does not match the bundle id in the `.app`, the package name in the `.apk`, or the bundle name in the `.hap`. On a remote simulator, Argent does not compare the bundle id.
+- On Android, the `.apk` has native code, and none of it is for an ABI that the device runs. An example is an `.apk` with only `x86_64` libraries on an `arm64-v8a` phone.
+
+On Android, an x86 emulator can install an `.apk` that has only ARM native code, and runs that code through translation. The app is then slower than on a device of its own architecture, and some native code can crash. In this case, the tool installs the `.apk` and returns a `warning`. Build the `.apk` with the ABI of the emulator (for example, `x86_64`) to get full speed. Argent compares the `lib/<abi>/` directories in the `.apk` with the `ro.product.cpu.abilist` property of the device. If Argent cannot read one of them, it does not make this check.
 
 On Android, Argent also checks the device after the uninstall. If the package is still on the device, the tool fails and does not install the `.apk`. These packages stay after the uninstall:
 
@@ -84,17 +100,53 @@ If Argent cannot check the device after the uninstall, the tool also fails and d
 
 On a local iOS simulator, the tool fails and does not install the `.app` if the uninstall does not finish within 30 seconds.
 
-On a local iOS simulator, `boot-device`, `launch-app`, `restart-app`, `reinstall-app`, and `open-url` give `error_kind: "timeout"` when a `simctl` step does not finish within its time limit. The message names the step and the limit. On a remote simulator, `launch-app` and `restart-app` do the same for an Argent Cloud client step that does not finish within 30 seconds.
+On Android, `uninstall-app` removes only the update of a system app that has one, such as Chrome or Gmail on most phones. The app goes back to the version that came with the device, and the result has `updateRemoved: true` and a `note`. Android also deletes the data of the app when the update was a newer version. When the device reports the versions, the `note` says whether Android deleted the data.
+
+Some system apps, such as Chrome, run from a copy that Android unpacks to the device storage. When such an app has no update, the uninstall unpacks the same version again: the tool fails, and the app and its data stay. In an E2E test, a `tool: uninstall-app` step with `updateRemoved: true` in its result fails, because the app is still installed.
+
+#### Install from a URL on an Argent Cloud Android emulator
+
+On a running Argent Cloud Android emulator, `reinstall-app` takes `appUrl` in place of `appPath`. `appUrl` is the `https://` URL of an `.apk`. The emulator downloads the file, so the file does not pass through your computer. The emulator sends no header and no login, so use a public link or a presigned link. With `sha256`, the install fails unless the download has that SHA-256 hash. A URL with a user name or a password, a URL of an `.aab` or `.apks` file, and a zip that contains the `.apk` are refused.
+
+Argent has no file to check before the uninstall. So when the app is already on the emulator, Argent first installs the `.apk` from the URL over it, and uninstalls the app only after that install worked. The emulator then downloads and installs the `.apk` a second time, into a clean state. The tool fails and keeps the installed app in these cases:
+
+- The emulator cannot download the file, or the hash does not match.
+- The package manager refuses the `.apk`. One exception is a refusal that names only a signature conflict with the installed `bundleId`. In that case, Argent uninstalls the app and installs the new build.
+- The `.apk` has a different package name than `bundleId`. Android then keeps the `.apk` installed under its own package name.
+
+The tool also fails, and uninstalls nothing, in these cases. Download the `.apk` and pass its path as `appPath` instead:
+
+- The device is not a running Argent Cloud Android emulator that this tool-server started. A local emulator and a phone do not take `appUrl`.
+- The Argent Cloud client that comes with Argent does not install from a URL yet. Update Argent.
+- The image of the emulator does not fetch a URL yet.
+- The `.apk` at the URL is an older version than the installed app, and the package manager refuses the downgrade.
+
+If the install after the uninstall fails (for example, the connection drops), the app is no longer on the emulator. The error says so.
+
+When the emulator installs the `.apk` with a warning, the result contains `warning`. An example is an `.apk` with only `arm64-v8a` native code on an `x86_64` emulator: the emulator runs that code through translation, and the app is slower.
+
+On a local iOS simulator, `boot-device`, `launch-app`, `restart-app`, `reinstall-app`, `uninstall-app`, and `open-url` give `error_kind: "timeout"` when a `simctl` step does not finish within its time limit. The message names the step and the limit. On a remote simulator, `launch-app` and `restart-app` do the same for an Argent Cloud client step that does not finish within 30 seconds.
 
 On Android, `launch-app` and `restart-app` start the app with `am start -W`. Android waits until the app draws its first screen. On most devices, Android stops waiting after 10 seconds. A slow cold start can take longer. Then Android prints `Status: timeout`. Android started the app, but the app can still show a blank or splash screen. In this case, the tool succeeds and returns a `note`. Wait for the screen of the app before the next action. The tool fails when Android does not start the app (for example, when the activity does not exist).
 
 On a local iOS simulator, `boot-device` fails if `simctl list` does not answer within 10 seconds, because Argent cannot read the state of the simulator. In that case, `list-devices` returns a note that says that the list can be incomplete.
+
+On a local iOS simulator, the first time a custom URL scheme opens an app, iOS can show an “Open in …?” prompt before it opens the URL. In that case, `open-url` returns `opened: false` and a `pendingAlert` with the title and buttons of the prompt. Answer it with `gesture-tap` using the attached element tree (or call `describe` first if none is attached; CLI and SDK callers can also use `alert`). On Android, when more than one app handles a URL, Android shows a list of apps to choose from, and `open-url` still returns `opened: true`.
 
 On Chromium, `open-url` fails when the URL does not load a page, start a download, or run as a `javascript:` URL. Examples are a URL with no scheme, an unknown scheme, `tel:`, `mailto:`, a host that does not resolve, a response with no content, and a navigation that a `beforeunload` handler on the current page cancels. An HTTP error status such as 404 does not make the tool fail, even when Chromium shows its own error page for it. In headless Chrome, a 401 that asks for credentials makes the tool fail.
 
 On Chromium, when every tab or window is closed, `list-devices` still lists the browser or Electron app with an empty title and URL. `open-url` then opens a tab first, and other tools fail with `CHROMIUM_CDP_NO_PAGE_TARGET`. An Electron app cannot open a tab, so `open-url` fails there too.
 
 `stop-metro` returns `stopped: true` when it sends SIGTERM to every listening process it finds, or the process has already exited, and `stopped: false` when it finds none. The tool fails if it cannot read the port, if it finds a listener but not the process that owns it, or if it cannot signal a listener it found (for example, with EPERM). On macOS, the tool detects a listener that belongs to another user only when it sees no other listener on the port, so that listener can still hold the port after `stopped: true`.
+
+On Argent Cloud Android, `boot-device` reserves or reuses a hosted emulator when `udid` is `argent-cloud:android` or `argent-cloud:android:<preset>`:
+
+| `boot-device` parameter | Description                                                                                                                                    |
+| ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| `androidApiLevel`       | Android API level to run (for example, `34`, `35`, or `36`).                                                                                   |
+| `androidScreen`         | Custom display size in pixels (`width`, `height`, and optional `density` in DPI). Dimensions must be even numbers. Not supported on foldables. |
+
+Argent keeps one hosted Android emulator per distinct configuration, up to your plan limit, and reports the resolved configuration in `cloud.config`. Passing `force: true` replaces only the matching emulator.
 
 On Android, `boot-device` accepts two parameters that let several emulators run one AVD at the same time (for example, one emulator per agent):
 
@@ -169,13 +221,14 @@ On a remote iOS simulator:
 - The `fold` result does not give the size of the panel.
 - A fold made outside Argent must go through the `fold` command of the Argent Cloud client: `argent cloud fold`, or `argent-cloud fold` of a standalone client.
 
-On an Android emulator:
+On an Android emulator (local or hosted on Argent Cloud):
 
+- Pass the running `adb` serial from `list-devices` or `boot-device`. A hosted Argent Cloud emulator connects over loopback `adb` (`kind: "device"`) and folds through the Argent Cloud client.
 - The result gives `deviceState` (`CLOSED`, `HALF_OPENED`, or `OPENED`) and the matching `posture`.
 - Argent dismisses a lock screen that the fold to closed shows, if it has no PIN or password.
 - The result has a warning if the screen is off or the lock screen shows after the fold.
-- On a generic foldable profile, closed shows only the left part of the display, and `describe` frames do not match taps. Use a Pixel Fold profile to test the cover panel.
-- A physical device and an emulator without a hinge reject the call.
+- On a generic foldable profile, closed shows only the left part of the display, and `describe` frames do not match taps. Use a Pixel Fold profile (local AVD or `argent-cloud:android:pixel_fold`) to test the cover panel.
+- A physical device, an emulator without a hinge, and a stopped `argent-cloud:android:<preset>` target reject the call.
 
 Argent supports physical iPhones. Physical iPads are not supported. `list-devices` shows a physical iPhone as an iOS entry with kind `device`. The state is `connected` when the device is reachable over USB or the network. The state is `paired` when the device is remembered but unreachable. Argent never selects a physical device automatically. Specify its UDID.
 
@@ -190,7 +243,20 @@ See [Physical devices](/docs/features/physical-devices#physical-iphones) for sig
 
 A device that is not running does not get the fields.
 
-All agents that use the same Argent installation share one tool-server. Thus, a different agent can be the agent that uses the device. The fields are for information only, and Argent does not refuse a device because of them. The fields do not show devices that other Argent installations or other programs use. Tools that only run a platform command, such as `reinstall-app`, do not count as use. Native profiling, `native-network-logs` and `network-conditions` on Android, and screen recording do not count as use. On a Mac app, `native-profiler-start` counts as use. On Android, `keyboard` does not count as use, and `describe` counts only when the Argent helper app reads the screen. On Android TV, `tv-remote` does not count as use. On a local device, `screen-recording-start` counts as use. `boot-device` does not count as use while the device boots. A debugger session does not count as use when the agent connects it with a `logicalDeviceId`. This occurs when two or more devices share one Metro server. A HarmonyOS device never gets the fields. On a Vega device, only debugger tools and network tools count as use.
+All agents that use the same Argent installation share one tool-server, so the user of the device can be a different agent. The fields are for information only, and Argent does not refuse a device because of them. They do not show devices that other Argent installations or other programs use.
+
+These calls do not count as use:
+
+- Tools that only run a platform command, such as `reinstall-app`.
+- Native profiling, screen recording, and on Android `native-network-logs` and `network-conditions`. Exceptions: `native-profiler-start` on a Mac app and `screen-recording-start` on a local device count as use.
+- `keyboard` on Android, and `describe` on Android when the Argent helper app does not read the screen.
+- `tv-remote` on Android TV.
+- `boot-device` while the device boots.
+- A debugger session that the agent connects with a `logicalDeviceId`, which happens when two or more devices share one Metro server.
+
+A HarmonyOS device never gets the fields. On a Vega device, only debugger tools and network tools count as use.
+
+Another program can read when Argent last used each device, without a tool call. See [`GET /device-usage`](/docs/reference/tool-server-api#get-device-usage).
 
 With `macos-apps` enabled, `list-devices` includes Mac apps that Argent started and that are still running. See [Mac app IDs and kinds](#start-and-restart-an-app).
 
@@ -227,7 +293,7 @@ Use `network-conditions` with a device ID from `list-devices`. Each call replace
 | `downloadKbps`, `uploadKbps` | Speed limits in kilobits per second. Omit a limit for full speed in that direction.                                                                  |
 | `offline`                    | Use `true` to simulate a loss of connectivity.                                                                                                       |
 
-Conditions can carry over to later steps and e2e tests. To reset, keep `udid` and, on iOS, `bundleId`. Omit the conditions. `offline: false` without other conditions also resets. The result gives `conditions` (`null` after reset) and `scope`. Physical devices are unsupported.
+Conditions can carry over to later steps and E2E tests. To reset, keep `udid` and, on iOS, `bundleId`. Omit the conditions. `offline: false` without other conditions also resets. The result gives `conditions` (`null` after reset) and `scope`. Physical devices are unsupported.
 
 **iOS simulator, local or remote (`app`).** Requires a non-system app connected to native devtools. If the result includes a `status`, follow its `message`. Argent shapes intercepted HTTP and HTTPS traffic, including URLSession and NSURLConnection. WebSockets and requests to the Metro port are exempt. Requests share the app’s speed limits. While online, Argent forwards requests and uploads immediately. Argent simulates upload time and download speed by delaying what the app receives. Offline mode also fails in-flight requests with error `-1009`. The app bypasses its HTTP cache while Argent shapes or inspects requests.
 
@@ -278,7 +344,7 @@ A read returns `current` with the available values and `unsupported` with the re
 
 A change returns `settings` with the verified `value`, the `previous` value, and `applies` for each requested key. `applies: "live"` means no manual relaunch is needed. For `language` and `region`, Argent returns `applies: "relaunch"`. Apply those settings before launch, or call `restart-app` before checking the running app.
 
-Changes persist across tests and tool-server restarts. If the returned `restore` map has entries, pass it as `settings` in another call to restore those values. In an e2e test, use a [shutdown step](/docs/reference/e2e-yaml#system-settings). Argent reports values it cannot set as `{ "other": "<raw value>" }`. Check `notes` for side effects and any values that `restore` omits.
+Changes persist across tests and tool-server restarts. If the returned `restore` map has entries, pass it as `settings` in another call to restore those values. In an E2E test, use a [shutdown step](/docs/reference/e2e-yaml#system-settings). Argent reports values it cannot set as `{ "other": "<raw value>" }`. Check `notes` for side effects and any values that `restore` omits.
 
 On Android, turning on airplane mode also turns off Bluetooth. If one call sets airplane mode and Wi-Fi or mobile data, Argent applies airplane mode first. Include any Wi-Fi or mobile data settings you need to restore in the original call. Turning location services off can open a dialog on devices with Google Play services. Dismiss it before continuing.
 
@@ -294,26 +360,113 @@ Argent checks support for every requested setting before writing. `SYSTEM_SETTIN
 
 A failure during a change can leave some settings changed. Use the undo arguments in the error, when available, before retrying.
 
+### Device logs
+
+`device-logs-start` captures the native system log of an iOS simulator (`log stream`) or an Android emulator or phone (logcat). The capture starts at the call. On Android, Argent writes one line with the tag `argent` to the device log. The line marks where the capture begins, and the capture leaves it out. The tool fails if the log process does not start, for example on a shut-down simulator. It continues until `device-logs-stop` or `stop-all-simulator-servers` stops it. The result has a `cursor`.
+
+| Parameter | Tool                | Meaning                                                                                                                    |
+| --------- | ------------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| `grep`    | `device-logs-start` | Case-insensitive regular expression. The capture keeps only the matching lines. Use it on iOS simulators, which log a lot. |
+| `since`   | `device-logs`       | The `cursor` from `device-logs-start` or from an earlier read. The tool returns only the lines from that point.            |
+| `grep`    | `device-logs`       | Case-insensitive regular expression. The tool returns only the matching lines.                                             |
+| `limit`   | `device-logs`       | The number of matching lines to return, from 1 to 2000. Defaults to 200. With `since`, the oldest come first.              |
+| `clear`   | `device-logs`       | Use `true` to drop the captured lines up to the returned `cursor` after the read.                                          |
+
+Argent keeps the newest 20,000 lines. Lines longer than 16,384 characters are cut. Without `since`, a read returns the newest matching lines. A read returns at most about 50,000 characters. Each read returns a new `cursor`. The result can also have these fields:
+
+- `omitted`: The number of matching lines that the read left out. With `since`, the next read from the new `cursor` returns them.
+- `dropped`: The number of lines after `since` that left the buffer before the read.
+- `stopped`: The reason that the capture process ended.
+
+Each value of a [secret](/docs/reference/configuration#secrets) shows as its `{{secret:NAME}}` placeholder in the returned lines, while each line's time, level, and IDs stay as logged. The `grep` of `device-logs-start` and `device-logs` matches the placeholder; see [Secrets in tool results](/docs/reference/configuration#secrets-in-tool-results).
+
+A second `device-logs-start` with the same `grep` keeps the capture and its lines. A different `grep` starts a new capture. A new capture on the device continues the count, so a `cursor` from the earlier capture still works.
+
+### Telephony
+
+`telephony` simulates an incoming phone call or SMS on an Android emulator. iOS simulators, physical devices, and Android TV emulators are unsupported. MCP does not list `telephony`; call it with the SDK, `argent run telephony`, or an E2E `tool:` step. Pass the `udid`, an `action`, and the `phoneNumber` of the caller or sender. A `phoneNumber` has digits and an optional leading `+`.
+
+| `action` | Effect                                                    |
+| -------- | --------------------------------------------------------- |
+| `call`   | Rings the emulator with a call from `phoneNumber`         |
+| `accept` | Answers the call from `phoneNumber`                       |
+| `hangup` | Ends the call from `phoneNumber`                          |
+| `sms`    | Delivers `message` from `phoneNumber` to the messages app |
+
+The result gives `action` and `phoneNumber`. Use a call to test how the app handles an interruption. Use an SMS to test how the app reads a verification code.
+
+An SMS `message` can span several lines, for example a verification code with the app hash on its own line. The emulator drops most emoji, such as 😀, so the tool refuses a `message` that holds one. A `message` can have up to about 4,000 bytes. `hangup` does not check that a call from `phoneNumber` exists, so it also succeeds for a mistyped number.
+
+### Biometrics
+
+`biometrics` simulates Face ID, Touch ID, and fingerprint input on an iOS simulator or an Android emulator. Physical devices and TVs are unsupported. Send `match` or `fail` while the app shows its biometric prompt.
+
+| `action`   | iOS simulator                                 | Android emulator                                                  |
+| ---------- | --------------------------------------------- | ----------------------------------------------------------------- |
+| `enroll`   | Turns on Face ID or Touch ID enrollment       | Unsupported. The error gives the steps to enroll                  |
+| `unenroll` | Turns off the enrollment                      | Unsupported. The error gives the steps to remove the fingerprints |
+| `match`    | Presents an enrolled face or finger           | Touches the finger `fingerId`. The default is 1                   |
+| `fail`     | Presents a face or finger that does not match | Touches the finger `fingerId`. The default is 2                   |
+
+On iOS, the result gives `enrolled`, the enrollment state after the call. Argent sends both the Face ID event and the Touch ID event. The simulator uses the event for its hardware. Argent refuses `match` and `fail` when nothing is enrolled. A reboot of the simulator turns enrollment off, so call `enroll` again after a reboot.
+
+On Android, the result gives `fingerId`. To enroll a fingerprint on the emulator:
+
+1. Set a screen lock: `adb shell locksettings set-pin 1111`.
+2. Open the fingerprint setup: `adb shell am start -a android.settings.FINGERPRINT_ENROLL`.
+3. Enter the PIN from step 1, then tap **More**, then **I agree**.
+4. Call `biometrics` with `match` each time the setup asks for a touch. The setup enrolls finger 1.
+
+`fail` touches finger 2, which is not enrolled. If you enroll more fingers, pass a `fingerId` that is not enrolled. To remove the fingerprints, clear the screen lock with `adb shell locksettings clear --old 1111`, or remove them in Settings.
+
+### Clear app data
+
+`clear-app-data` stops an app and deletes its data. The app stays installed. Pass the `udid` and the `bundleId` (the package name on Android). Launch the app again with `launch-app`.
+
+| Target                     | What Argent deletes                                                                                                        |
+| -------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| iOS simulator              | The data container of the app: documents, preferences, caches, and other files. The app also loses its privacy permissions |
+| Android emulator or device | All data of the app (`pm clear`). The app also loses its runtime permissions                                               |
+
+On an iOS simulator, `resetKeychain: true` also resets the simulator keychain. The keychain holds the items of all apps on the simulator and keeps them after an uninstall. Use it when the app keeps a sign-in token in the keychain. Android does not accept `resetKeychain`.
+
+The result gives `bundleId`, `cleared`, and `keychainReset` when the keychain was reset. The tool fails when the app is not installed, when the iOS simulator is not booted, and for an iOS system app without a dedicated data container (such as Settings, or unsandboxed apps that share the simulator’s `data` directory).
+
 ### Device claims
 
-A device claim prevents two sessions of one tool-server from using one device:
+A device claim prevents two sessions from using one device, also when they use different tool-servers:
 
 - Each MCP connection is one session. Subagents that use the MCP connection of their editor share its session.
 - A CLI or SDK process is a session when `ARGENT_SESSION` is set. Processes with the same value share one session. This session is different from the session of an MCP connection.
 - A tool call that names a device claims the device for its session. `e2e-execute` without `device` and `native-profiler-launch-analysis` without `device_id` claim the device that they select. `e2e-execute` also claims each Chromium instance that it starts, until the run ends. `boot-device` claims the device that it starts, restarts or reuses, also when the call names an AVD, image or app path. By `avdName`, it claims the running emulator that it reuses or restarts before it does so.
-- A call from a different session to a claimed device fails with `DEVICE_IN_USE`. The error names the device and does not name the other session. Two MCP connections (such as two editors or two agent CLIs) cannot use one device at the same time.
-- A call without a session claims no device and is never refused, also when it names a device.
-- `list-devices` adds `claim: "this session"` or `claim: "another session"` to a claimed device.
-- Each tool-server keeps its own claims, and each [Argent home](/docs/reference/configuration#argent-home) starts its own tool-server. A session of a different tool-server (such as one with a different `ARGENT_HOME_DIR`) does not see them.
+- A call from a different session to a claimed device fails with `DEVICE_IN_USE`. When a session of the same tool-server claims the device, the error names that session, the time it claimed the device, whether it holds the device with `claim-device` and `hold` or through its tool calls, and when the claim ends. When a session waits for the device with `claim-device`, the error also names that session, which gets the device next. Two MCP connections (such as two editors or two agent CLIs) cannot use one device at the same time.
+- A call without a session claims no device and is never refused, also when it names a device. While it runs, a different tool-server does not take the device.
+- `list-devices` adds `claim: "this session"` or `claim: "another session"` to a claimed device. For a claim of another session of the same tool-server, it also adds `holder` with the `session`, the time it claimed the device (`since`), `hold` (`true` for a claim held with `claim-device` and `hold`, otherwise `false`), and the seconds until the claim ends without another call of that session (`endsInSeconds`, absent while a call of that session runs, unless the claim is held or a capture runs). A free device that another session of the same tool-server waits for with `claim-device` shows `claim: "another session"`.
+- A CLI or SDK session can call `claim-device` with `udid` before it uses a device. With `hold`, the claim outlasts the 60 idle seconds described below. With `waitSeconds` (at most 240), the call waits for another session, also one of a different tool-server, to free the device and fails with `DEVICE_IN_USE` only when the time runs out. That error starts with how long the call waited, for example `Still in use after waiting 120 s.` Sessions of one tool-server that wait for one device get it in the order they start waiting, and a call from another session of that tool-server meanwhile fails with `DEVICE_IN_USE`. For example, `ARGENT_SESSION=build-42 argent run claim-device --udid <UDID> --hold --waitSeconds 120`. `claim-device` fails for a device that `list-devices` does not show and for an Argent Cloud emulator. A held claim ends with `release-device`, a restart of the tool-server, or 60 minutes without a call of the session to the device. For an Android emulator, a Chromium instance, or an Android phone, a new boot of the device also ends it. `shutdown-device` ends a plain claim of the session and keeps a held one, so a held iOS simulator stays with the session through a shutdown and a new boot, and a different tool-server does not take it meanwhile. To keep the device longer without other calls, call `claim-device` again. While a claim is held, the tool-server does not stop after its idle timeout and does not install an automatic update. A held claim whose session is gone thus keeps a tool-server that Argent started on demand running and holds back automatic updates for up to 60 minutes. `claim-device` needs `ARGENT_SESSION`. MCP does not list `claim-device`.
+- The tool-servers of one user share their claims. Each [Argent home](/docs/reference/configuration#argent-home) and each install starts its own tool-server. A call to a device that a different tool-server claims fails with `DEVICE_IN_USE`, and the error says when that claim ends. A tool-server that does not answer within 3 seconds claims no device for that call.
 
 A claim ends when one of these events occurs:
 
-- The session calls `release-device`. With `udid`, the call releases that device. A call without `udid` releases all devices of the session—for example, `argent run release-device`. A device with a call of the session in progress stays claimed until that call ends. A release of a device that the session does not hold does nothing.
+- The session calls `release-device`. With `udid`, the call releases that device. A call without `udid` releases all devices of the session—for example, `argent run release-device`. A device with a call of the session in progress stays claimed until that call ends. A release of a device that the session does not hold, or a second release, does nothing and returns an empty `released` list. Without a session, `release-device` fails.
 - The MCP connection closes, or the MCP server gets `SIGTERM`, `SIGINT` or `SIGHUP`.
-- No call of the session to the device is in progress, no network capture, screen recording or profiler session that the session started on the device runs, and the last call ended more than 60 seconds ago. This also frees the device of an MCP server that was killed. A capture runs from a successful `network-capture-start`, `screen-recording-start`, `react-profiler-start` or `native-profiler-start`, also one recorded with `e2e-add-step`, until the matching stop call, for at most 30 minutes. A screen recording runs for at most its `timeLimitSeconds`. A live e2e recording keeps the claim of the session that started it, until the recording ends or for 30 minutes after its last call. When a capture reaches its limit, the 60 seconds count from that moment, so the session can still call the stop tool. `stop-all-simulator-servers` ends the captures on the devices that it stops. A `react-profiler-start` that answers `already_running` starts no capture.
+- No call of the session to the device is in progress, no network capture, screen recording or profiler session that the session started on the device runs, and the last call ended more than 60 seconds ago, or more than 60 minutes ago for a claim held with `claim-device`. This also frees the device of an MCP server that was killed. A capture runs from a successful `network-capture-start`, `screen-recording-start`, `react-profiler-start` or `native-profiler-start`, also one recorded with `e2e-add-step`, until the matching stop call, for at most 30 minutes. A screen recording runs for at most its `timeLimitSeconds`. A live E2E recording keeps the claim of the session that started it, until the recording ends or for 30 minutes after its last call. When a capture reaches its limit, the 60 seconds count from that moment, so the session can still call the stop tool. `stop-all-simulator-servers` ends the captures on the devices that it stops. A `react-profiler-start` that answers `already_running` starts no capture.
+- A call of the session fails with `DEVICE_NOT_CONNECTED` because its local iOS simulator or Android device shut down, disconnected, or does not exist. A call that is still running when its device goes away stops within a few seconds with this error. A claim held with `claim-device` stays.
 - A different emulator, Chromium instance or boot of a phone now answers on the device id, and the session made no call since that start. Android gives the serial of an emulator that stopped to the next emulator on the same port, and a new Chromium instance can use the port of an old one. Argent checks this when a different session uses or lists the device.
 
-The claims are in the memory of the tool-server. A restart of the tool-server removes all claims.
+The claims are in the memory of the tool-server. A restart of the tool-server removes its own claims.
+
+When a claim or a call without a session of a different tool-server ends, the next call of a session takes the device. A call without a session takes no device: it runs next to the services of the other tool-server, and its own services stay until that tool-server takes the device next. Before a call of a session runs, the other tool-server stops its services on the device, for example the Android helper and the simulator-server, as `stop-all-simulator-servers` does for that device. This also deletes the network captures, network logs, device log captures, and profiler sessions of that tool-server on the device. Until then, the other tool-server keeps these services, so its own next call to the device does not start them again. After the hand-over, the next call on the other tool-server that reads this data (such as `view-network-logs`) gets a note with the time of the hand-over. When that call fails or is refused, the note ends its error message. A tool-server that is killed frees its devices at once. A tool-server that stops frees its devices once it has stopped its services.
+
+The tool-servers find each other in a private folder of the user: `argent-leases` in the macOS user temp folder (`getconf DARWIN_USER_TEMP_DIR`), and `/tmp/argent-leases-<uid>` on Linux. Each tool-server keeps its own claims in these cases:
+
+- On Windows.
+- On macOS, `getconf DARWIN_USER_TEMP_DIR` fails.
+- The tool-server cannot create the folder, or the folder belongs to a different user or is a link.
+- The tool-server cannot listen on or connect to a socket in the folder, for example in a sandbox that blocks Unix sockets.
+- The other tool-server has a different `/tmp`, for example in a container, a snap or Flatpak app, or a systemd service with `PrivateTmp`.
+- The other tool-server is of an Argent version that does not share claims.
+
+Except on Windows, a tool-server that cannot use the folder writes a message about this to its log.
 
 ## Inspecting the screen
 
@@ -325,6 +478,8 @@ The claims are in the memory of the tool-server. A restart of the tool-server re
 | `await-screen-idle` | Block until the screen has rendered content and held it for `minStableMs`        |
 | `await-ui-element`  | Block until a UI element reaches an expected state, instead of polling in a loop |
 
+`await-screen-idle` reads the element tree every 50 ms, and every 200 ms on an Apple TV simulator. The screen is settled when the tree stays the same for `minStableMs` (250 ms by default).
+
 On an Apple TV simulator, `await-screen-idle` checks focus during keyboard transitions. tvOS can still report the old control after the keyboard opens or closes.
 
 On Android, `await-screen-idle` does not settle while an app's splash screen is showing, and returns `launching: true`. The screenshot and element tree after an action then wait up to 3 more seconds for the app to draw.
@@ -333,7 +488,7 @@ By default, `screenshot` captures an Apple TV simulator frame as JPEG and resize
 
 On Chromium, `describe` reads up to 5000 visible elements. It takes every element in the window first, then the elements nearest to the window. When the page has more, a hint tells which part is absent.
 
-`out` of `screenshot` is an absolute path. The MCP server and `argent run` save the PNG at that path on the computer that runs them. They create the missing directories and replace an existing regular file. They do not write to a directory, a device, or a pipe. If they cannot save the file, the MCP result says `Could not save to <path>` and `argent run` exits with an error. An e2e test step and the Node client write nothing. A path in `--out` of `argent run` outranks `out`.
+`out` of `screenshot` is an absolute path. The MCP server and `argent run` save the PNG at that path on the computer that runs them. They create the missing directories and replace an existing regular file. They do not write to a directory, a device, or a pipe. If they cannot save the file, the MCP result says `Could not save to <path>` and `argent run` exits with an error. An E2E test step and the Node client write nothing. A path in `--out` of `argent run` outranks `out`.
 
 On Chromium, `describe` reports a zero-area frame when a rotated container fully clips an element along one axis.
 
@@ -350,7 +505,7 @@ On Android, Chrome 158 and later does not give the page of a regular tab to the 
 - The `source` is `android-devtools+cdp` or `uiautomator+cdp`, and the `hint` tells that the page came from the DOM.
 - When the DevTools read fails, `describe` returns the accessibility tree without the page.
 
-On Android, `describe`, `fill`, e2e tests, and other tools use the Argent Android helper. The helper holds the UiAutomation connection of the device. Android allows only one UiAutomation connection for each device. While the helper runs, `uiautomator dump`, instrumented tests, and other UiAutomation tools on the device fail. Argent stops the helper after 3 minutes without a call that uses it. The next call starts the helper again. The first call after a stop takes approximately 1 second longer. While the helper runs, `screenshot` and `screenshot-diff` also use the helper and keep it running. To stop the helper at once, call `stop-all-simulator-servers` with the serial of the device in `devices`.
+On Android emulators and physical devices, `describe`, `fill`, E2E tests, and other tools use the Argent Android helper. The helper holds the UiAutomation connection of the device. Android allows only one UiAutomation connection for each device. While the helper runs, `uiautomator dump`, instrumented tests, and other UiAutomation tools on the device fail. Argent stops the helper after 3 minutes without a call that uses it. The next call starts the helper again. The first call after a stop takes approximately 1 second longer. While the helper runs, `screenshot` and `screenshot-diff` also use the helper and keep it running. To stop the helper at once, call `stop-all-simulator-servers` with the serial of the device in `devices`.
 
 On Android, the panel of an alert dialog shows `(x,y,w,h)` in `describe`. Argent finds the panel by its `parentPanel` resource ID, because Android reports no dialog role.
 
@@ -420,9 +575,20 @@ The summary lists the overall status, the percentage of changed pixels, up to 10
 | `screen-recording-start` | Start recording the screen to an h264 mp4                                                    |
 | `screen-recording-stop`  | Stop the recording and retrieve the video                                                    |
 
-`gesture-tap`, `gesture-swipe`, `gesture-scroll`, `gesture-drag`, and `gesture-custom` require position coordinates from 0 to 1, inclusive, not pixels. Argent rejects coordinates outside this range before sending input and names the invalid coordinate. This also applies to calls in `run-sequence` and e2e steps. On a local iOS simulator, `gesture-custom` accepts `edge` for a system gesture. Use `top`, `right`, `bottom`, or `left` in upright screen coordinates. Send one finger with `Down`, optional `Move` events, and `Up`. After a simulator-server restart, the first `Down` can take up to 35 seconds. The `deltaX` and `deltaY` scroll distances can be negative or greater than 1.
+`screen-recording-start` stops the recording by itself after `timeLimitSeconds` (default 180, from 1 to 600). By default, it collapses stretches where the screen does not change for 1 second (`trimStatic: false` keeps real time), and it draws touch markers (`showTouches`, not on a physical iPhone).
 
-Argent rejects a `gesture-custom` call with an empty `events` list. To observe a pressed state on a simulator or emulator, send a `gesture-custom` train that ends without `Up`. The result has `held: true` and the finger stays down, so `screenshot`, `describe` or `await-ui-element` can capture the pressed state. The next `gesture-custom` call for the same device continues that contact: start it with `Move` or `Up`. Any tool that starts a new touch, such as `gesture-tap`, `gesture-swipe` or a `gesture-custom` call that starts with `Down`, first lifts the held finger. If Argent cannot lift the held finger, the new tool fails and does not send its touch, and the next new touch tries to lift the finger again. While a `gesture-custom` call runs on a simulator or emulator, a new touch from another call waits until it ends. `screenshot` and `describe` do not wait. If no call lifts the finger, Argent lifts it after 30 seconds. If that lift fails, Argent tries again a few times, and the finger stays held until a lift succeeds, so the next new touch still lifts it first. Stopping the device's simulator-server lifts the finger if it can and then forgets it. If the simulator-server stops while a `gesture-custom` call runs, Argent does not keep the finger that call leaves down, so the next touch goes to the new simulator-server. Argent lifts the held finger at the point where it is held, so the app treats it as a real release and can activate the pressed element. To release without activating it, send `Move` away from the element and then `Up`. This does not apply to `edge` gestures or to a physical iPhone.
+Until `screen-recording-stop` returns the video, every successful result of the [session](#device-claims) that started the recording has a note that names the device. Other sessions on the same tool-server do not get this note. A call without a session gets the note only for recordings started without a session.
+
+`gesture-tap`, `gesture-swipe`, `gesture-scroll`, `gesture-drag`, and `gesture-custom` require position coordinates from 0 to 1, inclusive, not pixels. Argent rejects coordinates outside this range before sending input and names the invalid coordinate. This also applies to calls in `run-sequence` and E2E steps. On a local iOS simulator, `gesture-custom` accepts `edge` for a system gesture. Use `top`, `right`, `bottom`, or `left` in upright screen coordinates. Send one finger with `Down`, optional `Move` events, and `Up`. After a simulator-server restart, the first `Down` can take up to 35 seconds. The `deltaX` and `deltaY` scroll distances can be negative or greater than 1.
+
+Argent rejects a `gesture-custom` call with an empty `events` list. To observe a pressed state on a simulator or emulator, send a `gesture-custom` train that ends without `Up`. The result has `held: true` and the finger stays down, so `screenshot`, `describe`, or `await-ui-element` can capture the pressed state. This does not apply to `edge` gestures or to a physical iPhone.
+
+- The next `gesture-custom` call for the same device continues that contact: start it with `Move` or `Up`.
+- Any tool that starts a new touch, such as `gesture-tap`, `gesture-swipe`, or a `gesture-custom` call that starts with `Down`, first lifts the held finger. If Argent cannot lift it, the new tool fails without its touch, and the next new touch tries again.
+- Argent lifts the finger at the point where it is held, so the app treats it as a real release and can activate the pressed element. To release without activating it, send `Move` away from the element and then `Up`.
+- If no call lifts the finger, Argent lifts it after 30 seconds. If that lift fails, Argent tries again a few times, and the finger stays held until a lift succeeds.
+- While a `gesture-custom` call runs on a simulator or emulator, a new touch from another call waits until it ends. `screenshot` and `describe` do not wait.
+- Stopping the simulator-server of the device lifts the finger if it can and then forgets it. If the simulator-server stops while a `gesture-custom` call runs, Argent forgets the finger that the call leaves down, so the next touch goes to the new simulator-server.
 
 A `keyboard` call must have `text`, `key`, or `clear: true`. Argent rejects a call without them, and a call with only an empty `text`. In `keyboard`, pass `repeat` with a named `key` to press that key from 1 to 100 times in one call. Argent rejects `repeat` when `key` is omitted. Pass `clear: true` to clear the focused text field before Argent types `text`, or pass `clear: true` alone to empty the field. Argent rejects `clear: true` with `key`. TV targets, Vega, and HarmonyOS do not support `clear: true`. On physical iPhones, `clear: true` deletes up to 100 characters before the caret without readback verification and omits `cleared: true`. On Mac apps, `clear: true` presses `command+a` and then `backspace`. It deletes nothing when `command+a` does not select all the text in the field, for example in an app without an Edit > Select All menu item.
 
@@ -438,7 +604,25 @@ Each accented letter can be lowercase or uppercase. Argent types the accented le
 
 On an iOS simulator, `paste` reads the field back in the same way as `keyboard`. When the app refuses the paste, the result contains `verified: false` and a `warning`.
 
+On apksim, `paste` enters the text in the focused field and leaves the clipboard unchanged.
+
 On Chromium, `keyboard` inserts a character outside ASCII, such as `Ż` or an emoji, as text. The page receives an `input` event for it, but no `keydown` or `keyup`.
+
+### Alerts and permission prompts
+
+`alert` reads the dialog on the screen of an iOS simulator or an Android emulator or device. MCP does not list `alert`; call it with the SDK, `argent run alert`, or an E2E `tool:` step. The dialog can be a permission prompt, a system alert, or an alert of the app. With `action: "get"` (the default), the result has `present`, `title`, `message`, `buttons`, and `source` (`system` or `app`). A dialog with one text reports it as `title`.
+
+- `accept` taps the button that grants or confirms, for example Allow While Using App, Allow, or OK.
+- `dismiss` taps the button that denies or cancels, for example Don’t Allow, Deny, or Cancel.
+- `press` taps the button with the label in `button`. Case and the apostrophe style do not matter. A call with `button` and without `action` presses that button.
+
+After a tap, the result has `pressed` and `closed`. `closed: false` means that the same dialog still showed after the tap. Check it with `action: "get"` before you press again. When Argent cannot read the screen after the tap, the result has no `closed`. Argent does not press a disabled button.
+
+When a dialog has one button, `accept` taps it. `dismiss` taps a lone button only when it cancels or acknowledges the dialog, such as Cancel or OK, so it never presses Delete. In a popover, it taps outside unless that button is Cancel or similar.
+
+On iOS, an action sheet in a popover counts as a dialog. When none of its buttons dismisses it, `dismiss` taps outside the popover, away from the keyboard and the navigation and tab bars. When the keyboard leaves no such point above or below the popover, `dismiss` fails and taps nothing. A sheet and a popover without an alert, such as a tip, do not count. On Android, Argent uses the button IDs of a permission prompt, and otherwise the button labels. When no label matches, `accept` taps the positive button of an `AlertDialog` unless it cancels. A dialog without buttons, such as a list of choices or a progress dialog, also counts. A system dialog that opens from Quick Settings, such as Internet or Bluetooth, also counts. On an “isn’t responding” dialog, `dismiss` taps Wait. When no button of an `AlertDialog`, a permission prompt, or a system dialog dismisses it, `dismiss` presses back. In other cases, when no button matches, Argent taps nothing and the error lists the buttons. When no dialog shows, `accept`, `dismiss`, and `press` fail and tap nothing. When the accessibility tree is still empty, for example right after an app launches, `alert` fails and asks you to call it again.
+
+On Android, the `buttons` of a list dialog contain the choices on the screen, then the buttons of the dialog. `press` taps a choice. `accept` and `dismiss` also use the choices as buttons, so `dismiss` taps a choice named Cancel before it presses back. To show the other choices of a long list, scroll the list. In a dialog with buttons, `buttons` does not contain choices with check boxes or radio buttons. Tap such a choice with `describe` and `gesture-tap`.
 
 In `run-sequence`, Argent waits for the element tree to stop changing after some steps:
 
@@ -446,7 +630,7 @@ In `run-sequence`, Argent waits for the element tree to stop changing after some
 - An enter or escape key, or `keyboard` text that contains a newline.
 - An `await-ui-element` step with a met condition.
 
-Argent reads the element tree until two reads are equal, for at most 1 second. Then Argent applies the `delayMs` of the step and starts the next step. Argent does not wait when the next step is `await-ui-element`, because that step polls the tree itself. Argent also does not wait between two taps at the same position, so a double tap or a triple tap keeps its timing.
+Argent reads the element tree until two reads are equal, for at most 1 second. Then Argent applies the `delayMs` of the step and starts the next step. By default, `delayMs` is 0 after this wait, after a `keyboard` step, and after the last step. After other steps, the default is 100 ms. Argent does not wait when the next step is `await-ui-element`, because that step polls the tree itself. Argent also does not wait between two taps at the same position, so a double tap or a triple tap keeps its timing.
 
 Argent does this wait on a local iOS simulator, an Android device, and Chromium. On Android, the wait reads the tree through the Argent helper app only.
 
@@ -473,6 +657,7 @@ Through the MCP server and `argent run` with `--capture`, an interaction tool an
 
 Enable the `always-auto-screenshot` flag to capture an automatic screenshot after every MCP interaction tool. These limits apply:
 
+- After `run-sequence`, Argent waits at most 1.5 seconds for the screen to stop changing, as after a tap.
 - Argent waits at most 15 seconds for the screenshot and the element tree together. If a capture takes longer, the result does not include it.
 - Argent does not send a capture call again after a timeout.
 
@@ -539,7 +724,7 @@ The audio tool needs an iOS simulator on the same Mac as the tool-server or on A
 | `network-capture-stop`         | Stop network capture or mark the end of a Chromium capture window                                                                                   |
 | `await-network-request`        | Wait for a matching request in the current capture window, or check that none is sent                                                               |
 
-When the expression of `debugger-evaluate` returns a Promise, Argent waits up to 10 seconds and returns the value it resolves to. A rejection fails the call with the reason. On Vega and on React Native 0.75 and older, the result is the internal fields of the Promise. In string results, object keys, and thrown runtime exceptions, each value of a [secret](/docs/reference/configuration#secrets) shows as its `{{secret:NAME}}` placeholder; see [Secrets in tool results](/docs/reference/configuration#secrets-in-tool-results).
+When the expression of `debugger-evaluate` returns a Promise, Argent waits up to 10 seconds and returns the value it resolves to. A rejection fails the call with the reason. A Promise that is still pending after 10 seconds fails the call with `DEBUGGER_CDP_REQUEST_TIMEOUT`. On Vega and on React Native 0.75 and older, the result is the internal fields of the Promise. In string results, object keys, and thrown runtime exceptions, a secret value shows as its `{{secret:NAME}}` placeholder (see [Secrets in tool results](/docs/reference/configuration#secrets-in-tool-results)).
 
 For react-native-macos and Mac Catalyst apps, see [JavaScript debugging on a Mac app](#javascript-debugging-on-a-mac-app).
 
@@ -621,7 +806,7 @@ On Mac apps, keep `macos-app-<bundle id>` for start, stop, and JS reads. Omit `l
 
 Native logs exclude requests to the Metro port on loopback addresses and, on Android, `10.0.2.2`. Requests to Metro on a LAN address can still appear. The JavaScript log filters local Metro bundle and development traffic.
 
-Argent redacts sensitive headers. In the results of the network tools, each value of a [secret](/docs/reference/configuration#secrets) shows as its `{{secret:NAME}}` placeholder; see [Secrets in tool results](/docs/reference/configuration#secrets-in-tool-results). Text previews show up to 1,000 characters with a truncation notice when needed. Argent omits binary response bodies and binary native request bodies. If an upload is still in progress, read the details again after it ends.
+Argent redacts sensitive headers. In the results of the network tools, a secret value shows as its `{{secret:NAME}}` placeholder (see [Secrets in tool results](/docs/reference/configuration#secrets-in-tool-results)). Text previews show up to 1,000 characters with a truncation notice when needed. Argent omits binary response bodies and binary native request bodies. If an upload is still in progress, read the details again after it ends.
 
 Read native bodies before the app exits. Argent can reuse recently read bodies, up to 64 per app, subject to retention limits. On Apple platforms, some inline UTF-8 request bodies survive the process without a prior read.
 
@@ -665,7 +850,7 @@ Use `match.id` with `view-network-request-details` on the same target and port a
 - `unreadable` means Argent could not verify the check. Follow `note` and the layer notes before repeating the action and wait.
 - `cancelled` means the client ended the wait. Retry if needed.
 
-For a wait for a match, `nearMisses` shows up to three requests and which criteria they missed. A false result fails an e2e step and stops a run sequence. If a failed replay skips cleanup, stop capture before the next run. See [Network checks](/docs/reference/e2e-yaml#network-checks) for examples.
+For a wait for a match, `nearMisses` shows up to three requests and which criteria they missed. A false result fails an E2E step and stops a run sequence. If a failed replay skips cleanup, stop capture before the next run. See [Network checks](/docs/reference/e2e-yaml#network-checks) for examples.
 
 #### Check a body
 
@@ -724,7 +909,7 @@ On an iOS simulator, Argent sets an environment that loads the Argent library in
 
 On a Mac app, these tools read the app through the Argent library:
 
-- `native-describe-screen` reads the accessibility tree of the app, plus the views with an identifier that the tree does not contain. It does not take `skipClasses` or `skipClassPrefixes`.
+- `native-describe-screen` reads the accessibility tree of the app, plus the views with an identifier and the text that the tree does not contain. It does not take `skipClasses` or `skipClassPrefixes`.
 - `native-full-hierarchy`, `native-find-views`, `native-view-at-point`, and `native-user-interactable-view-at-point` inspect AppKit views.
   - SwiftUI puts the identifier and the label of a control on an accessibility element, not on a view. Thus a `native-find-views` search by `identifier` or `label` does not find SwiftUI controls. `describe` shows them.
   - When a search by `identifier` or `label` finds no view, its result has a `note` that refers to `describe`.
@@ -782,7 +967,7 @@ On a Mac, native capture requires a supported build started by Argent. Quit a co
 | `chromium-tabs`    | List, switch, open, and close tabs or `BrowserWindow`s |
 | `chromium-cookies` | Read and write cookies, including `HttpOnly` ones      |
 
-In `chromium-cookies` (`get`) and `chromium-storage` (`get`) results, each value of a [secret](/docs/reference/configuration#secrets) shows as its `{{secret:NAME}}` placeholder; see [Secrets in tool results](/docs/reference/configuration#secrets-in-tool-results).
+In the `get` results of `chromium-cookies` and `chromium-storage`, a secret value shows as its `{{secret:NAME}}` placeholder (see [Secrets in tool results](/docs/reference/configuration#secrets-in-tool-results)).
 
 ### Network capture on Chromium and Electron
 
@@ -846,7 +1031,7 @@ Argent cannot attach to a copy launched outside Argent. Save your work and quit 
 
 Argent refuses to replace a different build with the same bundle identifier, even with `force`. Quit that build or use [distinct bundle identifiers](#run-builds-from-separate-worktrees).
 
-Restarts, e2e `launch` steps, and `native-profiler-start` with `malloc_stack_logging: true` stop if the app asks whether to save changes. Answer the prompt before retrying or restarting the tool-server. Use [`file-panel`](#file-panel) for a new document’s Delete or Don’t Save prompt.
+Restarts, E2E `launch` steps, and `native-profiler-start` with `malloc_stack_logging: true` stop if the app asks whether to save changes. Answer the prompt before retrying or restarting the tool-server. Use [`file-panel`](#file-panel) for a new document’s Delete or Don’t Save prompt.
 
 An unresponsive app can be force-quit after five seconds. Check the result’s `note` for possible loss of unsaved changes.
 
@@ -907,7 +1092,7 @@ Give each build a unique bundle identifier to run worktrees in parallel:
    ```
 
 3. Give the agent the resulting `.app` path and bundle identifier, such as `com.example.notes.login`.
-4. Use that identifier in the e2e test’s `launch` step.
+4. Use that identifier in the E2E test’s `launch` step.
 
 Builds without `ARGENT_ID_SUFFIX` keep the original identifier. Set the suffix on the command line, not `PRODUCT_BUNDLE_IDENTIFIER` itself: a global override also changes CocoaPods bundle identifiers.
 
@@ -973,7 +1158,7 @@ All coordinates use the UI as the user sees it, also when the UI is landscape or
 - The tap points of `debugger-component-tree`
 - The coordinates of the gesture tools
 
-Argent reads the orientation of the UI from the device for each action. Argent uses a reading for at most one second, and reads again after `rotate`, `fold`, `button`, `launch-app`, `restart-app`, `open-url`, `terminate-app`, and `reinstall-app`. All touches of one gesture use one reading. The orientation follows the app, not the device. Thus a portrait-only app on a rotated device stays portrait.
+Argent reads the orientation of the UI from the device for each action. Argent uses a reading for at most one second, and reads again after `rotate`, `fold`, `button`, `launch-app`, `restart-app`, `open-url`, `terminate-app`, `reinstall-app`, `uninstall-app`, and `clear-app-data`. All touches of one gesture use one reading. The orientation follows the app, not the device. Thus a portrait-only app on a rotated device stays portrait.
 
 On Android, `rotate` returns when the display reports the new orientation. If the display does not turn within 3 seconds, `rotate` returns with a note. The display keeps its orientation when the app on screen is locked to one orientation or auto-rotate is off.
 
@@ -1018,6 +1203,8 @@ Set identifiers in your app:
 | React Native (Mac Catalyst) | `testID="save-button"`                                                |
 
 Argent omits identifiers generated by AppKit or SwiftUI, such as `ListRow`. A view with an identifier can appear even if it is not an accessibility element.
+
+In react-native-macos, a `Text` without a `testID` appears as an `AXStaticText` element with its text and no identifier. Text that names the nearest accessibility element around it, such as a button, appears only in the label of that element. The text names the element when the label contains it as whole words, or when the text is the label plus symbols.
 
 The tree excludes hidden, scrolled-out, or out-of-bounds elements. Native controls covered by sheets, popovers, or other app windows can also be excluded. The menu bar is separate: use [`menu-bar`](#menu-bar).
 
@@ -1138,7 +1325,7 @@ With `showTouches` enabled, the video shows the agent’s pointer, a ring for ea
 Before you start, open or restore a window and move it fully onto one display. The app must allow capture of that window. If Argent cannot capture it during recording, the video holds the last frame and `warning` gives the reason. Argent also warns when it omits a protected menu, sheet, or other overlay.
 
 - **`MACOS_APP_LIBRARY_OUTDATED`.** Run `restart-app` and try again. If the error persists, use an Argent build with native Mac recording support.
-- **Restarts.** When Argent restarts the app with `restart-app`, an e2e `launch:` step, or `boot-device` with `force`, it saves the part recorded so far and records on in the new process. The time limit counts the whole recording. `screen-recording-stop` joins the parts into one video, and `warning` reports the restarts. If a part cannot be recorded or the parts cannot be joined, `warning` gives the reason and where the other parts are. If no part was recorded, the stop error gives the reasons.
+- **Restarts.** When Argent restarts the app with `restart-app`, an E2E `launch:` step, or `boot-device` with `force`, it saves the part recorded so far and records on in the new process. The time limit counts the whole recording. `screen-recording-stop` joins the parts into one video, and `warning` reports the restarts. If a part cannot be recorded or the parts cannot be joined, `warning` gives the reason and where the other parts are. If no part was recorded, the stop error gives the reasons.
 - **Lost connection.** Quitting the app outside Argent, a crash, or connecting from another Argent tool-server discards the part being recorded. After a quit or crash, recording continues when Argent starts the app again (for example, with `launch-app`). If stop reports a partial video path, check the file before recording again.
 - **Argent disconnects.** Stop the recording before you call `stop-simulator-server` or `stop-all-simulator-servers`. If you disconnect first, Argent gives the app up to 20 seconds to finish. Check the path in the next `screen-recording-stop` error on the tool-server host. After the tool-server restarts, check `outputFile` from the start result on that host.
 
@@ -1219,7 +1406,7 @@ See [Mac app limits](/docs/features/mac-apps#limits) for unsupported app types a
 | Keyboard layout           | Mac Catalyst uses the current keyboard layout for the key codes of typed characters. Other Mac apps receive US-layout codes.                                                                                                                                                              |
 | SwiftUI disclosure groups | Click the chevron. Clicking the group’s center may do nothing.                                                                                                                                                                                                                            |
 | SwiftUI focused commands  | Commands using `@FocusedValue` can target the wrong window after a second window opens. Restart the app to recover.                                                                                                                                                                       |
-| Protected windows         | Capture protection blocks screenshots, screenshot diffs, e2e snapshots, and screen recordings. Inspection and input still work.                                                                                                                                                           |
+| Protected windows         | Capture protection blocks screenshots, screenshot diffs, E2E snapshots, and screen recordings. Inspection and input still work.                                                                                                                                                           |
 | Other tools               | Hardware buttons, device rotation, shake, fold, TV remote, permission settings, [system settings](#system-settings), `network-conditions`, Chromium tools, and `native-devtools-status` are unsupported. See [Network capture](#network-capture-on-ios-android-and-mac-apps) for traffic. |
 
 ## Profiling
@@ -1243,7 +1430,7 @@ See [Mac app limits](/docs/features/mac-apps#limits) for unsupported app types a
 
 If Argent cannot read the UI hangs table from an Instruments trace, `profiler-load`, `profiler-stack-query`, and `profiler-combined-report` report missing hang data. An empty table gives a count of zero hangs.
 
-Argent caps Instruments recordings at 10 minutes on iOS simulators, physical iPhones, and [Mac apps](#profiling-a-mac-app). Call `native-profiler-stop` to recover the available trace after the cap or an unexpected exit.
+Argent caps a native profiler recording at 10 minutes: Instruments on iOS simulators, physical iPhones, and [Mac apps](#profiling-a-mac-app), and Perfetto on Android. Call `native-profiler-stop` to recover the available trace after the cap or an unexpected exit.
 
 On a physical iPhone, `native-profiler-start` requires an installed development build with debugging enabled. Pass the bundle ID as `app_process` to select the app. If you omit it, Argent chooses its current app if it still runs, or the only running development app.
 
@@ -1267,7 +1454,13 @@ The report of `react-profiler-analyze` contains these items:
 
 When a session has no hot commits, the other modes of `profiler-commit-query` return a message that tells the agent to use `render_counts`.
 
-While a profiler that `react-profiler-start` or `native-profiler-start` started records on a device, interaction tools on that device return no automatic screenshot or element tree. The tool-server sets `profiling: true` on the tool-call response, and the MCP server and `argent run` with `--capture` or `--out` return a note in place of the capture. An explicit `describe` call returns its tree and no note. Call `screenshot` or `describe` to see the screen. Through the MCP server and `argent run` with `--capture` or `--out`, an interaction tool still waits until the screen stops changing before it returns, so a `screenshot` or `describe` called next shows the screen after the interaction. The skip ends when the profiler stops, when the 10-minute recording cap ends the capture, when the app reloads its JavaScript during a React profile, or when the profiler session ends. On an Android emulator or device, Argent also sets the simulator-server of the device to on-demand screenshots while a profiler records. On an emulator, a `screenshot` then takes one frame in about 100 ms. On a physical device, a `screenshot` takes about 150 ms to 200 ms. It starts the screen capture for a short time. Interaction tools do not start the screen capture. When the last profiler on the device stops, Argent sets the simulator-server back to the default mode. An older simulator-server ignores the setting and keeps the default mode.
+While a profiler that `react-profiler-start` or `native-profiler-start` started records on a device, interaction tools on that device return no automatic screenshot or element tree:
+
+- The tool-server sets `profiling: true` on the tool-call response. The MCP server and `argent run` with `--capture` or `--out` return a note in place of the capture.
+- An interaction tool still waits until the screen stops changing before it returns, so a `screenshot` or `describe` called next shows the screen after the interaction. An explicit `describe` call returns its tree and no note.
+- The skip ends when the profiler stops, when the 10-minute recording cap ends the capture, when the app reloads its JavaScript during a React profile, or when the profiler session ends.
+
+On an Android emulator or device, Argent also sets the simulator-server of the device to on-demand screenshots while a profiler records. A `screenshot` then takes about 100 ms on an emulator, and about 150 ms to 200 ms on a physical device, because it starts the screen capture for a short time. Interaction tools do not start the screen capture. When the last profiler on the device stops, Argent sets the simulator-server back to the default mode. An older simulator-server ignores the setting and keeps the default mode.
 
 On a shared Metro, `react-profiler-start` may ask for Metro’s `logicalDeviceId` to select an iOS or Android target. Interaction tools still take the device ID. Argent matches a recording that uses a `logicalDeviceId` to a device in three steps.
 
@@ -1369,29 +1562,29 @@ Load the CPU session with `profiler-load` in `load_native` mode, then use `profi
 
 ## E2E
 
-Each tool except `e2e-set-vars` and `e2e-tree` also answers to its old `flow-*` name (such as `flow-execute`). See [Record and replay e2e tests](/docs/features/e2e).
+Each tool except `e2e-set-vars` and `e2e-tree` also answers to its old `flow-*` name (such as `flow-execute`). See [Argent E2E](/docs/features/e2e).
 
 | Tool                   | Description                                                                                                                                                                                                                                                |
 | ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `e2e-start-recording`  | Start recording a new e2e test in `.argent/e2e/<name>.yaml` on the device `udid`. Replace a saved test only with `overwrite: true`. The recording holds the device and pins its status bar until the finish, or until 30 min pass without a recording call |
+| `e2e-start-recording`  | Start recording a new E2E test in `.argent/e2e/<name>.yaml` on the device `udid`. Replace a saved test only with `overwrite: true`. The recording holds the device and pins its status bar until the finish, or until 30 min pass without a recording call |
 | `e2e-add-step`         | Run one YAML step on the recording’s device. Argent saves a successful step. A failed step can change the device, but Argent does not save it. A `when` tag puts the step in a [`when:` block](/docs/reference/e2e-yaml#record-optional-steps)             |
 | `e2e-add-echo`         | Record an echo step that prints a message during replay. A `when` tag puts the step in a `when:` block                                                                                                                                                     |
 | `e2e-add-script`       | Run a local JavaScript or TypeScript file and add it to the open recording. A `when` tag puts the step in a `when:` block                                                                                                                                  |
-| `e2e-set-vars`         | Update the default vars of the e2e test in an active recording                                                                                                                                                                                             |
-| `e2e-finish-recording` | Finish the recording and write the e2e test to disk                                                                                                                                                                                                        |
-| `e2e-execute`          | Run a saved e2e test. Fails while a recording of the e2e test is open                                                                                                                                                                                      |
-| `e2e-tree`             | Read the tree that the e2e runner uses. Use it to write selectors for a recording or to diagnose a replay                                                                                                                                                  |
+| `e2e-set-vars`         | Update the default vars of the E2E test in an active recording                                                                                                                                                                                             |
+| `e2e-finish-recording` | Finish the recording and write the E2E test to disk                                                                                                                                                                                                        |
+| `e2e-execute`          | Run a saved E2E test. Fails while a recording of the E2E test is open                                                                                                                                                                                      |
+| `e2e-tree`             | Read the tree that the E2E runner uses. Use it to write selectors for a recording or to diagnose a replay                                                                                                                                                  |
 
 When recording with `shutdown: true`, `stepCount` counts entries in the shutdown list. In `e2e-add-step` and `e2e-add-script`, `recorded` starts with `shutdown`. `e2e-finish-recording` reports the count as `shutdownSteps` when the list has entries. See [Record shutdown steps](/docs/reference/e2e-yaml#record-shutdown-steps).
 
-When no step of the e2e test checks anything, the `e2e-finish-recording` message says that a replay can pass even when the app shows a wrong result. These steps check, or can check:
+When no step of the E2E test checks anything, the `e2e-finish-recording` message says that a replay can pass even when the app shows a wrong result. These steps check, or can check:
 
 - `await` with a UI condition, `assert`, and `snapshot`.
 - `run:`, `script:`, and `tool:` steps.
 
 Argent also looks for these steps in `when:` blocks and in the `shutdown:` list.
 
-While a recording of an e2e test is open, `e2e-execute` of that e2e test fails with `FLOW_RECORDING_OPEN` before it uses a device. Call `e2e-finish-recording` first.
+While a recording of an E2E test is open, `e2e-execute` of that E2E test fails with `FLOW_RECORDING_OPEN` before it uses a device. Call `e2e-finish-recording` first.
 
 When a recording call runs deferred fragment cleanup, `fragmentShutdown` contains the step reports and an `ok` indicator. If the call returns an error after running cleanup, the error can report that cleanup already ran.
 
@@ -1418,24 +1611,28 @@ Argent hides `update-argent`, `dismiss-update`, and the update reminder when `AR
 
 ## SDK-only tools
 
-Argent hides these tools from MCP, so the agent does not see them. Call them with the [Argent SDK](./node-client.mdx), `argent run <name>`, or a `tool:` step in an e2e test. The SDK exports the `UiTree`, `ForegroundApp`, and `FillResult` result types.
+Argent hides these tools from MCP, so the agent does not see them. Call them with the [Argent SDK](./node-client.mdx), `argent run <name>`, or a `tool:` step in an E2E test. The SDK exports the `UiTree`, `ForegroundApp`, and `FillResult` result types.
 
-| Tool                                     | Description                                                              | Tool for the agent                               |
-| ---------------------------------------- | ------------------------------------------------------------------------ | ------------------------------------------------ |
-| `terminate-app`                          | Stop an app without relaunching it                                       | `restart-app`                                    |
-| `ui-tree`                                | Get the raw accessibility tree as nested JSON, iOS simulator and Android | `describe`                                       |
-| `foreground-app`                         | Get the app in front, iOS simulator and Android                          | None                                             |
-| `fill`                                   | Set the text of the focused text field                                   | `keyboard`                                       |
-| `e2e-check`                              | Check an e2e test without a device. Use `argent e2e check` instead       | `e2e-execute`                                    |
-| `native-devtools-status`                 | Check whether native devtools are connected and injection is prepared    | Any other `native-*` tool                        |
-| `native-describe-screen`                 | Read the app’s native accessibility screen description                   | `describe`                                       |
-| `native-user-interactable-view-at-point` | Inspect the deepest view at a point that would receive touch input       | `native-view-at-point` with `hitTest: true`      |
-| `chromium-storage`                       | Read and write `localStorage` and `sessionStorage` of the active page    | `debugger-evaluate`                              |
-| `react-profiler-cpu-summary`             | Return the top Hermes CPU hotspots by self-time                          | `profiler-cpu-query`, mode `top_functions`       |
-| `react-profiler-component-source`        | Find a component’s source file, line, and memoization status             | `react-profiler-analyze`                         |
-| `react-profiler-renders`                 | Count mounted instances of each component in the live fiber tree         | `profiler-commit-query`, mode `render_counts`    |
-| `e2e-read-prerequisite`                  | Read the execution prerequisite of an e2e test without running it        | `e2e-execute` without `prerequisiteAcknowledged` |
-| `gather-workspace-data`                  | Fetch a structured snapshot of the app project’s workspace               | None                                             |
+| Tool                                     | Description                                                                           | Tool for the agent                               |
+| ---------------------------------------- | ------------------------------------------------------------------------------------- | ------------------------------------------------ |
+| `terminate-app`                          | Stop an app without relaunching it                                                    | `restart-app`                                    |
+| `ui-tree`                                | Get the raw accessibility tree as nested JSON, iOS simulator and Android              | `describe`                                       |
+| `foreground-app`                         | Get the app in front, iOS simulator and Android                                       | None                                             |
+| `fill`                                   | Set the text of the focused text field                                                | `keyboard`                                       |
+| `e2e-check`                              | Check an E2E test without a device. Use `argent e2e check` instead                    | `e2e-execute`                                    |
+| `native-devtools-status`                 | Check whether native devtools are connected and injection is prepared                 | Any other `native-*` tool                        |
+| `native-describe-screen`                 | Read the app’s native accessibility screen description                                | `describe`                                       |
+| `native-user-interactable-view-at-point` | Inspect the deepest view at a point that would receive touch input                    | `native-view-at-point` with `hitTest: true`      |
+| `chromium-storage`                       | Read and write `localStorage` and `sessionStorage` of the active page                 | `debugger-evaluate`                              |
+| `react-profiler-cpu-summary`             | Return the top Hermes CPU hotspots by self-time                                       | `profiler-cpu-query`, mode `top_functions`       |
+| `react-profiler-component-source`        | Find a component’s source file, line, and memoization status                          | `react-profiler-analyze`                         |
+| `react-profiler-renders`                 | Count mounted instances of each component in the live fiber tree                      | `profiler-commit-query`, mode `render_counts`    |
+| `e2e-read-prerequisite`                  | Read the execution prerequisite of an E2E test without running it                     | `e2e-execute` without `prerequisiteAcknowledged` |
+| `gather-workspace-data`                  | Fetch a structured snapshot of the app project’s workspace                            | None                                             |
+| `claim-device`                           | Claim a device, optionally until `release-device`, or wait for it                     | None                                             |
+| `telephony`                              | [Ring an Android emulator with a call or send it an SMS](#telephony)                  | None                                             |
+| `clipboard`                              | Read the clipboard (iOS simulator, iPhone) or set it (sim/iPhone/emu) without a paste | `paste`                                          |
+| `alert`                                  | [Read or answer the dialog on the screen](#alerts-and-permission-prompts)             | `describe` and `gesture-tap`                     |
 
 Some agent tools do not always give the same result as the hidden tool:
 
@@ -1449,7 +1646,9 @@ Some agent tools do not always give the same result as the hidden tool:
 - `react-profiler-analyze` gives the file and the line of the components in its table that it finds in the project. A library component has no file, and a component that is only in a commit cascade has no file. The report shows the source of the five components with the highest total render time. It can show fewer than five, because it needs the file of each component. For other components, the agent searches the source files. When several files define a name, the report selects one file for the platform of the recording and names up to three other files. The report can select the wrong file for a name that many components share (for example, `Content`). The report marks a component that React DevTools records as `Memo(...)` with `[React.memo]`. It does not give `hasUseCallback` or `hasUseMemo`.
 - `react-profiler-component-source` fails when `project_root` is not on the computer of the tool-server. `react-profiler-analyze` returns the report with a `warning`. When no component in the report table is in `project_root`, the `warning` says so. This can mean that all components in the table are library components, or that `project_root` is wrong. When `project_root` holds no components, `react-profiler-analyze` uses the project root that Metro reports, and the `warning` says so.
 - `react-profiler-renders` reads only the top 30 levels of the React fiber tree and counts the mounted components, not the re-renders. For render counts, use `profiler-commit-query` with `mode: "render_counts"` after a profiling session.
-- `e2e-execute` without `prerequisiteAcknowledged` returns the execution prerequisite and runs no step only when the e2e test has a prerequisite. When the e2e test has no prerequisite, `e2e-execute` runs the e2e test.
+- `e2e-execute` without `prerequisiteAcknowledged` returns the execution prerequisite and runs no step only when the E2E test has a prerequisite. When the E2E test has no prerequisite, `e2e-execute` runs the E2E test.
+- `paste` sets the clipboard and immediately pastes into the focused field on simulators and emulators (and types directly on Mac apps); it does not read the clipboard and does not run on physical iPhones.
+- `describe` and `gesture-tap` show visible dialog text and buttons so the agent can tap them directly, without `alert`’s `source`, `closed`, or automatic `accept`/`dismiss` button matching.
 
 On Chromium, `fill` fails with `FILL_UNSUPPORTED_FIELD` and changes nothing for:
 
@@ -1462,7 +1661,7 @@ When a Chromium page does not answer for 10 seconds (for example, while it shows
 
 `terminate-app` works on iOS and tvOS simulators, Android emulators and devices, and Vega Virtual Devices. On an iOS simulator it succeeds with `terminated: false` when the app is not running or not installed. Android and Vega always report `terminated: true`. Physical iPhones and Mac apps are not supported yet.
 
-In `ui-tree`, fields a platform cannot report yet are listed in `unsupportedFields`. A node is `hidden` when no part of it is on screen inside its ancestors. On iOS, a node of web content is `obscured` when its frame is on screen but no part of it shows, because a CSS `overflow` clips it or something covers it. On iOS, while a system alert shows, `roots` holds the system app first and the app it covers second. On Android, `roots` holds one root per window, topmost first. A system dialog, such as a runtime permission prompt or a crash dialog, sets `alertVisible`, and every node of the app it covers is `covered`. When Android hides the app’s window under the dialog, `foregroundApp` is unset. `foreground-app` returns the same app as `bundleId`, and `alertVisible`, without reading the tree, plus the app’s `name` on iOS. On iOS, `interfaceOrientation` gives the orientation of the UI, as UIKit names it.
+In `ui-tree`, fields a platform cannot report yet are listed in `unsupportedFields`. A node is `hidden` when no part of it is on screen inside its ancestors. On iOS, a node of web content is `obscured` when its frame is on screen but no part of it shows, because a CSS `overflow` clips it or something covers it. On iOS, while a system alert shows, `roots` holds the system app first and the app it covers second. Otherwise, a notification banner over the app is in a root of the system app after the app’s. On Android, `roots` holds one root per window, topmost first. A system dialog, such as a runtime permission prompt or a crash dialog, sets `alertVisible`, and every node of the app it covers is `covered`. When Android hides the app’s window under the dialog, `foregroundApp` is unset. `foreground-app` returns the same app as `bundleId`, and `alertVisible`, without reading the tree, plus the app’s `name` on iOS. On iOS, `interfaceOrientation` gives the orientation of the UI, as UIKit names it.
 
 ## Relative paths
 
@@ -1474,7 +1673,7 @@ On Windows, a path such as `\team\$archive` starts at the root of the client’s
 
 When the editor cancels a tool call, the MCP server cancels the call on the tool-server. Some tools stop (for example, `e2e-execute`, `run-sequence`, and `await-ui-element`). Other tools continue to the end. After the cancel, the MCP server does not save the files of the result, except for `screen-recording-stop` and `native-profiler-stop`.
 
-## Footnotes
+## MCP annotations
 
 Argent sends three MCP annotations with each tool: `readOnlyHint`, `destructiveHint`, and `openWorldHint`. Each one is `true` or `false`.
 

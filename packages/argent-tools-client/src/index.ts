@@ -46,6 +46,8 @@ export {
 
 export { ToolInvocationError } from "./errors.js";
 
+export { fetchDeviceUsage } from "./device-usage.js";
+
 export {
   CALLER_DEADLINE_HEADER,
   REUSE_SETTLED_TREE_HEADER,

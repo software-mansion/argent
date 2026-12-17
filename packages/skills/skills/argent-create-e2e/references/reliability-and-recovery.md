@@ -8,7 +8,19 @@ If the tree is unavailable, restore it using the tool's diagnostic before evalua
 
 ## Obscured targets and persistent overlays
 
-Check what covers the intended touch point. Record a supported dismissal and verify that the covered control is usable. If an incidental overlay can stay dismissed across launches, guard the dismissal with `when: { visible: ... }`. If dismissal is the behavior under test, reset the test state so the overlay appears on each replay. Verify it is visible before dismissal and hidden afterward. For a transient overlay, wait for a control or state that proves interaction can continue.
+A toast can intercept a tap even when `resolved` names the right control. If the screen doesn't change, check the tap point against the covers in `e2e-tree` and a screenshot while the overlay is up. On an iOS simulator, `native-view-at-point` with `hitTest: true` identifies the receiving view in supported apps. Use raw screen points.
+
+Record the overlay, its supported dismissal, and its disappearance before tapping underneath. If the toast can only expire, omit the close action and wait for `hidden`.
+
+```yaml
+- await: { visible: { id: toast } }
+- tap: { id: toast-close }
+- await: { hidden: { id: toast }, timeout: 15000 }
+- tap: { text: Go back }
+- await: { visible: { id: feed-screen } }
+```
+
+If the overlay is optional or stays dismissed across launches, replace the first `await` with `"when": "visible: { id: toast }"` on the dismissal and `hidden` calls. Keep the underlying tap and destination check outside. If dismissal itself is under test, reset the overlay for each replay and require the full sequence.
 
 ## Diagnose a replay failure
 
@@ -26,10 +38,10 @@ Correct the smallest part that explains the divergence. Fix one selector or para
 
 If a linked step was recorded but `savedTo` is null, the client write failed. The step is already in the open recording. Recover the file from `e2e-finish-recording.e2eTestFile` if finishing still cannot write it.
 
-Keep the original while you validate a candidate. Use a copy in the same directory where practical so relative paths retain their meaning. A fresh recording name protects the original from truncation. Recording under its own name needs `overwrite: true` and replaces it.
+Keep the original while you validate a candidate. Use a copy in the same directory where practical so relative paths retain their meaning. A fresh recording name protects the original from truncation. The host requires `overwrite: true` to replace a saved test with steps. A linked client can overwrite it without that check.
 
 Fix a narrow selector or parameter error in the candidate. When a step's outcome or target is uncertain, restore the entry state and record the affected actions and checks live. Reuse working steps and rebuild under the fresh name if the path has broadly diverged or the entry state is unclear. Finish recording before hand edits.
 
-For an older YAML file, set a single `version: 3` key in the candidate. Replace stale selectors using `e2e-tree`, also in the older fragments it runs: on iOS simulators, the test's version picks the runner for its fragments too. Review checks that might pass without hitting their intended targets, especially `hidden` checks and ambiguous actions. For a version 1 file on a rotated iOS layout, recheck point gestures against the upright screen. Review any affected snapshot baselines.
+When upgrading, set `version: 3` in the candidate. On iOS simulators, the upgrade changes the selector tree for the test and its `run:` fragments. Recheck selectors against `e2e-tree`, especially ambiguous actions and `hidden` checks that could pass on a missing target. On rotated iOS layouts, recheck point gestures against the upright screen. Review affected snapshot baselines.
 
 Run `argent e2e check <file>` with the intended vars, then verify the complete candidate with two consecutive replays. Preserve relative `run:` paths and review snapshot baseline locations when renaming the candidate. If the final path changes dependency resolution or baseline lookup, verify again from that path. Replace the original only after the candidate passes.

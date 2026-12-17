@@ -21,6 +21,28 @@ const DOCS_EXCLUDE_DEFAULT = [
   "**/__tests__/**",
 ];
 
+/** Argent Cloud integration pages by the sidebar group folder they moved into. */
+const groupedCloudIntegrations = {
+  "test-frameworks": ["maestro", "appium", "detox", "xcuitest", "espresso", "patrol"],
+  "ci-providers": [
+    "github-actions",
+    "gitlab-ci",
+    "bitrise",
+    "circleci",
+    "eas-workflows",
+    "buildkite",
+    "jenkins",
+  ],
+};
+
+const cloudIntegrationRedirects = Object.entries(groupedCloudIntegrations).flatMap(
+  ([group, pages]) =>
+    pages.map((page) => ({
+      from: `/docs/cloud/integrations/${page}`,
+      to: `/docs/cloud/integrations/${group}/${page}`,
+    }))
+);
+
 /** Options every docs instance shares, so the products look and behave the same. */
 const docsOptions = {
   breadcrumbs: false,
@@ -104,7 +126,10 @@ const config = {
         },
       }),
     ],
-    [require.resolve("@swmansion/t-rex-ui/preset"), { landingPage: false }],
+    [
+      require.resolve("@swmansion/t-rex-ui/preset"),
+      { landingPage: false, collapsibleSidebar: true },
+    ],
   ],
   themeConfig:
     /** @type {import('@docusaurus/preset-classic').ThemeConfig} */
@@ -158,9 +183,10 @@ const config = {
       "@docusaurus/plugin-content-docs",
       { ...docsOptions, id: product.id, path: product.dir, routeBasePath: product.routeBasePath },
     ]),
-    // Pages moved by renames (Argent flows to Argent e2e, Argent Cloud machines to sessions,
-    // physical iOS devices to physical devices, iOS launch performance into Profiling),
-    // and the docs roots, which have no page of their own.
+    // Pages moved by renames (Argent flows to Argent E2E, Argent Cloud machines to sessions,
+    // physical iOS devices to physical devices, iOS launch performance into Profiling,
+    // Argent Cloud integrations into groups, WebdriverIO into Appium), and the docs roots,
+    // which have no page of their own.
     [
       "@docusaurus/plugin-client-redirects",
       {
@@ -169,6 +195,11 @@ const config = {
           { from: "/docs/reference/flow-yaml", to: "/docs/reference/e2e-yaml" },
           { from: "/docs/features/physical-ios-devices", to: "/docs/features/physical-devices" },
           { from: "/docs/cloud/guides/machines", to: "/docs/cloud/guides/sessions" },
+          ...cloudIntegrationRedirects,
+          {
+            from: "/docs/cloud/integrations/webdriverio",
+            to: "/docs/cloud/integrations/test-frameworks/appium",
+          },
           {
             from: "/docs/features/ios-launch-performance",
             to: "/docs/features/profiling#profiling-app-launches",

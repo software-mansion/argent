@@ -10,6 +10,12 @@ vi.mock("../src/utils/foldable", async (importOriginal) => ({
   resolveLivePanel: (udid: string) => resolveLivePanelMock(udid),
 }));
 
+const isApksimMock = vi.fn(async (_serial: string) => false);
+vi.mock("../src/utils/apksim", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../src/utils/apksim")>()),
+  isApksim: (serial: string) => isApksimMock(serial),
+}));
+
 import { createPreviewRouter } from "../src/preview";
 
 const DUO = "B6C52FD4-5408-402B-9369-EF7C66B98E6F";
@@ -88,5 +94,42 @@ describe("GET /preview/simulator-server/:udid on a foldable", () => {
       wsUrl: "ws://127.0.0.1:61830/ws",
     });
     expect(resolveLivePanelMock).not.toHaveBeenCalled();
+  });
+});
+
+describe("GET /preview/simulator-server/:udid on apksim's serial", () => {
+  const SERIAL = "emulator-5554";
+
+  function makeAndroidApp() {
+    const apksim = { apiUrl: `apksim://${SERIAL}`, streamUrl: `apksim://${SERIAL}`, transport: {} };
+    const emulator = {
+      apiUrl: "http://127.0.0.1:61830",
+      streamUrl: "http://127.0.0.1:61830/stream.mjpeg",
+    };
+    let cached: object = apksim;
+    const registry = {
+      invokeTool: vi.fn(async () => ({ devices: [{ platform: "android", serial: SERIAL }] })),
+      resolveService: vi.fn(async () => cached),
+      disposeService: vi.fn(async () => {
+        cached = emulator;
+      }),
+    } as unknown as Registry;
+    const app = express();
+    app.use(createPreviewRouter(registry));
+    return app;
+  }
+
+  it("hands out the emulator's stream once an emulator took the serial from a cached apksim", async () => {
+    isApksimMock.mockResolvedValue(false);
+    const res = await request(makeAndroidApp()).get(`/simulator-server/${SERIAL}`);
+    expect(res.status).toBe(200);
+    expect(res.body.streamUrl).toBe("http://127.0.0.1:61830/stream.mjpeg");
+  });
+
+  it("refuses apksim, which has no stream", async () => {
+    isApksimMock.mockResolvedValue(true);
+    const res = await request(makeAndroidApp()).get(`/simulator-server/${SERIAL}`);
+    expect(res.status).toBe(400);
+    expect(res.body.error).toContain("Preview is not available for apksim");
   });
 });

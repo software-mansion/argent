@@ -9,6 +9,8 @@ sidebar_custom_props:
 
 # CLI reference
 
+<CommandRunner />
+
 | Command                                 | Description                                                                                       |
 | --------------------------------------- | ------------------------------------------------------------------------------------------------- |
 | [`argent init`](#argent-init)           | Install Argent, register the MCP server, and install the skills                                   |
@@ -20,7 +22,7 @@ sidebar_custom_props:
 | [`argent mcp`](#argent-mcp)             | Start the MCP server. Editors start it                                                            |
 | [`argent tools`](#argent-tools)         | List the tools of the tool-server, or describe one tool                                           |
 | [`argent run`](#argent-run)             | Call a tool by name                                                                               |
-| [`argent e2e`](#argent-e2e)             | Run, list, or check e2e tests                                                                     |
+| [`argent e2e`](#argent-e2e)             | Run, list, or check E2E tests                                                                     |
 | `argent flow`                           | Alias for `e2e`                                                                                   |
 | [`argent server`](#argent-server)       | Start, inspect, and stop the shared tool-server: `start` / `status` / `stop` / `logs`             |
 | [`argent lens`](#argent-lens)           | Open Argent Lens bound to a new coding-agent session (macOS)                                      |
@@ -108,7 +110,7 @@ The command exits with code `1` when a check fails (`✖`). Warnings (`⚠`) do 
 
 ## `argent run`
 
-`argent run <tool>` calls a tool by name. Run `argent run <tool> --help` to list the flags of the tool. The command exits with code `1` when the tool fails or when the result reports a failure (see [Tool-server API](/docs/reference/tool-server-api#failure-in-the-response)).
+`argent run <tool>` calls a tool by name. Run `argent run <tool> --help` to list the flags of the tool. The command exits with code `1` when the tool fails or when the result reports a failure (see [Tool-server API](/docs/reference/tool-server-api#failure-in-the-response)). When a flag of the tool is missing or has a value the tool does not accept, `argent run` without `--json` prints the flags of the tool on stdout, then the error on stderr, and exits with code `2`.
 
 | Option                  | Description                                                                                                                                         |
 | ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -143,7 +145,9 @@ The value is a device ID from `list-devices` (for example, an iOS simulator UDID
 A flag or a field in `--args` takes precedence over the variable.
 If the call passes a common misspelling of the device flag, `argent run` exits with code 2 and does not use the variable.
 It catches `--udid` and `--device_id` in another case or with other separators (for example, `--device-id` or `--UDID`), the flags `--device`, `--serial`, `--id`, and `--uuid`, and any of these typed with one dash, an en dash, or an em dash.
-`argent run` does not use the variable for an optional device field (such as `--udid` of `boot-device`) or for a tool without a device field.
+`boot-device` also uses the variable as `--udid` when the call passes no target (such as `--avdName`), no Android emulator or Electron option (such as `--port`), and no stray argument.
+An Android emulator still boots through `--avdName`.
+`argent run` does not use the variable for another optional device field or for a tool without a device field.
 `argent e2e` does not read `ARGENT_UDID`.
 
 ```bash
@@ -155,13 +159,13 @@ argent run describe --udid <OTHER_UDID>
 
 ## `argent e2e`
 
-`argent e2e` replays e2e tests without an agent. `argent flow` is an alias.
+`argent e2e` replays E2E tests without an agent. `argent flow` is an alias.
 
 | Subcommand                       | Description                                                                |
 | -------------------------------- | -------------------------------------------------------------------------- |
-| `run <name \| path.yaml \| dir>` | Run a saved e2e test, an e2e test file, or the e2e tests in a directory    |
-| `list [dir]`                     | List the e2e tests in `.argent/e2e` and `.argent/flows`, or in a directory |
-| `check <name \| path.yaml>`      | Check an e2e test without a device and without running a step              |
+| `run <name \| path.yaml \| dir>` | Run a saved E2E test, an E2E test file, or the E2E tests in a directory    |
+| `list [dir]`                     | List the E2E tests in `.argent/e2e` and `.argent/flows`, or in a directory |
+| `check <name \| path.yaml>`      | Check an E2E test without a device and without running a step              |
 
 The [`argent e2e` command](/docs/reference/e2e-yaml#the-argent-e2e-command) section of the E2E YAML reference lists the options of each subcommand.
 
@@ -178,15 +182,15 @@ The [`argent e2e` command](/docs/reference/e2e-yaml#the-argent-e2e-command) sect
 
 Options of `argent server start`:
 
-| Option                 | Description                                                                                                                                         |
-| ---------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `--port <n>`, `-p <n>` | The port to listen on. `0` picks a free port. Default: `3001`                                                                                       |
-| `--host <h>`           | The address to listen on. Default: `127.0.0.1`, which accepts connections from this machine only. Use `0.0.0.0` to listen on all network interfaces |
-| `--idle-timeout <m>`   | Stop after `<m>` minutes without requests. Default: `0`, which never stops                                                                          |
-| `--detach`, `-d`       | Start the tool-server in the background and return                                                                                                  |
-| `--force`              | Stop the running tool-server of this install first                                                                                                  |
-| `--no-auth`            | Do not require a token. Every client that can reach the port can use the tool-server                                                                |
-| `--json`               | Print one JSON line when the tool-server listens                                                                                                    |
+| Option                 | Description                                                                                                                                                   |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--port <n>`, `-p <n>` | The port to listen on. `0` picks a free port. Default: `3001`                                                                                                 |
+| `--host <h>`           | The address to listen on. Default: `127.0.0.1`, which accepts connections from this machine only. Use `0.0.0.0` to listen on all network interfaces           |
+| `--idle-timeout <m>`   | Stop after `<m>` minutes without requests, once no device claim is [held until release](/docs/reference/tools#device-claims). Default: `0`, which never stops |
+| `--detach`, `-d`       | Start the tool-server in the background and return                                                                                                            |
+| `--force`              | Stop the running tool-server of this install first                                                                                                            |
+| `--no-auth`            | Do not require a token. Every client that can reach the port can use the tool-server                                                                          |
+| `--json`               | Print one JSON line when the tool-server listens                                                                                                              |
 
 By default, `argent server start` creates a token and prints a connection string for [`argent link`](#argent-link). When a tool-server of this install already runs, the command exits with code `1`, unless you pass `--force`.
 
@@ -342,5 +346,5 @@ The client is part of the Argent install:
   - `status` fails for a different reason.
   - `ARGENT_CLOUD_SESSION` is not a valid session name.
   - The path of the daemon socket is longer than 103 bytes, because `HOME` or the session name is too long.
-- `argent doctor --verbose` also shows the client and its version, and whether you are logged in when the client daemon is running. `argent doctor` does not start the client daemon. But the login check is a client command: it hands a daemon from an older client to Argent’s client, and it starts a new daemon if the daemon stops during the check.
+- `argent doctor --verbose` shows the client version. If the daemon answers, the report also shows the login state, including pending sign-in. The client can take over an older daemon during this check. If the daemon stops during the check, `status` can renew the saved sign-in.
 - `argent uninstall` removes the client with Argent. It leaves a standalone `argent-cloud` install alone.

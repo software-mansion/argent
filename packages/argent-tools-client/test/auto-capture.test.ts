@@ -250,8 +250,10 @@ describe("getAutoScreenshotDelayMs", () => {
     }
   });
 
-  it("keeps run-sequence waiting the full 3s for the screen to settle", () => {
-    expect(AUTO_SCREENSHOT_DELAY_MS_BY_TOOL["run-sequence"]).toBe(3000);
+  it("caps the settle after run-sequence like a tap", () => {
+    expect(AUTO_SCREENSHOT_DELAY_MS_BY_TOOL["run-sequence"]).toBe(
+      AUTO_SCREENSHOT_DELAY_MS_BY_TOOL["gesture-tap"]
+    );
   });
 
   it("returns default 1400ms for an unknown tool", () => {

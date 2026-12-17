@@ -3136,6 +3136,9 @@ describe.skipIf(process.platform !== "darwin")("process checks outside a UTF-8 l
     const executable = path.join(appDir, "Żółw");
     fs.copyFileSync("/bin/sleep", executable);
     fs.chmodSync(executable, 0o755);
+    // macOS kills a copy of a system binary run outside the system volume and
+    // shows a "damaged app" dialog; an ad hoc signature makes it an ordinary binary.
+    execFileSync("codesign", ["--force", "--sign", "-", executable], { stdio: "ignore" });
     sleeper = spawn(executable, ["30"], { stdio: "ignore" });
     const pid = sleeper.pid!;
     await waitUntil(() => pidAlive(pid));

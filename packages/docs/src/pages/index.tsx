@@ -75,8 +75,8 @@ const CAPABILITIES = [
   },
   {
     to: "/docs/features/e2e",
-    label: "Record and replay end-to-end tests",
-    text: "Record a sequence of actions once, then replay it to reproduce a bug or check the main flows again.",
+    label: "Argent E2E",
+    text: "Record a sequence of actions once as an E2E test, then replay it to reproduce a bug or check the main flows again.",
   },
   {
     to: "/docs/features/visual-regression",

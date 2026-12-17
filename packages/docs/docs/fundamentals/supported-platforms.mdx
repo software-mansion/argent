@@ -9,16 +9,16 @@ sidebar_custom_props:
 
 # Supported platforms
 
-Argent drives apps on the platforms in this table. The sections below give the requirements and the limits of each platform. For the tools to install, see [Prerequisites](/docs/fundamentals/installation#prerequisites).
+Argent drives apps on these platforms. For the tools to install, see [Prerequisites](/docs/fundamentals/installation#prerequisites).
 
-| Platform                              | Devices                                                          | Your computer                                              |
-| ------------------------------------- | ---------------------------------------------------------------- | ---------------------------------------------------------- |
-| [iOS](#ios)                           | Simulators, physical iPhones, and simulators on Argent Cloud     | macOS with Xcode. For Argent Cloud, macOS or Linux         |
-| [Android](#android)                   | Emulators, physical devices, and emulators on Argent Cloud       | macOS, Linux, or Windows. For Argent Cloud, macOS or Linux |
-| [TV](#tv)                             | Apple TV simulators, Android TV and Google TV, and Fire TV       | See [TV](#tv)                                              |
-| [Electron and web](#electron-and-web) | Electron apps, and web apps in Chrome or other Chromium browsers | macOS, Linux, or Windows                                   |
-| [Mac apps](#mac-apps)                 | Your own Mac apps                                                | macOS 14.4 or later                                        |
-| [HarmonyOS](#harmonyos)               | Phones and DevEco Studio emulators (experimental)                | A computer with DevEco Studio                              |
+| Platform                              | Devices                                                            | Your computer                                              |
+| ------------------------------------- | ------------------------------------------------------------------ | ---------------------------------------------------------- |
+| [iOS](#ios)                           | Simulators, physical iPhones, and simulators on Argent Cloud       | macOS with Xcode. For Argent Cloud, macOS or Linux         |
+| [Android](#android)                   | Emulators, physical devices, apksim, and emulators on Argent Cloud | macOS, Linux, or Windows. For Argent Cloud, macOS or Linux |
+| [TV](#tv)                             | Apple TV simulators, Android TV and Google TV, and Fire TV         | See [TV](#tv)                                              |
+| [Electron and web](#electron-and-web) | Electron apps, and web apps in Chrome or other Chromium browsers   | macOS, Linux, or Windows                                   |
+| [Mac apps](#mac-apps)                 | Your own Mac apps                                                  | macOS 14.4 or later                                        |
+| [HarmonyOS](#harmonyos)               | Phones and DevEco Studio emulators (experimental)                  | A computer with DevEco Studio                              |
 
 <Video
   src="/video/ios-android-web.mp4"
@@ -29,15 +29,9 @@ Argent drives apps on the platforms in this table. The sections below give the r
 
 ## iOS
 
-Argent drives iOS simulators on a Mac with Xcode. On a computer without Xcode (for example, a Linux computer), use iOS simulators on [Argent Cloud](/docs/cloud/fundamentals/getting-started).
+Argent drives iOS simulators on a Mac with Xcode. On a computer without Xcode (for example, Linux), use iOS simulators on [Argent Cloud](/docs/cloud/fundamentals/getting-started).
 
-Argent also drives physical iPhones that you connect to your Mac with a cable or over the network in Xcode. On a physical iPhone, these limits apply:
-
-- The agent works in one app at a time.
-- Some simulator tools do not work (for example, network capture and rotation on command).
-- Physical iPads are not supported yet.
-
-See [Physical devices](/docs/features/physical-devices#physical-iphones) for the setup and the full list of limits.
+Argent also drives physical iPhones, but not physical iPads yet. On an iPhone, the agent works in one app at a time, and some simulator tools do not work. See [Physical devices](/docs/features/physical-devices#physical-iphones).
 
 ## Android
 
@@ -50,30 +44,32 @@ Argent drives Android emulators and physical Android devices with USB debugging 
   caption="The agent drives a physical Pixel in the same way as an emulator"
 />
 
-By default, Argent starts one writable emulator for each Android virtual device. When that emulator already runs, Argent uses it. To run several emulators of one virtual device at the same time, ask the agent to start them read-only. A read-only emulator keeps the virtual device unchanged. A read-only emulator cannot run next to a writable emulator of the same virtual device. Thus, when the agents use read-only emulators, start your own emulator of that virtual device with the `-read-only` option. See the [tools reference](/docs/reference/tools#devices-and-apps).
+To run several emulators of one virtual device at the same time, ask the agent to start them read-only, and start your own emulator of that device with `-read-only` too. See the [tools reference](/docs/reference/tools#devices-and-apps).
 
-<details>
-<summary>A screen capture service keeps running on a physical device</summary>
+### apksim
 
-Argent starts a screen capture service on a physical Android device. Argent stops the service when the session ends, but only while the device is connected. The service can keep running if you disconnect the cable, if your computer goes to sleep, or if the Argent process is killed.
-
-To stop the service, connect the device again and run this command:
+Argent also drives apksim, the Android simulator that runs an app without an emulator image. Start apksim in adbd mode, then install your app with `adb install`:
 
 ```bash
-adb -s <serial> shell pkill -f 'screensharing[.]Main'
+ANDROID_CLI_APKSIM=1 android apksim -- adbd --headless
 ```
 
-This command also closes the device mirror in Android Studio.
+On apksim, the agent reads the screen, takes screenshots, taps, swipes, types, pastes, fills and clears text fields, and presses the back button. The agent also starts and restarts apps, and runs [Argent E2E](/docs/features/e2e) tests. These limits apply:
 
-</details>
+- Other tools do not work (for example, pinching, rotation, opening URLs, screen recording, network inspection, profiling, and JavaScript debugging).
+- A paste on apksim enters the text in the field and leaves the clipboard unchanged.
+- apksim has no home screen. Until the agent starts an app, `describe` shows nothing, and screenshots, taps, and typing fail.
+- Every app that the agent starts keeps running on apksim. The agent works with the app that it started last. When that app stops, the agent works with the running app that started most recently.
+- apksim uses the serial of an Android emulator (for example, `emulator-5554`). Do not run apksim and an Android emulator on the same serial.
+- Release builds of React Native apps do not start on apksim.
 
 ## Foldable devices
 
-The agent folds and unfolds the iPhone Duo simulator and foldable Android emulators (for example, a Pixel Fold emulator). The device can be closed, half-open, or open. Screenshots, taps, and recordings use the screen that shows the app. Argent cannot fold a physical Android device.
+The agent folds and unfolds the iPhone Duo simulator and foldable Android emulators (for example, a Pixel Fold emulator). Argent cannot fold a physical Android device.
 
 ## TV
 
-The agent moves through a TV app with the arrow and select buttons of the remote. After each press, the agent reads which element has the focus. The agent does not use touch gestures on a TV.
+The agent moves through a TV app with the arrow and select buttons of the remote and reads which element has the focus. The agent does not use touch gestures on a TV.
 
 | TV platform              | Devices               | Requirements                                                                                     |
 | ------------------------ | --------------------- | ------------------------------------------------------------------------------------------------ |
@@ -90,9 +86,7 @@ The agent moves through a TV app with the arrow and select buttons of the remote
 
 ## Electron and web
 
-Argent controls Electron apps and web apps in Chrome or other Chromium browsers. This includes the web build of a React Native or Expo app. The agent clicks, scrolls, drags, and types with the mouse and the keyboard. The agent can also read the page structure, switch tabs, read and change cookies and storage, and inspect network traffic.
-
-To connect, start the browser or the app with the `--remote-debugging-port` option. Argent can also start your Electron app.
+Argent controls Electron apps and web apps in Chrome or other Chromium browsers, including the web build of a React Native or Expo app. The agent clicks, scrolls, drags, types, switches tabs, reads cookies and storage, and inspects network traffic. Start the browser or the app with the `--remote-debugging-port` option, or let Argent start your Electron app.
 
 <Video
   src="/video/electron.mp4"
@@ -103,28 +97,22 @@ To connect, start the browser or the app with the `--remote-debugging-port` opti
 
 ## Mac apps
 
-Argent controls your own Mac apps built with AppKit, SwiftUI, react-native-macos, or Mac Catalyst. Your Mac needs macOS 14.4 or later. The agent works in the background and does not move your pointer. Argent needs no Accessibility or Screen Recording permission.
-
-Argent does not control Apple apps or “Designed for iPad” apps. See [Mac apps](/docs/features/mac-apps) for the setup and the limits.
+Argent controls your own Mac apps built with AppKit, SwiftUI, react-native-macos, or Mac Catalyst, on macOS 14.4 or later. Argent does not control Apple apps or “Designed for iPad” apps. See [Mac apps](/docs/features/mac-apps).
 
 ## HarmonyOS
 
-HarmonyOS support is experimental and off by default. To turn it on, run this command:
+HarmonyOS support is experimental and off by default. To turn it on, run:
 
 ```bash
 argent enable harmonyos
 ```
 
-Argent drives HarmonyOS phones with USB debugging turned on and DevEco Studio emulators. Your computer needs DevEco Studio. For a phone only, `hdc` (the HarmonyOS device connector) is sufficient.
+Argent drives HarmonyOS phones with USB debugging turned on and DevEco Studio emulators. On HarmonyOS, the agent reads the screen, takes screenshots, opens URLs, taps, swipes, pinches, types, presses buttons, and starts, restarts, and installs apps. These limits apply:
 
-On HarmonyOS, the agent reads the screen, takes screenshots, and opens URLs. The agent taps, swipes, pinches, types, and presses buttons. The agent also starts, restarts, and installs apps. These limits apply:
-
-- Other tools do not work (for example, rotation, custom gestures, screen recording, profiling, and JavaScript debugging).
+- Other tools do not work (for example, rotation, screen recording, profiling, and JavaScript debugging).
 - To install an app, give the agent a single `.hap` file.
-- Huawei offers the emulator image for download only in mainland China. Outside mainland China, you cannot create an emulator until you get an image.
-
-See [Feature flags](/docs/reference/configuration#feature-flags).
+- Huawei offers the emulator image for download only in mainland China.
 
 ## Frameworks
 
-Argent drives native apps and apps built with frameworks such as React Native, Expo, and Flutter. You need no extra setup for a framework. For React Native apps, the agent can also [debug JavaScript](/docs/features/debugging) and [profile React](/docs/features/profiling).
+Argent drives native apps and apps built with frameworks such as React Native, Expo, and Flutter, with no extra setup. For React Native apps, the agent can also [debug JavaScript](/docs/features/debugging) and [profile React](/docs/features/profiling).

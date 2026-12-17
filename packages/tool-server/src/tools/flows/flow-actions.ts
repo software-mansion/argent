@@ -190,6 +190,12 @@ export interface SelectorResolution {
   data: DescribeTreeData;
   /** The element of `data.tree` it matched, absent when none did. */
   node?: DescribeNode;
+  /**
+   * While recording a `visible` or `exists` condition only: the whole text of
+   * the matched element when the selector's plain `text` named only a part of
+   * it, and no match it judged holds that text whole (see {@link partTextOf}).
+   */
+  partText?: string;
 }
 
 /** Outcome of a selector directive: ok, or a machine-readable reason it failed. */
@@ -485,6 +491,16 @@ function withoutKeyboard(tree: DescribeNode): DescribeNode {
 }
 
 /**
+ * The tree without the elements of notification banners, for `scroll-to`'s
+ * target check: no scroll brings a banner into view, and a banner that shows
+ * the target's text would end the scroll before the target shows.
+ */
+function withoutBanners(tree: DescribeNode): DescribeNode {
+  if (!tree.children.some((n) => n.banner === true)) return tree;
+  return { ...tree, children: tree.children.filter((n) => n.banner !== true) };
+}
+
+/**
  * Resolve a selector's matches honoring the bare-string `loose` fallback, for
  * the conditions: on the tree {@link withoutKeyboard}, so a lookup that finds
  * only a key finds nothing and the next one runs. A pass wins outright only
@@ -520,8 +536,10 @@ function flowFindAll(
  * not the iOS delete key with the id "delete"). Nor does a pick that Android
  * reports as hidden: a later lookup's shown element wins, as in
  * {@link flowFindAll}. Nor does a pick that something covers: a later lookup's
- * free element wins, and the covered one beats a hidden one. The first key
- * picked is the target only when no lookup picks an app element.
+ * free element wins, and the covered one beats a hidden one. Nor does an
+ * element of a notification banner: an app element that a banner covers waits
+ * for it to go. The first banner element picked, then the first key, is the
+ * target only when no lookup picks an app element.
  * `matchFieldValues`: a `type` step's `into`, which may name a text field by
  * the text it holds (see `findAll`).
  */
@@ -540,6 +558,7 @@ function flowSelectorPick(
   matchFieldValues = false
 ): SelectorPick | undefined {
   let key: SelectorPick | undefined;
+  let banner: SelectorPick | undefined;
   let hidden: SelectorPick | undefined;
   let covered: SelectorPick | undefined;
   // The covered and hidden picks, in lookup order.
@@ -556,12 +575,16 @@ function flowSelectorPick(
       key ??= pick;
       continue;
     }
+    if (pick.node.banner === true) {
+      banner ??= pick;
+      continue;
+    }
     if (pick.node.hidden !== true && pick.node.coveredBy === undefined) return withPassed(pick);
     blocked.push(pick);
     if (pick.node.hidden === true) hidden ??= pick;
     else covered ??= pick;
   }
-  const pick = covered ?? hidden ?? key;
+  const pick = covered ?? hidden ?? banner ?? key;
   return pick && withPassed(pick);
 }
 
@@ -640,11 +663,65 @@ function partMatchWarning(
 
 /** The field a selector's text matched in, label first as matching tries it. */
 function matchedField(sel: Selector): (n: DescribeNode) => string {
-  const textOnly: Selector = { text: sel.text, textMatches: sel.textMatches };
+  const textOnly: Selector = {
+    text: sel.text,
+    textMatches: sel.textMatches,
+    textEquals: sel.textEquals,
+  };
   return (n) =>
     n.label !== undefined && matchNode({ ...n, value: undefined }, textOnly)
       ? n.label
       : (n.value ?? n.label ?? "");
+}
+
+/**
+ * While recording a `visible` or `exists` condition: the whole text, quoted as
+ * a reason quotes it, of `node` (the match the answer names), when the
+ * selector's plain `text` named only a part of it ("Follow" in "Following")
+ * and no match the condition reads holds the text whole. `visible` reads the
+ * shown matches, `exists` every match. A loose bare string that the condition
+ * reads as an id holds it whole. So does a text that differs only by spaces
+ * around it: `equals` does not trim, so its advice would fail. Undefined for
+ * an exact or a regex text, and for a selector with no text: the substring
+ * check is the one that passes on a longer text.
+ */
+function partTextOf(
+  env: ActionEnv,
+  data: DescribeTreeData,
+  sel: FlowSelector,
+  condition: WaitCondition,
+  matches: DescribeNode[],
+  node: DescribeNode | undefined
+): string | undefined {
+  const text = sel.text;
+  if (!env.recording || text === undefined || node === undefined) return undefined;
+  if (condition !== "visible" && condition !== "exists") return undefined;
+  const reads = (n: DescribeNode): boolean => condition === "exists" || isShown(n);
+  const read = matches.filter(reads);
+  const textOnly: Selector = { text };
+  const trimmedText: Selector = { text: text.trim() };
+  const whole = (n: DescribeNode): boolean => {
+    const own = conditionFields(n);
+    const trimmed = { ...own, label: own.label?.trim(), value: own.value?.trim() };
+    return matchesWholeText(own, textOnly) || matchesWholeText(trimmed, trimmedText);
+  };
+  if (read.some(whole)) return undefined;
+  // A bare string's text lookup wins only when its id lookup shows nothing,
+  // so `matches` can leave out an id match that `exists` still reads.
+  if (sel.loose === true) {
+    const app = withoutKeyboard(data.tree);
+    const byId = selectorAlternatives(sel).filter((s) => s.text === undefined);
+    if (byId.some((s) => findAll(app, s).some(reads))) return undefined;
+  }
+  return quotedText(data, env.device.id, node, matchedField({ text }));
+}
+
+/**
+ * The fields a condition reads: a text field's typed value is no text a
+ * selector matches (see `resolveSelector`), so it holds no text whole either.
+ */
+function conditionFields(n: DescribeNode): DescribeNode {
+  return n.typedValue === true ? { ...n, value: undefined } : n;
 }
 
 /**
@@ -817,9 +894,10 @@ type TouchGesture = "tap" | "long-press" | "text" | "swipe" | "pinch" | "rotate"
  * `no-library`: on an iOS simulator, the read could not ask the app's library
  * what covers the element (`DescribeTreeData.hitCheckMissing`), so a press
  * there may not reach it; `state` is the remedy measured when the wait ended.
- * Not for a key of the keyboard, which the library does not judge, nor for a
- * connected library whose call failed: as before it answered at all, a
- * missed cover only means the next read asks again.
+ * Not for a key of the keyboard or an element of a notification banner, which
+ * the library does not judge, nor for a connected library whose call failed:
+ * as before it answered at all, a missed cover only means the next read asks
+ * again.
  */
 type TouchBlock =
   | { kind: "covered"; by: string; name: string }
@@ -838,7 +916,7 @@ function touchBlock(
     return { kind: "disabled" };
   }
   const missing = data.hitCheckMissing;
-  if (missing && missing.cause !== "no-answer" && node.keyboard !== true) {
+  if (missing && missing.cause !== "no-answer" && node.keyboard !== true && node.banner !== true) {
     return { kind: "no-library", missing };
   }
   return undefined;
@@ -1277,26 +1355,33 @@ function collectFocused(node: DescribeNode, acc: DescribeNode[]): DescribeNode[]
  * returns immediately, and an unconfirmed poll falls through to typing rather
  * than failing the step, since "no focus seen" can also mean the focused view
  * didn't make it into the tree.
+ *
+ * Returns the element that still held focus elsewhere when the wait timed out,
+ * with the tree it was read from; undefined when focus landed, the source
+ * cannot tell, no element reported focus, or the run was aborted.
  */
 async function waitForFocus(
   env: ActionEnv,
   into: FlowSelector,
   tappedFrame: DescribeFrame
-): Promise<void> {
+): Promise<{ data: DescribeTreeData; node: DescribeNode } | undefined> {
   const deadline = Date.now() + TYPE_FOCUS_TIMEOUT_MS;
+  let elsewhere: { data: DescribeTreeData; node: DescribeNode } | undefined;
   for (;;) {
-    if (env.signal?.aborted) return;
+    if (env.signal?.aborted) return undefined;
     try {
-      const { tree, source } = await readFlowTree(env);
-      if (!FOCUS_REPORTING_SOURCES.has(source)) return;
-      const target = flowSelectorToNode(tree, into, true)?.frame ?? tappedFrame;
-      if (collectFocused(tree, []).some((n) => framesOverlap(n.frame, target))) return;
+      const data = await readFlowTree(env);
+      if (!FOCUS_REPORTING_SOURCES.has(data.source)) return undefined;
+      const target = flowSelectorToNode(data.tree, into, true)?.frame ?? tappedFrame;
+      const focused = collectFocused(data.tree, []);
+      if (focused.some((n) => framesOverlap(n.frame, target))) return undefined;
+      elsewhere = focused[0] && { data, node: focused[0] };
     } catch {
       // transient describe failure — retry until the deadline
     }
-    if (Date.now() >= deadline) return;
+    if (Date.now() >= deadline) return elsewhere;
     const sleepMs = Math.min(POLL_INTERVAL_MS, Math.max(0, deadline - Date.now()));
-    if (!(await sleepOrAbort(sleepMs, env.signal))) return;
+    if (!(await sleepOrAbort(sleepMs, env.signal))) return undefined;
   }
 }
 
@@ -1799,9 +1884,10 @@ async function scrollToVisible(
         }
       }
     }
-    // Not a key: one that matches would end the scroll before the target shows.
-    // Nor in view while the keyboard covers it: a tap there would press a key.
-    const targetPick = flowSelectorPick(withoutKeyboard(tree), target);
+    // Not a key or a banner: one that matches would end the scroll before the
+    // target shows. Nor in view while the keyboard covers it: a tap there
+    // would press a key.
+    const targetPick = flowSelectorPick(withoutBanners(withoutKeyboard(tree)), target);
     const targetNode = targetPick?.node;
     env.onResolve?.({ selector: target, data: settled, node: targetNode });
     partWarning = partMatchWarning(env, settled, target, targetPick);
@@ -3420,17 +3506,25 @@ function markActed(err: unknown, acted: string): unknown {
 
 /**
  * Resolve `into` → tap to focus → wait for focus to land → type text via the
- * keyboard tool. Unless `submit` is explicitly `false`, a trailing Enter commits
- * the value and dismisses the keyboard so it can't obscure later steps (chained
- * form fields ending in an explicit submit `tap` should pass `submit: false`).
+ * keyboard tool. With `clear: true`, the same keyboard call first empties the
+ * field, so the text replaces the old value instead of joining it; the step
+ * fails instead when focus stayed on another field. Unless
+ * `submit` is explicitly `false`, a trailing Enter commits the value and
+ * dismisses the keyboard so it can't obscure later steps (chained form fields
+ * ending in an explicit submit `tap` should pass `submit: false`).
  */
 async function runType(
   env: ActionEnv,
-  step: { into: FlowSelector; text: string; submit?: boolean }
+  step: { into: FlowSelector; text: string; clear?: boolean; submit?: boolean }
 ): Promise<DirectiveOutcome> {
   const resolved = await waitForTouchFrame(env, step.into, "text", true);
   if ("fail" in resolved) return resolved.fail;
   const { frame } = resolved;
+  // The tree `into` was resolved on, read before the tap: the `clear` guard
+  // below tells a tap that moved focus (a web `<label for>` moves it to its
+  // field, which need not overlap the label) from one that left it on another
+  // field. No tree keeps the guard on.
+  const before = env.lastRead?.tree;
   const focusTap = await invokeOnDevice(env, "gesture-tap", getDescribeTapPoint(frame));
   // Keys are injected at the HID level and go to whatever holds focus, so the
   // tap→type gap must cover the app's focus round-trip (see the constants).
@@ -3439,14 +3533,40 @@ async function runType(
   }
   let acted = "tapped its field";
   try {
-    await waitForFocus(env, step.into, frame);
-    // waitForFocus returns void on abort as well as on focus/timeout — re-check
+    const elsewhere = await waitForFocus(env, step.into, frame);
+    // waitForFocus returns undefined on abort as well as on focus — re-check
     // before every keyboard dispatch (the keyboard tool has no abort handling of
     // its own), so a cancelled run can never type into whatever the app has
     // focused after the caller gave up.
     if (env.signal?.aborted) return ABORTED_OUTCOME;
-    acted = "may have typed a part of its text";
-    await invokeOnDevice(env, "keyboard", { text: step.text });
+    // `clear` empties whichever field has focus. When the tap left focus on
+    // another field, clearing would destroy that field's value while the step
+    // passed.
+    if (
+      step.clear &&
+      elsewhere !== undefined &&
+      (before === undefined ||
+        collectFocused(before, []).some((n) => framesOverlap(n.frame, elsewhere.node.frame)))
+    ) {
+      const holder = elementLine(elsewhere.data, env.device.id, elsewhere.node);
+      return {
+        ok: false,
+        reason:
+          `the tap on ${describeSelector(step.into)} left focus on ${holder}, so nothing ` +
+          "was cleared or typed. Point `into` at the editable field itself",
+        acted,
+      };
+    }
+    // The keyboard backends still clear and then type as two edits, but one
+    // call lets iOS, Android, and Chromium refuse un-typeable text before they
+    // clear the field.
+    acted = step.clear
+      ? "may have cleared its field or typed a part of its text"
+      : "may have typed a part of its text";
+    await invokeOnDevice(env, "keyboard", {
+      text: step.text,
+      ...(step.clear === true ? { clear: true } : {}),
+    });
   } catch (err) {
     throw markActed(err, acted);
   }
@@ -3645,7 +3765,15 @@ async function waitForCondition(
           step.condition === "text"
             ? textCheckTarget(matches, macos)
             : (firstInReadingOrder(matches.filter(isShown)) ?? firstInReadingOrder(matches));
-        env.onResolve?.({ selector: step.selector, data, node });
+        const partText = env.onResolve
+          ? partTextOf(env, data, step.selector, step.condition, matches, node)
+          : undefined;
+        env.onResolve?.({
+          selector: step.selector,
+          data,
+          node,
+          ...(partText !== undefined ? { partText } : {}),
+        });
       }
       lastReadTrusted = !blind;
       fallbackHint =
@@ -4386,6 +4514,25 @@ async function waitForIdle(
   };
 }
 
+/**
+ * For a `hidden` failure: the whole text of the shown match when the
+ * selector's plain `text` named only a part of it, so "Follow" still showing
+ * reads as "Following".
+ */
+function longerText(
+  selector: FlowSelector,
+  matches: DescribeNode[],
+  quoted: (node: DescribeNode, read: (node: DescribeNode) => string) => string
+): string {
+  if (selector.text === undefined) return "";
+  const textOnly: Selector = { text: selector.text };
+  const shown = firstInReadingOrder(matches.filter(isShown));
+  if (!shown || matchesWholeText(conditionFields(shown), textOnly)) return "";
+  // A bare string may have matched it by its id.
+  if (selector.loose === true && identifierMatches(shown.identifier, selector.text)) return "";
+  return `: its text is "${quoted(shown, matchedField(textOnly))}"`;
+}
+
 function assertReason(
   condition: WaitCondition,
   selector: FlowSelector,
@@ -4420,7 +4567,7 @@ function assertReason(
       // indeterminate when it was blind or threw), and a trusted read without a
       // visible match satisfies `hidden` inside the poll loop — so `matches`
       // holds what that read saw: the element, still on screen.
-      return `an element matching ${sel} was still visible`;
+      return `an element matching ${sel} was still visible${longerText(selector, matches, quoted)}`;
     case "text": {
       // The same pick evaluateCondition made, so the reason quotes the element
       // the check read.

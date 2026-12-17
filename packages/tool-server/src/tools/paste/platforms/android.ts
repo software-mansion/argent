@@ -32,6 +32,10 @@ export function makeAndroidImpl(
       }
       const ref = simulatorServerRef(device);
       const api = await registry.resolveService<SimulatorServerApi>(ref.urn, ref.options);
+      if (api.transport) {
+        await api.transport.paste(params.text);
+        return { pasted: true };
+      }
       await setSimulatorClipboardText(api, params.text);
       await injectAndroidKeycode(device.id, KEYCODE_PASTE);
       return { pasted: true };

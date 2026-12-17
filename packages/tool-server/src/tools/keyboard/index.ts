@@ -60,7 +60,7 @@ const zodSchema = z
       .boolean()
       .optional()
       .describe(
-        "Clear focused field before typing `text`, or alone (cannot combine with `key`). Fails without editable focus. Physical iOS: deletes up to 100 chars, unverified. Unsupported on TV<flag:harmonyos>, HarmonyOS,</flag:harmonyos> or Vega."
+        "Wait for focus first. Clears the focused field before optional `text`. Fails without editable focus or with `key`.<flag:macos-apps> Mac apps verify the field is empty.</flag:macos-apps> Physical iPhone deletes up to 100 characters before the caret, unverified. Unsupported on TV<flag:harmonyos>, HarmonyOS,</flag:harmonyos> or Vega."
       ),
     repeat: z
       .number()

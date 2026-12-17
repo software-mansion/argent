@@ -1,0 +1,9 @@
+{
+  "label": "CI providers",
+  "position": 3,
+  "collapsible": true,
+  "collapsed": false,
+  "customProps": {
+    "icon": "workflow"
+  }
+}

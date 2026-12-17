@@ -17,6 +17,7 @@ import { UnsupportedOperationError } from "../../utils/capability";
 import { sendCommand } from "../../utils/simulator-client";
 import { ANDROID_BUTTON_KEYCODES, injectAndroidKeycode } from "../../utils/android-input";
 import { ensureDep } from "../../utils/check-deps";
+import { isApksim, pressApksimButton } from "../../utils/apksim";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -168,6 +169,10 @@ Fails if the device backend is not reachable: the simulator-server for iOS, <fla
       // The tool declares no global `requires`, so preflight adb here for the
       // clean 424 install hint on a missing binary.
       await ensureDep("adb");
+      if (await isApksim(params.udid)) {
+        await pressApksimButton(params.udid, params.button);
+        return { pressed: params.button };
+      }
       await injectAndroidKeycode(params.udid, ANDROID_BUTTON_KEYCODES[params.button]!);
       return { pressed: params.button };
     }

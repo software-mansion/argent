@@ -25,8 +25,10 @@ import { JS_RUNTIME_DEBUGGER_NAMESPACE } from "../../blueprints/js-runtime-debug
 import { NETWORK_INSPECTOR_NAMESPACE } from "../../blueprints/network-inspector";
 import { REACT_PROFILER_SESSION_NAMESPACE } from "../../blueprints/react-profiler-session";
 import { MACOS_APP_NAMESPACE } from "../../blueprints/macos-app";
+import { DEVICE_LOG_CAPTURE_NAMESPACE } from "../../blueprints/device-log-capture";
 import { ANDROID_NETWORK_INSPECTOR_NAMESPACE } from "../../blueprints/android-network-inspector";
 import { isLogicalKeyedDevice } from "../../utils/debugger/device-alias";
+import { claimKey } from "../../utils/device-claims";
 import { externalNativeId, isExternalDeviceUrn, isExternalId } from "../../utils/external-devices";
 
 /**
@@ -114,6 +116,7 @@ export const DEVICE_OWNED_NAMESPACES: readonly string[] = [
   IOS_REMOTE_AUDIO_SESSION_NAMESPACE,
   NATIVE_PROFILER_SESSION_NAMESPACE,
   MACOS_APP_NAMESPACE,
+  DEVICE_LOG_CAPTURE_NAMESPACE,
   ...PORT_KEYED_NAMESPACES,
   ...APP_KEYED_NAMESPACES,
 ];
@@ -196,9 +199,32 @@ export function deviceIdOwningUrn(
   return undefined;
 }
 
+/** The device ids, as callers spelled them, that services in `urns` of `namespaces` run on. */
+export function deviceIdsOfServices(
+  urns: Iterable<string>,
+  namespaces: readonly string[]
+): string[] {
+  const ids = new Set<string>();
+  for (const urn of urns) {
+    for (const namespace of namespaces) {
+      const portion = deviceIdPortion(urn, namespace);
+      if (portion === undefined) continue;
+      const suffix = URN_SUFFIXES.find((each) => each && portion.endsWith(each)) ?? "";
+      ids.add(portion.slice(0, portion.length - suffix.length));
+    }
+  }
+  return [...ids];
+}
+
 /** Whether `urn` belongs to any of `namespaces`, regardless of which device. */
 export function isDeviceServiceUrn(urn: string, namespaces: readonly string[]): boolean {
   return namespaces.some((ns) => urn.startsWith(`${ns}:`));
+}
+
+/** `portion`, the device id part of a URN, without its {@link URN_SUFFIXES} entry. */
+function withoutUrnSuffix(portion: string): string {
+  const suffix = URN_SUFFIXES.find((s) => s !== "" && portion.endsWith(s)) ?? "";
+  return portion.slice(0, portion.length - suffix.length);
 }
 
 /**
@@ -231,8 +257,7 @@ function deviceIdOfUrn(urn: string, namespaces: readonly string[]): string | und
 async function isLentNativeDevtools(registry: Registry, urn: string): Promise<boolean> {
   const portion = deviceIdOfUrn(urn, [NATIVE_DEVTOOLS_NAMESPACE]);
   if (portion === undefined) return false;
-  const suffix = URN_SUFFIXES.find((s) => s !== "" && portion.endsWith(s)) ?? "";
-  if (isExternalId(portion.slice(0, portion.length - suffix.length))) return true;
+  if (isExternalId(withoutUrnSuffix(portion))) return true;
 
   try {
     if (registry.getServiceState(urn) !== ServiceState.RUNNING) return false;
@@ -339,7 +364,8 @@ const DEVICE_USE_NAMESPACES = DEVICE_OWNED_NAMESPACES.filter(
     namespace !== ANDROID_TV_CONTROL_NAMESPACE &&
     namespace !== ANDROID_NETWORK_INSPECTOR_NAMESPACE &&
     namespace !== ANDROID_NETWORK_SHAPER_NAMESPACE &&
-    namespace !== ANDROID_CHROME_CDP_NAMESPACE
+    namespace !== ANDROID_CHROME_CDP_NAMESPACE &&
+    namespace !== DEVICE_LOG_CAPTURE_NAMESPACE
 );
 
 /**
@@ -359,4 +385,41 @@ export function lastDeviceUse(
     lastUse.set(owner, Math.max(lastUse.get(owner) ?? 0, lastUsedAt));
   }
   return lastUse;
+}
+
+/** A device that a tool call used, as {@link deviceUsage} reports it. */
+export interface DeviceUsage {
+  /** The id `list-devices` shows; for a provider's `ext:` id, the raw udid / serial. A UDID is upper case. */
+  id: string;
+  /** Epoch ms of the last use; now while `busy`. */
+  lastUsedAt: number;
+  busy: boolean;
+}
+
+/**
+ * {@link lastDeviceUse} for every device that has a stamp, with no device list
+ * to match against. A provider's `ext:` id and its raw udid / serial are one
+ * device, and so are ids that differ only in case. A UDID is upper case, as
+ * simctl and devicectl list it; any other id keeps the spelling of the latest
+ * use.
+ */
+export function deviceUsage(services: ReadonlyMap<string, ServiceSnapshot>): DeviceUsage[] {
+  const byId = new Map<string, DeviceUsage>();
+  for (const [urn, { lastUsedAt, busy }] of services) {
+    if (lastUsedAt === undefined) continue;
+    const portion = deviceIdOfUrn(urn, DEVICE_USE_NAMESPACES);
+    if (portion === undefined) continue;
+    const deviceId = withoutUrnSuffix(portion);
+    // A Metro logicalDeviceId, which names no device.
+    if (isLogicalKeyedDevice(deviceId)) continue;
+    const id = claimKey(deviceId);
+    const key = id.toLowerCase();
+    const seen = byId.get(key);
+    byId.set(key, {
+      id: seen && seen.lastUsedAt > lastUsedAt ? seen.id : id,
+      lastUsedAt: Math.max(seen?.lastUsedAt ?? 0, lastUsedAt),
+      busy: (seen?.busy ?? false) || busy === true,
+    });
+  }
+  return [...byId.values()];
 }

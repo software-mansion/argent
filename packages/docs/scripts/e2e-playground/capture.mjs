@@ -58,13 +58,6 @@ function writeEnglishPreferences(write) {
 
 function createSimulator() {
   const udid = simctl("create", SIM_NAME, DEVICE_TYPE, RUNTIME).trim();
-  const globalPreferences = path.join(
-    os.homedir(),
-    "Library/Developer/CoreSimulator/Devices",
-    udid,
-    "data/Library/Preferences/.GlobalPreferences.plist"
-  );
-  writeEnglishPreferences((...args) => run("defaults", ["write", globalPreferences, ...args]));
   simctl("boot", udid);
   simctl("bootstatus", udid, "-b");
   return udid;

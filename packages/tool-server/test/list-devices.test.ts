@@ -2124,6 +2124,16 @@ describe("list-devices — platform reach notes", () => {
       expect(mine["emulator-5554"]).toBeUndefined();
       expect((await claimOf("b"))["AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA"]).toBe("another session");
       expect((await claimOf())["AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA"]).toBe("another session");
+
+      deviceClaims.holdUntilRelease("a", "AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA");
+      const listed = await listDevicesTool.execute!({}, {}, { session: "b" } as ToolContext);
+      const sim = listed.devices.find((d) => "udid" in d && d.udid?.startsWith("AAAAAAAA"));
+      expect(sim?.holder).toEqual({
+        session: "a",
+        since: expect.stringMatching(/^\d{4}-\d\d-\d\dT/),
+        hold: true,
+        endsInSeconds: expect.any(Number),
+      });
     } finally {
       deviceClaims.release("a");
     }
@@ -2140,6 +2150,7 @@ describe("list-devices and Argent Cloud Android", () => {
   scopeCloudMarkers();
 
   let router: FakeCloudRouter;
+  let client: ReturnType<typeof fakeCloudCli>;
   let disconnected: string[];
   /** The rows `adb devices` prints, below its header. */
   let adbRows: string[];
@@ -2163,7 +2174,8 @@ describe("list-devices and Argent Cloud Android", () => {
       bootCompleted: async () => true,
       disconnectOrphan: async () => {},
     });
-    __setCloudAndroidCliForTesting(fakeCloudCli().cli);
+    client = fakeCloudCli();
+    __setCloudAndroidCliForTesting(client.cli);
     execFileMock.mockImplementation((cmd: string, args: string[]) =>
       cmd === "adb" && args[0] === "devices"
         ? { stdout: `List of devices attached\n${adbRows.join("\n")}\n`, stderr: "" }
@@ -2218,6 +2230,8 @@ describe("list-devices and Argent Cloud Android", () => {
       expect(result.notes?.some((note) => note.includes(`'${CLOUD_ANDROID_DEVICE_ID}'`))).toBe(
         true
       );
+      // Without a catalog, do not advertise preset udids or config overrides.
+      expect(result.notes?.some((note) => note.includes("androidApiLevel"))).toBe(false);
     }
   );
 
@@ -2251,6 +2265,8 @@ describe("list-devices and Argent Cloud Android", () => {
     const granted = await listDevicesTool.execute!({}, {});
     expect(row(granted)).toMatchObject({ cloud: true, instanceId: "host1/emu-1" });
     expect(granted.notes?.some((note) => note.includes(`'${serial}'`))).toBe(true);
+    // Without a catalog, once a lease is held, do not emit a redundant stopped generic target.
+    expect(granted.devices.some((d) => "kind" in d && d.kind === "cloud")).toBe(false);
 
     router.behavior.access = { status: 503, body: { error: "unavailable", code: "unavailable" } };
     forgetCloudAndroidAccess();
@@ -2275,5 +2291,96 @@ describe("list-devices and Argent Cloud Android", () => {
 
     expect(result.devices.some((d) => "serial" in d && d.serial === serial)).toBe(false);
     expect(disconnected).toEqual([serial]);
+  });
+
+  it("emits per-preset cloud entries and enriches running cloud rows with config and foldable", async () => {
+    useKey("paid-invited");
+    router.behavior.configs = {
+      status: 200,
+      body: {
+        default_device: "pixel_7",
+        default_api_level: 35,
+        custom_screen_supported: true,
+        presets: [
+          {
+            id: "pixel_7",
+            label: "Pixel 7",
+            form_factor: "phone",
+            width: 1080,
+            height: 2400,
+            density: 420,
+            api_levels: [34, 35],
+            has_snapshot: true,
+          },
+          {
+            id: "pixel_fold",
+            label: "Pixel Fold",
+            form_factor: "foldable",
+            width: 2208,
+            height: 1840,
+            density: 420,
+            foldable: true,
+            api_levels: [35],
+          },
+        ],
+      },
+    };
+    const foldConfig = {
+      device: "pixel_fold",
+      label: "Pixel Fold",
+      form_factor: "foldable" as const,
+      api_level: 35,
+      width: 2208,
+      height: 1840,
+      density: 420,
+      foldable: true,
+    };
+    client.acquire.push({ config: foldConfig });
+    const { serial } = (await leaseCloudAndroidEmulator({
+      timeoutMs: 10_000,
+      config: { device: "pixel_fold" },
+    }))!;
+    adbRows = [`${serial}\tdevice`];
+
+    const result = await listDevicesTool.execute!({}, {});
+
+    expect(result.devices).toContainEqual(
+      expect.objectContaining({
+        platform: "android",
+        serial,
+        cloud: true,
+        instanceId: "host1/emu-1",
+        foldable: true,
+        config: foldConfig,
+      })
+    );
+    expect(result.devices).toContainEqual({
+      platform: "android",
+      kind: "cloud",
+      udid: "argent-cloud:android:pixel_7",
+      name: "Pixel 7",
+      state: "stopped",
+      cloud: true,
+      formFactor: "phone",
+      screen: { width: 1080, height: 2400, density: 420 },
+      apiLevels: [34, 35],
+    });
+    expect(result.devices).toContainEqual({
+      platform: "android",
+      kind: "cloud",
+      udid: "argent-cloud:android:pixel_fold",
+      name: "Pixel Fold",
+      state: "stopped",
+      cloud: true,
+      formFactor: "foldable",
+      screen: { width: 2208, height: 1840, density: 420 },
+      apiLevels: [35],
+      foldable: true,
+    });
+    // One combined cloud Android note (no duplicated lifetime/shell text).
+    const cloudNotes = (result.notes ?? []).filter((n) => n.includes("Argent Cloud emulator"));
+    expect(cloudNotes).toHaveLength(1);
+    expect(cloudNotes[0]).toContain(`'${serial}'`);
+    expect(cloudNotes[0]).toContain("reuse a matching emulator or lease another configuration");
   });
 });

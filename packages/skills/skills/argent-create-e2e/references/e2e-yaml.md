@@ -3,6 +3,8 @@
 - [File shape and launch](#file-shape-and-launch)
 - [Selectors](#selectors)
 - [Directives](#directives)
+  - [Gesture targets](#gesture-targets)
+  - [Replace text in a field](#replace-text-in-a-field)
 - [Checks and waits](#checks-and-waits)
 - [Conditional steps](#conditional-steps)
 - [Cleanup and composition](#cleanup-and-composition)
@@ -10,71 +12,106 @@
 
 ## File shape and launch
 
-`e2e-start-recording` creates the YAML with `version: 3` and `steps: []`. Pass `requires` in that call to constrain the platform or runtime kind. Send each YAML entry in `e2e-add-step.step`.
+`e2e-start-recording` creates `version: 3` and `steps: []`. Optional `requires: { platform: [ios, android], runtimeKind: mobile }` filters targets by both fields.
 
-For a standalone test, record a leading `launch:`. Put `system-settings` before `launch:` when the app must start with those settings. An `echo`, script, output assertion, or a platform or output guard containing only allowed setup steps can also precede launch. For a fragment that assumes an entry state, pass `executionPrerequisite` to `e2e-start-recording`. An outer test whose leading `run:` chain reaches a launch typically cannot declare that prerequisite either.
+For a standalone test, record a leading `launch:`. Startup `system-settings`, echoes, scripts, output assertions, and platform or output guards containing only allowed setup can precede it. For a fragment, pass `executionPrerequisite` at recording start. Omit it if a leading `run:` chain launches the app.
 
 ```yaml
+- launch: com.example.notes
 - launch: { native: com.example.notes, chromium: ../../app }
-- launch: { ios: { app: com.example.notes, args: ["--demo"] } }
+- launch: { ios: { app: com.example.notes, args: ["--demo"] }, android: com.example.notes }
 - launch: { chromium: { path: ../../app, args: ["--enable-feature-flag"] } }
 ```
 
-The launch map accepts `native`, `ios`, `android`, `chromium`, `vega`, and `macos`. A platform entry overrides `native`. Remote iOS simulators use the `ios` entry. If Android needs a non-launcher activity, use `tool: restart-app` with `activity` in a fragment.
+Platform keys (`ios`, `android`, `chromium`, `vega`, `macos`) override `native`. Remote iOS simulators use `ios`. For a non-launcher Android activity, use `tool: restart-app` with `activity` in a fragment.
 
-During Chromium or Electron recording, launch attaches to the window you booted. Replay can boot from the saved path and arguments. Copy them as used at boot. Relative paths resolve from the YAML file's directory. The app controls its window dimensions, which affect snapshot matching. On replay, a leading Chromium launch attaches when a device is explicitly selected. Later launches can start a fresh window.
+Chromium and Electron recordings attach to the booted window. Save its path and arguments for replay. Relative paths resolve from the YAML directory. On replay, a leading launch attaches to an explicit device or boots from the saved path. Later launches can start a fresh window. Keep app window dimensions consistent for snapshots.
 
-For Vega, use `tool: tv-remote` and `tool: keyboard`, with focus or navigation checks. For a physical iPhone, name the connected phone explicitly at replay. For native Mac apps and HarmonyOS, read the matching `argent-targets` reference.
+- Vega uses `tool: tv-remote` and `tool: keyboard` instead of touch directives. Check focus or navigation after input.
+- Select a connected physical iPhone explicitly on replay.
+- For native Mac apps, see [Mac e2e](macos-e2e.md). For HarmonyOS, check [supported steps](harmonyos-e2e.md) before recording.
 
 ## Selectors
 
-Use explicit maps. All supplied fields must match. `id` is an exact, case-insensitive match. `text` and `role` match substrings without regard to case. Whitespace runs fold to one space in IDs and text. An unqualified Android ID can match a qualified resource ID. Prefer stable app IDs or labels that identify the control across the test's data and locales.
+Prefer explicit maps. All fields must match. A bare string (`tap: Save`) tries ID first, then text. `id` matches exactly. Plain `text` and `role` match substrings. All three ignore case. IDs and text collapse whitespace. Android IDs can omit the resource prefix.
 
 ```yaml
 - tap: { id: save-button }
+- tap: { text: { equals: Follow } }
+- tap: { text: { matches: '^Order #\d+$' } }
 - tap: { text: Delete, within: { id: profile-card } }
 - tap: { id: row-delete, within: { id: task-row, has: { text: Fix login } } }
-- assert: { visible: { role: Button, after: { text: Danger zone } } }
+- assert: { visible: { role: Button, after: { text: Danger zone }, disabled: true } }
 - tap: { role: Switch, next: { text: Wi-Fi }, checked: false }
+- assert: { visible: { id: home-tab, selected: true } }
+- assert: { exists: { any: true, next: { id: heading } } }
 ```
 
-`within` and `has` use visual frames. `after` matches followers in reading order. `next` selects the nearest matching follower and can reach a later row if the intended row has no match. Prefer `within` a stable row when that must fail. Scopes combine and nest, with at most six scope keys per selector. Use `any: true` only with a scope. A state field (`checked`, `selected`, or `disabled`) needs a target. `checked: false` matches an explicitly unchecked control.
+`equals` matches the whole label or value, ignores case, and accepts vars. `Follow` excludes `Following`. A `matches` regex preserves case and whitespace and rejects vars.
 
-Recorder action ambiguity and replay ranking differ. Check the returned match and narrow a selector when more than one control could take the action. Checks can match any qualifying element, and a text check reads the first visible match in reading order. Use the same specific target when an action and a check need to refer to one control.
+`within` finds a control inside a frame. `has` finds a frame containing a match. `after` matches followers in reading order. `next` picks the nearest matching follower, possibly in a later row. Use `within` to require the same row. Nest up to six scope keys per selector. Pair `any: true` with `within`, `after`, or `next`. Put `checked`, `selected`, or `disabled` inside the selector with a target. `checked: false` requires an explicitly unchecked control.
 
-The runner tree can include controls that `describe` omits. A cover can leave a node present but hidden. If the runner warns that it cut the tree, verify navigation with a visible element on the destination screen. For an absence check, reduce what the screen shows and repeat the check on a complete tree. Prefer IDs or full labels for the target and its scopes.
+Narrow ambiguous actions when recording. Replay ranks matches and can choose a different control. `visible` and `exists` accept any qualifying match. `hidden` requires no visible match. A `text` check reads the first visible match in reading order.
 
-An app control wins over a keyboard key when both match. If the app button and the key both say Done, `tap: { text: Done }` targets the app button. Use the key's ID to target the keyboard. Conditions exclude keyboard elements. To check a key itself, use `tool: await-ui-element`. For typed content, check the field's value using a `text` condition or an app validation marker.
+The runner tree can include controls missing from `describe`. A covered control can satisfy `exists` and `hidden` together. On a cut tree, prove navigation with a visible destination control. Reduce what's on screen and repeat absence checks on a complete tree. Prefer IDs or full labels for targets and scopes.
+
+Actions prefer app controls over matching keyboard keys and iOS simulator banners. Target a key by ID or a banner by text unique to it.
+
+Use `await:` for [typed text](#replace-text-in-a-field) or app validation. `await:`, `assert:`, and `when:` see banners but ignore on-screen keys. To wait for a key itself, use its identifier from `describe` in a recorded step.
+
+```yaml
+- tool: await-ui-element
+  args: { condition: visible, selector: { identifier: Done } }
+```
 
 ## Directives
 
-Each entry contains one directive. In a file, `when:` includes its child `steps:` in that entry; record its children with the [`when` tag](#conditional-steps). Quote text containing `:` or `#`, and quote numbers and booleans intended as text.
+Send one entry as a YAML string in `e2e-add-step.step`. The leading dash is optional. Quote text containing `:` or `#` and numbers or booleans intended as text. Times are in milliseconds.
 
-| Directive                 | Example or decision                                                                                                                                                                    |
-| ------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `launch`                  | `launch: com.example.notes`. See [launch forms](#file-shape-and-launch).                                                                                                               |
-| `tap`                     | `tap: { on: { id: row }, times: 2 }` sends a double-tap or double-click. Put the selector or point under `on` when adding options.                                                     |
-| `long-press`              | `long-press: { on: { id: note }, duration: 700 }`. Duration is in milliseconds.                                                                                                        |
-| `swipe`                   | `swipe: { from: { id: note }, direction: left }`. The direction is the finger's travel. Supply exactly one of `direction`, `by`, or `to`.                                              |
-| `type`                    | `type: { into: { id: query }, text: Notes, submit: false }`. Types at the caret and keeps the field's text. Enter by default. See [Replace text in a field](#replace-text-in-a-field). |
-| `scroll-to`               | `scroll-to: { target: { id: advanced }, direction: down }`. Use `within` for a nested scroller and `from` to choose where its swipes begin.                                            |
-| `pinch`                   | `pinch: { on: { id: map }, scale: 1.5 }`. Scale above 1 zooms in.                                                                                                                      |
-| `rotate`                  | `rotate: { on: { id: canvas }, by: 90 }`. Positive degrees rotate clockwise. This is a touch gesture.                                                                                  |
-| `fold`                    | `fold: half-open` or `fold: 120` on a foldable simulator or emulator. Recheck frames after a panel change.                                                                             |
-| `system-settings`         | `system-settings: { appearance: dark }`. See [cleanup](#cleanup-and-composition) for restoring device settings.                                                                        |
-| `await`, `assert`, `wait` | See [checks and waits](#checks-and-waits).                                                                                                                                             |
-| `snapshot`                | See [Visual checks](visual-checks.md).                                                                                                                                                 |
-| `run`                     | `run: login.yaml`. See [composition](#cleanup-and-composition).                                                                                                                        |
-| `script`                  | See [Local scripts](local-scripts.md).                                                                                                                                                 |
-| `when`                    | See [conditional steps](#conditional-steps).                                                                                                                                           |
-| `echo`                    | `echo: Open Settings` adds context to the report.                                                                                                                                      |
-| `tool`                    | `{ tool: tv-remote, args: { button: down, repeat: 3 } }`. Use the tool schema for its args.                                                                                            |
+| Directive                 | Example                                                                          | Use                                                                                |
+| ------------------------- | -------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------- |
+| `launch`                  | `launch: com.example.notes`                                                      | [Start the app](#file-shape-and-launch)                                            |
+| `tap`                     | `tap: { on: { id: row }, times: 2 }`                                             | Double-tap or double-click. Use `on` with options.                                 |
+| `long-press`              | `long-press: { on: { id: note }, duration: 700 }`                                | Hold up to 10000 ms                                                                |
+| `swipe`                   | `swipe: { from: { id: note }, direction: left }`                                 | Finger travel. See [variants](#gesture-targets).                                   |
+| `type`                    | `type: { into: { id: query }, text: Notes, clear: true, submit: false }`         | Taps, types, presses Enter unless `submit: false`. `clear: true` replaces old text |
+| `scroll-to`               | `scroll-to: { target: { id: advanced }, within: { id: list }, direction: down }` | Reveal a target. Optional `from` sets the swipe start.                             |
+| `pinch`                   | `pinch: { on: { id: map }, scale: 1.5 }`                                         | Above 1 zooms in                                                                   |
+| `rotate`                  | `rotate: { on: { id: canvas }, by: 90 }`                                         | Two-finger gesture, positive degrees clockwise                                     |
+| `fold`                    | `fold: half-open` or `fold: 120`                                                 | Foldable simulator or emulator. Recheck frames.                                    |
+| `system-settings`         | `system-settings: { appearance: dark }`                                          | [Restore in cleanup](#cleanup-and-composition)                                     |
+| `await`, `assert`, `wait` | [Checks and waits](#checks-and-waits)                                            | Poll, check now, or pause                                                          |
+| `snapshot`                | `snapshot: settings`                                                             | [Visual checks](visual-checks.md)                                                  |
+| `run`                     | `run: login.yaml`                                                                | [Run inline](#cleanup-and-composition)                                             |
+| `script`                  | `script: { path: ../../scripts/seed.mjs }`                                       | [Local scripts](local-scripts.md)                                                  |
+| `when`                    | [Conditional steps](#conditional-steps)                                          | Guard a block                                                                      |
+| `echo`                    | `echo: Open Settings`                                                            | Label a report step                                                                |
+| `tool`                    | `{ tool: tv-remote, args: { button: down, repeat: 3 } }`                         | Put `args` beside the tool name. Omit `udid`.                                      |
 
-`tap`, `long-press`, and `type` do not scroll. `scroll-to` is a no-op if the target is already visible and uncovered. `swipe:` accepts exact `from` and `to` points. Its minimum `duration` is 150 ms, and it settles the UI around the gesture. Use `tool: gesture-swipe` for a touch gesture that needs a shorter duration or must bypass that settling. Record a check for the resulting state. A selector-less gesture can be dispatched with a warning during a tree outage. Its pass confirms dispatch, so check the resulting app state.
+### Gesture targets
+
+`tap`, `long-press`, and `type` don't scroll. `scroll-to` does nothing if the target is already visible and uncovered. Use a selector or normalized point (0 to 1) for `tap`, `long-press`, `from`, and `to`. Mac-only click options appear in [Mac e2e](macos-e2e.md#pointer-actions).
+
+```yaml
+- tap: { x: 0.25, y: 0.6 }
+- swipe: left
+- swipe: { by: { y: -0.4 }, duration: 600 }
+- swipe: { from: { id: handle }, to: { id: drop-zone }, momentum: false }
+- scroll-to: { target: { id: end }, from: { x: 0.5, y: 0.75 } }
+```
+
+Specify exactly one of `direction`, `by` (signed screen fractions), or `to`. `momentum: false` suppresses the fling. `swipe` takes 150 to 10000 ms and settles the UI around the gesture. Use `tool: gesture-swipe` for shorter touch gestures or to bypass settling. On Chromium and Mac, swipes drag and two-finger gestures fail. Verify the resulting state, especially if a point gesture warns that the tree was unavailable.
 
 ### Replace text in a field
 
-Tap the field, send `{ tool: keyboard, args: { clear: true } }`, then `type:`. If `clear` fails, check that the tap focused the intended editable field. On a physical iPhone, `clear` deletes up to 100 characters before the caret. Verify that the field is empty before typing.
+`clear: true` empties the `into` field after focusing it, then types. The step fails without clearing if another field keeps focus (not checked on a physical iPhone).
+
+```yaml
+- type: { into: { id: search }, text: Notes, clear: true, submit: false }
+- await: { text: { in: { id: search }, equals: Notes } }
+```
+
+Avoid fixed backspace counts. If `clear` fails, check that `into` names the editable field itself. On a physical iPhone, `clear` deletes at most 100 characters before the caret without verification. Verify the value after typing. Check the displayed text including any label, or use app validation for secure fields.
 
 ## Checks and waits
 
@@ -83,15 +120,19 @@ Tap the field, send `{ tool: keyboard, args: { clear: true } }`, then `type:`. I
 - await: { hidden: { id: loading-spinner }, timeout: 15000 }
 - assert: { exists: { id: notifications-toggle } }
 - assert: { text: { in: { id: preference-status }, equals: Enabled } }
+- await: { text: { in: { id: summary }, contains: Notes } }
+- assert: { text: { in: { id: count }, matches: '^\d+ results$' } }
 - await: { idle: true, stableFor: 400, timeout: 9000 }
 - wait: 1000
 ```
 
-`await` defaults to 7500 ms. `assert` has a 1000 ms grace period and accepts no `timeout`. The iOS simulator can wait longer for the Argent library if the check needs it. In a text check, choose exactly one of `contains`, `equals`, and `matches`. The regex form is case-sensitive. Use an anchored pattern for a full match.
+`await` defaults to 7500 ms. `assert` has a 1000 ms grace period and rejects `timeout`. An iOS simulator can wait longer for the Argent library. Choose one text comparator. `contains` and `equals` ignore case. `matches` is case-sensitive. Anchor a regex for a full match.
 
-`idle` is an `await:` condition that checks stillness using the tree and pixels. Its default budget is 7500 ms, with a default hold of 250 ms. A pass with a warning can mean stillness was unconfirmed. An unreadable tree can error the step. Use a selector to prove the screen's identity or the app's readiness. Use `idle` when the next operation depends on stillness.
+`idle` waits for the tree and pixels to stabilize for 250 ms by default. A warning can mean stillness was unconfirmed. An unreadable tree can fail the step. Prove screen identity and data readiness separately.
 
 ## Conditional steps
+
+Record each child with the `when` parameter, for example `{"step":"tap: { id: dismiss-intro }","when":"visible: { id: dismiss-intro }"}` alongside the recording identifiers. In the file, `steps` sits beside `when`.
 
 ```yaml
 - when: { visible: { id: dismiss-intro } }
@@ -100,18 +141,10 @@ Tap the field, send `{ tool: keyboard, args: { clear: true } }`, then `type:`. I
 - await: { visible: { id: home-screen } }
 ```
 
-The guard checks one UI condition, platform, or [output value](local-scripts.md). UI guards use the short assertion grace and accept no `timeout`. There is no `else`. A false guard skips the children on replay. An unreadable guard errors. If a child fails, earlier children may already have acted.
-
-Record each child as its own call with the same `when` tag, `"when": "visible: { id: dismiss-intro }"`. The recorder reads the last entry of the list:
-
-- A tag equal to the last entry's guard joins that block. The guard is not checked again, as on replay.
-- Any other tag opens a new block after the last entry. The guard must hold now, or nothing runs and nothing is saved.
-- A step without a tag goes after the last entry.
-- A list of guards, outermost first, nests blocks: `"when": ["platform: ios", "visible: { text: Allow }"]`. The step goes down the last blocks while their guards match the list, joins the deepest match unchecked, and opens a block for each guard left. Only those new guards are checked. A shorter list leaves the inner blocks.
-
-Guards compare by condition, not spelling. A `when:` block sent whole in `step` is refused when its guard does not hold. A platform guard for another platform saves the step without running it; `e2e-finish-recording` lists those blocks in `notRun`. Replay on that platform before calling the test done.
-
-If the guarded state is hard to bring back, reset it before the call, for example by relaunching with cleared data. Keep required acceptance checks outside optional branches.
+- A guard checks one UI condition (assertion grace, no `timeout`), platform, or [output value](local-scripts.md). A false guard skips its block on replay. There's no `else`. An unreadable guard fails the step. A failed child leaves earlier actions in effect.
+- Consecutive equal guards join the last block without rechecking. The recorder compares parsed conditions. Use distinct guards for independent optional actions. Restore the guarded state before opening a block or the recorder skips the step without saving it. A whole `when` block in `step` also requires a true guard.
+- Nest outermost first with `"when": ["platform: ios", "visible: { text: Allow }"]`. Only new guards are checked. Shorten the list to leave inner blocks or omit `when` to exit all.
+- A guard for another platform saves steps without running them. Check `e2e-finish-recording.notRun` and replay on that platform before reporting success.
 
 ## Cleanup and composition
 
