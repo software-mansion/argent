@@ -476,6 +476,99 @@ describe("findAndroidAlert", () => {
     expect(pickButton(alert, "dismiss").label).toBe("back");
     expect(pickButton(alert, "accept").label).toBe("DELETE");
   });
+
+  const systemUiWindow = (children: string, focused = "true") =>
+    node(
+      {
+        "class": "android.widget.FrameLayout",
+        "window-type": "3",
+        "window-focused": focused,
+        "package": "com.android.systemui",
+        "bounds": "[0,0][1080,2400]",
+      },
+      children
+    );
+
+  it("finds a Quick Settings dialog that SystemUI draws inside a full-screen window", () => {
+    const internet = systemUiWindow(
+      node(
+        {
+          "class": "android.widget.FrameLayout",
+          "resource-id": "android:id/content",
+          "bounds": "[43,430][1037,2041]",
+        },
+        text("com.android.systemui:id/internet_dialog_title", "Internet", "[432,500][647,580]") +
+          button(
+            "com.android.systemui:id/share_wifi_button",
+            "Share Wi‑Fi",
+            "[105,1885][373,1978]"
+          ) +
+          button("com.android.systemui:id/done_button", "Done", "[806,1885][974,1978]")
+      )
+    );
+    const alert = findAndroidAlert(android(internet))!;
+    expect(alert).toMatchObject({ title: "Internet", source: "system" });
+    expect(pickButton(alert, "dismiss").label).toBe("back");
+  });
+
+  it("does not report an unfocused SystemUI window with inset content", () => {
+    const panel = systemUiWindow(
+      node(
+        {
+          "class": "android.widget.FrameLayout",
+          "resource-id": "android:id/content",
+          "bounds": "[43,430][1037,2041]",
+        },
+        button("com.android.systemui:id/settings", "Sound settings", "[920,1580][1040,1680]")
+      ),
+      "false"
+    );
+    expect(findAndroidAlert(android(panel, appWindow))).toBeUndefined();
+  });
+
+  it("does not report the notification shade, which has no android:id/content", () => {
+    const shade = systemUiWindow(
+      node(
+        {
+          "class": "android.widget.LinearLayout",
+          "resource-id": "com.android.systemui:id/content",
+          "bounds": "[43,1320][1037,1680]",
+        },
+        button("com.android.systemui:id/clear_all", "Clear all", "[700,1560][1000,1660]")
+      )
+    );
+    expect(findAndroidAlert(android(shade, appWindow))).toBeUndefined();
+  });
+
+  it("does not report the power menu, whose content fills the screen", () => {
+    const powerMenu = systemUiWindow(
+      node(
+        {
+          "class": "android.widget.FrameLayout",
+          "resource-id": "android:id/content",
+          "bounds": "[0,0][1080,2400]",
+        },
+        button("com.android.systemui:id/power_off", "Power off", "[300,900][780,1100]")
+      )
+    );
+    expect(findAndroidAlert(android(powerMenu, appWindow))).toBeUndefined();
+  });
+
+  it("dismisses an app-not-responding dialog with Wait", () => {
+    const anr = node(
+      {
+        "class": "android.widget.FrameLayout",
+        "window-type": "3",
+        "package": "android",
+        "bounds": "[28,984][1052,1488]",
+      },
+      text("android:id/alertTitle", "Maps isn't responding", "[94,1040][986,1120]") +
+        button("android:id/aerr_close", "Close app", "[28,1200][1052,1330]") +
+        button("android:id/aerr_wait", "Wait", "[28,1340][1052,1470]")
+    );
+    const alert = findAndroidAlert(android(anr, appWindow))!;
+    expect(pickButton(alert, "dismiss").label).toBe("Wait");
+  });
 });
 
 function ax(
