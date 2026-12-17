@@ -179,14 +179,6 @@ export function launcherStartArgs(category: string | null): string {
 }
 
 /**
- * `am start -W` with a `VIEW` intent for `url`, scoped to the app's package as
- * a link a user opens is: the app's intent filter must accept it. No
- * `BROWSABLE` category, which a filter with only `VIEW` and `DEFAULT` would
- * reject. An `activity` targets that component and skips the filter. A running
- * activity that takes the intent receives it in `onNewIntent`. Returns the
- * note of {@link assertAmStartOk}.
- */
-/**
  * Before restart-app stops the app: fail when no activity of it would take the
  * URL. `am start` with the package reaches only an activity whose VIEW filter
  * has category DEFAULT, which query-activities marks `isDefault=true`. With
@@ -254,6 +246,15 @@ async function urlNotTaken(
   );
 }
 
+/**
+ * `am start -W` with a `VIEW` intent for `url`, scoped to the app's package as
+ * a link a user opens is: the app's intent filter must accept it. No
+ * `BROWSABLE` category, which a filter with only `VIEW` and `DEFAULT` would
+ * reject. An `activity` targets that component and skips the filter. A running
+ * activity that takes the intent receives it in `onNewIntent`. Returns the note
+ * of {@link assertAmStartOk}.
+ * A failed start reports `errorCode`.
+ */
 export async function startAndroidAppWithUrl(
   udid: string,
   bundleId: string,
