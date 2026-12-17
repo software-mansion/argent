@@ -751,12 +751,46 @@ describe("a step line that fails", () => {
     expect(result.tree).toContain('"Lock screen"');
   });
 
+  // Shaped as restart-app raises them before it stops anything: same class,
+  // code, and stage. flow-launch-refusal.test.ts checks the real errors.
   it.each([
     [
       "refused its input",
-      () => new InvalidToolInputError("com.example.other does not declare the URL scheme 'acme'."),
+      () =>
+        new InvalidToolInputError(
+          "com.example.other does not declare the URL scheme 'acme', so a link with it would " +
+            "not open the app. ... The app was not stopped.",
+          { failure_stage: "ios_launch_url_scheme_undeclared" }
+        ),
     ],
     ["refused a url on apksim", () => unsupportedOnApksim("launching with `url`")],
+    [
+      "could not read the app container",
+      () =>
+        new FailureError(
+          "Could not read the URL schemes of com.example.other on SIM, so the URL was not opened.",
+          {
+            error_code: FAILURE_CODES.IOS_RESTART_LAUNCH_FAILED,
+            failure_stage: "ios_launch_url_app_container",
+            failure_area: "tool_server",
+            error_kind: "subprocess",
+          }
+        ),
+    ],
+    [
+      "could not approve the scheme",
+      () =>
+        new FailureError(
+          "Could not approve the URL scheme 'acme' for com.example.other on SIM, so the URL was " +
+            "not opened.",
+          {
+            error_code: FAILURE_CODES.IOS_RESTART_LAUNCH_FAILED,
+            failure_stage: "ios_launch_url_scheme_approval",
+            failure_area: "tool_server",
+            error_kind: "subprocess",
+          }
+        ),
+    ],
     [
       "found no activity for the url before the stop",
       () =>
@@ -766,7 +800,7 @@ describe("a step line that fails", () => {
             "The app was not stopped.",
           {
             error_code: FAILURE_CODES.ANDROID_RESTART_FAILED,
-            failure_stage: "android_launch_url_unresolved",
+            failure_stage: "android_restart_url_not_taken",
             failure_area: "tool_server",
             error_kind: "subprocess",
           }

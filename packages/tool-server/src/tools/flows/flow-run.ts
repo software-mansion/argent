@@ -650,24 +650,33 @@ const URL_LAUNCH_REFUSAL: Partial<Record<string, { name: string; fix: string }>>
   },
 };
 
-/** How restart-app ends an error it gives before it stops the app. */
-const APP_NOT_STOPPED = "The app was not stopped.";
+/**
+ * Stages of the `FailureError`s that restart-app with `url` raises before it
+ * stops the app (utils/ios-url-launch.ts, tools/launch-app/platforms/android.ts).
+ * Its pre-stop `InvalidToolInputError`s and the apksim refusal need no entry.
+ * An app that is not installed had nothing to stop, before or after the stop.
+ */
+const RESTART_STAGES_BEFORE_STOP: ReadonlySet<string> = new Set([
+  "ios_launch_url_app_container",
+  "ios_launch_url_scheme_approval",
+  "android_restart_url_not_taken",
+  "android_launch_url_not_installed",
+]);
 
 /**
- * A sub-tool refused its arguments before it acted, anywhere in the cause chain:
- * `InvalidToolInputError`, the refusal of a `url` on apksim, an Android app
- * that is not installed (so there was nothing to stop), or an error that says
- * the app was not stopped.
+ * A sub-tool failed before it acted, anywhere in the cause chain: it refused
+ * its input (`InvalidToolInputError`), refused a `url` on apksim, or failed at
+ * one of {@link RESTART_STAGES_BEFORE_STOP}.
  */
-function refusedInput(err: unknown): boolean {
+export function failedBeforeActing(err: unknown): boolean {
   return (
     findInCauseChain(err, (e) => {
-      if (e instanceof InvalidToolInputError || e.message.endsWith(APP_NOT_STOPPED)) return true;
+      if (e instanceof InvalidToolInputError) return true;
       if (!(e instanceof FailureError)) return false;
       const signal = getFailureSignal(e);
       return (
         signal?.error_code === FAILURE_CODES.APKSIM_TOOL_UNSUPPORTED ||
-        signal?.failure_stage === "android_launch_url_not_installed"
+        RESTART_STAGES_BEFORE_STOP.has(signal?.failure_stage ?? "")
       );
     }) !== undefined
   );
@@ -746,9 +755,9 @@ async function runLaunch(state: ExecState, app: Launch): Promise<DirectiveOutcom
     // A cancellation makes the sub-tool reject; that rejection is the abort,
     // not an app failure, so it must not be attributed to restart-app.
     if (signal?.aborted) return ABORTED_OUTCOME;
-    // restart-app refuses its input before it stops anything, so the app in
-    // front is the one before.
-    if (refusedInput(err)) {
+    // restart-app failed before it stopped anything, so the app in front is
+    // the one before.
+    if (failedBeforeActing(err)) {
       state.treeTarget = before.treeTarget;
       state.appStarted = before.appStarted;
       return { ok: false, reason: `restart-app failed: ${errMsg(err)}` };
