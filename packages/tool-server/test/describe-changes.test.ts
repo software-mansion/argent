@@ -232,7 +232,7 @@ describe("describe changes", () => {
     expect(lines).toContainEqual(expect.stringContaining("(was [e1])"));
   });
 
-  it("gives the old ref of a look-alike that scrolled in on its own line", () => {
+  it("gives a look-alike that scrolled in its own line instead of a renumbered ref", () => {
     const likes = (...ys: number[]) => ys.map((y) => el("AXButton", "Like", y));
     const before = likes(0.1, 0.3, 0.5);
     recordScreenChanges("d", before, new Map(before.map((n, i) => [n, `e${i + 1}`])), "ax-service");
@@ -244,6 +244,7 @@ describe("describe changes", () => {
     ]);
     const lines = recordScreenChanges("d", after, refs, "ax-service");
     expect(lines).not.toContainEqual(expect.stringContaining("refs renumbered"));
+    expect(lines).toContainEqual(expect.stringContaining("[e9]"));
   });
 
   it("compares a session's describe with that session's last one", () => {

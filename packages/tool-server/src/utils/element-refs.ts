@@ -221,10 +221,12 @@ function bottomOf(frame: DescribeFrame): number {
 
 /**
  * The texts of each item whose rows repeat, such as a post's author and text
- * around the post's Reply and Like buttons: the texts that lie between the
- * rows of the look-alikes above and below it, or the edge of the screen for
- * the first and the last. A group with an item that shows no text there gets
- * no item texts.
+ * around the post's Reply and Like buttons: the texts between the rows of the
+ * look-alikes above and below it, which hold its own texts whichever side of
+ * its row they are on. The first and the last item, whose texts can lie past
+ * the edge of the screen, get none. A group gets none when two of its rows
+ * share a line, or when a gap between rows shows no text or the same texts as
+ * another gap, since the same content could then show up elsewhere.
  */
 function itemTexts(
   rows: readonly RowIdentity[],
@@ -236,25 +238,36 @@ function itemTexts(
   }
   const texts = new Map<DescribeNode, string[]>();
   for (const group of groups.values()) {
-    if (group.length < 2) continue;
-    const items = itemsOf(group, nodes);
-    if (items.some(([, item]) => item.length === 0)) continue;
-    for (const [n, item] of items) texts.set(n, item);
+    for (const [n, item] of middleItems(group, nodes)) texts.set(n, item);
   }
   return texts;
 }
 
-function itemsOf(
+function middleItems(
   group: readonly DescribeNode[],
   nodes: readonly DescribeNode[]
 ): [DescribeNode, string[]][] {
   const sorted = [...group].sort((a, b) => a.frame.y - b.frame.y);
+  const gaps = gapTexts(sorted, nodes);
+  if (!gaps || gaps.length < 2) return [];
+  const keys = gaps.map((gap) => JSON.stringify(gap));
+  if (gaps.some((gap) => gap.length === 0) || new Set(keys).size < keys.length) return [];
+  return sorted.slice(1, -1).map((n, i) => [n, [...gaps[i]!, ...gaps[i + 1]!]]);
+}
+
+/** The texts between each two rows of `sorted`, or undefined when two rows share a line. */
+function gapTexts(
+  sorted: readonly DescribeNode[],
+  nodes: readonly DescribeNode[]
+): string[][] | undefined {
   const offRows = nodes.filter((o) => !sorted.some((n) => isOnRowOf(o.frame, n.frame)));
-  return sorted.map((n, i) => {
-    const top = i > 0 ? bottomOf(sorted[i - 1]!.frame) : 0;
-    const bottom = i < sorted.length - 1 ? sorted[i + 1]!.frame.y : 1;
-    return [n, textsOf(offRows.filter((o) => liesBetween(o.frame, top, bottom)))];
-  });
+  const gaps: string[][] = [];
+  for (const [i, n] of sorted.slice(1).entries()) {
+    const top = bottomOf(sorted[i]!.frame);
+    if (n.frame.y < top) return undefined;
+    gaps.push(textsOf(offRows.filter((o) => liesBetween(o.frame, top, n.frame.y))));
+  }
+  return gaps;
 }
 
 function isOnRowOf(frame: DescribeFrame, row: DescribeFrame): boolean {

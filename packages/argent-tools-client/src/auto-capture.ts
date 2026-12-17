@@ -238,9 +238,14 @@ function isHeaderOrSummaryLine(trimmed: string): boolean {
 }
 
 // The `[eN]` element ref that `describe` puts before an actionable element's role.
-const ELEMENT_REF_RE = /^(\s*)\[e\d+\] /;
+const ELEMENT_REF_RE = /^(\s*)\[(e\d+)\] /;
 
-function withoutRef(line: string): string {
+/** The `[eN]` ref of a tree line, without its brackets. */
+export function refOfLine(line: string): string | undefined {
+  return ELEMENT_REF_RE.exec(line)?.[2];
+}
+
+export function withoutRef(line: string): string {
   return line.replace(ELEMENT_REF_RE, "$1");
 }
 

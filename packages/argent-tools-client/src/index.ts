@@ -112,6 +112,8 @@ export {
   shouldAutoDescribe,
   isVisualActionTool,
   isEffectivelyUnchangedTree,
+  refOfLine,
+  withoutRef,
   evaluateAdaptiveScreenshot,
   containsSecretPlaceholder,
   getUdidFromArgs,

@@ -14,6 +14,8 @@
 import { randomInt } from "node:crypto";
 import {
   isEffectivelyUnchangedTree,
+  refOfLine,
+  withoutRef,
   normalizeToolName,
   type DescribedRead,
 } from "@argent/tools-client";
@@ -278,16 +280,6 @@ function splitTreeLines(tree: string): string[] {
   return stripTrailingNewline(tree).split("\n");
 }
 
-const ELEMENT_REF_RE = /^(\s*)\[(e\d+)\] /;
-
-function refOf(line: string): string | undefined {
-  return ELEMENT_REF_RE.exec(line)?.[2];
-}
-
-function withoutRef(line: string): string {
-  return line.replace(ELEMENT_REF_RE, "$1");
-}
-
 interface RefDiff {
   ops: EditOp[];
   /** `old -> new` for lines that kept their text and place under a new ref. */
@@ -311,8 +303,8 @@ function withRefs(
     if (op.kind === "del") diff.ops.push({ kind: "del", line: before[i++]! });
     else if (op.kind === "ins") diff.ops.push({ kind: "ins", line: after[j++]! });
     else {
-      const was = refOf(before[i]!);
-      const now = refOf(after[j]!);
+      const was = refOfLine(before[i]!);
+      const now = refOfLine(after[j]!);
       if (was !== now && (!was || !now)) {
         diff.ops.push({ kind: "del", line: before[i]! }, { kind: "ins", line: after[j]! });
       } else {
