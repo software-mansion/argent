@@ -427,3 +427,17 @@ export function redactSecretsFromError(
   if (typeof err === "string") return scrub(err);
   return err;
 }
+
+/**
+ * `redactSecretsFromError` on `err` and on each error of its cause chain, which
+ * the agent sees too. The depth bound stops a cyclic chain.
+ */
+export function redactSecretsFromErrorChain(
+  err: unknown,
+  secrets: ReadonlyArray<{ name: string; value: string }>
+): void {
+  for (let e: unknown = err, depth = 0; e instanceof Error && depth < 8; depth++) {
+    redactSecretsFromError(e, secrets);
+    e = e.cause;
+  }
+}

@@ -4,6 +4,7 @@ import { adbShell, shellQuote, isAndroidTv } from "../../../utils/adb";
 import { rememberLaunchedApp } from "../../../utils/apksim";
 import {
   assertAmStartOk,
+  assertAndroidAppTakesUrl,
   followNativeNetworkCapture,
   launcherStartArgs,
   normalizeActivityComponent,
@@ -20,9 +21,25 @@ export const androidImpl: PlatformImpl<
   requires: ["adb"],
   handler: async (_services, params) => {
     const { udid, bundleId, activity } = params;
+    if (params.url !== undefined) {
+      // As on iOS: a link the app does not take fails before the app is stopped.
+      await assertAndroidAppTakesUrl(
+        udid,
+        bundleId,
+        params.url,
+        activity,
+        FAILURE_CODES.ANDROID_RESTART_FAILED
+      );
+    }
     await adbShell(udid, `am force-stop ${shellQuote(bundleId)}`, { timeoutMs: 15_000 });
     if (params.url !== undefined) {
-      const note = await startAndroidAppWithUrl(udid, bundleId, params.url, activity);
+      const note = await startAndroidAppWithUrl(
+        udid,
+        bundleId,
+        params.url,
+        activity,
+        FAILURE_CODES.ANDROID_RESTART_FAILED
+      );
       const capture = await followNativeNetworkCapture(udid, bundleId);
       return { restarted: true, bundleId, ...(note && { note }), ...capture };
     }
