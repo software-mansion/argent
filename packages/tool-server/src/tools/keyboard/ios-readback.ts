@@ -108,6 +108,8 @@ async function resolveAx(
  * so typed keys would go nowhere. A degraded ax-service (a simulator booted
  * without boot-device) answers too, unless its tree is empty: then it cannot
  * reach the app, and its check says "not focused" even over a focused field.
+ * Any node being edited counts: a degraded tree can leave out the element type
+ * of a web input.
  * An ax-service that is missing or slow, or a tree read that gives up, answers
  * false, and typing goes on as before.
  */
@@ -118,7 +120,7 @@ export async function nothingHasTextFocus(
   const ax = await resolveAx(registry, device, READBACK_TIMING.focusResolveMs);
   if (!ax) return false;
   const nodes = (await within(READBACK_TIMING.treeMs, () => ax.tree()))?.nodes;
-  if (!nodes || focusedInput(nodes)) return false;
+  if (!nodes || nodes.some(isEditing)) return false;
   if (ax.degraded && nodes.length === 0) return false;
   const answer = await within(READBACK_TIMING.checkMs, () => ax.fill("", { check: true }));
   return answer?.focused === false;
@@ -202,13 +204,15 @@ const TEXT_INPUT_TYPES = new Set([
   52 /* textView */,
 ]);
 
+function isEditing(node: AXTreeNode): boolean {
+  return node.traits?.includes("isEditing") ?? false;
+}
+
 /** The input that has keyboard focus. */
 function focusedInput(nodes: AXTreeNode[]): AXTreeNode | undefined {
   return nodes.find(
     (node) =>
-      node.traits?.includes("isEditing") &&
-      node.elementType !== undefined &&
-      TEXT_INPUT_TYPES.has(node.elementType)
+      isEditing(node) && node.elementType !== undefined && TEXT_INPUT_TYPES.has(node.elementType)
   );
 }
 

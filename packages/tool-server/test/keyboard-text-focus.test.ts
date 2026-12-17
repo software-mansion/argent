@@ -98,6 +98,22 @@ describe("keyboard text with nothing focused", () => {
     expect(screen.keys).toEqual([]);
   });
 
+  it("iOS simulator: types into a web input a simulator booted without boot-device reads untyped", async () => {
+    const webInput: AXTreeNode = {
+      ...FOCUSED_FIELD,
+      elementType: 0,
+      traits: ["textEntry", "isEditing"],
+    };
+    const screen = iosScreen([webInput], false);
+    await makeIosImpl(registryWith({ ...screen.api, degraded: true })).handler(
+      {},
+      { udid: IOS_SIM.id, text: "hi", delayMs: 0 },
+      IOS_SIM
+    );
+
+    expect(screen.keys.length).toBeGreaterThan(0);
+  });
+
   it("iOS simulator: types when a simulator booted without boot-device reads an empty tree", async () => {
     const screen = iosScreen([], false);
     await makeIosImpl(registryWith({ ...screen.api, degraded: true })).handler(
