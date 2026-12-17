@@ -39,6 +39,12 @@ function failureCode(fn: () => unknown): string | undefined {
   return undefined;
 }
 
+function locatedOrNone(ref: string, nodes: DescribeNode[]): DescribeNode | undefined {
+  return failureCode(() => locateElementRef(DEVICE, ref, nodes, "ax-service"))
+    ? undefined
+    : locateElementRef(DEVICE, ref, nodes, "ax-service");
+}
+
 describe("element refs", () => {
   beforeEach(() => resetElementRefs());
 
@@ -760,14 +766,14 @@ describe("element refs", () => {
     const refOf = (text: string, author: string, label: string) =>
       new RegExp(`${author}[\\s\\S]*?\\[(e\\d+)\\] AXButton "${label}"`).exec(text)![1]!;
 
-    it("keeps each item's button refs while text elsewhere on screen changes", () => {
+    it("keeps the button refs of items below a label that changes", () => {
       const before = describeText(screen(...feed("Updated 1 min ago", "Ann", "Bob", "Cy")));
       const bobLike = refOf(before, "Bob", "Like");
+      const cyLike = refOf(before, "Cy", "Like");
       const later = feed("Updated 2 min ago", "Ann", "Bob", "Cy");
       expect(locateElementRef(DEVICE, bobLike, later, "ax-service")).toBe(later[11]);
-      expect(describeText(screen(...later))).toBe(
-        before.replace("Updated 1 min ago", "Updated 2 min ago")
-      );
+      const text = describeText(screen(...later));
+      expect([refOf(text, "Bob", "Like"), refOf(text, "Cy", "Like")]).toEqual([bobLike, cyLike]);
     });
 
     it("fails the ref of a button whose item now shows other content", () => {
@@ -811,7 +817,6 @@ describe("element refs", () => {
       const text = describeText(screen(...before), "cdp-dom");
       const cyLike = refOf(text, "Cy", "Like");
       const scrolled = [timeline(0.3), ...feed("Updated", "Bob", "Cy", "Dee").slice(1)];
-      expect(locateElementRef(DEVICE, cyLike, scrolled, "cdp-dom").label).toBe("Like");
       expect(locateElementRef(DEVICE, cyLike, scrolled, "cdp-dom")).toBe(scrolled[11]);
     });
 
@@ -825,13 +830,66 @@ describe("element refs", () => {
       );
     });
 
-    it("refuses buttons of identical items once anything on the screen changed", () => {
-      const before = describeText(screen(...feed("Updated 1 min ago", "Ann", "Ann")));
-      const like = refOf(before, "Ann", "Like");
-      const later = feed("Updated 2 min ago", "Ann", "Ann");
-      expect(failureCode(() => locateElementRef(DEVICE, like, later, "ax-service"))).toBe(
-        FAILURE_CODES.ELEMENT_REF_AMBIGUOUS
+    it("gives no ref of a tall first item to the item that replaced it", () => {
+      const bar = (y: number) =>
+        BUTTONS.map((label, b) =>
+          node("AXButton", label, { x: 0.05 + 0.22 * b, y, width: 0.2, height: 0.05 })
+        );
+      const tall = (author: string) => [
+        node("AXStaticText", author, frame(0.05, 0.05)),
+        node("AXStaticText", `A long story by ${author}`, {
+          x: 0.05,
+          y: 0.1,
+          width: 0.9,
+          height: 0.25,
+        }),
+        node("AXStaticText", "2h", frame(0.36, 0.05)),
+        ...bar(0.42),
+      ];
+      const rest = [...post("Bob", 2), ...post("Cy", 3)];
+      const before = describeText(screen(...tall("Ann"), ...rest));
+      const annLike = refOf(before, "Ann", "Like");
+      const replaced = [...tall("Dee"), ...rest];
+      expect(failureCode(() => locateElementRef(DEVICE, annLike, replaced, "ax-service"))).toBe(
+        FAILURE_CODES.ELEMENT_REF_STALE
       );
+    });
+
+    it("gives no ref to an item inserted above the item whose text sits below its buttons", () => {
+      const card = (name: string, y: number) => [
+        node("AXButton", "Archive", { x: 0.05, y, width: 0.2, height: 0.05 }),
+        node("AXButton", "Delete", { x: 0.3, y, width: 0.2, height: 0.05 }),
+        node("AXStaticText", name, frame(y + 0.06, 0.05)),
+      ];
+      const header = node("AXStaticText", "Orders", frame(0.02, 0.05));
+      const before = [
+        header,
+        ...card("Order A", 0.1),
+        ...card("Order B", 0.25),
+        ...card("Order C", 0.4),
+      ];
+      const text = describeText(screen(...before));
+      const deleteB = /\[(e\d+)\] AXButton "Delete"[^\n]*\n[^\n]*Order B/.exec(text)![1]!;
+      const inserted = [
+        header,
+        ...card("Order A", 0.1),
+        ...card("Order N", 0.25),
+        ...card("Order B", 0.4),
+        ...card("Order C", 0.55),
+      ];
+      const found = locatedOrNone(deleteB, inserted);
+      expect(found === undefined || found === inserted[8]).toBe(true);
+    });
+
+    it("fails the refs of identical items once one of them went", () => {
+      const before = describeText(screen(...feed("Updated", "Ann", "Ann", "Bob")));
+      const likes = [...before.matchAll(/\[(e\d+)\] AXButton "Like"/g)].map((m) => m[1]!);
+      const later = feed("Updated", "Ann", "Bob");
+      for (const like of likes.slice(0, 2)) {
+        expect(failureCode(() => locateElementRef(DEVICE, like, later, "ax-service"))).toBe(
+          FAILURE_CODES.ELEMENT_REF_STALE
+        );
+      }
     });
   });
 

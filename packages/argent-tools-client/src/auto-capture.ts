@@ -305,12 +305,11 @@ function comparableTree(tree: string): string {
 }
 
 /**
- * True when `nextTree` matches `prevTree` (ignoring a single trailing newline
- * and the leading `Hint:` line and element refs, which a new describe can
- * renumber) or differs only in 1–2 lines that gained/lost
+ * True when `nextTree` matches `prevTree` or differs only in 1–2 lines that gained/lost
  * `[focused]` (such as a clicked button in Chromium) or non-interactive
  * static-text lines whose digits ticked (such as a live clock, timer, or
- * counter).
+ * counter). It ignores a single trailing newline, the leading `Hint:` line,
+ * and element refs, which a new describe can renumber.
  */
 export function isEffectivelyUnchangedTree(
   prevTree: string | undefined,

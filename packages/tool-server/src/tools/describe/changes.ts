@@ -228,15 +228,15 @@ function diffLines(before: readonly ElementState[], after: readonly ElementState
   };
   const countsBefore = keyCounts(before);
   const countsAfter = keyCounts(after);
-  const noLookAlikeCameOrWent = (e: ElementState) =>
-    countsBefore.get(e.key) === countsAfter.get(e.key);
+  const keptItsPlace = (p: ElementState, e: ElementState) =>
+    samePlace(p.frame, e.frame) && countsBefore.get(e.key) === countsAfter.get(e.key);
   for (const e of after) {
     const p = previous.get(e);
     if (!p) {
       lines.added.push(addedLine(e));
       continue;
     }
-    if (onlyRenumbered(p, e) && noLookAlikeCameOrWent(e)) {
+    if (onlyRenumbered(p, e) && keptItsPlace(p, e)) {
       lines.renumbered.push(`${p.ref} -> ${e.ref}`);
     } else {
       const line = changeLine(p, e);

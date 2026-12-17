@@ -11,14 +11,14 @@ import { InvalidToolInputError } from "./capability";
  * Elements that look alike (same role, label and identifier) are told apart
  * by the text on their row, such as the name of a list row with a "Delete"
  * button, then by the texts of their item, such as the author and text of a
- * post above its Reply and Like buttons. Look-alikes that even that leaves
+ * post around its Reply and Like buttons. Look-alikes that even that leaves
  * alike are told apart by place, and only while the screen shows everything
  * where it was: any change could have moved another one into an element's
  * place.
  */
 interface ElementRefEntry {
   identity: string;
-  /** Its own identity with its row's text, which outlasts look-alikes coming or going. */
+  /** Its own identity with its row's text and, for an item whose rows repeat, its item's texts. */
   row: string;
   /** The text of the row's other elements outside text fields, in reading order. */
   rowLabels: string[];
@@ -117,7 +117,7 @@ function rowNodes(
   ownOf: ReadonlyMap<DescribeNode, string>
 ): DescribeNode[] {
   const top = n.frame.y;
-  const bottom = n.frame.y + n.frame.height;
+  const bottom = bottomOf(n.frame);
   const onRow = (o: DescribeNode) => {
     const middle = o.frame.y + o.frame.height / 2;
     const rowSized = o.frame.height <= 3 * n.frame.height;
@@ -165,6 +165,10 @@ interface Identity {
   /** How many actionable nodes have `identity`. */
   count: number;
   field?: FieldKind;
+}
+
+interface RowIdentity extends Pick<Identity, "identity" | "row" | "rowLabels"> {
+  n: DescribeNode;
 }
 
 /** Each actionable node's identity, with its row's text when it has look-alikes. */
@@ -215,18 +219,12 @@ function bottomOf(frame: DescribeFrame): number {
   return frame.y + frame.height;
 }
 
-interface RowIdentity {
-  n: DescribeNode;
-  identity: string;
-  row: string;
-  rowLabels: string[];
-}
-
 /**
  * The texts of each item whose rows repeat, such as a post's author and text
- * above the post's Reply and Like buttons: the texts that lie between the row
- * of the look-alike above and its own row. The first item takes the same
- * height. A group with an item that shows no text there gets no item texts.
+ * around the post's Reply and Like buttons: the texts that lie between the
+ * rows of the look-alikes above and below it, or the edge of the screen for
+ * the first and the last. A group with an item that shows no text there gets
+ * no item texts.
  */
 function itemTexts(
   rows: readonly RowIdentity[],
@@ -240,8 +238,8 @@ function itemTexts(
   for (const group of groups.values()) {
     if (group.length < 2) continue;
     const items = itemsOf(group, nodes);
-    if (items.every(([, item]) => item.length > 0))
-      for (const [n, item] of items) texts.set(n, item);
+    if (items.some(([, item]) => item.length === 0)) continue;
+    for (const [n, item] of items) texts.set(n, item);
   }
   return texts;
 }
@@ -251,15 +249,21 @@ function itemsOf(
   nodes: readonly DescribeNode[]
 ): [DescribeNode, string[]][] {
   const sorted = [...group].sort((a, b) => a.frame.y - b.frame.y);
-  const pitch = sorted[1]!.frame.y - sorted[0]!.frame.y;
+  const offRows = nodes.filter((o) => !sorted.some((n) => isOnRowOf(o.frame, n.frame)));
   return sorted.map((n, i) => {
-    const top = i > 0 ? bottomOf(sorted[i - 1]!.frame) : bottomOf(n.frame) - pitch;
-    return [n, textsOf(nodes.filter((o) => liesBetween(o.frame, top, n.frame.y)))];
+    const top = i > 0 ? bottomOf(sorted[i - 1]!.frame) : 0;
+    const bottom = i < sorted.length - 1 ? sorted[i + 1]!.frame.y : 1;
+    return [n, textsOf(offRows.filter((o) => liesBetween(o.frame, top, bottom)))];
   });
 }
 
+function isOnRowOf(frame: DescribeFrame, row: DescribeFrame): boolean {
+  const middle = frame.y + frame.height / 2;
+  return middle >= row.y && middle <= bottomOf(row);
+}
+
 // Frames are rounded, so a text that touches an edge can overrun it a little.
-const EDGE_SLACK = 0.005;
+const EDGE_SLACK = 0.002;
 
 function liesBetween(frame: DescribeFrame, top: number, bottom: number): boolean {
   return hasArea(frame) && frame.y >= top - EDGE_SLACK && bottomOf(frame) <= bottom + EDGE_SLACK;
