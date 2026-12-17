@@ -192,9 +192,11 @@ function mayBeDeviceFault(err: unknown): boolean {
     UnsupportedOperationError,
     NotImplementedOnPlatformError,
   ];
+  const signal = getFailureSignal(err);
   return (
     !(err instanceof ToolNotFoundError) &&
-    getFailureSignal(err)?.error_code !== FAILURE_CODES.TOOL_INPUT_INVALID &&
+    signal?.error_code !== FAILURE_CODES.TOOL_INPUT_INVALID &&
+    signal?.error_kind !== "unsupported" &&
     !findDependencyMissing(err) &&
     notFromDevice.every((ctor) => !findErrorInCauseChain(err, ctor))
   );

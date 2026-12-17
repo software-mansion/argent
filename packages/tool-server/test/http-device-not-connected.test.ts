@@ -1,13 +1,15 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import request from "supertest";
-import { Registry, type ToolContext } from "@argent/registry";
+import { FAILURE_CODES, FailureError, Registry, type ToolContext } from "@argent/registry";
 import { z } from "zod";
 import { createHttpApp } from "../src/http";
 import { deviceClaims } from "../src/utils/device-claims";
+import { DeviceNotConnectedError, whileDevicePresent } from "../src/utils/device-presence";
 
 const SIM = "11111111-2222-3333-4444-555555555555";
 const OTHER_SIM = "AAAAAAAA-2222-3333-4444-555555555555";
 const EMU = "emulator-5554";
+const MDNS_SERIAL = "adb-R5CT1234-AbCdEf._adb-tls-connect._tcp";
 
 const devices = vi.hoisted(() => ({
   simState: "Booted",
@@ -33,6 +35,9 @@ vi.mock("../src/utils/adb", async (importOriginal) => ({
   runAdb: async () => ({ stdout: devices.adbDevices, stderr: devices.adbStderr }),
 }));
 
+const ADB_STARTED_BANNER =
+  "* daemon not running; starting now at tcp:5037\n* daemon started successfully\n";
+
 let waitAborted = false;
 
 function app() {
@@ -57,6 +62,19 @@ function app() {
     services: () => ({}),
     async execute() {
       throw new Error(`adb: device '${EMU}' not found`);
+    },
+  });
+  registry.registerTool({
+    id: "record",
+    zodSchema: z.object({ udid: z.string() }),
+    services: () => ({}),
+    async execute() {
+      throw new FailureError("Screen recording is not supported on tvOS.", {
+        error_code: FAILURE_CODES.SCREEN_RECORDING_WRONG_PLATFORM,
+        failure_stage: "platform_check",
+        failure_area: "tool_server",
+        error_kind: "unsupported",
+      });
     },
   });
   registry.registerTool({
@@ -130,14 +148,31 @@ describe("a device that goes away", () => {
     expect(res.body.error_code).toBe("DEVICE_NOT_CONNECTED");
   });
 
-  it("keeps the tool's error when adb just restarted its server", async () => {
-    devices.adbDevices = `List of devices attached\n${EMU}\toffline\n`;
-    devices.adbStderr =
-      "* daemon not running; starting now at tcp:5037\n* daemon started successfully\n";
-    const res = await request(app()).post("/tools/tap").send({ udid: EMU });
-    expect(res.status).toBe(500);
-    expect(res.body.error).toContain(`device '${EMU}' not found`);
+  it("names a missing wireless device paired over mDNS", async () => {
+    devices.adbDevices = "List of devices attached\n";
+    const res = await request(app()).post("/tools/tap").send({ udid: MDNS_SERIAL });
+    expect(res.body.error_code).toBe("DEVICE_NOT_CONNECTED");
   });
+
+  it("keeps an unsupported-platform error on a shut-down simulator", async () => {
+    devices.simState = "Shutdown";
+    const res = await request(app()).post("/tools/record").send({ udid: SIM });
+    expect(res.body.error_code).toBe("SCREEN_RECORDING_WRONG_PLATFORM");
+  });
+
+  it.each([
+    ["stderr", `List of devices attached\n${EMU}\toffline\n`, ADB_STARTED_BANNER],
+    ["stdout", `${ADB_STARTED_BANNER}List of devices attached\n${EMU}\toffline\n`, ""],
+  ])(
+    "keeps the tool's error when adb just restarted its server (banner on %s)",
+    async (_, stdout, stderr) => {
+      devices.adbDevices = stdout;
+      devices.adbStderr = stderr;
+      const res = await request(app()).post("/tools/tap").send({ udid: EMU });
+      expect(res.status).toBe(500);
+      expect(res.body.error).toContain(`device '${EMU}' not found`);
+    }
+  );
 
   it("keeps the tool's error when a simulator listing timed out", async () => {
     devices.simListed = false;
@@ -158,4 +193,19 @@ describe("a device that goes away", () => {
     expect(res.status).toBe(500);
     expect(res.body.error).toContain(`device '${EMU}' not found`);
   });
+});
+
+describe("whileDevicePresent", () => {
+  it("rejects with DeviceNotConnectedError when the work rejects as soon as it is aborted", async () => {
+    const controller = new AbortController();
+    const work = () =>
+      new Promise<never>((_, reject) =>
+        controller.signal.addEventListener("abort", () => reject(new Error("AbortError")))
+      );
+    setTimeout(() => (devices.simState = "Shutdown"), 500);
+
+    await expect(whileDevicePresent(SIM, controller, work)).rejects.toBeInstanceOf(
+      DeviceNotConnectedError
+    );
+  }, 15_000);
 });

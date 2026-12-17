@@ -12,7 +12,7 @@ const ABSENT_READINGS_TO_STOP = 2;
 const STOP_GRACE_MS = 2_000;
 const RECHECK_AFTER_FAILURE_MS = 1_000;
 const FAILURE_PROBE_LIMIT_MS = 3_000;
-const LISTED_ADB_SERIAL = /^(emulator-\d+|[^:\s]+:\d+|[A-Za-z0-9_-]+)$/;
+const LISTED_ADB_SERIAL = /^(emulator-\d+|[^:\s]+:\d+|[A-Za-z0-9._-]+)$/;
 const SIMULATOR_GONE_STATES = new Set(["Shutdown", "Shutting Down"]);
 const ADB_SERVER_STARTED = "daemon started successfully";
 
@@ -77,7 +77,7 @@ async function isDevicePresent(device: string): Promise<boolean | undefined> {
 
 async function isAndroidDevicePresent(serial: string): Promise<boolean | undefined> {
   const { stdout, stderr } = await runAdb(["devices"], { timeoutMs: ADB_DEVICES_TIMEOUT_MS });
-  if (stderr.includes(ADB_SERVER_STARTED)) return undefined;
+  if (`${stdout}${stderr}`.includes(ADB_SERVER_STARTED)) return undefined;
   const listed = parseAdbDevices(stdout).find((device) => device.serial === serial);
   if (!listed || listed.state === "offline") return false;
   return listed.state === "device" ? true : undefined;
@@ -104,8 +104,8 @@ export async function whileDevicePresent<T>(
   const gone = new Promise<never>((_, reject) => {
     stopWatching = watchPresence(device, () => {
       const error = new DeviceNotConnectedError(device);
-      controller.abort(error);
       reject(error);
+      controller.abort(error);
     });
   });
   const running = Promise.resolve(work());
