@@ -1,6 +1,9 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { createHttpApp } from "../src/http";
 import type { Registry } from "@argent/registry";
+import { deviceClaims } from "../src/utils/device-claims";
+
+const SIM = "11111111-2222-3333-4444-555555555555";
 
 function stubRegistry() {
   return {
@@ -99,6 +102,26 @@ describe("idle timeout", () => {
     expect(onIdle).toHaveBeenCalledOnce();
 
     handle.dispose();
+  });
+
+  it("waits for a claim held until release before it fires", async () => {
+    const onIdle = vi.fn();
+    const handle = createHttpApp(stubRegistry(), { idleTimeoutMs: 60_000, onIdle });
+    const claim = await deviceClaims.claim("ci", [SIM]);
+    if (claim.ok) claim.done(true);
+    deviceClaims.holdUntilRelease("ci", SIM);
+
+    try {
+      vi.advanceTimersByTime(5 * 60_000);
+      expect(onIdle).not.toHaveBeenCalled();
+
+      deviceClaims.release("ci");
+      vi.advanceTimersByTime(60_000);
+      expect(onIdle).toHaveBeenCalledOnce();
+    } finally {
+      deviceClaims.release("ci");
+      handle.dispose();
+    }
   });
 
   it("does not start a timer when timeout is 0", () => {

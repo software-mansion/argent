@@ -22,7 +22,8 @@ const TOUCH_INTERVAL_MS = 60 * 60_000;
 const ENTRY_NAME = /^(\d+)-[0-9a-f]+\.sock$/;
 
 /** When another tool-server's claim on a device ends, as that tool-server reckons it. */
-export type Hold = { until: "call" } | { until: "idle" | "capture"; inMs: number };
+export type Hold =
+  { until: "call" } | { until: "idle" | "capture"; inMs: number; untilRelease?: true };
 
 /** What a tool-server knows of its own claims, for another one that asks for a device. */
 export interface LeaseHolder {
@@ -508,7 +509,9 @@ function parseHold(value: unknown): Hold | undefined {
   const hold = value as Record<string, unknown> | undefined;
   if (hold?.until === "call") return { until: "call" };
   if ((hold?.until === "idle" || hold?.until === "capture") && typeof hold.inMs === "number") {
-    return { until: hold.until, inMs: hold.inMs };
+    return hold.untilRelease === true
+      ? { until: hold.until, inMs: hold.inMs, untilRelease: true }
+      : { until: hold.until, inMs: hold.inMs };
   }
   return undefined;
 }

@@ -30,6 +30,11 @@ vi.mock("node:fs", async (importOriginal) => {
 
 const { held } = vi.hoisted(() => ({ held: vi.fn(() => false) }));
 vi.mock("../src/utils/cloud-android/leases", () => ({ hasHeldLease: held }));
+const { claimHeld } = vi.hoisted(() => ({ claimHeld: vi.fn(() => false) }));
+vi.mock("../src/utils/device-claims", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../src/utils/device-claims")>()),
+  deviceClaims: { hasHeld: claimHeld },
+}));
 
 const mockSpawn = vi.mocked(spawn);
 const mockGetUpdateState = vi.mocked(getUpdateState);
@@ -266,6 +271,19 @@ describe("update-argent tool", () => {
     expect(mockSpawn).not.toHaveBeenCalled();
 
     held.mockReturnValue(false);
+    vi.advanceTimersByTime(TEN_MINUTES_MS + 2000);
+    expect(mockSpawn).toHaveBeenCalledOnce();
+  });
+
+  it("holds an automatic update while a device claim is held until release", () => {
+    vi.mocked(fs.existsSync).mockReturnValueOnce(true);
+    claimHeld.mockReturnValue(true);
+    scheduleAutomaticUpdate("99.0.0", idleServer());
+
+    vi.advanceTimersByTime(3 * TEN_MINUTES_MS);
+    expect(mockSpawn).not.toHaveBeenCalled();
+
+    claimHeld.mockReturnValue(false);
     vi.advanceTimersByTime(TEN_MINUTES_MS + 2000);
     expect(mockSpawn).toHaveBeenCalledOnce();
   });
