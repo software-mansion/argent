@@ -19,6 +19,7 @@ describe("resolveRunnerSigningConfig", () => {
   afterEach(() => {
     delete process.env.ARGENT_IOS_TEAM_ID;
     __setCertificateListerForTests(null);
+    __setXcodeAccountReaderForTests(null);
   });
 
   it("derives the whole config from ARGENT_IOS_TEAM_ID without touching the keychain", async () => {
@@ -36,12 +37,15 @@ describe("resolveRunnerSigningConfig", () => {
 
   it("falls back to the detected team when the env var is unset", async () => {
     __setCertificateListerForTests(async (cn) => (cn === "Apple Development" ? TEAM_B_PEM : ""));
+    const accounts = vi.fn(async () => new Set<string>());
+    __setXcodeAccountReaderForTests(accounts);
 
     await expect(resolveRunnerSigningConfig()).resolves.toEqual({
       teamId: "FGHIJ67890",
       appBundleId: "com.argent.runner.tfghij67890",
       testBundleId: "com.argent.runner.tfghij67890.uitests",
     });
+    expect(accounts).not.toHaveBeenCalled();
   });
 
   it("answers an empty keychain with the sign-into-Xcode error, never naming the env var", async () => {

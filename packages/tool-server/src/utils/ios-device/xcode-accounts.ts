@@ -2,8 +2,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 
 /**
- * Read which teams the Apple IDs signed into Xcode belong to. The runner builds
- * with automatic signing, which can provision it only under such a team.
+ * Read which teams the Apple IDs signed into Xcode belong to.
  *
  * Xcode caches each account's teams under `IDEProvisioningTeamByIdentifier`,
  * keyed by the account's identifier, and an entry can outlive its account, so
