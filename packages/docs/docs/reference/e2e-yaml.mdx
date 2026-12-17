@@ -661,6 +661,8 @@ A swipe moves one finger across the screen. `direction` is the travel of the fin
 
 A step takes exactly one of `direction`, `to`, and `by`. Each travel must cover at least 0.03 of the screen. Parsing rejects a shorter `by`. A shorter `to` fails the step during the run.
 
+On a simulator, an emulator, and an Android device, a swipe that covers more than 0.06 of the screen starts with one short step and a pause. They add 0.1 seconds to `duration`. They make a list start to scroll at the same point of the swipe on each run. With `momentum: false`, the list then moves the same distance on each run. A swipe that flings does not stop at the same place on each run.
+
 On Chromium and on a Mac app, Argent runs a swipe as a mouse drag. On Vega, a swipe fails like the other touch directives.
 
 ### Foldable devices
