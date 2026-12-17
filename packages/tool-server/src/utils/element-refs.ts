@@ -10,10 +10,11 @@ import { InvalidToolInputError } from "./capability";
  * its element stays on screen; a new element gets the next unused number.
  * Elements that look alike (same role, label and identifier) are told apart
  * by the text on their row, such as the name of a list row with a "Delete"
- * button, then by the first text of their item, such as the author of a post
- * with a row of Reply and Like buttons. Look-alikes that even that leaves alike are told apart by place,
- * and only while the screen shows everything where it was: any change could
- * have moved another one into an element's place.
+ * button, then by the texts of their item, such as the author and text of a
+ * post above its Reply and Like buttons. Look-alikes that even that leaves
+ * alike are told apart by place, and only while the screen shows everything
+ * where it was: any change could have moved another one into an element's
+ * place.
  */
 interface ElementRefEntry {
   identity: string;
@@ -174,7 +175,7 @@ function identities(
   const ownOf = new Map(nodes.map((n) => [n, ownIdentity(n, source)]));
   const actionable = nodes.filter((n) => isActionable(n) && hasArea(n.frame));
   const ownCounts = countBy(actionable, (n) => ownOf.get(n)!);
-  const withRows = actionable.map((n) => {
+  const byRow = actionable.map((n): RowIdentity => {
     const own = ownOf.get(n)!;
     const onRow = rowNodes(n, nodes, ownOf);
     const row = JSON.stringify([own, textsOf(onRow)]);
@@ -182,11 +183,8 @@ function identities(
     const rowLabels = textsOf(onRow.filter((o) => !rowFields.some((f) => isWithin(o, f))));
     return { n, row, rowLabels, identity: ownCounts.get(own)! > 1 ? row : own };
   });
-  const items = itemTexts(withRows, nodes);
-  for (const w of withRows) {
-    const item = items.get(w.n);
-    if (item !== undefined) w.identity = w.row = JSON.stringify([w.row, item]);
-  }
+  const items = itemTexts(byRow, nodes);
+  const withRows = byRow.map((r) => withItemText(r, items.get(r.n)));
   const counts = countBy(withRows, ({ identity }) => identity);
   const kindOf = (n: DescribeNode) => JSON.stringify([n.role, n.identifier ?? ""]);
   const fields = actionable.filter((n) => labelIsText(n, source));
@@ -217,39 +215,60 @@ function bottomOf(frame: DescribeFrame): number {
   return frame.y + frame.height;
 }
 
+interface RowIdentity {
+  n: DescribeNode;
+  identity: string;
+  row: string;
+  rowLabels: string[];
+}
+
 /**
- * The first text of each item whose rows repeat, such as a post's author above
- * the post's Reply and Like buttons: the first text between the row of the
- * look-alike above and its own row. The first item takes the same height.
+ * The texts of each item whose rows repeat, such as a post's author and text
+ * above the post's Reply and Like buttons: the texts that lie between the row
+ * of the look-alike above and its own row. The first item takes the same
+ * height. A group with an item that shows no text there gets no item texts.
  */
 function itemTexts(
-  withRows: readonly { n: DescribeNode; identity: string; row: string }[],
+  rows: readonly RowIdentity[],
   nodes: readonly DescribeNode[]
-): Map<DescribeNode, string> {
+): Map<DescribeNode, string[]> {
   const groups = new Map<string, DescribeNode[]>();
-  for (const { n, identity, row } of withRows) {
+  for (const { n, identity, row } of rows) {
     if (identity === row) groups.set(row, [...(groups.get(row) ?? []), n]);
   }
-  const texts = new Map<DescribeNode, string>();
+  const texts = new Map<DescribeNode, string[]>();
   for (const group of groups.values()) {
     if (group.length < 2) continue;
-    const rows = [...group].sort((a, b) => a.frame.y - b.frame.y);
-    const pitch = rows[1]!.frame.y - rows[0]!.frame.y;
-    for (const [i, n] of rows.entries()) {
-      const top = i > 0 ? bottomOf(rows[i - 1]!.frame) : bottomOf(n.frame) - pitch;
-      texts.set(n, firstTextBetween(nodes, top, n.frame.y));
-    }
+    const items = itemsOf(group, nodes);
+    if (items.every(([, item]) => item.length > 0))
+      for (const [n, item] of items) texts.set(n, item);
   }
   return texts;
 }
 
-function firstTextBetween(nodes: readonly DescribeNode[], top: number, bottom: number): string {
-  const inBand = (o: DescribeNode) => {
-    const middle = o.frame.y + o.frame.height / 2;
-    return middle > top && middle < bottom && hasArea(o.frame) && Boolean(shownText(o));
-  };
-  const first = nodes.find(inBand);
-  return first ? shownText(first)! : "";
+function itemsOf(
+  group: readonly DescribeNode[],
+  nodes: readonly DescribeNode[]
+): [DescribeNode, string[]][] {
+  const sorted = [...group].sort((a, b) => a.frame.y - b.frame.y);
+  const pitch = sorted[1]!.frame.y - sorted[0]!.frame.y;
+  return sorted.map((n, i) => {
+    const top = i > 0 ? bottomOf(sorted[i - 1]!.frame) : bottomOf(n.frame) - pitch;
+    return [n, textsOf(nodes.filter((o) => liesBetween(o.frame, top, n.frame.y)))];
+  });
+}
+
+// Frames are rounded, so a text that touches an edge can overrun it a little.
+const EDGE_SLACK = 0.005;
+
+function liesBetween(frame: DescribeFrame, top: number, bottom: number): boolean {
+  return hasArea(frame) && frame.y >= top - EDGE_SLACK && bottomOf(frame) <= bottom + EDGE_SLACK;
+}
+
+function withItemText(r: RowIdentity, item: string[] | undefined): RowIdentity {
+  if (item === undefined) return r;
+  const row = JSON.stringify([r.row, item]);
+  return { ...r, row, identity: row };
 }
 
 // A placeholder a field draws can go once it holds text, which leaves it no hint.

@@ -779,6 +779,52 @@ describe("element refs", () => {
       );
     });
 
+    it("fails the ref of a deleted item's button once the next item slides under the same header", () => {
+      const order = (name: string, y: number) => [
+        node("AXStaticText", name, frame(y, 0.05)),
+        node("AXButton", "View", { x: 0.05, y: y + 0.06, width: 0.2, height: 0.05 }),
+        node("AXButton", "Delete", { x: 0.3, y: y + 0.06, width: 0.2, height: 0.05 }),
+      ];
+      const header = (y: number) => node("AXStaticText", "Yesterday", frame(y, 0.05));
+      const before = [
+        ...order("Order A", 0.1),
+        header(0.25),
+        ...order("Order C", 0.32),
+        ...order("Order D", 0.5),
+      ];
+      const text = describeText(screen(...before));
+      const deleteC = refOf(text, "Order C", "Delete");
+      const after = [...order("Order A", 0.1), header(0.25), ...order("Order D", 0.32)];
+      expect(failureCode(() => locateElementRef(DEVICE, deleteC, after, "ax-service"))).toBe(
+        FAILURE_CODES.ELEMENT_REF_STALE
+      );
+    });
+
+    it("leaves a labeled container out of an item's texts", () => {
+      const timeline = (y: number): DescribeNode => ({
+        role: "region",
+        label: "Timeline",
+        frame: { x: 0, y, width: 1, height: 0.3 },
+        children: [],
+      });
+      const before = [timeline(0.3), ...feed("Updated", "Ann", "Bob", "Cy", "Dee").slice(1)];
+      const text = describeText(screen(...before), "cdp-dom");
+      const cyLike = refOf(text, "Cy", "Like");
+      const scrolled = [timeline(0.3), ...feed("Updated", "Bob", "Cy", "Dee").slice(1)];
+      expect(locateElementRef(DEVICE, cyLike, scrolled, "cdp-dom").label).toBe("Like");
+      expect(locateElementRef(DEVICE, cyLike, scrolled, "cdp-dom")).toBe(scrolled[11]);
+    });
+
+    it("gives no item names when an item shows no text, so its buttons resolve only by place", () => {
+      const before = [...feed("Updated", "Ann", "Bob"), ...post("Cy", 2).slice(2)];
+      const text = describeText(screen(...before));
+      const like = /\[(e\d+)\] AXButton "Like"(?![\s\S]*AXButton "Like")/.exec(text)![1]!;
+      const later = [...feed("Updated later", "Ann", "Bob"), ...post("Cy", 2).slice(2)];
+      expect(failureCode(() => locateElementRef(DEVICE, like, later, "ax-service"))).toBe(
+        FAILURE_CODES.ELEMENT_REF_AMBIGUOUS
+      );
+    });
+
     it("refuses buttons of identical items once anything on the screen changed", () => {
       const before = describeText(screen(...feed("Updated 1 min ago", "Ann", "Ann")));
       const like = refOf(before, "Ann", "Like");

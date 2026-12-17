@@ -127,6 +127,10 @@ function onlyRenumbered(previous: ElementState, e: ElementState): boolean {
   return renumbered && changeLine({ ...previous, ref: e.ref }, e) === undefined;
 }
 
+function keyCounts(elements: readonly ElementState[]): Map<string, number> {
+  return new Map([...byKey(elements)].map(([key, group]) => [key, group.length]));
+}
+
 function changeLine(previous: ElementState, e: ElementState): string | undefined {
   const was: string[] = [];
   const bothLeftLabelOut = previous.label !== undefined && e.label !== undefined;
@@ -222,14 +226,19 @@ function diffLines(before: readonly ElementState[], after: readonly ElementState
     moved: 0,
     other: 0,
   };
+  const countsBefore = keyCounts(before);
+  const countsAfter = keyCounts(after);
+  const noLookAlikeCameOrWent = (e: ElementState) =>
+    countsBefore.get(e.key) === countsAfter.get(e.key);
   for (const e of after) {
     const p = previous.get(e);
     if (!p) {
       lines.added.push(addedLine(e));
       continue;
     }
-    if (onlyRenumbered(p, e)) lines.renumbered.push(`${p.ref} -> ${e.ref}`);
-    else {
+    if (onlyRenumbered(p, e) && noLookAlikeCameOrWent(e)) {
+      lines.renumbered.push(`${p.ref} -> ${e.ref}`);
+    } else {
       const line = changeLine(p, e);
       if (line) lines.changed.push(line);
     }
@@ -276,7 +285,11 @@ function otherLine(other: number): string[] {
 }
 
 function renumberedLine(renumbered: readonly string[]): string[] {
-  return renumbered.length > 0 ? [`~ refs renumbered: ${renumbered.join(", ")}`] : [];
+  if (renumbered.length === 0) return [];
+  if (renumbered.length > MAX_CHANGE_LINES) {
+    return [`… ${renumbered.length} refs renumbered; call describe for the tree`];
+  }
+  return [`~ refs renumbered: ${renumbered.join(", ")}`];
 }
 
 function changeText(lines: ChangeLines): string[] {

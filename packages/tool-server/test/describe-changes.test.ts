@@ -222,6 +222,16 @@ describe("describe changes", () => {
     expect(lines).toEqual(['- AXButton "Close" (was [e2])', "~ refs renumbered: e1 -> e7"]);
   });
 
+  it("gives each look-alike's old ref on its own line once a look-alike went", () => {
+    const likes = (...ys: number[]) => ys.map((y) => el("AXButton", "Like", y));
+    const before = likes(0.1, 0.3);
+    recordScreenChanges("d", before, new Map(before.map((n, i) => [n, `e${i + 1}`])), "ax-service");
+    const after = likes(0.1);
+    const lines = recordScreenChanges("d", after, new Map([[after[0]!, "e9"]]), "ax-service");
+    expect(lines).not.toContainEqual(expect.stringContaining("refs renumbered"));
+    expect(lines).toContainEqual(expect.stringContaining("(was [e1])"));
+  });
+
   it("compares a session's describe with that session's last one", () => {
     const off = el("AXSwitch", "Wi-Fi", 0.2, { value: "0" });
     const on = el("AXSwitch", "Wi-Fi", 0.2, { value: "1" });
