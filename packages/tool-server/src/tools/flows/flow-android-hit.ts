@@ -344,8 +344,8 @@ export function tapCoverAt(
   if (!place) return undefined;
   const at = receiverAt(stack, x, y, screenW, screenH);
   if (!at) return undefined;
-  if (Number(at.win.root.attrs["window-type"]) === TYPE_INPUT_METHOD) return { keyboard: true };
   if (at.win !== place.win) {
+    if (Number(at.win.root.attrs["window-type"]) === TYPE_INPUT_METHOD) return { keyboard: true };
     // A window below does not cover: the node's own window does not take
     // touches at the point.
     if (at.win.z > place.win.z) return undefined;
