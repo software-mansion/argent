@@ -1,4 +1,5 @@
 import { describe, it, expect } from "vitest";
+import type { DescribeFrame } from "../src/tools/describe/contract";
 import { adaptAndroidTree } from "../src/tools/ui-tree/android";
 import type { UiTree, UiTreeNode } from "../src/tools/ui-tree/index";
 import {
@@ -601,6 +602,135 @@ describe("findIosAlert", () => {
     const alert = findIosAlert(tree)!;
     expect(alert.buttons.map((b) => b.label)).toEqual(["Copy link", "Save"]);
     expect(pickButton(alert, "dismiss").label).toBe("outside the popover");
+  });
+
+  describe("with the keyboard up", () => {
+    const screen = { x: 0, y: 0, width: 1, height: 1 };
+    const predictions = { x: 0, y: 0.625, width: 1, height: 0.05 };
+    // The keyboard's windows follow the app's, as the accessibility service reports them.
+    const keyboardWindows = [
+      ax("Application", { frame: screen }, [
+        ax("Other", { frame: screen }, [
+          ax("Other", { identifier: "inputView", frame: { ...predictions, height: 0.375 } }),
+        ]),
+      ]),
+      ax("Application", { frame: screen }, [
+        ax("Other", { frame: screen }, [
+          ax("Other", { frame: { x: 0, y: -0.062, width: 1, height: 1.423 } }),
+          ax("Other", { label: "Typing Predictions", frame: predictions }, [
+            ax("Button", { label: "Probes", frame: { ...predictions, x: 0.333, width: 0.333 } }),
+          ]),
+          ax("Keyboard", { frame: { x: 0, y: 0.675, width: 1, height: 0.259 } }, [
+            ax("Key", { label: "g", frame: { x: 0.454, y: 0.745, width: 0.098, height: 0.062 } }),
+          ]),
+        ]),
+      ]),
+    ];
+    const app = (frame: DescribeFrame, buttons: string[], windows = keyboardWindows) =>
+      iosTree([
+        ax("Other", { bundleId: "com.example", frame: screen }, [
+          ax("Application", { frame: screen }, [
+            ax("Other", { frame: screen }, [
+              ax("Other", {
+                label: "dismiss popup",
+                identifier: "PopoverDismissRegion",
+                frame: screen,
+              }),
+              ax("Popover", { frame }, [
+                ax(
+                  "Group",
+                  { label: "Discard?", frame },
+                  buttons.map((label) => ax("Button", { label }))
+                ),
+              ]),
+            ]),
+          ]),
+          ...windows,
+        ]),
+      ]);
+
+    it("taps outside a popover above the keyboard and its predictions bar", () => {
+      const frame = { x: 0.025, y: 0.089, width: 0.597, height: 0.193 };
+      const outside = pickButton(findIosAlert(app(frame, ["Discard Changes"]))!, "dismiss");
+      expect(outside.label).toBe("outside the popover");
+      expect(outside.frame.y).toBeGreaterThan(frame.y + frame.height);
+      expect(outside.frame.y).toBeLessThan(predictions.y);
+    });
+
+    it("taps nothing when the keyboard leaves no point outside the popover", () => {
+      const frame = { x: 0.2, y: 0.1, width: 0.6, height: 0.55 };
+      const alert = findIosAlert(app(frame, ["Share", "Duplicate"]))!;
+      expect(alert.cancel).toBeUndefined();
+      expect(() => pickButton(alert, "dismiss")).toThrow(
+        /leave no point above or below the popover/
+      );
+      const done = findIosAlert(app(frame, ["Done"]))!;
+      expect(() => pickButton(done, "dismiss")).toThrow(
+        /leave no point above or below the popover/
+      );
+      expect(pickButton(findIosAlert(app(frame, ["Share", "Cancel"]))!, "dismiss").label).toBe(
+        "Cancel"
+      );
+    });
+
+    it("falls back to the buttons when nothing is in front of the popover", () => {
+      const frame = { x: 0.2, y: 0.05, width: 0.6, height: 0.9 };
+      expect(pickButton(findIosAlert(app(frame, ["Done"], []))!, "dismiss").label).toBe("Done");
+      expect(() =>
+        pickButton(findIosAlert(app(frame, ["Share", "Duplicate"], []))!, "dismiss")
+      ).toThrow(/No button of the alert reads as "dismiss"/);
+    });
+
+    it("ignores the popover's own children when the popover is the root node", () => {
+      const frame = { x: 0.2, y: 0.1, width: 0.6, height: 0.2 };
+      const rootPopover = iosTree([
+        ax("Popover", { frame }, [
+          ax("Other", { identifier: "PopoverDismissRegion", frame: screen }),
+          ax("Group", { label: "Discard?", frame }, [
+            ax("Button", {
+              label: "Discard",
+              frame: { x: 0.2, y: 0.15, width: 0.6, height: 0.08 },
+            }),
+          ]),
+        ]),
+      ]);
+      const outside = pickButton(findIosAlert(rootPopover)!, "dismiss");
+      expect(outside.label).toBe("outside the popover");
+      expect(outside.frame.y).toBeGreaterThan(frame.y + frame.height);
+    });
+
+    describe("in landscape", () => {
+      // The predictions bar is inset, and a container in it reaches past the screen.
+      const bar = { x: 0.086, y: 0.443, width: 0.828, height: 0.109 };
+      const landscape = [
+        ax("Application", { frame: screen }, [
+          ax("Other", { frame: screen }, [
+            ax("Other", { identifier: "SystemInputAssistantView", frame: bar }, [
+              ax("Other", { identifier: "CenterPageView", frame: bar }, [
+                ax("Other", { frame: { ...bar, y: -1.05, height: 3.095 } }),
+                ax("Other", { label: "Typing Predictions", frame: bar }),
+              ]),
+            ]),
+            ax("Keyboard", { frame: { ...bar, y: 0.552, height: 0.44 } }),
+          ]),
+        ]),
+      ];
+
+      it("reads the predictions bar by the part its containers show", () => {
+        const frame = { x: 0.093, y: 0.15, width: 0.275, height: 0.1 };
+        const outside = pickButton(findIosAlert(app(frame, ["Share"], landscape))!, "dismiss");
+        expect(outside.label).toBe("outside the popover");
+        expect(outside.frame.y).toBeGreaterThan(frame.y + frame.height);
+        expect(outside.frame.y).toBeLessThan(bar.y);
+      });
+
+      it("does not tap the edge where the popover meets the bar", () => {
+        const frame = { x: 0.093, y: 0.025, width: 0.275, height: bar.y - 0.002 - 0.025 };
+        expect(() =>
+          pickButton(findIosAlert(app(frame, ["Share"], landscape))!, "dismiss")
+        ).toThrow(/leave no point above or below the popover/);
+      });
+    });
   });
 
   it("does not tap outside for an alert that is not in the popover", () => {
