@@ -23,6 +23,7 @@ import { isAndroidTv } from "../../utils/adb";
 import { formatDescribeTree } from "./format-tree";
 import { consumeSettledTree } from "../../utils/settled-tree-cache";
 import { readableOnAndroid, readableOnIosSimulator } from "./unreadable";
+import { InvalidToolInputError } from "../../utils/capability";
 
 // Renders the adapter-internal `tree` to text and drops it, so the caller (LLM)
 // never pays for the JSON tree. Most pruning stays in the per-platform adapters.
@@ -51,6 +52,13 @@ const capability: ToolCapability = {
 
 interface ChromiumServices {
   chromium: ChromiumCdpApi;
+}
+
+function rejectBundleId(params: Params): void {
+  if (params.bundleId === undefined) return;
+  throw new InvalidToolInputError(
+    "`bundleId` works only on an iOS simulator. Call `describe` without it."
+  );
 }
 
 // The service type params are untyped because the iOS handler resolves AX /
@@ -110,11 +118,13 @@ function makeDescribeExecute(
     },
     iosDevice: {
       requires: iosRequires,
-      handler: async (_services, params, device, options) =>
-        withDescription(
+      handler: async (_services, params, device, options) => {
+        rejectBundleId(params);
+        return withDescription(
           tryCached(device.id, params, options) ?? (await describeIosDevice(registry, device)),
           params.raw
-        ),
+        );
+      },
     },
     iosRemote: {
       // Both the ax-service and native-devtools blueprints route through
@@ -133,20 +143,22 @@ function makeDescribeExecute(
     },
     android: {
       requires: androidRequires,
-      handler: async (_services, params, device, options) =>
+      handler: async (_services, params, device, options) => {
+        rejectBundleId(params);
         // Resolve the form factor once and thread the known `isTv: false`
         // through so describeAndroid doesn't re-probe.
-        (await isAndroidTv(device.id))
+        return (await isAndroidTv(device.id))
           ? describeTv(registry, device, params.raw)
           : withDescription(
               await readableOnAndroid(
                 device.id,
                 async () =>
                   tryCached(device.id, params, options) ??
-                  (await describeAndroid(registry, params.udid, params.bundleId, false))
+                  (await describeAndroid(registry, params.udid, undefined, false))
               ),
               params.raw
-            ),
+            );
+      },
     },
     chromium: {
       handler: async (services, params, device, options) =>
@@ -187,7 +199,7 @@ const zodSchema = z.object({
     .string()
     .optional()
     .describe(
-      "iOS simulator only: fallback bundle id when AX-service returns empty (auto-detects frontmost if omitted)."
+      "iOS simulator only (Android and physical iOS reject it): fallback bundle id when AX-service returns empty (auto-detects frontmost if omitted)."
     ),
   raw: z
     .boolean()
