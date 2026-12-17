@@ -95,7 +95,7 @@ export const openUrlTool: ToolDefinition<Params, OpenUrlResult> = {
   longRunning: true,
   description: `Open a URL or deep-link scheme on the device.
 Use when navigating to a web page or deep-linking into an app (prefer custom schemes or \`launch-app\` over \`https://\` Universal/App Links). On Chromium, navigates the primary page (non-page schemes like \`tel:\`/\`mailto:\` fail). On physical iOS, the receiving app becomes active for automation.<flag:harmonyos> HarmonyOS opens URIs via \`aa start -U\`.</flag:harmonyos>
-Returns \`{ opened, url, note?, pendingAlert? }\`. On an iOS simulator, when an "Open in ...?" prompt holds the URL, \`opened\` is false and \`pendingAlert\` lists its buttons; tap one with \`describe\` and \`gesture-tap\`. Fails if no handler is registered<flag:harmonyos> (iOS/Android/HarmonyOS)</flag:harmonyos> or Chromium rejects navigation.`,
+Returns \`{ opened, url, note?, pendingAlert? }\`. On an iOS simulator, when an "Open in ...?" prompt holds the URL, \`opened\` is false and \`pendingAlert\` lists its buttons; answer it with \`gesture-tap\` (calling \`describe\` first if no tree is attached). Fails if no handler is registered<flag:harmonyos> (iOS/Android/HarmonyOS)</flag:harmonyos> or Chromium rejects navigation.`,
   zodSchema,
   openWorld: true,
   interaction: {
