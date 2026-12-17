@@ -143,7 +143,7 @@ Argent starts the browser on a new, empty profile. Argent deletes the profile wh
 - `electronArgs` contains `--user-data-dir`.
 - `electronPort` names a port that is in use on `127.0.0.1`. Without `electronPort`, Argent uses a free port.
 
-On a local iOS simulator, the first time a custom URL scheme opens an app, iOS can show an “Open in …?” prompt before it opens the URL. In that case, `open-url` returns `opened: false` and a `pendingAlert` with the title and buttons of the prompt. Answer it with `gesture-tap` using the attached element tree (or call `describe` first if none is attached; CLI and SDK callers can also use `alert`). On Android, when more than one app handles a URL, Android shows a list of apps to choose from, and `open-url` still returns `opened: true`.
+For app selection and system prompts, see [Open a URL](#open-a-url).
 
 On Chromium, `open-url` fails when the URL does not load a page, start a download, or run as a `javascript:` URL. Examples are a URL with no scheme, an unknown scheme, `tel:`, `mailto:`, a host that does not resolve, a response with no content, and a navigation that a `beforeunload` handler on the current page cancels. An HTTP error status such as 404 does not make the tool fail, even when Chromium shows its own error page for it. In headless Chrome, a 401 that asks for credentials makes the tool fail.
 
@@ -271,6 +271,54 @@ A HarmonyOS device never gets the fields. On a Vega device, only debugger tools 
 Another program can read when Argent last used each device, without a tool call. See [`GET /device-usage`](/docs/reference/tool-server-api#get-device-usage).
 
 With `macos-apps` enabled, `list-devices` includes Mac apps that Argent started and that are still running. See [Mac app IDs and kinds](#start-and-restart-an-app).
+
+### Deep links
+
+Pass `url` to `launch-app` or `restart-app` on a local iOS or tvOS simulator, a physical iPhone, or Android. Argent Cloud simulators and apksim do not support this option.
+
+- Use `restart-app` to test how the app handles a link at startup. Argent stops the app first.
+- Use `launch-app` to open the link without stopping a running app. If the app is stopped, the link starts it. On Apple devices and simulators, `launchArgs` forces a restart.
+
+Include a scheme, as in `acme://orders/42` or `https://example.com/orders/42`. Argent trims surrounding whitespace and checks that HTTP and HTTPS URLs are valid. Use `{{secret:NAME}}` for [secrets](/docs/reference/configuration#secrets). Argent sends the value to the device and shows the placeholder in errors.
+
+**Local iOS and tvOS simulators**
+
+Declare custom schemes in `CFBundleURLTypes` in the app’s `Info.plist`. If a scheme is missing, Argent fails before it stops the app. Rebuild and reinstall the app after you add the scheme.
+
+The Argent launch helper sends custom links directly to the app without an “Open in …?” prompt. To include `launchArgs`, use a custom scheme with the helper.
+
+- If the helper is missing or incompatible with Xcode or macOS, Argent uses `simctl openurl`. Argent saves a scheme approval on the simulator. The approval suppresses future prompts for that scheme, but another app can still handle the link.
+- For HTTP and HTTPS links, the system always selects the app. The app must have an association with the domain.
+- If the system must open the link, omit `launchArgs`. Otherwise, Argent rejects the call before it stops the app.
+
+If the helper fails during launch or reaches its 30-second timeout, Argent does not retry. Check the app before you retry because the helper may already have stopped or started it.
+
+On iOS, Argent waits up to 15 seconds for the app to come to the foreground. When the system routes a link to a running app, Argent checks for 2 seconds whether another app opens. This check can extend to 6 seconds if another app starts. Check the destination screen even if the app stays in the foreground.
+
+- The tool fails if another app or the home screen stays in front, or if no app comes to the foreground. The error indicates if the app stopped and did not restart.
+- If a system alert covers the running app, the tool returns a `note`. Use `describe` to check whether the alert asks to open the link in another app. If the app is no longer running, the tool fails.
+- If Argent cannot read the foreground app, as on tvOS, the check fails only if the app is not running.
+
+**Android**
+
+Argent sends a `VIEW` intent to the specified package. If the link fails, check that the app is installed and that an intent filter matches the URL. `restart-app` checks for a matching activity before it stops the app. To bypass the filters, specify `activity`.
+
+If several activities match, Android can show a chooser and the tool fails. Press Back to close the chooser and retry with `activity`. If the link started a task with a standard-mode activity, Android can bring that task forward without sending the link again.
+
+Android can deliver HTTPS links to the package even if the domain is unverified. Use `open-url` without an app ID to check which app Android selects.
+
+#### Open a URL
+
+Use `open-url` to open a link without restarting the app. On local Apple simulators and Android, omit `bundleId` to let the system choose the app. An [E2E test](/docs/reference/e2e-yaml#send-a-link-to-the-running-app) can choose the app automatically.
+
+To target an app, set `bundleId` to its bundle ID or Android package name. On local Apple simulators and Android, the same [deep link rules](#deep-links) apply as for `launch-app` with `url`. Argent starts the app if necessary.
+
+- On local Apple simulators, the app must declare the custom scheme. For HTTP and HTTPS, the system still selects the app. On iOS, Argent checks that the specified app comes to the foreground.
+- On Android, `bundleId` bypasses App Links verification. Without `bundleId`, `opened: true` can mean Android is waiting for you to choose an app.
+- On a physical iPhone, specify `bundleId` for custom schemes. HTTP and HTTPS links default to Safari. The receiving app becomes the active app for automation.
+- On Argent Cloud simulators, omit `bundleId`. Otherwise, the tool fails before it opens the link.
+
+On a local iOS simulator, the system can ask “Open in …?” before opening a custom link. If `open-url` detects this prompt, it returns `opened: false` even with `bundleId`. `pendingAlert` lists the title and buttons. Check the app name, then answer the prompt with `gesture-tap` using the attached element tree, or call `describe` first if none is attached. CLI and SDK callers can also use `alert`.
 
 ### Accessibility on a pre-booted iOS simulator
 

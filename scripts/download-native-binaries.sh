@@ -2,8 +2,9 @@
 set -euo pipefail
 
 # Downloads signed native binaries from argent-private-releases: the iOS, tvOS
-# and TCP dylibs, the ax-service daemons, the macOS app library and helper, and
-# the Android helper APK and network inspector consumed by packages/native-devtools-android.
+# and TCP dylibs, the ax-service daemons, the simulator launch helper, the macOS
+# app library and helper, and the Android helper APK and network inspector
+# consumed by packages/native-devtools-android.
 #
 # Usage: ./scripts/download-native-binaries.sh [release-tag]
 #   release-tag  Tag to download from (e.g. argent-v0.5.3). Defaults to the
@@ -125,6 +126,25 @@ if gh release download "${TAG}" \
   chmod +x "${IOS_BIN_DIR}/tvos-hid-daemon"
 else
   echo "  Skipping tvos-hid-daemon: not present on '${TAG}' (pre-Apple-TV-support release)." >&2
+fi
+
+# The launch helper starts a simulator app with a URL. Optional at run time: a
+# launch with a URL falls back to simctl without it, so a tag from before the
+# helper is skipped, and a helper from an earlier download is removed so the
+# bundle does not ship it with this tag; any other gh failure stops the script.
+echo "  Downloading sim-launcher..."
+if SIM_LAUNCHER_GH_ERR="$(gh release download "${TAG}" \
+  --repo "${REPO}" \
+  --pattern "sim-launcher" \
+  --dir "${IOS_BIN_DIR}" \
+  --clobber 2>&1)"; then
+  chmod +x "${IOS_BIN_DIR}/sim-launcher"
+elif [[ "${SIM_LAUNCHER_GH_ERR}" == *"no assets match"* ]]; then
+  rm -f "${IOS_BIN_DIR}/sim-launcher"
+  echo "  Skipping sim-launcher: not present on '${TAG}' (pre-launch-helper release)." >&2
+else
+  echo "Error: could not download sim-launcher from '${TAG}': ${SIM_LAUNCHER_GH_ERR}" >&2
+  exit 1
 fi
 
 # Native Mac apps: the library, its bootstrap (which shares its basename with
@@ -355,6 +375,7 @@ if command -v vtool &>/dev/null; then
   assert_dylib_platform "${MACOS_DYLIBS_DIR}/libNativeDevtoolsMacos.dylib" MACOS
   assert_dylib_platform "${MACOS_DYLIBS_DIR}/libArgentInjectionBootstrap.dylib" MACOS
   assert_dylib_platform "${IOS_BIN_DIR}/argent-macos-helper" MACOS
+  assert_dylib_platform "${IOS_BIN_DIR}/sim-launcher" MACOS
   if [ "${dylib_verify_failed}" -ne 0 ]; then
     echo "Dylib platform verification failed for release '${TAG}'. The release" >&2
     echo "shipped a mis-platformed dylib (see above) — refusing to use it. Fix" >&2
@@ -374,6 +395,7 @@ if command -v codesign &>/dev/null; then
     "${IOS_BIN_DIR}/tvos-ax-service" \
     "${IOS_BIN_DIR}/tvos-hid-daemon" \
     "${IOS_BIN_DIR}/argent-macos-helper" \
+    "${IOS_BIN_DIR}/sim-launcher" \
     "${TCP_BIN_DIR}/ax-service"; do
     [ -f "$f" ] || continue
     codesign -dvv "$f" 2>&1 || echo "Warning: signature verification failed for $f"

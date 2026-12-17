@@ -51,6 +51,8 @@ export const FAILURE_COMMANDS = [
   "ios_screen_stream",
   // `xcrun xcresulttool`, which reads an XCTest result bundle.
   "xcresulttool",
+  // The host helper that starts a simulator app with a URL.
+  "sim_launcher",
 ] as const;
 
 export type FailureCommand = (typeof FAILURE_COMMANDS)[number];

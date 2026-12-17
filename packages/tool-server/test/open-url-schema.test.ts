@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { openUrlTool } from "../src/tools/open-url";
+import { Registry } from "@argent/registry";
+import { createOpenUrlTool } from "../src/tools/open-url";
 
-const schema = openUrlTool.zodSchema!;
+const schema = createOpenUrlTool(new Registry()).zodSchema!;
 
 function parses(url: string): boolean {
   return schema.safeParse({ udid: "emulator-5554", url }).success;

@@ -142,7 +142,7 @@ import { createScreenshotTool } from "../src/tools/screenshot";
 import { gestureTapTool } from "../src/tools/gesture-tap";
 import { createBootDeviceTool } from "../src/tools/devices/boot-device";
 import { createLaunchAppTool } from "../src/tools/launch-app";
-import { openUrlTool } from "../src/tools/open-url";
+import { createOpenUrlTool } from "../src/tools/open-url";
 import { createRestartAppTool } from "../src/tools/restart-app";
 import { reinstallAppTool } from "../src/tools/reinstall-app";
 import { settingsPermissionsTool } from "../src/tools/settings-permissions";
@@ -304,7 +304,7 @@ describe("a tool that runs simctl while Xcode's install is pending", () => {
     registry.registerBlueprint(nativeDevtoolsBlueprint);
     registry.registerTool(createBootDeviceTool(registry) as never);
     registry.registerTool(createLaunchAppTool(registry) as never);
-    registry.registerTool(openUrlTool as never);
+    registry.registerTool(createOpenUrlTool(registry) as never);
     registry.registerTool(createRestartAppTool(registry) as never);
     registry.registerTool(reinstallAppTool as never);
     registry.registerTool(settingsPermissionsTool as never);
@@ -1593,7 +1593,7 @@ describe("a physical iPhone while the devicectl install is pending", () => {
     function appWithDevicectlTools() {
       return appWith((registry) => {
         registry.registerTool(createLaunchAppTool(registry) as never);
-        registry.registerTool(openUrlTool as never);
+        registry.registerTool(createOpenUrlTool(registry) as never);
         registry.registerTool(createRestartAppTool(registry) as never);
         registry.registerTool(reinstallAppTool as never);
       });

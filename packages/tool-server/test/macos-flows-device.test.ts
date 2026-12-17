@@ -148,7 +148,7 @@ describe("macos in the flow file platform lists", () => {
 
   it("names macos in the launch errors", () => {
     expect(() => parseFlow(`steps:\n  - launch: { macos: { app: ${APP}, args: "-x" } }\n`)).toThrow(
-      "ios | macos: { app, args }"
+      "macos: { app, args }"
     );
     expect(() => parseFlow("steps:\n  - launch: { andriod: com.x }\n")).toThrow(
       "allowed keys: native, ios, android, chromium, vega, macos)"
@@ -404,6 +404,21 @@ describe("the launch step on a Mac app", () => {
       reason: `restart-app failed: ${APP} started, but the argent library did not connect`,
     });
     expect(calls.map((c) => c.tool)).toEqual(["restart-app"]);
+  });
+
+  it("fails a native entry with a url before restart-app", async () => {
+    await writeFlow("link", {
+      executionPrerequisite: "",
+      steps: [{ kind: "launch", app: { native: { app: APP, url: "acme://home" } } }],
+    });
+    const { registry, calls } = makeRegistry();
+    const result = await run(registry, "link", { device: MAC_DEVICE });
+    expect(result.steps[0]).toMatchObject({ kind: "launch", status: "error" });
+    expect(result.steps[0]!.reason).toContain(
+      "launch with a url is not supported on a Mac app. It works on iOS and tvOS simulators, " +
+        "physical iPhones, and Android. Give `macos` its own launch entry without url"
+    );
+    expect(calls.map((c) => c.tool)).not.toContain("restart-app");
   });
 
   it("passes the launch with restart-app's note as its warning", async () => {
