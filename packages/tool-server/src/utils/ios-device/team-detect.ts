@@ -179,35 +179,50 @@ function formatTeam(team: DetectedSigningTeam): string {
 /** The phone a team was picked for. */
 export interface SigningNotePhone {
   udid: string;
-  /** How many of the detected teams have an unexpired profile that lists the phone. */
+  /** How many of the candidate teams have an unexpired profile that lists the phone. */
   coveringTeams: number;
 }
 
-function reasonForTeam(teamCount: number, phone: SigningNotePhone | undefined): string {
+function reasonForTeam(
+  teamCount: number,
+  phone: SigningNotePhone | undefined,
+  candidates: number
+): string {
   const keychain = "signing identities in this Mac's keychain";
 
+  if (candidates === 1) {
+    return `the only one of ${teamCount} ${keychain} whose team is signed into Xcode.`;
+  }
+
+  const pool = candidates < teamCount ? "teams signed into Xcode" : keychain;
+
   if (!phone) {
-    return `the newest of ${teamCount} ${keychain}.`;
+    return `the newest of ${candidates} ${pool}.`;
   }
 
   const listsPhone = `a provisioning profile that lists phone ${phone.udid}`;
 
   if (phone.coveringTeams === 0) {
-    return `the newest of ${teamCount} ${keychain}; none has ${listsPhone}.`;
+    return `the newest of ${candidates} ${pool}; none has ${listsPhone}.`;
   }
 
   if (phone.coveringTeams === 1) {
-    return `the only one of ${teamCount} ${keychain} with ${listsPhone}.`;
+    return `the only one of ${candidates} ${pool} with ${listsPhone}.`;
   }
 
-  return `the newest of the ${phone.coveringTeams} ${keychain} with ${listsPhone}.`;
+  return `the newest of the ${phone.coveringTeams} ${pool} with ${listsPhone}.`;
 }
 
-/** The agent-facing summary of which team detection picked and why. */
+/**
+ * The agent-facing summary of which team detection picked and why.
+ * `candidates` counts the teams the pick chose among: those signed into Xcode,
+ * or all of `teams` when none is.
+ */
 export function buildSigningDetectionNote(
   teams: readonly DetectedSigningTeam[],
   winner: DetectedSigningTeam | undefined = teams[0],
-  phone?: SigningNotePhone
+  phone?: SigningNotePhone,
+  candidates = teams.length
 ): string {
   if (!winner) {
     throw new Error("buildSigningDetectionNote requires at least one detected team");
@@ -225,7 +240,7 @@ export function buildSigningDetectionNote(
 
   return (
     `Signing the on-device runner with team ${winner.teamId} (${winner.label}), ` +
-    `${reasonForTeam(teams.length, phone)} ` +
+    `${reasonForTeam(teams.length, phone, candidates)} ` +
     `Also found: ${others.map(formatTeam).join(", ")}. ` +
     `To sign under a different team, set ARGENT_IOS_TEAM_ID in the tool-server's ` +
     `environment: argent server stop && ARGENT_IOS_TEAM_ID=<team-id> argent server start --detach`
@@ -246,7 +261,8 @@ const pendingNotes = new Map<string, string>();
 export function announceDetectedSigningTeam(
   teams: readonly DetectedSigningTeam[],
   winner: DetectedSigningTeam | undefined = teams[0],
-  phone?: SigningNotePhone
+  phone?: SigningNotePhone,
+  candidates = teams.length
 ): void {
   const key = phone?.udid ?? ANY_PHONE;
   const announcement = `${key}/${winner?.teamId}`;
@@ -256,7 +272,7 @@ export function announceDetectedSigningTeam(
   }
 
   announcedTeams.add(announcement);
-  const note = buildSigningDetectionNote(teams, winner, phone);
+  const note = buildSigningDetectionNote(teams, winner, phone, candidates);
   process.stderr.write(`[ios-device-signing] ${note}\n`);
   const pending = pendingNotes.get(key);
   pendingNotes.set(key, pending ? `${pending}\n${note}` : note);

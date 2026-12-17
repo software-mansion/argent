@@ -5,6 +5,7 @@ import {
   resolveSigningHint,
 } from "../src/utils/ios-device/runner-signing";
 import { __setProfileReaderForTests } from "../src/utils/ios-device/provisioning-profiles";
+import { __setXcodeAccountReaderForTests } from "../src/utils/ios-device/xcode-accounts";
 import {
   __setCertificateListerForTests,
   consumePendingSigningDetectionNote,
@@ -172,12 +173,18 @@ describe("resolveRunnerSigningConfig with several teams and a phone", () => {
   afterEach(() => {
     __setCertificateListerForTests(null);
     __setProfileReaderForTests(null);
+    __setXcodeAccountReaderForTests(null);
   });
 
-  async function resolveWith(devicesByTeam: Record<string, string[]>, udid?: string) {
+  async function resolveWith(
+    devicesByTeam: Record<string, string[]>,
+    udid?: string,
+    xcodeTeams: string[] = []
+  ) {
     __setCertificateListerForTests(async (cn) =>
       cn === "Apple Development" ? `${TEAM_A_PEM}\n${TEAM_B_PEM}` : ""
     );
+    __setXcodeAccountReaderForTests(async () => new Set(xcodeTeams));
     __setProfileReaderForTests(async () =>
       Object.entries(devicesByTeam).map(([team, devices]) => ({
         teamIds: [team],
@@ -212,6 +219,30 @@ describe("resolveRunnerSigningConfig with several teams and a phone", () => {
     expect(note).toContain(`team ${OLDER}`);
     expect(note).toContain("the only one of 2 signing identities");
     expect(note).toContain(`Also found: ${NEWER}`);
+  });
+
+  it("prefers a team signed into Xcode over one whose profile lists the phone", async () => {
+    expect(await resolveWith({ [OLDER]: [UDID] }, UDID, [NEWER])).toBe(NEWER);
+    expect(await resolveWith({ [NEWER]: [UDID] }, UDID, [OLDER])).toBe(OLDER);
+  });
+
+  it("prefers a team signed into Xcode over the newest one when no phone is named", async () => {
+    expect(await resolveWith({}, undefined, [OLDER])).toBe(OLDER);
+  });
+
+  it("weighs every detected team when none is signed into Xcode", async () => {
+    expect(await resolveWith({ [OLDER]: [UDID] }, UDID, ["ZZZZZ00000"])).toBe(OLDER);
+  });
+
+  it("tells that phone's agent its team is the one signed into Xcode", async () => {
+    await resolveWith({ [OLDER]: [UDID] }, UDID, [NEWER]);
+
+    const note = consumePendingSigningDetectionNote(UDID);
+    expect(note).toContain(
+      `team ${NEWER} (Apple Development (BOBKEY0002)), the only one of 2 signing identities ` +
+        "in this Mac's keychain whose team is signed into Xcode. "
+    );
+    expect(note).toContain(`Also found: ${OLDER}`);
   });
 
   it("does not count a team that has a profile but no certificate here", async () => {
