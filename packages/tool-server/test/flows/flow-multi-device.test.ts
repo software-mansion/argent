@@ -5,6 +5,8 @@ import * as path from "node:path";
 import { FAILURE_CODES, getFailureSignal, type Registry } from "@argent/registry";
 import { createRunFlowTool, type FlowRunResult } from "../../src/tools/flows/flow-run";
 import { parseFlow } from "../../src/tools/flows/flow-utils";
+import { deviceClaims } from "../../src/utils/device-claims";
+import { useMacosAppsFlag } from "../helpers/macos-apps-flag";
 
 const runtimeKinds = new Map<string, "mobile" | "tv">();
 vi.mock("../../src/utils/ios-devices", async (importOriginal) => ({
@@ -18,6 +20,7 @@ vi.mock("../../src/utils/adb", async (importOriginal) => ({
 
 const IOS_A = "00000000-0000-0000-0000-0000000000a1";
 const IOS_B = "00000000-0000-0000-0000-0000000000b2";
+const IOS_C = "00000000-0000-0000-0000-0000000000c3";
 const ANDROID = "emulator-5554";
 
 let tmpDir: string;
@@ -25,6 +28,12 @@ let tmpDir: string;
 type Listed = { platform: string; state: string; udid?: string; serial?: string };
 const ios = (udid: string): Listed => ({ platform: "ios", state: "Booted", udid });
 const android = (serial: string): Listed => ({ platform: "android", state: "device", serial });
+
+/** The input properties of the tools the tests use; any other tool takes `udid`. */
+const SCHEMAS: Record<string, Record<string, unknown>> = {
+  "stop-all-simulator-servers": { devices: {} },
+  "e2e-execute": { name: {}, project_root: {}, device: {}, device_map: {} },
+};
 
 function mockRegistry(booted: Listed[], failTapOn?: string) {
   const invokeTool = vi.fn(async (id: string, args: Record<string, unknown>) => {
@@ -34,7 +43,9 @@ function mockRegistry(booted: Listed[], failTapOn?: string) {
   });
   const registry = {
     invokeTool,
-    getTool: vi.fn(() => ({ inputSchema: { properties: { udid: {} } } })),
+    getTool: vi.fn((id: string) => ({
+      inputSchema: { properties: SCHEMAS[id] ?? { udid: {} } },
+    })),
   } as unknown as Registry;
   /** The device each `tap` acted on, in order. */
   const taps = () =>
@@ -63,11 +74,13 @@ async function writeTest(name: string, yaml: string): Promise<void> {
 async function run(
   registry: Registry,
   name: string,
-  params: Record<string, unknown> = {}
+  params: Record<string, unknown> = {},
+  session?: string
 ): Promise<FlowRunResult> {
   const result = await createRunFlowTool(registry).execute(
     {},
-    { name, project_root: tmpDir, ...params }
+    { name, project_root: tmpDir, ...params },
+    session ? ({ session } as never) : undefined
   );
   if (!("steps" in result)) throw new Error(`expected a run result, got: ${result.notice}`);
   return result;
@@ -166,6 +179,12 @@ describe("binding the names to devices", () => {
       { device_map: { alice: IOS_A, bob: IOS_A } },
       /alice and bob of this e2e test are both bound/,
     ],
+    [
+      "one device for two names, spelled in two cases",
+      { device_map: { alice: IOS_A, bob: IOS_A.toUpperCase() } },
+      /alice and bob of this e2e test are both bound/,
+    ],
+    ["an empty id", { device_map: { alice: "" } }, /binds alice to an empty id/],
   ])("refuses %s before any step", async (_label, params, message) => {
     await writeTest("chat", chat(ANY_TWO));
     const { registry, taps } = mockRegistry([ios(IOS_A), ios(IOS_B)]);
@@ -191,8 +210,94 @@ describe("binding the names to devices", () => {
     const { registry, invokeTool } = mockRegistry([ios(IOS_A), ios(IOS_B)]);
     const refused = await refusal(run(registry, "chat"));
     expect(refused.code).toBe(FAILURE_CODES.FLOW_FILE_INVALID);
-    expect(refused.message).toContain("Its step 4 as written (echo included) acts on a device");
+    expect(refused.message).toContain(
+      "Its step 4 (counting every step as written) acts on a device"
+    );
     expect(invokeTool).not.toHaveBeenCalled();
+  });
+});
+
+describe("binding with other sessions and launches", () => {
+  it("picks past a device another session holds", async () => {
+    await writeTest("chat", chat(IOS_TWO));
+    const { registry } = mockRegistry([ios(IOS_A), ios(IOS_B), ios(IOS_C)]);
+    const held = await deviceClaims.claim("other", [IOS_A]);
+    try {
+      const result = await run(registry, "chat", {}, "me");
+      expect(result.devices).toEqual({ alice: IOS_B, bob: IOS_C });
+    } finally {
+      if (held.ok) held.done(true);
+      deviceClaims.release("other");
+      deviceClaims.release("me");
+    }
+  });
+
+  describe("on a Mac", () => {
+    useMacosAppsFlag();
+
+    it("binds a Mac name to the app its leading launch names, as a one-device run does", async () => {
+      if (process.platform !== "darwin") return;
+      await writeTest(
+        "mixed",
+        "version: 3\ndevices:\n  mac: { platform: macos }\n  phone: { platform: ios }\n" +
+          "steps:\n  - device: mac\n    steps:\n      - launch: { macos: com.example.b }\n" +
+          tapBlock("phone")
+      );
+      const { registry } = mockRegistry([ios(IOS_A)]);
+      const result = await run(registry, "mixed", { prerequisiteAcknowledged: true });
+      expect(result.devices).toEqual({ mac: "macos-app-com.example.b", phone: IOS_A });
+    });
+  });
+});
+
+describe("cleanup and nesting", () => {
+  it("runs the shutdown of a fragment on the device of the block that ran it", async () => {
+    await writeTest(
+      "frag",
+      "version: 3\nsteps:\n  - echo: in\nshutdown:\n  - tool: tap\n    args: { x: 0.1, y: 0.1 }\n"
+    );
+    await writeTest(
+      "chat",
+      `version: 3\ndevices:\n${ANY_TWO}steps:\n  - device: alice\n    steps:\n      - run: frag.yaml\n${tapBlock("bob")}`
+    );
+    const { registry, taps } = mockRegistry([ios(IOS_A), ios(IOS_B)]);
+    const result = await run(registry, "chat", { device_map: { alice: IOS_A, bob: IOS_B } });
+    expect(result.ok).toBe(true);
+    expect(taps()).toEqual([IOS_B, IOS_A]);
+    expect(result.steps.at(-1)).toMatchObject({ kind: "tool", device: "alice", shutdown: true });
+  });
+
+  it("refuses a cleanup outside the blocks that would scope to every device", async () => {
+    await writeTest("chat", `${chat(ANY_TWO)}shutdown:\n  - tool: stop-all-simulator-servers\n`);
+    const { registry, invokeTool } = mockRegistry([ios(IOS_A), ios(IOS_B)]);
+    const refused = await refusal(run(registry, "chat"));
+    expect(refused.code).toBe(FAILURE_CODES.FLOW_FILE_INVALID);
+    expect(refused.message).toContain("shutdown step 1 (counting every step as written) scopes");
+    expect(invokeTool).not.toHaveBeenCalled();
+  });
+
+  it("runs a cleanup outside the blocks that names its own scope", async () => {
+    await writeTest(
+      "chat",
+      `${chat(ANY_TWO)}shutdown:\n  - tool: stop-all-simulator-servers\n    args: { devices: [${IOS_A}] }\n`
+    );
+    const { registry, invokeTool } = mockRegistry([ios(IOS_A), ios(IOS_B)]);
+    expect((await run(registry, "chat")).ok).toBe(true);
+    expect(invokeTool).toHaveBeenCalledWith("stop-all-simulator-servers", { devices: [IOS_A] });
+  });
+
+  it("calls a multi-device test with its own device_map, without a device", async () => {
+    await writeTest(
+      "outer",
+      `version: 3\nsteps:\n  - tool: e2e-execute\n    args: { name: chat, project_root: /p, device_map: { alice: ${IOS_A} } }\n`
+    );
+    const { registry, invokeTool } = mockRegistry([ios(IOS_A), ios(IOS_B)]);
+    expect((await run(registry, "outer")).ok).toBe(true);
+    expect(invokeTool).toHaveBeenCalledWith(
+      "e2e-execute",
+      { name: "chat", project_root: "/p", device_map: { alice: IOS_A } },
+      expect.anything()
+    );
   });
 });
 

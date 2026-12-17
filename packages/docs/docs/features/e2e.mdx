@@ -98,7 +98,7 @@ Put E2E tests that depend on each other in a suite (for example, one test adds a
 
 ## Limits
 
-- A replay runs on one booted device, or on one device for each name of a multi-device E2E test. When more than one device is booted, name the device. Argent never selects a physical iPhone automatically: Name it in the instruction.
+- A replay runs on one booted device, or on one device for each name of a multi-device E2E test. When more than one device is booted, name the device. For a multi-device E2E test, name the device of each name. Argent never selects a physical iPhone automatically: Name it in the instruction.
 - During a recording, no other agent can use the device, and the status bar of an iOS simulator or Android device shows fixed values.
 - An E2E test does not reset the data of the app. A step that adds an item adds another item on each replay. Start the test with a launch of the app or with a step that restores a known state.
 - The agent records a launch step for iOS, Android, Vega, Chromium, Electron, and [Mac](/docs/features/mac-apps) apps. For Chromium and Electron, the path and the arguments of the launch step must match how the app started during the recording.

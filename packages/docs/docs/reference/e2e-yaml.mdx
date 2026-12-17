@@ -958,7 +958,9 @@ A `device:` block holds `device: <name>` and `steps:`. Argent runs the steps of 
 
 - A device block goes only at the top level of `steps:` or `shutdown:`. A device block cannot be in a `when:` block or in another device block.
 - A `when:` block can be in a device block.
-- Each step that acts on a device must be in a device block. The steps that need no device can be outside the blocks: `echo`, `script`, and `assert: { output: … }`.
+- Each step that acts on a device must be in a device block. The steps that need no device can be outside the blocks: `echo`, `wait`, `script`, output checks (`assert: { output: … }` and a `when: { output: … }` block whose steps need no device), and a `tool:` step whose tool takes no device.
+- A `tool:` step whose tool scopes to devices, such as `stop-all-simulator-servers`, goes in a device block, or outside the blocks with its own `devices` argument. Outside the blocks with no `devices` argument, it would act on each device of the host, so Argent does not run the E2E test.
+- A `tool: e2e-execute` step with a `device_map` argument runs a multi-device E2E test on the devices of that map, inside or outside the blocks.
 
 In a device block, each step kind acts on the device of the block:
 
@@ -966,7 +968,7 @@ In a device block, each step kind acts on the device of the block:
 | ------------------ | -------------------------------------------------------------------------------------------------- |
 | `launch`, `tap`, … | The step acts on the device of the block                                                           |
 | `when:`            | A `platform` guard tests the device of the block                                                   |
-| `run:`             | The fragment runs on the device of the block                                                       |
+| `run:`             | The fragment runs on the device of the block. Its `shutdown:` steps also run on that device        |
 | `tool:`            | Argent sets the device arguments of the tool to the device of the block                            |
 | `snapshot`         | Argent captures the device of the block. See [Snapshots on two devices](#snapshots-on-two-devices) |
 | `script`           | The `ARGENT_DEVICE_*` variables hold the device of the block. Outside the blocks, they are not set |
@@ -977,7 +979,7 @@ Use `await` with a `timeout` on the device that receives a change from another d
 
 ### Snapshots on two devices
 
-Argent keys a baseline by the snapshot name, the platform, and the capture geometry. The key does not include the device. In one run, a snapshot whose key an earlier step used compares with the capture of that earlier step. Thus a snapshot with the same name on two devices with the same platform and capture geometry compares the screen of bob with the screen of alice. Give each device its own snapshot names, unless the two screens must look the same.
+Argent keys a baseline by the snapshot name, the platform, and the capture geometry. The key does not include the device. Thus two devices with the same platform and capture geometry would share the baseline of a snapshot name. In one run, the second capture of that key fails, and Argent compares nothing. Give each device its own snapshot names, for example `alice-inbox` and `bob-inbox`.
 
 ### Bind the names to devices
 
@@ -992,7 +994,8 @@ argent e2e run chat.yaml --device alice=<UDID> --device bob=<SERIAL>
 
 Bind each name, so that you know which device plays which part. For each name that you do not bind, Argent picks a device:
 
-- Argent picks from the booted devices that satisfy the requirements of the name, except the devices that are already bound.
+- When the first block of the name starts with a Chromium `launch`, Argent starts an instance of that app for the name, as for a one-device E2E test. When it starts with a Mac `launch`, the name gets that Mac app.
+- Otherwise, Argent picks from the booted devices that satisfy the requirements of the name, except the devices that are already bound. A device that another session claims is picked only when no other device is left.
 - Argent binds the names in the order of `devices:`. Names with the same requirements (for example, two iOS simulators) get the matching devices in order.
 - Argent never picks a physical iPhone. Bind it to its name.
 - `--platform` (or `platform`) limits the pick to that platform. When the platform does not satisfy the requirements of a name, Argent does not run the E2E test.
@@ -1000,19 +1003,22 @@ Bind each name, so that you know which device plays which part. For each name th
 Argent refuses the run before step 1 in these cases:
 
 - A bound name is not in `devices:`.
+- A bound name has an empty id.
 - Two names have the same device.
 - A run of a multi-device E2E test gives a plain `--device <id>` (or `device`).
 - A run of a one-device E2E test gives `--device <name>=<id>` (or `device_map`).
 
 When no booted device that satisfies the requirements of a name is left, Argent does not run the E2E test. A single E2E test run reports `not run (requires not met)`. A directory run skips the E2E test with `skipped (requires not met)`. The reason names each name that Argent could not bind.
 
-In a directory run, `--device <name>=<id>` applies to each multi-device E2E test that has that name in `devices:`. A plain `--device <id>` applies to the one-device E2E tests. Thus one command can run multi-device E2E tests that use different names.
+When a bound device does not satisfy the requirements of its name, Argent does not run the E2E test, as when no device is left for a name.
+
+In a directory run, `--device <name>=<id>` applies to each multi-device E2E test that has that name in `devices:`. A plain `--device <id>` applies to the one-device E2E tests. Thus one command can run multi-device E2E tests that use different names. When no multi-device E2E test of the run has the name, the run fails before the first E2E test.
 
 ### Multi-device report
 
 The `--json` report of a multi-device E2E test holds `devices`, a map of each name to the id of its device. The top-level `device` of the report is `""`, as in a run that acts on no device. Each step of a device block holds `device`, the name of its device. This includes the line of the block itself (kind `device`) and the skipped steps of a block that did not run.
 
-The plain output shows each block as a `device:` line with the name and the id. The steps of the block are indented under that line. A failed step names its device.
+The plain output shows each block as a `device` line with the name and the id, for example `device alice (<UDID>)`. The steps of the block are indented under that line. A failed step names its device.
 
 ## Composition
 

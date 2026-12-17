@@ -679,8 +679,11 @@ export function deviceBlockRefusal(
   return {
     code: FAILURE_CODES.FLOW_FILE_INVALID,
     message:
-      `E2E test "${flowName}" was not run. Its ${outside.where} as written (echo included) ` +
-      `acts on a device outside a device block. Put it in a \`device:\` block that names one of ${names}.`,
+      `E2E test "${flowName}" was not run. Its ${outside.where} (counting every step as written) ` +
+      (outside.scopes
+        ? `scopes to devices outside a device block, so it would act on every device of the host. `
+        : `acts on a device outside a device block. `) +
+      `Put it in a \`device:\` block that names one of ${names}.`,
   };
 }
 

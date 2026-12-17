@@ -179,7 +179,11 @@ describe("argent e2e with a multi-device test", () => {
 
   it("gives a directory run's multi-device test only its own bindings, a one-device test only the id", async () => {
     toolsClientMock.callTool.mockResolvedValue({ data: MULTI_REPORT });
-    // carol is another test's name: chat.yaml does not declare it, so it is not sent there.
+    await fsp.writeFile(
+      path.join(root, "tests", "call.yaml"),
+      MULTI_DEVICE_YAML.replace("alice:", "carol:").replace("device: alice", "device: carol")
+    );
+    // carol is call.yaml's name: chat.yaml does not declare it, so it is not sent there.
     const flags = ["alice=SIM-1", "SIM-9", "bob=EMU-1", "carol=SIM-2"].flatMap((v) => [
       "--device",
       v,
@@ -189,15 +193,58 @@ describe("argent e2e with a multi-device test", () => {
     const multi = payloadFor("chat.yaml")!;
     expect(multi.device_map).toEqual({ alice: "SIM-1", bob: "EMU-1" });
     expect(multi).not.toHaveProperty("device");
+    expect(payloadFor("call.yaml")!.device_map).toEqual({ carol: "SIM-2", bob: "EMU-1" });
     const one = payloadFor("login.yaml")!;
     expect(one.device).toBe("SIM-9");
     expect(one).not.toHaveProperty("device_map");
 
     const reruns = logs.filter((line) => line.includes("re-run:"));
     expect(reruns).toEqual([
+      `    re-run: argent e2e run tests/call.yaml --device bob=EMU-1 --device carol=SIM-2`,
       `    re-run: argent e2e run tests/chat.yaml --device alice=SIM-1 --device bob=EMU-1`,
       `    re-run: argent e2e run tests/login.yaml --device SIM-9`,
     ]);
+  });
+
+  it("refuses a directory run's binding whose name no test it runs declares, exit 2", async () => {
+    await expect(
+      e2e(["run", "./tests", "--device", "alcie=SIM-1", "--device", "bob=EMU-1"], opts)
+    ).rejects.toThrow("process.exit:2");
+    expect(toolsClientMock.callTool).not.toHaveBeenCalled();
+    expect(errs).toHaveLength(1);
+    expect(errs[0]).toMatch(
+      /^--device alcie=SIM-1 names no device of the multi-device e2e tests in \S+\/tests\. Their devices: alice, bob\.$/
+    );
+
+    // A test of an invalid suite never runs, so its names do not count.
+    errs.length = 0;
+    await fsp.mkdir(path.join(root, "tests", "broken"));
+    await fsp.writeFile(
+      path.join(root, "tests", "broken", "call.yaml"),
+      MULTI_DEVICE_YAML.replace("alice:", "carol:").replace("device: alice", "device: carol")
+    );
+    await fsp.writeFile(path.join(root, "tests", "broken", "suite.config.yaml"), "tests: [nope]\n");
+    await expect(
+      e2e(["run", "./tests", "-r", "--device", "carol=SIM-2", "--json"], opts)
+    ).rejects.toThrow("process.exit:2");
+    expect(toolsClientMock.callTool).not.toHaveBeenCalled();
+    expect(logs).toEqual([]);
+    expect(JSON.parse(errs[0]!)).toMatchObject({
+      event: "error",
+      error: expect.stringMatching(/^--device carol=SIM-2 names no device .* alice, bob\.$/),
+    });
+
+    // With no multi-device test at all, any binding names nothing.
+    errs.length = 0;
+    await fsp.rm(path.join(root, "tests", "chat.yaml"));
+    await expect(
+      e2e(["run", "./tests", "--device", "SIM-9", "--device", "alice=SIM-1"], opts)
+    ).rejects.toThrow("process.exit:2");
+    expect(toolsClientMock.callTool).not.toHaveBeenCalled();
+    expect(errs).toHaveLength(1);
+    expect(errs[0]).toMatch(
+      /^--device alice=SIM-1 names no device: no e2e test in \S+\/tests declares a devices: map\.$/
+    );
   });
 
   it("lets the tool-server pick every device of a multi-device test given only a plain id", async () => {

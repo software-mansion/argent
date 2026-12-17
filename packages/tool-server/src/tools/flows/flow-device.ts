@@ -6,6 +6,7 @@ import { isIosPhysicalDevice, resolveDevice } from "../../utils/device-info";
 import { externalNativeId } from "../../utils/external-devices";
 import { getSimulatorRuntimeKind } from "../../utils/ios-devices";
 import { getRemoteSimulatorRuntimeKind } from "../../utils/sim-remote";
+import { claimKey, heldByAnotherSession } from "../../utils/device-claims";
 import { invokeSubTool } from "../../utils/sub-invoke";
 import {
   authoringPlatform,
@@ -376,21 +377,31 @@ async function eligibleFlowDevices(
 
 /**
  * Bind each name of a multi-device test's `devices:` to a device. A name in
- * `given` takes that id. Each other name, in the order of `devices:`, takes the
- * first booted device that meets its requirements and that no name holds yet,
- * so names with the same requirements share the matching devices in order.
+ * `given` takes that id. A name in `launched` takes the Mac app its leading
+ * launch names, as a one-device run does. A name in `boots` gets a Chromium
+ * instance the run boots for it, so it takes no device here. Each other name,
+ * in the order of `devices:`, takes the first booted device that meets its
+ * requirements and that no name holds yet, so names with the same
+ * requirements share the matching devices in order. A device that another
+ * session holds goes last, so it is taken only when no other one is left.
  *
  * Throws FLOW_DEVICE_RESOLUTION for a call that cannot fit the file (an
- * unknown name, one device for two names) and FLOW_REQUIREMENTS_UNMET when
- * names are left with no device, which a directory run counts as a skip.
+ * unknown name, an empty id, one device for two names) and
+ * FLOW_REQUIREMENTS_UNMET when names are left with no device, which a
+ * directory run counts as a skip.
  */
 export async function bindTestDevices(
   registry: Registry,
   ctx: ToolContext | undefined,
   declared: Record<string, FlowRequires>,
   given: Record<string, string>,
-  platform?: FlowPlatform
+  opts: {
+    platform?: FlowPlatform;
+    launched?: ReadonlyMap<string, string>;
+    boots?: ReadonlySet<string>;
+  } = {}
 ): Promise<Map<string, { device: DeviceInfo; picked: boolean }>> {
+  const { platform } = opts;
   const names = Object.keys(declared);
   const unknown = Object.keys(given).filter((name) => !Object.hasOwn(declared, name));
   if (unknown.length > 0) {
@@ -398,28 +409,35 @@ export async function bindTestDevices(
       `This e2e test declares no device named ${unknown.join(", ")}. Its devices: ${names.join(", ")}.`
     );
   }
+  const empty = Object.keys(given).filter((name) => given[name] === "");
+  if (empty.length > 0) {
+    throw deviceResolutionError(
+      `device_map binds ${empty.join(", ")} to an empty id. Give each name a device id.`
+    );
+  }
   const bound = new Map<string, { device: DeviceInfo; picked: boolean }>();
+  // Keyed by claimKey, so two spellings of one device are one device.
   const holder = new Map<string, string>();
   const hold = (name: string, device: DeviceInfo, picked: boolean) => {
-    const other = holder.get(device.id);
+    const other = holder.get(claimKey(device.id));
     if (other !== undefined) {
       throw deviceResolutionError(
         `Devices ${other} and ${name} of this e2e test are both bound to ${device.id}. Bind each name to a different device.`
       );
     }
-    holder.set(device.id, name);
+    holder.set(claimKey(device.id), name);
     bound.set(name, { device, picked });
   };
   for (const name of names) {
-    const id = given[name];
+    const id = Object.hasOwn(given, name) ? given[name] : opts.launched?.get(name);
     if (id === undefined) continue;
     const device = resolveNamedFlowDevice(id);
     await assertDeviceMeetsRequires(device, declared[name], `Device ${name} of this e2e test`);
-    hold(name, device, false);
+    hold(name, device, !Object.hasOwn(given, name));
   }
   const unbound: string[] = [];
   for (const name of names) {
-    if (bound.has(name)) continue;
+    if (bound.has(name) || opts.boots?.has(name)) continue;
     const requires = declared[name]!;
     if (platform) {
       assertPlatformMeetsRequires(
@@ -430,11 +448,17 @@ export async function bindTestDevices(
       );
     }
     const { eligible } = await eligibleFlowDevices(registry, ctx, { platform, requires });
-    const free = eligible
-      .map(deviceEntryId)
-      .find((id): id is string => id !== undefined && !holder.has(resolveDevice(id).id));
-    if (free === undefined) unbound.push(name);
-    else hold(name, resolveDevice(free), true);
+    const free: string[] = [];
+    const held: string[] = [];
+    for (const entry of eligible) {
+      const id = deviceEntryId(entry);
+      if (id === undefined || holder.has(claimKey(resolveDevice(id).id))) continue;
+      if (await heldByAnotherSession(ctx?.session, id)) held.push(id);
+      else free.push(id);
+    }
+    const pick = free[0] ?? held[0];
+    if (pick === undefined) unbound.push(name);
+    else hold(name, resolveDevice(pick), true);
   }
   if (unbound.length > 0) {
     const taken = [...bound].map(([name, { device }]) => `${name}: ${device.id}`).join(", ");
@@ -493,7 +517,8 @@ export function stepRequiresDevice(registry: ToolInputLookup, step: FlowStep): b
     case "output-check":
       return false;
     case "tool":
-      return toolRequiresDevice(registry, step.name);
+      // A nested multi-device test binds its devices with its own `device_map`.
+      return toolRequiresDevice(registry, step.name) && step.args.device_map === undefined;
     case "when":
       return step.condition.kind !== "output";
     // The block's steps act on its device; the header itself reads none.
@@ -543,14 +568,16 @@ export function flowRequiresDevice(registry: ToolInputLookup, steps: FlowStep[])
 export type ToolInputLookup = { getTool(name: string): { inputSchema?: unknown } | undefined };
 
 /**
- * The first step of a multi-device test that acts on a device outside a
- * `device:` block, with its authored place, or undefined. Such a step has no
- * device to run on.
+ * The first step of a multi-device test that needs a device outside a
+ * `device:` block, with its authored place and what it needs one for, or
+ * undefined. Such a step has no device to run on. A tool that only scopes to
+ * devices counts: with no device to bind, `stop-all-simulator-servers` would
+ * stop the services of every device on the host.
  */
 export function stepOutsideDeviceBlocks(
   tools: ToolInputLookup,
   flow: FlowFile
-): { step: FlowStep; where: string } | undefined {
+): { step: FlowStep; where: string; scopes: boolean } | undefined {
   if (!flow.devices) return undefined;
   const lists: [FlowStep[], string][] = [
     [flow.steps, "step"],
@@ -560,8 +587,9 @@ export function stepOutsideDeviceBlocks(
     for (const [i, step] of steps.entries()) {
       if (step.kind === "device") continue;
       if (stepRequiresDevice(tools, step) || flowRequiresDevice(tools, blockSteps(step) ?? [])) {
-        return { step, where: `${label} ${i + 1}` };
+        return { step, where: `${label} ${i + 1}`, scopes: false };
       }
+      if (unscopedSweep(tools, [step])) return { step, where: `${label} ${i + 1}`, scopes: true };
     }
   }
   return undefined;
@@ -586,6 +614,17 @@ export function flowScopesDevice(registry: Registry, steps: FlowStep[]): boolean
     (step) =>
       (step.kind === "tool" && declaresAny(registry, step.name, DEVICE_BIND_LIST_KEYS)) ||
       flowScopesDevice(registry, blockSteps(step) ?? [])
+  );
+}
+
+/** Whether a step would scope to the run device, and names no scope of its own. */
+function unscopedSweep(tools: ToolInputLookup, steps: FlowStep[]): boolean {
+  return steps.some(
+    (step) =>
+      (step.kind === "tool" &&
+        declaresAny(tools, step.name, DEVICE_BIND_LIST_KEYS) &&
+        !DEVICE_BIND_LIST_KEYS.some((k) => step.args[k] !== undefined)) ||
+      unscopedSweep(tools, blockSteps(step) ?? [])
   );
 }
 
@@ -669,6 +708,9 @@ export function bindDeviceArgsTo(
     // recorded ids stand and on another host come back in `unmatched`.
     if (deviceIsExplicit) out[k] = [deviceId];
   }
-  if (props) for (const k of DEVICE_BIND_KEYS) if (k in props) out[k] = deviceId;
+  // A nested multi-device test takes its devices from its own `device_map`.
+  if (props && out.device_map === undefined) {
+    for (const k of DEVICE_BIND_KEYS) if (k in props) out[k] = deviceId;
+  }
   return out;
 }

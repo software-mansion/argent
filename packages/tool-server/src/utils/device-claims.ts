@@ -627,12 +627,17 @@ export function claimKey(deviceId: string): string {
   return id.slice(0, id.length - udid.length) + udid.toUpperCase();
 }
 
-/** The devices a call acts on: `udid`, `device_id`, `devices`, and e2e-execute's `device`. */
+/**
+ * The devices a call acts on: `udid`, `device_id`, `devices`, and e2e-execute's
+ * `device` and `device_map`.
+ */
 export function claimTargets(args: unknown): string[] {
   if (!args || typeof args !== "object") return [];
   const record = args as Record<string, unknown>;
   const ids = [record.udid, record.device_id, record.device];
   if (Array.isArray(record.devices)) ids.push(...record.devices);
+  const map = record.device_map;
+  if (map && typeof map === "object" && !Array.isArray(map)) ids.push(...Object.values(map));
   const named = ids.filter(
     (id): id is string => typeof id === "string" && id.length > 0 && !isCloudAndroidDeviceId(id)
   );

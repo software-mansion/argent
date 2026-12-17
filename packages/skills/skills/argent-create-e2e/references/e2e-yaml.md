@@ -158,9 +158,9 @@ Over a link, use a current CLI or MCP adapter for file-backed `run:` and `snapsh
 
 ## Multi-device tests
 
-For one test across devices (for example two chat users), declare `devices:` with two or more names, each with `requires`-shaped requirements (`{}` for any), and wrap each device's steps in a top-level `device: <name>` block. Needs `version: 3`; no top-level `requires`. Only `echo`, `wait`, `script`, and `assert: { output }` may sit outside blocks. Blocks run in file order; on the receiving device, use `await` with a `timeout`.
+For one test across devices (for example two chat users), declare `devices:` with two or more names, each with `requires`-shaped requirements (`{}` for any), and wrap each device's steps in a top-level `device: <name>` block. Needs `version: 3`; no top-level `requires`. Steps that need no device (`echo`, `wait`, `script`, output checks) may sit outside blocks; a cleanup tool such as `stop-all-simulator-servers` goes in a block. Blocks run in file order; on the receiving device, use `await` with a `timeout`.
 
-The recorder writes one device: record each part, then combine them by hand. Run with `--device <name>=<id>` for every name (`device_map` on `e2e-execute`). An unbound name takes the first free booted device that meets its requirements, in `devices:` order. Snapshot keys do not include the device: give each device its own snapshot names unless both screens should match.
+The recorder writes one device: record each part, then combine them by hand. Run with `--device <name>=<id>` for every name (`device_map` on `e2e-execute`). An unbound name whose first block starts with a Chromium or Mac `launch` gets that app; any other takes the first free booted device that meets its requirements, in `devices:` order. Snapshot keys do not include the device, and a second capture of one name in a run fails: give each device its own snapshot names.
 
 ## Vars
 

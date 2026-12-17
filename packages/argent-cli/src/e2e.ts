@@ -271,7 +271,8 @@ Options (run):
                          --device name=id to bind its names; an unbound
                          name is auto-detected. A directory run sends each
                          such test the bindings of its own names, and a
-                         plain id only to the other tests
+                         plain id only to the other tests; a name no test
+                         declares is refused
   --platform <p>         ${platforms.join(" | ")} — narrow
                          auto-detection (ios never picks a remote simulator)
   --update-baselines     Write/refresh screenshot baselines instead of diffing,
@@ -2037,6 +2038,26 @@ async function runFlowDirectory(
           })),
         ]
   );
+  // deviceArgsFor drops a binding no test declares, so a misspelled name
+  // would otherwise leave its device auto-picked and the run green. Only the
+  // tests the run tries count: an invalid suite's tests never run.
+  const runNames = new Set(
+    runOrder.flatMap((entry) =>
+      entry.kind === "test" && entry.invalidManifest === undefined
+        ? (declaredNames.get(entry.path) ?? [])
+        : []
+    )
+  );
+  const unmatched = Object.entries(args.deviceMap ?? {}).filter(([name]) => !runNames.has(name));
+  if (unmatched.length > 0) {
+    const flags = unmatched.map(([name, id]) => `--device ${name}=${id}`).join(", ");
+    const verb = unmatched.length === 1 ? "names" : "name";
+    return reject(
+      runNames.size > 0
+        ? `${flags} ${verb} no device of the multi-device e2e tests in ${dir}. Their devices: ${[...runNames].sort().join(", ")}.`
+        : `${flags} ${verb} no device: no e2e test in ${dir} declares a devices: map.`
+    );
+  }
 
   const { callTool, baseUrl } = runToolsClient(args, options);
 

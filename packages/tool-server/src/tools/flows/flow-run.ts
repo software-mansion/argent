@@ -835,7 +835,15 @@ async function bootChromiumForLaunch(state: ExecState, app: Launch): Promise<Dir
   // build pair) are not recognized as one app: the first stays alive, its lock
   // quits this boot, and the failure lands on {@link singleInstanceLockHint} —
   // which is why that hint has to name the instances this run owns.
-  const retiring = state.owned.findIndex((o) => o.appPath === appPath);
+  // In a multi-device test, never the instance another device is on.
+  const otherLanes = new Set(
+    [...(state.lanes ?? [])]
+      .filter(([name]) => name !== state.activeLane)
+      .map(([, lane]) => lane.device.id)
+  );
+  const retiring = state.owned.findIndex(
+    (o) => o.appPath === appPath && !otherLanes.has(o.deviceId)
+  );
   let retiredId: string | undefined;
   if (retiring !== -1) {
     const [prev] = state.owned.splice(retiring, 1);
@@ -1142,7 +1150,7 @@ interface ExecState extends Omit<ActionEnv, "device"> {
    * test's own first, then each fragment's as the fragment loads. Run from the
    * end, so the newest goes first ({@link execShutdown}).
    */
-  shutdownQueue: { steps: FlowStep[]; scope: StepScope }[];
+  shutdownQueue: { steps: FlowStep[]; scope: StepScope; lane?: string }[];
   /** Set while {@link execShutdown} runs: every report pushed then is tagged `shutdown`. */
   inShutdown: boolean;
   /**
@@ -1267,13 +1275,23 @@ async function execDeviceStep(
     status: "pass",
     durationMs: 0,
   });
+  await inLane(state, step.device, () => execSteps(state, step.steps, inner));
+}
+
+/**
+ * Run `steps` on the device of the lane `name`, then go back to the lane that
+ * was active. Also how a fragment's shutdown, queued in a device block, runs
+ * on that block's device at the end of the run.
+ */
+async function inLane(state: ExecState, name: string, steps: () => Promise<void>): Promise<void> {
+  const lane = state.lanes!.get(name)!;
   const previous = state.activeLane;
   const previousLane = previous !== undefined ? state.lanes!.get(previous)! : null;
   if (previousLane) saveLane(state, previousLane);
   loadLane(state, lane);
-  state.activeLane = step.device;
+  state.activeLane = name;
   try {
-    await execSteps(state, step.steps, inner);
+    await steps();
   } finally {
     saveLane(state, lane);
     loadLane(state, previousLane);
@@ -2050,8 +2068,15 @@ Fails before the first step if a recording of the test is still open (call \`e2e
       if (flow.executionPrerequisite && !params.prerequisiteAcknowledged) {
         // Fail now rather than ask the caller to set up a run that cannot happen. No boot is
         // possible here: a leading launch was refused above unless the run is pinned to a device.
-        if (flow.devices) await bindDeviceLanes(registry, ctx, flow, params);
-        else {
+        if (flow.devices) {
+          await bindDeviceLanes(registry, ctx, flow, params, {
+            seed,
+            project,
+            flowsDir,
+            viaUpload,
+            boot: false,
+          });
+        } else {
           await resolveRunDevice(registry, ctx, flow, params, flowsDir, seed, viaUpload, project);
         }
         return {
@@ -2071,11 +2096,22 @@ Fails before the first step if a recording of the test is still open (call \`e2e
       const resolveStartedAt = Date.now();
       // A multi-device test starts on no device: each `device:` block runs on
       // the device bound to its name.
-      const lanes = flow.devices ? await bindDeviceLanes(registry, ctx, flow, params) : undefined;
+      const bound = flow.devices
+        ? await bindDeviceLanes(registry, ctx, flow, params, {
+            seed,
+            project,
+            flowsDir,
+            viaUpload,
+            boot: true,
+          })
+        : undefined;
+      const lanes = bound?.lanes;
+      const laneBooted = bound?.booted ?? [];
       const resolved = lanes
         ? { device: null, booted: null }
         : await resolveRunDevice(registry, ctx, flow, params, flowsDir, seed, viaUpload, project);
-      // Claimed as a picked run device is below.
+      // Claimed as a picked run device is below. A device the call binds is
+      // claimed by the call itself (claimTargets reads `device_map`).
       const laneClaims = new Map<string, () => void>();
       try {
         for (const lane of lanes?.values() ?? []) {
@@ -2084,6 +2120,7 @@ Fails before the first step if a recording of the test is still open (call \`e2e
         }
       } catch (error) {
         for (const end of laneClaims.values()) end();
+        for (const instance of laneBooted) await teardownBootedChromium(registry, instance);
         throw error;
       }
       // Each device of a multi-device test, as the run's own device below.
@@ -2177,7 +2214,7 @@ Fails before the first step if a recording of the test is still open (call \`e2e
         updateBaselines: Boolean(params.updateBaselines),
         reports: [],
         stopped: false,
-        owned: resolved.booted ? [resolved.booted] : [],
+        owned: resolved.booted ? [resolved.booted] : laneBooted,
         endClaims: new Map(endClaim && device ? [[device.id, endClaim]] : laneClaims),
         ...(resolved.booted ? { hoistedBootMs: Date.now() - resolveStartedAt } : {}),
         chromiumLaunched: false,
@@ -2389,25 +2426,95 @@ async function resolveRunDevice(
 
 /**
  * The lanes of a multi-device test: each name of its `devices:` bound to a
- * device ({@link bindTestDevices}).
+ * device ({@link bindTestDevices}). A name the call does not bind takes its
+ * device from the leading launch of its first block, as a one-device run does
+ * ({@link resolveRunDevice}): a Chromium app the run boots for it, or the Mac
+ * app the launch names. With `boot` false (the prerequisite notice) nothing
+ * boots, and those names stay unbound. Returns the instances it booted too,
+ * for teardown.
  */
 async function bindDeviceLanes(
   registry: Registry,
   ctx: ToolContext | undefined,
   flow: FlowFile,
-  params: Params
-): Promise<Map<string, DeviceLane>> {
-  const bound = await bindTestDevices(
-    registry,
-    ctx,
-    flow.devices!,
-    params.device_map ?? {},
-    params.platform as FlowPlatform | undefined
-  );
+  params: Params,
+  env: {
+    seed: RunStackEntry[];
+    project: ProjectAccess;
+    flowsDir: string;
+    viaUpload: boolean;
+    boot: boolean;
+  }
+): Promise<{ lanes: Map<string, DeviceLane>; booted: BootedChromium[] }> {
+  const declared = flow.devices!;
+  const given = params.device_map ?? {};
+  const launched = new Map<string, string>();
+  const boots = new Map<string, { path: string; args?: string[] }>();
+  for (const name of Object.keys(declared)) {
+    if (Object.hasOwn(given, name)) continue;
+    const block = [...flow.steps, ...(flow.shutdown ?? [])].find(
+      (step) => step.kind === "device" && step.device === name
+    );
+    if (block?.kind !== "device") continue;
+    const leading = await leadingLaunch({ ...flow, steps: block.steps }, env.seed, {
+      schemas: toolSchemas(registry),
+      project: env.project,
+    });
+    if (!leading) continue;
+    const only = declared[name]!.platform?.length === 1 ? declared[name]!.platform![0] : undefined;
+    const platform =
+      params.platform ?? (only === "chromium" || only === "macos" ? only : undefined);
+    const spec = chromiumBootSpec(leading.app, platform);
+    if (spec) {
+      assertPlatformMeetsRequires(
+        "chromium",
+        declared[name],
+        "the chromium app its leading launch boots",
+        `Device ${name} of this e2e test`
+      );
+      boots.set(name, spec);
+      continue;
+    }
+    const macosDevice = macosLaunchDeviceId(leading.app, platform);
+    if (macosDevice) launched.set(name, macosDevice);
+  }
+  const bound = await bindTestDevices(registry, ctx, declared, given, {
+    platform: params.platform as FlowPlatform | undefined,
+    launched,
+    boots: new Set(boots.keys()),
+  });
   const appStarted = Boolean(flow.executionPrerequisite);
-  return new Map(
-    [...bound].map(([name, { device, picked }]) => [name, newLane(device, !picked, appStarted)])
-  );
+  const lanes = new Map<string, DeviceLane>();
+  const booted: BootedChromium[] = [];
+  try {
+    for (const name of Object.keys(declared)) {
+      const binding = bound.get(name);
+      if (binding) {
+        lanes.set(name, newLane(binding.device, !binding.picked, appStarted));
+        continue;
+      }
+      const spec = boots.get(name);
+      if (!spec || !env.boot) continue;
+      let instance: BootedChromium;
+      try {
+        instance = await bootChromiumForFlow(spec, env.flowsDir, env.viaUpload);
+      } catch (err) {
+        throw hoistedBootFailure(err);
+      }
+      booted.push(instance);
+      // The run owns it: its first launch settles it, as a one-device run's does.
+      const { attachedDeviceId: _, ...lane } = newLane(
+        resolveDevice(instance.deviceId),
+        false,
+        appStarted
+      );
+      lanes.set(name, lane);
+    }
+  } catch (error) {
+    for (const instance of booted) await teardownBootedChromium(registry, instance);
+    throw error;
+  }
+  return { lanes, booted };
 }
 
 /**
@@ -3151,7 +3258,12 @@ async function drainShutdown(state: ExecState, floor: number, thrown: unknown[])
       const queued = state.shutdownQueue.length;
       state.stopped = false;
       try {
-        await execSteps(state, [step], next.scope);
+        const lane = next.lane;
+        if (lane !== undefined && state.lanes?.has(lane) && state.activeLane !== lane) {
+          await inLane(state, lane, () => execSteps(state, [step], next.scope));
+        } else {
+          await execSteps(state, [step], next.scope);
+        }
       } catch (error) {
         thrown.push(error);
       }
@@ -3433,7 +3545,12 @@ async function execRunStep(
   // fails. At the run's end, beside the test's own shutdown, not indented
   // under this `run:` step: the step attribution names the fragment.
   if (fragment.shutdown) {
-    state.shutdownQueue.push({ steps: fragment.shutdown, scope: { ...fragmentScope, depth: 0 } });
+    state.shutdownQueue.push({
+      steps: fragment.shutdown,
+      scope: { ...fragmentScope, depth: 0 },
+      // A fragment run in a device block cleans up on that block's device.
+      ...(state.activeLane !== undefined ? { lane: state.activeLane } : {}),
+    });
   }
   await execSteps(state, fragment.steps, fragmentScope);
 }
