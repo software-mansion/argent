@@ -625,6 +625,14 @@ function takeToolNote(data: unknown): string | undefined {
   return typeof note === "string" && note.length > 0 ? note : undefined;
 }
 
+/**
+ * Appends a note to the message of a failed call. Clients show only `error`
+ * for a failure, so a note there rides the message rather than the envelope.
+ */
+function withNote(message: string, note: string | undefined): string {
+  return note ? `${message}\n\n${note}` : message;
+}
+
 export function createHttpApp(registry: Registry, options?: HttpAppOptions): HttpAppHandle {
   const app = express();
   // Before the body is read: a caller's own timer, unlike fetch's, runs while it sends one.
@@ -1304,6 +1312,10 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
       // Nobody is left to read the result.
       if (callerGone) return;
 
+      // Consuming the note when the caller already hung up would drop it before anyone reads it.
+      const takeHandOverNote = (): string | undefined =>
+        callerGone ? undefined : deviceClaims.handOverNote(def.id, claimTargets(parsedData));
+
       let endClaim: ((succeeded: boolean, result: unknown) => void) | undefined;
       const managesClaims = def.id === RELEASE_DEVICE_TOOL_ID || def.id === CLAIM_DEVICE_TOOL_ID;
       if (session && !managesClaims) {
@@ -1324,7 +1336,10 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
             parsedData
           );
           res.status(409).json({
-            error: deviceInUseMessage(claim.device, session, claim.hold),
+            error: withNote(
+              deviceInUseMessage(claim.device, session, claim.hold),
+              takeHandOverNote()
+            ),
             error_code: FAILURE_CODES.DEVICE_IN_USE,
             error_kind: "validation",
           });
@@ -1480,7 +1495,7 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
         if (signingNote) {
           notes.push(signingNote);
         }
-        const handOverNote = deviceClaims.handOverNote(def.id, claimTargets(parsedData));
+        const handOverNote = takeHandOverNote();
         if (handOverNote) notes.push(handOverNote);
         // A tool can raise a per-call note by returning this reserved key. It
         // rides the envelope rather than the result body because clients render
@@ -1534,17 +1549,20 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
           const separator = /[.!?]$/.test(message.trimEnd()) ? " " : ". ";
           return `${message.trimEnd()}${separator}${hint}`;
         };
+        // A failed call learns of a hand-over as a successful one does.
+        const handOverNote = takeHandOverNote();
+        const explain = (message: string): string => withNote(attribute(message), handOverNote);
         if (wantsStream) {
           writeLine({
             event: "error",
-            error: attribute(streamErrorMessage(err)),
+            error: explain(streamErrorMessage(err)),
             ...errorSignalFields(err),
           });
           res.end();
           return;
         }
         if (err instanceof ToolNotFoundError) {
-          res.status(404).json({ error: attribute(err.message), ...errorSignalFields(err) });
+          res.status(404).json({ error: explain(err.message), ...errorSignalFields(err) });
           return;
         }
         // Walk the cause chain so a ToolExecutionError wrapping a
@@ -1554,7 +1572,7 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
         const depErr = findDependencyMissing(err);
         if (depErr) {
           res.status(424).json({
-            error: attribute(depErr.message),
+            error: explain(depErr.message),
             missing: depErr.missing,
             ...errorSignalFields(err),
           });
@@ -1567,7 +1585,7 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
         if (unsupportedErr) {
           res
             .status(400)
-            .json({ error: attribute(unsupportedErr.message), ...errorSignalFields(err) });
+            .json({ error: explain(unsupportedErr.message), ...errorSignalFields(err) });
           return;
         }
         if (err instanceof DeviceNotConnectedError) {
@@ -1578,7 +1596,7 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
         if (deviceInUseErr) {
           res
             .status(409)
-            .json({ error: attribute(deviceInUseErr.message), ...errorSignalFields(err) });
+            .json({ error: explain(deviceInUseErr.message), ...errorSignalFields(err) });
           return;
         }
         // A tool rejecting its arguments is a client input error, not an internal
@@ -1594,17 +1612,20 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
         if (invalidInputErr) {
           res
             .status(400)
-            .json({ error: attribute(invalidInputErr.message), ...errorSignalFields(err) });
+            .json({ error: explain(invalidInputErr.message), ...errorSignalFields(err) });
           return;
         }
         if (getFailureSignal(err)?.error_code === FAILURE_CODES.TOOL_INPUT_INVALID) {
-          res.status(400).json({ error: formatErrorForAgent(err), ...errorSignalFields(err) });
+          res.status(400).json({
+            error: withNote(formatErrorForAgent(err), handOverNote),
+            ...errorSignalFields(err),
+          });
           return;
         }
         const notImplementedErr = findErrorInCauseChain(err, NotImplementedOnPlatformError);
         if (notImplementedErr) {
           res.status(501).json({
-            error: attribute(notImplementedErr.message),
+            error: explain(notImplementedErr.message),
             toolId: notImplementedErr.toolId,
             platform: notImplementedErr.platform,
             hint: notImplementedErr.hint,
@@ -1614,7 +1635,7 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
         }
         res
           .status(500)
-          .json({ error: attribute(formatErrorForAgent(err)), ...errorSignalFields(err) });
+          .json({ error: explain(formatErrorForAgent(err)), ...errorSignalFields(err) });
       } finally {
         if (invalidatesTree) invalidateSettledTree(invalidationTarget);
         toolCallsInFlight--;
