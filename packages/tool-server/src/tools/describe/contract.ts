@@ -107,8 +107,9 @@ export interface DescribeNode {
   layer?: number;
   // An element of the on-screen keyboard: a key, the prediction bar, a button
   // or field of the keyboard. An e2e action takes an app element before it, and
-  // the e2e conditions do not see it. Set by the e2e runner's tree adapters only; the
-  // describe tool leaves it unset.
+  // the e2e conditions do not see it. Set by the e2e runner's tree adapters and
+  // the physical iPhone read of a tap by ref or selector; the describe tool
+  // leaves it unset.
   keyboard?: boolean;
   // An element of a notification banner over the app (iOS simulator). An e2e
   // action takes an app element before it, also when it matches more exactly;

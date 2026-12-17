@@ -94,7 +94,7 @@ export function readDescribeTree(
 ): Promise<DescribeTreeData> {
   if (device.platform === "ios" || device.platform === "ios-remote") {
     return device.kind === "device"
-      ? describeIosDevice(registry, device)
+      ? describeIosDevice(registry, device, { markKeyboard: true })
       : describeIos(registry, device, {});
   }
   if (device.platform === "android") return describeAndroid(registry, device.id);
@@ -331,7 +331,8 @@ function numberPadKeys(nodes: readonly DescribeNode[]): DescribeNode[] {
 }
 
 interface Keyboard {
-  frame: DescribeFrame;
+  /** Where the keyboard takes touches. */
+  area: DescribeFrame;
   /** The keys a tap by ref or selector may press. */
   keys: DescribeNode[];
 }
@@ -347,34 +348,95 @@ function isKeyLike(n: DescribeNode, letter: DescribeNode): boolean {
   return Math.abs(n.frame.height - letter.frame.height) <= 0.15 * letter.frame.height;
 }
 
-function keyboardOf(root: DescribeNode, items: readonly LayoutItem[]): Keyboard | undefined {
-  const summary = items.find((item) => "keyboard" in item);
-  if (summary && "keyboard" in summary) {
-    const nodes = allNodes(root);
-    const letter = nodes.find((n) => isLetterKey(n, summary.keyboard));
-    const keys = nodes.filter(
-      (n) =>
-        letter !== undefined &&
-        isKeyboardActionKey(n) &&
-        n.frame.width <= 0.6 &&
-        isKeyLike(n, letter)
-    );
-    return { frame: summary.keyboard, keys };
-  }
-  const pad = numberPadKeys(layoutNodes(items));
-  return pad.length > 0 ? { frame: unionOf(pad.map((k) => k.frame)), keys: pad } : undefined;
+const KEYBOARD_MARGIN = 0.015;
+
+function bandFrom(top: number): DescribeFrame {
+  return { x: 0, y: top, width: 1, height: 1 - top };
 }
 
-function assertAboveKeyboard(
+// A physical iPhone read marks every element of the keyboard's window. Its
+// full-width parts, such as the prediction bar, give the top: a key's popup
+// can rise far above the keys.
+function markedKeyboard(keys: readonly DescribeNode[]): Keyboard | undefined {
+  if (keys.length === 0) return undefined;
+  const wide = keys.filter((k) => k.frame.width >= 0.9);
+  const tops = (wide.length > 0 ? wide : keys).map((k) => k.frame.y);
+  return { area: bandFrom(Math.min(...tops)), keys: [...keys] };
+}
+
+// Selectors rank an app element before a marked key, as e2e steps do, so
+// targets are found in a copy of the tree without the marks.
+function withoutKeyboardMarks(root: DescribeNode): { tree: DescribeNode; keys: DescribeNode[] } {
+  const keys: DescribeNode[] = [];
+  const copy = (node: DescribeNode): DescribeNode => {
+    const { keyboard, ...rest } = node;
+    const unmarked = { ...rest, children: node.children.map(copy) };
+    if (keyboard) keys.push(unmarked);
+    return unmarked;
+  };
+  return { tree: copy(root), keys };
+}
+
+function isSlotOf(bar: DescribeNode, n: DescribeNode): boolean {
+  return (
+    n !== bar &&
+    n.role === "AXButton" &&
+    Math.abs(n.frame.y - bar.frame.y) < 0.005 &&
+    Math.abs(n.frame.height - bar.frame.height) < 0.005
+  );
+}
+
+// The bar of typing predictions right above the keys, split across its width
+// into slots that each insert a word.
+function predictionBar(nodes: readonly DescribeNode[], keys: DescribeFrame): DescribeNode[] {
+  for (const bar of nodes) {
+    const gap = keys.y - (bar.frame.y + bar.frame.height);
+    if (bar.frame.width < 0.95 || gap < 0 || gap > KEYBOARD_MARGIN) continue;
+    const slots = nodes.filter((n) => isSlotOf(bar, n));
+    const slotsWidth = slots.reduce((sum, n) => sum + n.frame.width, 0);
+    if (slots.length >= 2 && Math.abs(slotsWidth - bar.frame.width) <= 0.02) {
+      return [bar, ...slots];
+    }
+  }
+  return [];
+}
+
+// The keyboard takes touches across the screen's width, from a margin above
+// its keys, or its prediction bar, down to the bottom, where it shows the
+// globe and dictation keys.
+function summaryKeyboard(nodes: readonly DescribeNode[], frame: DescribeFrame): Keyboard {
+  const letter = nodes.find((n) => isLetterKey(n, frame));
+  const actionKeys = letter
+    ? nodes.filter((n) => isKeyboardActionKey(n) && n.frame.width <= 0.6 && isKeyLike(n, letter))
+    : [];
+  const bar = predictionBar(nodes, frame);
+  const top = Math.min(frame.y - KEYBOARD_MARGIN, ...bar.map((n) => n.frame.y));
+  return { area: bandFrom(top), keys: [...actionKeys, ...bar] };
+}
+
+function keyboardOf(
+  root: DescribeNode,
+  items: readonly LayoutItem[],
+  markedKeys: readonly DescribeNode[]
+): Keyboard | undefined {
+  const nodes = allNodes(root);
+  const summary = items.find((item) => "keyboard" in item);
+  if (summary && "keyboard" in summary) return summaryKeyboard(nodes, summary.keyboard);
+  const marked = markedKeyboard(markedKeys);
+  if (marked) return marked;
+  const pad = numberPadKeys(layoutNodes(items));
+  return pad.length > 0 ? { area: unionOf(pad.map((k) => k.frame)), keys: pad } : undefined;
+}
+
+function keyboardCover(
   root: DescribeNode,
   node: DescribeNode,
-  point: TapPoint,
   items: readonly LayoutItem[],
-  target: ElementTarget
-): void {
-  const keyboard = keyboardOf(root, items);
-  if (!keyboard || keyboard.keys.includes(node)) return;
-  if (frameContains(keyboard.frame, point.x, point.y)) throw keyboardError(target);
+  markedKeys: readonly DescribeNode[]
+): DescribeFrame | undefined {
+  const keyboard = keyboardOf(root, items, markedKeys);
+  if (!keyboard || keyboard.keys.includes(node)) return undefined;
+  return keyboard.area;
 }
 
 type TapPoint = { x: number; y: number };
@@ -460,21 +522,25 @@ function iosFloatingFieldsOver(root: DescribeNode, node: DescribeNode): Describe
 function tapPointOf(
   node: DescribeNode,
   target: ElementTarget,
-  fields: readonly DescribeNode[]
+  fields: readonly DescribeNode[],
+  keyboard: DescribeFrame | undefined
 ): TapPoint {
+  const keyboardCovers = keyboard ? [keyboard] : [];
   if (node.tapPoint) {
     const { x, y } = node.tapPoint;
     const field = fields.find((f) => frameContains(touchArea(f.frame), x, y));
     if (field) throw coveredError(coverName(field), target);
+    if (keyboard && frameContains(keyboard, x, y)) throw keyboardError(target);
     return { x: clamp01(x), y: clamp01(y) };
   }
   const own = ownCovers(node);
-  const ownFrames = own.map((c) => c.frame);
+  const fixed = [...own.map((c) => c.frame), ...keyboardCovers];
   const point =
-    uncoveredPoint(node.frame, [...fields.map((f) => touchArea(f.frame)), ...ownFrames]) ??
-    uncoveredPoint(node.frame, [...fields.map((f) => barBelow(f.frame)), ...ownFrames]);
-  if (!point) throw coveredError(coverName([...fields, ...own][0]!), target);
-  return { x: clamp01(point.x), y: clamp01(point.y) };
+    uncoveredPoint(node.frame, [...fields.map((f) => touchArea(f.frame)), ...fixed]) ??
+    uncoveredPoint(node.frame, [...fields.map((f) => barBelow(f.frame)), ...fixed]);
+  if (point) return { x: clamp01(point.x), y: clamp01(point.y) };
+  if (keyboard && !uncoveredPoint(node.frame, keyboardCovers)) throw keyboardError(target);
+  throw coveredError(coverName([...fields, ...own][0]!), target);
 }
 
 function findTarget(
@@ -483,17 +549,17 @@ function findTarget(
   target: ElementTarget,
   byFieldValue = false
 ): { node: DescribeNode; point: TapPoint } {
-  const items = layoutDescribeTree(data.tree, { source: data.source });
+  const { tree, keys: markedKeys } = withoutKeyboardMarks(data.tree);
+  const items = layoutDescribeTree(tree, { source: data.source });
   const found = target.ref
     ? locateElementRef(deviceId, target.ref, layoutNodes(items), data.source)
-    : findBySelector(data.tree, target.selector!, {
+    : findBySelector(tree, target.selector!, {
         source: data.source,
         byFieldValue,
       });
   const node = switchInside(found) ?? found;
-  const fields = IOS_READS.has(data.source) ? iosFloatingFieldsOver(data.tree, node) : [];
-  const point = tapPointOf(node, target, fields);
-  assertAboveKeyboard(data.tree, node, point, items, target);
+  const fields = IOS_READS.has(data.source) ? iosFloatingFieldsOver(tree, node) : [];
+  const point = tapPointOf(node, target, fields, keyboardCover(tree, node, items, markedKeys));
   return { node, point };
 }
 
