@@ -465,8 +465,9 @@ describe("url on an iOS simulator with the launch helper", () => {
     if (!reply) helper.path = undefined;
     const tool = createRestartAppTool(makeRegistry());
 
-    await tool.execute!({}, { udid: SIM, bundleId: BUNDLE_ID, url: URL });
+    const result = await tool.execute!({}, { udid: SIM, bundleId: BUNDLE_ID, url: URL });
 
+    expect(result).toEqual({ restarted: true, bundleId: BUNDLE_ID });
     expect(simctlSteps().map(([verb]) => verb)).toEqual([
       "get_app_container",
       "spawn",
@@ -491,18 +492,99 @@ describe("url on an iOS simulator with the launch helper", () => {
     expect(simctlSteps().map(([verb]) => verb)).toEqual(["get_app_container"]);
   });
 
-  it("refuses launch arguments on the fallback path, with nothing stopped or opened", async () => {
-    withHelper(() => helperExit(6));
+  const ROSETTA =
+    "could not load CoreSimulator: dlopen(/Library/Developer/PrivateFrameworks/CoreSimulator.framework/CoreSimulator, 0x0002): " +
+    "tried: '/Library/Developer/PrivateFrameworks/CoreSimulator.framework/CoreSimulator' " +
+    "(mach-o file, but is an incompatible architecture (have 'arm64e', need 'x86_64'))";
+
+  it.each([
+    ["the binary is missing", undefined, "The launch helper is missing from this Argent install."],
+    [
+      "the binary cannot start",
+      () => ({
+        error: Object.assign(new Error(`spawn ${HELPER} EACCES`), {
+          code: "EACCES",
+          syscall: `spawn ${HELPER}`,
+        }),
+      }),
+      "The launch helper could not start. The system said: EACCES",
+    ],
+    [
+      "the loader refuses the binary",
+      () =>
+        helperExit(null, "", {
+          signal: "SIGABRT",
+          stderr: "dyld[123]: Symbol not found: _OBJC_CLASS_$_Foo\n  Referenced from: <x>\n",
+        }),
+      "The launch helper could not start. The system said: dyld[123]: Symbol not found: _OBJC_CLASS_$_Foo",
+    ],
+    [
+      "the helper reports it cannot work here (exit 6)",
+      () =>
+        helperExit(
+          6,
+          `${JSON.stringify({ code: "core_simulator_unavailable", message: ROSETTA, ok: false })}\n`
+        ),
+      `The launch helper cannot run with this Xcode or macOS. It said: ${ROSETTA}`,
+    ],
+    [
+      "exit 6 prints no JSON",
+      () => helperExit(6, "not json\n"),
+      "The launch helper cannot run with this Xcode or macOS.",
+    ],
+    [
+      "exit 6 prints nothing",
+      () => helperExit(6),
+      "The launch helper cannot run with this Xcode or macOS.",
+    ],
+  ])(
+    "refuses launch arguments on the fallback path when %s, says why, and stops or opens nothing",
+    async (_case, reply, why) => {
+      withHelper(reply);
+      if (!reply) helper.path = undefined;
+      const tool = createRestartAppTool(makeRegistry());
+
+      const err = await failure(
+        tool.execute!({}, { udid: SIM, bundleId: BUNDLE_ID, url: URL, launchArgs: ["-Flag"] })
+      );
+
+      expect(err.message).toBe(
+        "Launch arguments and a `url` cannot be combined on this simulator: the launch helper " +
+          "cannot be used, and the fallback passes no arguments. Nothing was stopped or " +
+          `launched. Drop the launch arguments or the \`url\`. ${why}`
+      );
+      expect(simctlSteps().map(([verb]) => verb)).toEqual(["get_app_container"]);
+    }
+  );
+
+  it("quotes exit 6's message as one short line, with no URL or secret", async () => {
+    const secretUrl = `myapp://login?t=${SECRET}`;
+    const message = `CoreSimulator raised for ${secretUrl}\n\u001b[31mnext\u0007 ${"x".repeat(600)}`;
+    withHelper(() =>
+      helperExit(6, `${JSON.stringify({ code: "core_simulator_unavailable", message })}\n`)
+    );
     const tool = createRestartAppTool(makeRegistry());
 
     const err = await failure(
-      tool.execute!({}, { udid: SIM, bundleId: BUNDLE_ID, url: URL, launchArgs: ["-Flag"] })
+      tool.execute!(
+        {},
+        {
+          udid: SIM,
+          bundleId: BUNDLE_ID,
+          url: "myapp://login?t={{secret:TOKEN}}",
+          launchArgs: ["-Flag"],
+        },
+        { clientSecrets: clientSecrets({ TOKEN: SECRET }), artifacts: new ArtifactStore() }
+      )
     );
 
-    expect(err.message).toContain(
-      "Launch arguments and a `url` cannot be combined on this simulator"
+    const said = err.message.split("It said: ")[1] ?? "";
+    expect(said).toMatch(/^CoreSimulator raised for <url> \[31mnext x+…$/);
+    expect(Array.from(said)).toHaveLength(301);
+    expect(err.message).not.toMatch(/\p{Cc}/u);
+    expect(JSON.stringify({ message: err.message, signal: getFailureSignal(err) })).not.toContain(
+      SECRET
     );
-    expect(simctlSteps().map(([verb]) => verb)).toEqual(["get_app_container"]);
   });
 
   it("skips the helper once it could not start, unless the call has launch arguments", async () => {

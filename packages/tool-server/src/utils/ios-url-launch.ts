@@ -120,12 +120,12 @@ export async function launchIosSimulatorAppWithUrl(
       appEnv: appEnvFromSimctlEnv(launch.launchEnv),
       errorCode: launch.errorCode,
     });
-    if (launched) return { byHelper: true };
+    if (launched === true) return { byHelper: true };
     if (launch.launchArgs?.length) {
       throw new InvalidToolInputError(
         "Launch arguments and a `url` cannot be combined on this simulator: the launch helper " +
-          "is missing or cannot run with this Xcode or macOS, and the fallback passes no " +
-          "arguments. Nothing was stopped or launched. Drop the launch arguments or the `url`.",
+          "cannot be used, and the fallback passes no arguments. Nothing was stopped or " +
+          `launched. Drop the launch arguments or the \`url\`. ${launched}`,
         { failure_stage: "ios_launch_url_fallback_with_args" }
       );
     }
