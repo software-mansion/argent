@@ -71,7 +71,7 @@ export function createOpenUrlTool(registry: Registry): ToolDefinition<Params, Op
     // On iOS it first waits up to 15s for its simulator to be armed, so a slow
     // openurl can pass the MCP fetch timeout, whose replay would open the URL twice.
     longRunning: true,
-    description: `Open a web page or deep link. To target an app without restarting it, pass \`bundleId\`. Argent starts the app if needed. On local Apple simulators and Android, the app must accept the link.
+    description: `Open a web page or deep link. Use when sending a link to a running app or browser. To target an app without restarting it, pass \`bundleId\`. Argent starts the app if needed. On local Apple simulators and Android, the app must accept the link.
 On physical iPhones, the receiving app becomes active for automation. Chromium navigates the primary page and rejects non-page schemes such as \`tel:\` and \`mailto:\`.<flag:harmonyos> HarmonyOS opens URIs via \`aa start -U\`.</flag:harmonyos>
 Returns \`{ opened, url, note?, networkCapture?, pendingAlert? }\`. If iOS returns \`opened: false\` with \`pendingAlert\`, check the app name and answer the prompt with \`gesture-tap\` (calling \`describe\` first if no tree is attached). Fails if no handler is registered<flag:harmonyos> on iOS, Android, or HarmonyOS</flag:harmonyos> or Chromium rejects navigation.`,
     zodSchema,
