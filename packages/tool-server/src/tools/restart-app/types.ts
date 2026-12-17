@@ -11,6 +11,8 @@ export interface RestartAppParams {
   activity?: string;
   /** Apple-only: appended to the simctl / devicectl launch argv after the bundle id. */
   launchArgs?: string[];
+  /** Deep link the app starts with, placeholders resolved. */
+  url?: string;
 }
 
 export type RestartAppResult =

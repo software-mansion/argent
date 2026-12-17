@@ -20,6 +20,10 @@ import { SIMCTL_KILL_SIGNAL } from "../../../utils/simctl-config";
 import { XcodeFirstLaunchPendingError } from "../../../utils/dependency-errors";
 import { awaitIosAppInFront, startIosFrontAppReader } from "../../../utils/ios-front-app";
 import { settleWithin } from "../../../utils/timing";
+import {
+  assertIosUrlLaunchInFront,
+  launchIosSimulatorAppWithUrl,
+} from "../../../utils/ios-url-launch";
 import type { RestartAppParams, RestartAppResult } from "../types";
 
 const execFileAsync = promisify(execFile);
@@ -55,57 +59,80 @@ export function makeIosImpl(
         // Alongside the terminate below: the launch needs both done, neither needs the other.
         accessibility = enableAppAccessibilityBeforeLaunch(device);
       }
-      try {
-        await execFileAsync("xcrun", await simctlArgsForUdid(udid, ["terminate", udid, bundleId]), {
-          timeout: 15_000,
-          killSignal: SIMCTL_KILL_SIGNAL,
+      const terminate = async () => {
+        try {
+          await execFileAsync(
+            "xcrun",
+            await simctlArgsForUdid(udid, ["terminate", udid, bundleId]),
+            { timeout: 15_000, killSignal: SIMCTL_KILL_SIGNAL }
+          );
+        } catch (err) {
+          // Not running is fine; a timed-out terminate may have left the old process up.
+          if ((err as { killed?: boolean }).killed) {
+            throw new FailureError(
+              `Terminating iOS app ${bundleId} on ${udid} did not finish within 15s, so it was not restarted.`,
+              {
+                error_code: FAILURE_CODES.IOS_RESTART_TERMINATE_FAILED,
+                failure_stage: "ios_restart_app_simctl_terminate",
+                failure_area: "tool_server",
+                error_kind: "timeout",
+                ...subprocessFailureMetadata(err, "xcrun_simctl"),
+              },
+              { cause: err as Error }
+            );
+          }
+        }
+      };
+      if (params.url !== undefined) {
+        await launchIosSimulatorAppWithUrl({
+          udid,
+          bundleId,
+          url: params.url,
+          stop: terminate,
+          ready: accessibility,
+          errorCode: FAILURE_CODES.IOS_RESTART_LAUNCH_FAILED,
         });
-      } catch (err) {
-        // Not running is fine; a timed-out terminate may have left the old process up.
-        if ((err as { killed?: boolean }).killed) {
-          throw new FailureError(
-            `Terminating iOS app ${bundleId} on ${udid} did not finish within 15s, so it was not restarted.`,
+        await assertIosUrlLaunchInFront(
+          registry,
+          device,
+          bundleId,
+          params.url,
+          options?.signal,
+          true
+        );
+      } else {
+        await terminate();
+        await accessibility;
+        try {
+          await execFileAsync(
+            "xcrun",
+            await simctlArgsForUdid(udid, ["launch", udid, bundleId, ...(params.launchArgs ?? [])]),
             {
-              error_code: FAILURE_CODES.IOS_RESTART_TERMINATE_FAILED,
-              failure_stage: "ios_restart_app_simctl_terminate",
+              timeout: 30_000,
+              killSignal: SIMCTL_KILL_SIGNAL,
+              env: nativeDevtoolsLaunchEnv(nativeDevtools),
+            }
+          );
+        } catch (err) {
+          // Its message says what to do, and a flow step reports only the thrown message.
+          if (err instanceof XcodeFirstLaunchPendingError) throw err;
+          const timedOut = (err as { killed?: boolean }).killed === true;
+          throw new FailureError(
+            timedOut
+              ? `Relaunching iOS app ${bundleId} on ${udid} did not finish within 30s.`
+              : `Failed to restart iOS app ${bundleId} on ${udid}.`,
+            {
+              error_code: FAILURE_CODES.IOS_RESTART_LAUNCH_FAILED,
+              failure_stage: "ios_restart_app_simctl_launch",
               failure_area: "tool_server",
-              error_kind: "timeout",
+              error_kind: timedOut ? "timeout" : "subprocess",
               ...subprocessFailureMetadata(err, "xcrun_simctl"),
             },
-            { cause: err as Error }
+            { cause: err instanceof Error ? err : new Error(String(err)) }
           );
         }
+        await awaitIosAppInFront(registry, device, bundleId, options?.signal);
       }
-      await accessibility;
-      try {
-        await execFileAsync(
-          "xcrun",
-          await simctlArgsForUdid(udid, ["launch", udid, bundleId, ...(params.launchArgs ?? [])]),
-          {
-            timeout: 30_000,
-            killSignal: SIMCTL_KILL_SIGNAL,
-            env: nativeDevtoolsLaunchEnv(nativeDevtools),
-          }
-        );
-      } catch (err) {
-        // Its message says what to do, and a flow step reports only the thrown message.
-        if (err instanceof XcodeFirstLaunchPendingError) throw err;
-        const timedOut = (err as { killed?: boolean }).killed === true;
-        throw new FailureError(
-          timedOut
-            ? `Relaunching iOS app ${bundleId} on ${udid} did not finish within 30s.`
-            : `Failed to restart iOS app ${bundleId} on ${udid}.`,
-          {
-            error_code: FAILURE_CODES.IOS_RESTART_LAUNCH_FAILED,
-            failure_stage: "ios_restart_app_simctl_launch",
-            failure_area: "tool_server",
-            error_kind: timedOut ? "timeout" : "subprocess",
-            ...subprocessFailureMetadata(err, "xcrun_simctl"),
-          },
-          { cause: err instanceof Error ? err : new Error(String(err)) }
-        );
-      }
-      await awaitIosAppInFront(registry, device, bundleId, options?.signal);
       // A cancelled call stops waiting for the new process to be armed.
       const capture = nativeDevtools
         ? await settleWithin(

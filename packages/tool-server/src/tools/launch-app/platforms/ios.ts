@@ -20,6 +20,10 @@ import { SIMCTL_KILL_SIGNAL } from "../../../utils/simctl-config";
 import { XcodeFirstLaunchPendingError } from "../../../utils/dependency-errors";
 import { awaitIosAppInFront, startIosFrontAppReader } from "../../../utils/ios-front-app";
 import { settleWithin } from "../../../utils/timing";
+import {
+  assertIosUrlLaunchInFront,
+  launchIosSimulatorAppWithUrl,
+} from "../../../utils/ios-url-launch";
 import type { LaunchAppParams, LaunchAppResult } from "../types";
 
 const execFileAsync = promisify(execFile);
@@ -82,40 +86,56 @@ export function makeIosImpl(
         }
       }
       await accessibility;
-      try {
-        await execFileAsync(
-          "xcrun",
-          await simctlArgsForUdid(params.udid, [
-            "launch",
-            params.udid,
-            params.bundleId,
-            ...(params.launchArgs ?? []),
-          ]),
-          {
-            timeout: 30_000,
-            killSignal: SIMCTL_KILL_SIGNAL,
-            env: nativeDevtoolsLaunchEnv(nativeDevtools),
-          }
+      if (params.url !== undefined) {
+        await launchIosSimulatorAppWithUrl({
+          udid: params.udid,
+          bundleId: params.bundleId,
+          url: params.url,
+          errorCode: FAILURE_CODES.IOS_LAUNCH_SIMCTL_FAILED,
+        });
+        await assertIosUrlLaunchInFront(
+          registry,
+          device,
+          params.bundleId,
+          params.url,
+          options?.signal
         );
-      } catch (err) {
-        // Its message says what to do, and a flow step reports only the thrown message.
-        if (err instanceof XcodeFirstLaunchPendingError) throw err;
-        const timedOut = (err as { killed?: boolean }).killed === true;
-        throw new FailureError(
-          timedOut
-            ? `Launching iOS app ${params.bundleId} on ${params.udid} did not finish within 30s.`
-            : `Failed to launch iOS app ${params.bundleId} on ${params.udid}.`,
-          {
-            error_code: FAILURE_CODES.IOS_LAUNCH_SIMCTL_FAILED,
-            failure_stage: "ios_launch_app_simctl_launch",
-            failure_area: "tool_server",
-            error_kind: timedOut ? "timeout" : "subprocess",
-            ...subprocessFailureMetadata(err, "xcrun_simctl"),
-          },
-          { cause: err instanceof Error ? err : new Error(String(err)) }
-        );
+      } else {
+        try {
+          await execFileAsync(
+            "xcrun",
+            await simctlArgsForUdid(params.udid, [
+              "launch",
+              params.udid,
+              params.bundleId,
+              ...(params.launchArgs ?? []),
+            ]),
+            {
+              timeout: 30_000,
+              killSignal: SIMCTL_KILL_SIGNAL,
+              env: nativeDevtoolsLaunchEnv(nativeDevtools),
+            }
+          );
+        } catch (err) {
+          // Its message says what to do, and a flow step reports only the thrown message.
+          if (err instanceof XcodeFirstLaunchPendingError) throw err;
+          const timedOut = (err as { killed?: boolean }).killed === true;
+          throw new FailureError(
+            timedOut
+              ? `Launching iOS app ${params.bundleId} on ${params.udid} did not finish within 30s.`
+              : `Failed to launch iOS app ${params.bundleId} on ${params.udid}.`,
+            {
+              error_code: FAILURE_CODES.IOS_LAUNCH_SIMCTL_FAILED,
+              failure_stage: "ios_launch_app_simctl_launch",
+              failure_area: "tool_server",
+              error_kind: timedOut ? "timeout" : "subprocess",
+              ...subprocessFailureMetadata(err, "xcrun_simctl"),
+            },
+            { cause: err instanceof Error ? err : new Error(String(err)) }
+          );
+        }
+        await awaitIosAppInFront(registry, device, params.bundleId, options?.signal);
       }
-      await awaitIosAppInFront(registry, device, params.bundleId, options?.signal);
       // A cancelled call stops waiting for the new process to be armed.
       const capture = nativeDevtools
         ? await settleWithin(

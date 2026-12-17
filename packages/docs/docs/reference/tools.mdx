@@ -260,6 +260,31 @@ Another program can read when Argent last used each device, without a tool call.
 
 With `macos-apps` enabled, `list-devices` includes Mac apps that Argent started and that are still running. See [Mac app IDs and kinds](#start-and-restart-an-app).
 
+### Deep links
+
+Pass `url` to `launch-app` or `restart-app` on a local iOS or tvOS simulator, a physical iPhone, or Android. Argent Cloud simulators and apksim do not support this option.
+
+- Use `restart-app` to test how the app handles a link at startup. Argent stops the app first.
+- Use `launch-app` to open the link without stopping a running app. If the app is stopped, the link starts it. On a physical iPhone, `launchArgs` forces a restart.
+
+Include a scheme, as in `acme://orders/42` or `https://example.com/orders/42`. Argent trims surrounding whitespace and checks that HTTP and HTTPS URLs are valid. Use `{{secret:NAME}}` for [secrets](/docs/reference/configuration#secrets). Argent sends the value to the device and shows the placeholder in errors.
+
+**Local iOS and tvOS simulators**
+
+Declare custom schemes in `CFBundleURLTypes` in the app’s `Info.plist`. If a scheme is missing, Argent fails before it stops the app. Rebuild and reinstall the app after you add the scheme.
+
+Argent approves the custom scheme on the simulator. The approval persists and suppresses the “Open in …?” prompt for later calls to `simctl openurl` with that scheme. Another app that declares the same scheme can still open the link. HTTP and HTTPS links require an association between the app and the domain.
+
+On simulators, use either `url` or `launchArgs` in a single call.
+
+On iOS, Argent waits up to 15 seconds for the app to come to the foreground. If another app opens, the error identifies it and reports any system alert. After a restart, the error also indicates if the app is no longer running. If Argent cannot identify the foreground app, as on tvOS, the check fails only if the app is not running.
+
+**Android**
+
+Argent sends a `VIEW` intent to the specified package. If the link fails, check that the app is installed and that an intent filter matches the URL. `restart-app` checks for a matching activity before it stops the app. To bypass the filters, specify `activity`.
+
+Android can deliver HTTPS links to the package even if the domain is unverified. Use `open-url` without an app ID to check which app Android selects.
+
 ### Accessibility on a pre-booted iOS simulator
 
 To prepare a local simulator for a job, start it with `boot-device` while it is shut down.

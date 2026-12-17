@@ -5,6 +5,7 @@ import { macosAppRef } from "../../blueprints/macos-app";
 import { nativeDevtoolsRef } from "../../blueprints/native-devtools";
 import { resolveDevice } from "../../utils/device-info";
 import { dispatchByPlatform } from "../../utils/cross-platform-tool";
+import { withLaunchUrl } from "../../utils/launch-url";
 import { forgettingUiOrientation } from "../../utils/ios-ui-orientation";
 import { BUNDLE_ID_MESSAGE, BUNDLE_ID_PATTERN } from "../../utils/bundle-id";
 import type {
@@ -56,6 +57,14 @@ const zodSchema = z.object({
     .describe(
       'Apple targets only: process launch args, e.g. `["-FeatureFlag", "YES"]`. Relaunches running simulators/phones to apply.'
     ),
+  url: z
+    .string()
+    .trim()
+    .min(1)
+    .optional()
+    .describe(
+      "Deep link such as acme://orders/42. Opens in the running app or starts it. Supports {{secret:NAME}}. Use on local iOS/tvOS simulators (omit launchArgs), physical iPhones, or Android except apksim."
+    ),
 });
 
 type Params = z.infer<typeof zodSchema>;
@@ -97,26 +106,28 @@ Common Android packages: com.android.settings, com.android.chrome, com.google.an
       if (device.platform === "macos") return { macosApp: macosAppRef(device) };
       return {};
     },
-    execute: dispatchByPlatform<
-      Record<string, unknown>,
-      Record<string, unknown>,
-      Params,
-      LaunchAppResult,
-      LaunchAppChromiumServices,
-      LaunchAppVegaServices,
-      LaunchAppIosServices,
-      LaunchAppHarmonyServices
-    >({
-      toolId: "launch-app",
-      capability,
-      ios: forgettingUiOrientation(makeIosImpl(registry)),
-      iosDevice: iosDeviceImpl,
-      iosRemote: forgettingUiOrientation(iosRemoteImpl),
-      android: androidImpl,
-      chromium: chromiumImpl,
-      vega: vegaImpl,
-      harmony: harmonyImpl,
-      macos: macosImpl,
-    }),
+    execute: withLaunchUrl(
+      dispatchByPlatform<
+        Record<string, unknown>,
+        Record<string, unknown>,
+        Params,
+        LaunchAppResult,
+        LaunchAppChromiumServices,
+        LaunchAppVegaServices,
+        LaunchAppIosServices,
+        LaunchAppHarmonyServices
+      >({
+        toolId: "launch-app",
+        capability,
+        ios: forgettingUiOrientation(makeIosImpl(registry)),
+        iosDevice: iosDeviceImpl,
+        iosRemote: forgettingUiOrientation(iosRemoteImpl),
+        android: androidImpl,
+        chromium: chromiumImpl,
+        vega: vegaImpl,
+        harmony: harmonyImpl,
+        macos: macosImpl,
+      })
+    ),
   };
 }

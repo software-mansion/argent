@@ -410,10 +410,13 @@ export function redactSecretsFromError(
   err: unknown,
   secrets: ReadonlyArray<{ name: string; value: string }>
 ): unknown {
-  // A shell-quoted command line carries each `'` of a value as `'\''`.
-  const forms = secrets.flatMap((secret) => {
-    const quoted = secret.value.replaceAll("'", "'\\''");
-    return quoted === secret.value ? [secret] : [secret, { name: secret.name, value: quoted }];
+  // A shell-quoted command line carries each `'` of a value as `'\''`. A value
+  // that ends up in a URL's scheme or host can come back lowercased, since both
+  // are case-insensitive and are compared, written and printed that way.
+  const forms = secrets.flatMap(({ name, value }) => {
+    const values = new Set([value, value.toLowerCase()]);
+    for (const v of [...values]) values.add(v.replaceAll("'", "'\\''"));
+    return [...values].map((v) => ({ name, value: v }));
   });
   const scrub = (s: string) => redactSecrets(s, forms);
   if (err instanceof Error) {
@@ -423,4 +426,18 @@ export function redactSecretsFromError(
   }
   if (typeof err === "string") return scrub(err);
   return err;
+}
+
+/**
+ * `redactSecretsFromError` on `err` and on each error of its cause chain, which
+ * the agent sees too. The depth bound stops a cyclic chain.
+ */
+export function redactSecretsFromErrorChain(
+  err: unknown,
+  secrets: ReadonlyArray<{ name: string; value: string }>
+): void {
+  for (let e: unknown = err, depth = 0; e instanceof Error && depth < 8; depth++) {
+    redactSecretsFromError(e, secrets);
+    e = e.cause;
+  }
 }
