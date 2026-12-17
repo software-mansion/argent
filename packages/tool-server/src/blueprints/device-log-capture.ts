@@ -9,10 +9,8 @@ import {
   type ServiceBlueprint,
   type ServiceEvents,
 } from "@argent/registry";
-import { adbArgv, adbShell } from "../utils/adb";
+import { adbArgv, adbShell, envWithoutAdbTrace } from "../utils/adb";
 import { appSecrets, createCachedAppSecretRedactor } from "../utils/app-secrets";
-import { scheduleGroupSigkill, signalGroup } from "../utils/process-kill";
-import { waitForChildExit } from "../utils/profiler-shared/lifecycle";
 import type { SecretRedactor } from "../utils/secrets";
 import { receivedSecretsVersion } from "../utils/received-secrets";
 import { typedSecretsVersion } from "../utils/typed-secrets";
@@ -188,11 +186,6 @@ function redactCompiledMultilineSecrets(
 /** Where the next capture on a device continues counting, so an older cursor never skips lines. */
 const nextCursorByDevice = new Map<string, number>();
 
-/** A UDID can arrive in either case; normalize so lookups and cursors never split by case. */
-function deviceKey(deviceId: string): string {
-  return deviceId.toLowerCase();
-}
-
 export function deviceLogCaptureRef(
   device: DeviceInfo,
   filter?: string
@@ -201,7 +194,7 @@ export function deviceLogCaptureRef(
   options: { device: DeviceInfo; filter?: string };
 } {
   return {
-    urn: `${DEVICE_LOG_CAPTURE_NAMESPACE}:${deviceKey(device.id)}`,
+    urn: `${DEVICE_LOG_CAPTURE_NAMESPACE}:${device.id}`,
     options: { device, filter },
   };
 }
@@ -285,13 +278,6 @@ class BoundedLineReader extends EventEmitter {
 function clampLine(text: string, maxChars = MAX_LINE_CHARS): string {
   if (text.length <= maxChars) return text;
   return text.slice(0, maxChars - CUT_MARKER.length) + CUT_MARKER;
-}
-
-function childEnv(platform: DeviceInfo["platform"]): NodeJS.ProcessEnv {
-  if (platform !== "android") return process.env;
-  const env = { ...process.env };
-  delete env.ADB_TRACE;
-  return env;
 }
 
 function redactMessage(redact: SecretRedactor, message: string): string {
@@ -533,12 +519,11 @@ export const deviceLogCaptureBlueprint: ServiceBlueprint<DeviceLogCaptureApi, st
   namespace: DEVICE_LOG_CAPTURE_NAMESPACE,
 
   getURN(deviceId: string) {
-    return `${DEVICE_LOG_CAPTURE_NAMESPACE}:${deviceKey(deviceId)}`;
+    return `${DEVICE_LOG_CAPTURE_NAMESPACE}:${deviceId}`;
   },
 
   async factory(_deps, _deviceId, options, signal) {
     const device = options?.device as DeviceInfo;
-    const key = deviceKey(device.id);
     const filter = options?.filter as string | undefined;
     const pattern = filter === undefined ? undefined : new RegExp(filter, "i");
     const redactor = createCachedAppSecretRedactor();
@@ -546,14 +531,12 @@ export const deviceLogCaptureBlueprint: ServiceBlueprint<DeviceLogCaptureApi, st
     const log = await logCommand(device);
     if (signal?.aborted) throw new Error("The log capture was stopped while it started.");
 
-    const detached = process.platform !== "win32";
     const child: ChildProcess = spawn(log.command, log.args, {
-      detached,
       stdio: ["ignore", "pipe", "pipe"],
-      env: childEnv(device.platform),
+      env: device.platform === "android" ? envWithoutAdbTrace() : process.env,
       windowsHide: true,
     });
-    const buffer = new LogBuffer(nextCursorByDevice.get(key) ?? 0);
+    const buffer = new LogBuffer(nextCursorByDevice.get(device.id) ?? 0);
     let exitReason: string | undefined;
     let stopping = false;
     let stderr = "";
@@ -564,9 +547,6 @@ export const deviceLogCaptureBlueprint: ServiceBlueprint<DeviceLogCaptureApi, st
       child.stdout?.destroy();
       child.stderr?.destroy();
     };
-
-    const groupPid = () =>
-      detached && typeof child.pid === "number" && child.pid > 0 ? child.pid : undefined;
 
     lines.on("line", (text: string) => {
       if (stopping || !text || LOGCAT_DIVIDER.test(text) || log.isStartLine(text)) return;
@@ -593,16 +573,13 @@ export const deviceLogCaptureBlueprint: ServiceBlueprint<DeviceLogCaptureApi, st
       if (stopping) return;
       stopping = true;
       cleanupStreams();
-      const pid = groupPid();
-      if (pid !== undefined) {
-        if (signalGroup(pid, "SIGTERM")) {
-          scheduleGroupSigkill(pid, STOP_GRACE_MS, { gateOnGroupLiveness: true });
-        }
-        return;
-      }
-      if (child.exitCode === null && child.signalCode === null) {
-        child.kill("SIGTERM");
-      }
+      if (child.exitCode !== null || child.signalCode !== null) return;
+      child.kill("SIGTERM");
+      const timer = setTimeout(() => {
+        if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+      }, STOP_GRACE_MS);
+      timer.unref();
+      child.once("exit", () => clearTimeout(timer));
     };
 
     try {
@@ -625,12 +602,8 @@ export const deviceLogCaptureBlueprint: ServiceBlueprint<DeviceLogCaptureApi, st
     };
 
     const dispose = async () => {
-      nextCursorByDevice.set(key, buffer.cursor());
+      nextCursorByDevice.set(device.id, buffer.cursor());
       stop();
-      const exited = await waitForChildExit(child, STOP_GRACE_MS);
-      if (!exited && groupPid() === undefined) {
-        child.kill("SIGKILL");
-      }
     };
 
     return { api, dispose, events: new TypedEventEmitter<ServiceEvents>() };
