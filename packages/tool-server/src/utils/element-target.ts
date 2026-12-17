@@ -52,7 +52,9 @@ export const elementTargetFields = {
     .describe("Element ref `eN` from the device's last `describe`."),
   selector: selectorSchema
     .optional()
-    .describe("Element to act on: the only visible match (all given fields must match)."),
+    .describe(
+      "Element to act on: the only visible match (all given fields must match). `text` matches part of the label or value, ignoring case ('submit' matches 'Not submitted'); for an exact match pass a ref or `identifier`."
+    ),
 };
 
 export interface ElementTarget {
