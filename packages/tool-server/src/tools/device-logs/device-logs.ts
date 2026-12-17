@@ -1,8 +1,12 @@
 import { z } from "zod";
 import type { Registry, ToolDefinition } from "@argent/registry";
 import { dispatchByPlatform, type PlatformImpl } from "../../utils/cross-platform-tool";
-import { redactLogLine, type LogLine } from "../../blueprints/device-log-capture";
-import { appSecretRedactor } from "../../utils/app-secrets";
+import {
+  redactLogLine,
+  redactMultilineSecrets,
+  type LogLine,
+} from "../../blueprints/device-log-capture";
+import { appRedactorOf, appSecrets } from "../../utils/app-secrets";
 import { deviceLogsCapability, grepPattern, runningCapture, udidSchemaText } from "./capture";
 
 const DEFAULT_LIMIT = 200;
@@ -87,12 +91,18 @@ export function createDeviceLogsTool(registry: Registry): ToolDefinition<Params,
       const capture = await runningCapture(registry, device);
       const end = capture.cursor();
       const { lines, dropped } = capture.linesSince(params.since ?? 0);
-      const redact = appSecretRedactor(options, { splitMultiline: true });
+      const secrets = appSecrets(options);
+      const redact = appRedactorOf(secrets);
+      const texts = lines.map((line) => line.text);
+      const multilineRedacted = redactMultilineSecrets(secrets, texts);
+      const sourceLines = multilineRedacted
+        ? lines.map((line, i) => ({ ...line, text: texts[i]! }))
+        : lines;
       const redacted = (line: LogLine) => ({ ...line, text: redactLogLine(redact, line.text) });
-      let matching = lines;
+      let matching = sourceLines;
       let show = redacted;
       if (params.grep !== undefined) {
-        matching = lines.map(redacted).filter(matcher(params.grep));
+        matching = sourceLines.map(redacted).filter(matcher(params.grep));
         show = (line) => line;
       }
       const limit = params.limit ?? DEFAULT_LIMIT;

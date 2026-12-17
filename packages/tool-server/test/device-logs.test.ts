@@ -32,9 +32,12 @@ import { __resetTypedSecretsForTesting, noteTypedSecrets } from "../src/utils/ty
 class FakeLogProcess extends EventEmitter {
   stdout = new PassThrough();
   stderr = new PassThrough();
-  kill = vi.fn(() => {
-    this.emit("exit", null, "SIGTERM");
-    this.emit("close", null, "SIGTERM");
+  exitCode: number | null = null;
+  signalCode: NodeJS.Signals | null = null;
+  kill = vi.fn((sig?: NodeJS.Signals) => {
+    this.signalCode = sig ?? "SIGTERM";
+    this.emit("exit", null, this.signalCode);
+    this.emit("close", null, this.signalCode);
     return true;
   });
 
@@ -418,34 +421,77 @@ describe("device-logs tools", () => {
     }
   });
 
-  it("redacts individual lines of a multi-line secret without redacting short lines", async () => {
+  it("redacts a multi-line secret when its full sequence appears, without false positives on other keys or shadowing exact secrets", async () => {
     const { start, read } = tools();
     const pem = [
       "-----BEGIN PRIVATE KEY-----",
       "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7",
-      "{",
       "-----END PRIVATE KEY-----",
     ].join("\n");
-    const ctx = { clientSecrets: new Map([["TLS_KEY", pem]]) } as never;
+    const ctx = {
+      clientSecrets: new Map([
+        ["TLS_KEY", pem],
+        ["PAIR_A", "line-one-value\nSHAREDTOKEN123"],
+        ["EXACT_B", "SHAREDTOKEN123"],
+      ]),
+    } as never;
 
     await startWithHeader(start);
     processes[0]!.print(
-      "12-16 13:30:35.771  9017  9017 I App: -----BEGIN PRIVATE KEY-----",
-      "12-16 13:30:35.772  9017  9017 I App: MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7",
-      "12-16 13:30:35.773  9017  9017 I App: {",
-      "12-16 13:30:35.774  9017  9017 I App: -----END PRIVATE KEY-----"
+      // A different PEM key shares armor lines and must not be tagged as TLS_KEY.
+      "12-16 13:30:35.700  9017  9017 I App: -----BEGIN PRIVATE KEY-----",
+      "12-16 13:30:35.701  9017  9017 I App: DIFFERENT_KEY_BODY_999999999",
+      "12-16 13:30:35.702  9017  9017 I App: -----END PRIVATE KEY-----",
+      // The actual TLS_KEY logged across lines (with an interleaved system line).
+      "12-16 13:30:35.771  9017  9017 I App: key=-----BEGIN PRIVATE KEY-----",
+      "12-16 13:30:35.772  1000  1000 D Sys: unrelated noise",
+      "12-16 13:30:35.773  9017  9017 I App: MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7",
+      "12-16 13:30:35.774  9017  9017 I App: -----END PRIVATE KEY----- done",
+      // Standalone SHAREDTOKEN123 resolves to EXACT_B, not PAIR_A.
+      "12-16 13:30:35.775  9017  9017 I App: token=SHAREDTOKEN123"
     );
     await flush();
 
     await expect(read.execute({}, { udid: UDID, since: 0 }, ctx)).resolves.toEqual({
       lines: [
-        "12-16 13:30:35.771  9017  9017 I App: {{secret:TLS_KEY}}",
-        "12-16 13:30:35.772  9017  9017 I App: {{secret:TLS_KEY}}",
-        "12-16 13:30:35.773  9017  9017 I App: {",
-        "12-16 13:30:35.774  9017  9017 I App: {{secret:TLS_KEY}}",
+        "12-16 13:30:35.700  9017  9017 I App: -----BEGIN PRIVATE KEY-----",
+        "12-16 13:30:35.701  9017  9017 I App: DIFFERENT_KEY_BODY_999999999",
+        "12-16 13:30:35.702  9017  9017 I App: -----END PRIVATE KEY-----",
+        "12-16 13:30:35.771  9017  9017 I App: key={{secret:TLS_KEY}}",
+        "12-16 13:30:35.772  1000  1000 D Sys: unrelated noise",
+        "12-16 13:30:35.773  9017  9017 I App: {{secret:TLS_KEY}}",
+        "12-16 13:30:35.774  9017  9017 I App: {{secret:TLS_KEY}} done",
+        "12-16 13:30:35.775  9017  9017 I App: token={{secret:EXACT_B}}",
       ],
-      cursor: 4,
+      cursor: 8,
     });
+  });
+
+  it("redacts a multi-line env secret at ingest so removing it before read cannot leak buffered lines", async () => {
+    const prev = process.env.ARGENT_SECRET_MULTILINE_INGEST;
+    process.env.ARGENT_SECRET_MULTILINE_INGEST = "first-secret-line\nsecond-secret-line";
+    try {
+      const { start, read } = tools();
+      await startWithHeader(start);
+      processes[0]!.print(
+        "12-16 13:30:35.800  9017  9017 I App: first-secret-line",
+        "12-16 13:30:35.801  9017  9017 I App: second-secret-line"
+      );
+      await flush();
+
+      delete process.env.ARGENT_SECRET_MULTILINE_INGEST;
+
+      await expect(read.execute({}, { udid: UDID, since: 0 })).resolves.toEqual({
+        lines: [
+          "12-16 13:30:35.800  9017  9017 I App: {{secret:MULTILINE_INGEST}}",
+          "12-16 13:30:35.801  9017  9017 I App: {{secret:MULTILINE_INGEST}}",
+        ],
+        cursor: 2,
+      });
+    } finally {
+      if (prev === undefined) delete process.env.ARGENT_SECRET_MULTILINE_INGEST;
+      else process.env.ARGENT_SECRET_MULTILINE_INGEST = prev;
+    }
   });
 
   it("clamps oversized lines and redacts a secret split across the truncation point", async () => {

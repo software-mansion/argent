@@ -10,9 +10,12 @@ import {
   type ServiceEvents,
 } from "@argent/registry";
 import { adbArgv, adbShell } from "../utils/adb";
-import { createCachedAppSecretRedactor } from "../utils/app-secrets";
-import { signalGroup } from "../utils/process-kill";
+import { appSecrets, createCachedAppSecretRedactor } from "../utils/app-secrets";
+import { scheduleGroupSigkill, signalGroup } from "../utils/process-kill";
+import { waitForChildExit } from "../utils/profiler-shared/lifecycle";
 import type { SecretRedactor } from "../utils/secrets";
+import { receivedSecretsVersion } from "../utils/received-secrets";
+import { typedSecretsVersion } from "../utils/typed-secrets";
 import { resolveAndroidBinary } from "../utils/android-binary";
 import { simctlArgsForUdid } from "../utils/ios-device-sets";
 
@@ -38,6 +41,149 @@ const LOG_STREAM_PREFIX =
 const LOGCAT_PREFIX = /^(\d\d-\d\d \d\d:\d\d:\d\d\.\d+\s+\d+\s+\d+ [A-Z] )(.*?)(: )/;
 
 const CUT_MARKER = "<…>";
+const MAX_MULTILINE_INTERLEAVE = 16;
+const MULTILINE_CACHE_TTL_MS = 1_000;
+
+interface MultilineSecret {
+  name: string;
+  valueLength: number;
+  parts: string[];
+}
+
+const LOG_STREAM_STREAM_RE =
+  /^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d+ ([A-Z][a-z]?)\s+([^[]*?\[\d+:[0-9a-f]+\])/;
+const LOGCAT_STREAM_RE = /^\d\d-\d\d \d\d:\d\d:\d\d\.\d+\s+(\d+\s+\d+\s+[A-Z]\s+.*?): $/;
+
+function splitLogLine(text: string): { prefix: string; stream: string; body: string } {
+  const header = LOG_STREAM_PREFIX.exec(text) ?? LOGCAT_PREFIX.exec(text);
+  if (!header) return { prefix: "", stream: "", body: text };
+  const prefix = header[0];
+  const streamMatch = LOG_STREAM_STREAM_RE.exec(prefix) ?? LOGCAT_STREAM_RE.exec(prefix);
+  const stream = streamMatch ? streamMatch.slice(1).join(" ").replace(/\s+/g, " ").trim() : "";
+  return { prefix, stream, body: text.slice(prefix.length) };
+}
+
+function multilineSecretsOf(
+  secrets: ReadonlyArray<{ name: string; value: string }>,
+  transformPart?: (part: string) => string
+): MultilineSecret[] {
+  const byValue = new Map<string, MultilineSecret>();
+  for (const { name, value } of secrets) {
+    if (!/[\r\n]/.test(value) || byValue.has(value)) continue;
+    // Empty log lines are skipped on ingest, so ignore blank lines inside a
+    // multi-line secret (such as PEM chains separated by `\n\n`).
+    const rawParts = value.split(/\r?\n/).filter((p) => p.length > 0);
+    if (rawParts.length < 2) continue;
+    const parts = transformPart ? rawParts.map(transformPart) : rawParts;
+    byValue.set(value, { name, valueLength: value.length, parts });
+  }
+  return [...byValue.values()].sort(
+    (a, b) => b.valueLength - a.valueLength || (a.name < b.name ? -1 : +(a.name > b.name))
+  );
+}
+
+function createCachedMultilineSecrets(getRedactor: () => SecretRedactor): () => MultilineSecret[] {
+  let cached: MultilineSecret[] | undefined;
+  let cachedAt = 0;
+  let cachedReceivedVersion = -1;
+  let cachedTypedVersion = -1;
+  return () => {
+    const now = Date.now();
+    const recVer = receivedSecretsVersion();
+    const typVer = typedSecretsVersion();
+    if (
+      cached !== undefined &&
+      recVer === cachedReceivedVersion &&
+      typVer === cachedTypedVersion &&
+      now - cachedAt < MULTILINE_CACHE_TTL_MS
+    ) {
+      return cached;
+    }
+    const redact = getRedactor();
+    cached = multilineSecretsOf(appSecrets(), (part) => redact(part));
+    cachedAt = now;
+    cachedReceivedVersion = recVer;
+    cachedTypedVersion = typVer;
+    return cached;
+  };
+}
+
+/**
+ * Redacts multi-line secrets in place only when their full sequence of lines
+ * appears in order (allowing up to `MAX_MULTILINE_INTERLEAVE` unrelated lines
+ * between consecutive secret lines). Shared boilerplate such as PEM headers or
+ * JSON keys never redacts on another key, and fragments never shadow an exact
+ * single-line secret.
+ */
+export function redactMultilineSecrets(
+  secrets: ReadonlyArray<{ name: string; value: string }>,
+  lines: string[]
+): boolean {
+  return redactCompiledMultilineSecrets(multilineSecretsOf(secrets), lines);
+}
+
+function redactCompiledMultilineSecrets(
+  multi: readonly MultilineSecret[],
+  lines: string[]
+): boolean {
+  if (multi.length === 0 || lines.length < 2) return false;
+  const split = lines.map(splitLogLine);
+  let changed = false;
+  for (const { name, parts } of multi) {
+    const placeholder = `{{secret:${name}}}`;
+    const first = parts[0]!;
+    for (let i = 0; i < split.length; i++) {
+      if (first.length === 0 || !split[i]!.body.endsWith(first)) continue;
+      const stream = split[i]!.stream;
+      const matched = [i];
+      let cursor = i + 1;
+      let ok = true;
+      for (let p = 1; p < parts.length; p++) {
+        const part = parts[p]!;
+        const isLast = p === parts.length - 1;
+        const limit = Math.min(split.length, cursor + MAX_MULTILINE_INTERLEAVE + 1);
+        let found = -1;
+        for (let j = cursor; j < limit; j++) {
+          const candidate = split[j]!;
+          // Allow unrelated log streams to interleave, but require the next line
+          // from the same stream (or an immediately following bare continuation
+          // line from `log stream`) to match directly.
+          const sameStream =
+            candidate.stream === stream ||
+            (stream !== "" && candidate.stream === "" && j === cursor);
+          if (!sameStream) continue;
+          const matches = isLast
+            ? part.length > 0 && candidate.body.startsWith(part)
+            : candidate.body === part;
+          if (matches) found = j;
+          break;
+        }
+        if (found === -1) {
+          ok = false;
+          break;
+        }
+        matched.push(found);
+        cursor = found + 1;
+      }
+      if (!ok) continue;
+      for (let p = 0; p < parts.length; p++) {
+        const idx = matched[p]!;
+        const part = parts[p]!;
+        const entry = split[idx]!;
+        const nextBody =
+          p === 0
+            ? entry.body.slice(0, entry.body.length - part.length) + placeholder
+            : p === parts.length - 1
+              ? placeholder + entry.body.slice(part.length)
+              : placeholder;
+        entry.body = nextBody;
+        lines[idx] = entry.prefix + nextBody;
+        changed = true;
+      }
+    }
+  }
+  return changed;
+}
 
 /** Where the next capture on a device continues counting, so an older cursor never skips lines. */
 const nextCursorByDevice = new Map<string, number>();
@@ -232,6 +378,27 @@ export class LogBuffer {
     this.dropFirst(Math.min(cursor, this.cursor()) - this.firstCursor);
   }
 
+  redactTail(multi: readonly MultilineSecret[]): void {
+    if (multi.length === 0 || this.count() < 2) return;
+    const latestBody = splitLogLine(this.lines.at(-1)!).body;
+    const candidates = multi.filter((s) => latestBody.startsWith(s.parts.at(-1)!));
+    if (candidates.length === 0) return;
+    const maxSpan = Math.max(
+      ...candidates.map((s) => s.parts.length + (s.parts.length - 1) * MAX_MULTILINE_INTERLEAVE)
+    );
+    const start = this.lines.length - Math.min(this.count(), maxSpan);
+    const slice = this.lines.slice(start);
+    if (!redactCompiledMultilineSecrets(candidates, slice)) return;
+    for (let i = 0; i < slice.length; i++) {
+      const prev = this.lines[start + i]!;
+      const next = slice[i]!;
+      if (prev !== next) {
+        this.totalChars += next.length - prev.length;
+        this.lines[start + i] = next;
+      }
+    }
+  }
+
   private dropFirst(count: number): void {
     if (count <= 0) return;
     const actual = Math.min(count, this.count());
@@ -374,7 +541,8 @@ export const deviceLogCaptureBlueprint: ServiceBlueprint<DeviceLogCaptureApi, st
     const key = deviceKey(device.id);
     const filter = options?.filter as string | undefined;
     const pattern = filter === undefined ? undefined : new RegExp(filter, "i");
-    const redactor = createCachedAppSecretRedactor(undefined, { splitMultiline: true });
+    const redactor = createCachedAppSecretRedactor();
+    const multilineSecrets = createCachedMultilineSecrets(redactor);
     const log = await logCommand(device);
     if (signal?.aborted) throw new Error("The log capture was stopped while it started.");
 
@@ -388,10 +556,6 @@ export const deviceLogCaptureBlueprint: ServiceBlueprint<DeviceLogCaptureApi, st
     const buffer = new LogBuffer(nextCursorByDevice.get(key) ?? 0);
     let exitReason: string | undefined;
     let stopping = false;
-    let closed = false;
-    let exited = false;
-    let escalated = false;
-    let killTimer: ReturnType<typeof setTimeout> | undefined;
     let stderr = "";
     const lines = new BoundedLineReader(child.stdout!);
 
@@ -401,64 +565,26 @@ export const deviceLogCaptureBlueprint: ServiceBlueprint<DeviceLogCaptureApi, st
       child.stderr?.destroy();
     };
 
-    const hasGroup = () => detached && typeof child.pid === "number" && child.pid > 0;
-
-    const clearKillTimerIfReaped = () => {
-      if (!killTimer) return;
-      if (hasGroup() && signalGroup(child.pid!, 0)) return;
-      clearTimeout(killTimer);
-      killTimer = undefined;
-    };
-
-    const deliverSignal = (sig: NodeJS.Signals) => {
-      if (hasGroup()) {
-        signalGroup(child.pid!, sig);
-        return;
-      }
-      child.kill(sig);
-    };
-
-    const escalateKill = () => {
-      if (escalated) return;
-      escalated = true;
-      if (killTimer) {
-        clearTimeout(killTimer);
-        killTimer = undefined;
-      }
-      if (hasGroup()) {
-        if (!exited || signalGroup(child.pid!, 0)) signalGroup(child.pid!, "SIGKILL");
-      } else if (!closed) {
-        child.kill("SIGKILL");
-      }
-    };
+    const groupPid = () =>
+      detached && typeof child.pid === "number" && child.pid > 0 ? child.pid : undefined;
 
     lines.on("line", (text: string) => {
       if (stopping || !text || LOGCAT_DIVIDER.test(text) || log.isStartLine(text)) return;
       const redacted = redactLogLine(redactor(), text);
-      if (pattern === undefined || safeTest(pattern, redacted)) buffer.append(redacted);
+      if (pattern === undefined || safeTest(pattern, redacted)) {
+        buffer.append(redacted);
+        buffer.redactTail(multilineSecrets());
+      }
     });
     child.stderr!.on("data", (chunk: Buffer) => {
       stderr = (stderr + chunk.toString()).slice(-2_000);
     });
-    child.on("exit", () => {
-      exited = true;
-      clearKillTimerIfReaped();
-    });
     child.on("close", (code, exitSignal) => {
-      closed = true;
-      exited = true;
-      clearKillTimerIfReaped();
       cleanupStreams();
       if (stopping || exitReason) return;
       exitReason = `the log process exited (${exitSignal ?? `code ${code}`}): ${stderr.trim() || "no output"}`;
     });
     child.on("error", (err) => {
-      closed = true;
-      exited = true;
-      if (killTimer) {
-        clearTimeout(killTimer);
-        killTimer = undefined;
-      }
       cleanupStreams();
       if (!stopping) exitReason = `the log process failed to start: ${err.message}`;
     });
@@ -467,32 +593,16 @@ export const deviceLogCaptureBlueprint: ServiceBlueprint<DeviceLogCaptureApi, st
       if (stopping) return;
       stopping = true;
       cleanupStreams();
-      if (closed && !(hasGroup() && signalGroup(child.pid!, 0))) return;
-      deliverSignal("SIGTERM");
-      if (!closed || (hasGroup() && signalGroup(child.pid!, 0))) {
-        killTimer = setTimeout(escalateKill, STOP_GRACE_MS);
-        killTimer.unref();
+      const pid = groupPid();
+      if (pid !== undefined) {
+        if (signalGroup(pid, "SIGTERM")) {
+          scheduleGroupSigkill(pid, STOP_GRACE_MS, { gateOnGroupLiveness: true });
+        }
+        return;
       }
-    };
-
-    const stopAndWait = (): Promise<void> => {
-      stop();
-      if (closed) return Promise.resolve();
-      return new Promise((resolve) => {
-        const done = () => {
-          clearTimeout(waitTimer);
-          child.off("close", done);
-          child.off("exit", done);
-          resolve();
-        };
-        const waitTimer = setTimeout(() => {
-          escalateKill();
-          done();
-        }, STOP_GRACE_MS);
-        waitTimer.unref();
-        child.once("close", done);
-        child.once("exit", done);
-      });
+      if (child.exitCode === null && child.signalCode === null) {
+        child.kill("SIGTERM");
+      }
     };
 
     try {
@@ -516,7 +626,11 @@ export const deviceLogCaptureBlueprint: ServiceBlueprint<DeviceLogCaptureApi, st
 
     const dispose = async () => {
       nextCursorByDevice.set(key, buffer.cursor());
-      await stopAndWait();
+      stop();
+      const exited = await waitForChildExit(child, STOP_GRACE_MS);
+      if (!exited && groupPid() === undefined) {
+        child.kill("SIGKILL");
+      }
     };
 
     return { api, dispose, events: new TypedEventEmitter<ServiceEvents>() };
