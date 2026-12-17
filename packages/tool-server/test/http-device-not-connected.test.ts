@@ -151,6 +151,7 @@ describe("a device that goes away", () => {
   it("names a missing wireless device paired over mDNS", async () => {
     devices.adbDevices = "List of devices attached\n";
     const res = await request(app()).post("/tools/tap").send({ udid: MDNS_SERIAL });
+    expect(res.status).toBe(409);
     expect(res.body.error_code).toBe("DEVICE_NOT_CONNECTED");
   });
 
