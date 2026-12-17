@@ -922,6 +922,47 @@ describe("element refs", () => {
       expect(locatedOrNone(top, shifted)).toBeUndefined();
     });
 
+    it("gives no ref of a card in a staggered grid to the card that replaced it", () => {
+      const like = (x: number, y: number) =>
+        node("AXButton", "Like", { x, y, width: 0.2, height: 0.05 });
+      const grid = (photo: string) => [
+        like(0.05, 0.2),
+        node("AXImage", photo, { x: 0.55, y: 0.05, width: 0.4, height: 0.3 }),
+        node("AXStaticText", "L2 title", { x: 0.05, y: 0.28, width: 0.4, height: 0.05 }),
+        like(0.55, 0.4),
+        node("AXStaticText", "L2 caption", { x: 0.05, y: 0.5, width: 0.4, height: 0.05 }),
+        like(0.05, 0.6),
+      ];
+      const text = describeText(screen(...grid("Photo P")));
+      const rightLike = [...text.matchAll(/\[(e\d+)\] AXButton "Like"/g)][1]![1]!;
+      expect(locatedOrNone(rightLike, grid("Photo Q"))).toBeUndefined();
+    });
+
+    it("gives no ref to an item whose texts moved across the row of its neighbor", () => {
+      const like = (y: number) =>
+        node("AXButton", "Like", { x: 0.05, y, width: 0.2, height: 0.05 });
+      const text = (label: string, y: number) => node("AXStaticText", label, frame(y, 0.04));
+      const before = [
+        like(0.1),
+        text("Alice", 0.17),
+        text("2h", 0.22),
+        like(0.3),
+        text("Bob", 0.38),
+        like(0.45),
+      ];
+      const after = [
+        like(0.1),
+        text("Alice", 0.17),
+        like(0.25),
+        text("2h", 0.32),
+        text("Bob", 0.38),
+        like(0.45),
+      ];
+      const described = describeText(screen(...before));
+      const middle = [...described.matchAll(/\[(e\d+)\] AXButton "Like"/g)][1]![1]!;
+      expect(locatedOrNone(middle, after)).toBeUndefined();
+    });
+
     it("fails the refs of identical items once one of them went", () => {
       const before = describeText(screen(...feed("Updated", "Ann", "Ann", "Bob")));
       const likes = [...before.matchAll(/\[(e\d+)\] AXButton "Like"/g)].map((m) => m[1]!);

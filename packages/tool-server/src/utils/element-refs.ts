@@ -224,19 +224,19 @@ function bottomOf(frame: DescribeFrame): number {
  * around the post's Reply and Like buttons: the texts between the rows of the
  * look-alikes above and below it, which hold its own texts whichever side of
  * its row they are on. The first and the last item, whose texts can lie past
- * the edge of the screen, get none. A group gets none when two of its rows
- * share a line, or when a gap between rows shows no text or the same texts as
- * another gap, since the same content could then show up elsewhere.
+ * the edge of the screen, get none. A group gets none when its rows do not
+ * stack in one column, or when a gap between rows shows no text or the same
+ * texts as another gap, since the same content could then show up elsewhere.
  */
 function itemTexts(
   rows: readonly RowIdentity[],
   nodes: readonly DescribeNode[]
-): Map<DescribeNode, string[]> {
+): Map<DescribeNode, string[][]> {
   const groups = new Map<string, DescribeNode[]>();
   for (const { n, identity, row } of rows) {
     if (identity === row) groups.set(row, [...(groups.get(row) ?? []), n]);
   }
-  const texts = new Map<DescribeNode, string[]>();
+  const texts = new Map<DescribeNode, string[][]>();
   for (const group of groups.values()) {
     for (const [n, item] of middleItems(group, nodes)) texts.set(n, item);
   }
@@ -246,16 +246,16 @@ function itemTexts(
 function middleItems(
   group: readonly DescribeNode[],
   nodes: readonly DescribeNode[]
-): [DescribeNode, string[]][] {
+): [DescribeNode, string[][]][] {
   const sorted = [...group].sort((a, b) => a.frame.y - b.frame.y);
   const gaps = gapTexts(sorted, nodes);
   if (!gaps || gaps.length < 2) return [];
   const keys = gaps.map((gap) => JSON.stringify(gap));
   if (gaps.some((gap) => gap.length === 0) || new Set(keys).size < keys.length) return [];
-  return sorted.slice(1, -1).map((n, i) => [n, [...gaps[i]!, ...gaps[i + 1]!]]);
+  return sorted.slice(1, -1).map((n, i) => [n, [gaps[i]!, gaps[i + 1]!]]);
 }
 
-/** The texts between each two rows of `sorted`, or undefined when two rows share a line. */
+/** The texts between each two rows of `sorted`, or undefined when the rows do not stack in one column. */
 function gapTexts(
   sorted: readonly DescribeNode[],
   nodes: readonly DescribeNode[]
@@ -263,11 +263,16 @@ function gapTexts(
   const offRows = nodes.filter((o) => !sorted.some((n) => isOnRowOf(o.frame, n.frame)));
   const gaps: string[][] = [];
   for (const [i, n] of sorted.slice(1).entries()) {
-    const top = bottomOf(sorted[i]!.frame);
-    if (n.frame.y < top) return undefined;
+    const above = sorted[i]!.frame;
+    const top = bottomOf(above);
+    if (n.frame.y < top || !sharesColumn(above, n.frame)) return undefined;
     gaps.push(textsOf(offRows.filter((o) => liesBetween(o.frame, top, n.frame.y))));
   }
   return gaps;
+}
+
+function sharesColumn(a: DescribeFrame, b: DescribeFrame): boolean {
+  return a.x < b.x + b.width && b.x < a.x + a.width;
 }
 
 function isOnRowOf(frame: DescribeFrame, row: DescribeFrame): boolean {
@@ -282,7 +287,7 @@ function liesBetween(frame: DescribeFrame, top: number, bottom: number): boolean
   return hasArea(frame) && frame.y >= top - EDGE_SLACK && bottomOf(frame) <= bottom + EDGE_SLACK;
 }
 
-function withItemText(r: RowIdentity, item: string[] | undefined): RowIdentity {
+function withItemText(r: RowIdentity, item: string[][] | undefined): RowIdentity {
   if (item === undefined) return r;
   const row = JSON.stringify([r.row, item]);
   return { ...r, row, identity: row };
