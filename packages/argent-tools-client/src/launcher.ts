@@ -17,21 +17,13 @@ const STATE_DIR = argentHomeDir();
 // Legacy single-slot state file: read (and cleared) for older-argent compat,
 // never written — each install now has its own file (see stateFileForBundle).
 const STATE_FILE = legacyStateFile(STATE_DIR);
-const LOG_FILE = logFile(STATE_DIR);
+const LOG_FILE = path.join(STATE_DIR, "tool-server.log");
 // Cross-process mutex guarding ensureToolsServer's "decide whether to spawn,
 // then spawn" critical section (see acquireSpawnLock).
-const LOCK_FILE = lockFile(STATE_DIR);
+const LOCK_FILE = path.join(STATE_DIR, "tool-server.lock");
 
 function legacyStateFile(home: string): string {
   return path.join(home, "tool-server.json");
-}
-
-function logFile(home: string): string {
-  return path.join(home, "tool-server.log");
-}
-
-function lockFile(home: string): string {
-  return path.join(home, "tool-server.lock");
 }
 
 const AUTH_TOKEN_BYTES = 32;
@@ -422,7 +414,7 @@ export function spawnToolsServer(
     let logFd: number;
     try {
       fs.mkdirSync(home, { recursive: true });
-      logFd = fs.openSync(logFile(home), "a");
+      logFd = fs.openSync(path.join(home, "tool-server.log"), "a");
     } catch {
       logFd = fs.openSync("/dev/null", "w");
     }
@@ -1029,7 +1021,7 @@ async function acquireSpawnLock(home: string): Promise<SpawnLock | null> {
   } catch {
     return null;
   }
-  const lock = lockFile(home);
+  const lock = path.join(home, "tool-server.lock");
   // Per-acquisition nonce so release() can tell our lock from a peer's, after a
   // stale-steal under suspend / clock skew.
   const nonce = randomBytes(8).toString("hex");
