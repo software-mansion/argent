@@ -2124,6 +2124,16 @@ describe("list-devices — platform reach notes", () => {
       expect(mine["emulator-5554"]).toBeUndefined();
       expect((await claimOf("b"))["AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA"]).toBe("another session");
       expect((await claimOf())["AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA"]).toBe("another session");
+
+      deviceClaims.holdUntilRelease("a", "AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA");
+      const listed = await listDevicesTool.execute!({}, {}, { session: "b" } as ToolContext);
+      const sim = listed.devices.find((d) => "udid" in d && d.udid?.startsWith("AAAAAAAA"));
+      expect(sim?.holder).toEqual({
+        session: "a",
+        since: expect.stringMatching(/^\d{4}-\d\d-\d\dT/),
+        hold: true,
+        endsInSeconds: expect.any(Number),
+      });
     } finally {
       deviceClaims.release("a");
     }
