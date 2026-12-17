@@ -361,7 +361,7 @@ A failure during a change can leave some settings changed. Use the undo argument
 
 ### Device logs
 
-`device-logs-start` captures the native system log of an iOS simulator (`log stream`) or an Android emulator or phone (logcat). The capture starts at the call. The tool fails if the log process does not start, for example on a shut-down simulator. It continues until `device-logs-stop` or `stop-all-simulator-servers` stops it. The result has a `cursor`.
+`device-logs-start` captures the native system log of an iOS simulator (`log stream`) or an Android emulator or phone (logcat). The capture starts at the call. On Android, Argent writes one line with the tag `argent` to the device log. The line marks where the capture begins, and the capture leaves it out. The tool fails if the log process does not start, for example on a shut-down simulator. It continues until `device-logs-stop` or `stop-all-simulator-servers` stops it. The result has a `cursor`.
 
 | Parameter | Tool                | Meaning                                                                                                                    |
 | --------- | ------------------- | -------------------------------------------------------------------------------------------------------------------------- |
