@@ -537,6 +537,125 @@ describe("gesture-tap element targets", () => {
     expect(sent).toEqual([]);
   });
 
+  it("keeps a tap off the keyboard of a physical iPhone, but taps its keys", async () => {
+    const key = (label: string, x: number, y: number, identifier?: string): DescribeNode => ({
+      role: identifier ? "AXButton" : "Key",
+      label,
+      ...(identifier ? { identifier } : {}),
+      keyboard: true,
+      frame: { x, y, width: 0.098, height: 0.069 },
+      children: [],
+    });
+    const rows = ["QWERTYUIOP", "ASDFGHJKL", "ZXCVBNM"];
+    screen = {
+      source: "xcuitest-runner",
+      tree: {
+        role: "Application",
+        frame: { x: 0, y: 0, width: 1, height: 1 },
+        children: [
+          {
+            role: "AXButton",
+            label: "Return policy",
+            frame: { x: 0.1, y: 0.3, width: 0.8, height: 0.05 },
+            children: [],
+          },
+          {
+            role: "AXButton",
+            label: "Tall action",
+            frame: { x: 0, y: 0.49, width: 1, height: 0.468 },
+            children: [],
+          },
+          {
+            role: "AXButton",
+            label: "Submit",
+            frame: { x: 0.396, y: 0.643, width: 0.208, height: 0.042 },
+            children: [],
+          },
+          {
+            role: "Other",
+            identifier: "inputView",
+            keyboard: true,
+            frame: { x: 0, y: 0.618, width: 1, height: 0.382 },
+            children: [],
+          },
+          ...rows.flatMap((row, r) =>
+            [...row].map((l, c) => key(l, 0.012 + r * 0.05 + c * 0.098, 0.648 + r * 0.069))
+          ),
+          key("shift", 0.012, 0.787, "shift"),
+          key("return", 0.75, 0.856, "Return"),
+        ],
+      },
+    };
+
+    expect(
+      await errorCode(tool.execute(services, { udid: UDID, selector: { text: "Submit" } }))
+    ).toBe(FAILURE_CODES.ELEMENT_UNDER_KEYBOARD);
+    expect(sent).toEqual([]);
+
+    await tool.execute(services, { udid: UDID, selector: { text: "Tall action" } });
+    expect(sent[0]!.y).toBeLessThan(0.618);
+
+    sent.length = 0;
+    await tool.execute(services, { udid: UDID, selector: { identifier: "shift" } });
+    expect(sent[0]).toMatchObject({ type: "Down", y: expect.closeTo(0.82) });
+
+    sent.length = 0;
+    await tool.execute(services, { udid: UDID, selector: { text: "return" } });
+    expect(sent[0]).toMatchObject({ type: "Down", y: expect.closeTo(0.89) });
+  });
+
+  it("keeps a tap off the prediction bar above an iOS simulator keyboard", async () => {
+    const key = (label: string, x: number, y: number, identifier?: string): DescribeNode => ({
+      role: identifier ? "AXButton" : "AXGroup",
+      label,
+      ...(identifier ? { identifier } : {}),
+      frame: { x, y, width: 0.098, height: 0.062 },
+      children: [],
+    });
+    const slot = (x: number): DescribeNode => ({
+      role: "AXButton",
+      frame: { x, y: 0.625, width: 0.333, height: 0.05 },
+      children: [],
+    });
+    const rows = ["QWERTYUIOP", "ASDFGHJKL", "ZXCVBNM"];
+    screen = {
+      source: "ax-service",
+      tree: {
+        role: "AXGroup",
+        frame: { x: 0, y: 0, width: 1, height: 1 },
+        children: [
+          {
+            role: "AXButton",
+            label: "Submit",
+            frame: { x: 0.4, y: 0.62, width: 0.2, height: 0.045 },
+            children: [],
+          },
+          slot(0),
+          {
+            role: "AXGroup",
+            label: "Typing Predictions",
+            frame: { x: 0, y: 0.625, width: 1, height: 0.05 },
+            children: [],
+          },
+          slot(0.333),
+          slot(0.667),
+          ...rows.flatMap((row, r) =>
+            [...row].map((l, c) => key(l, 0.012 + c * 0.098, 0.683 + r * 0.07))
+          ),
+          key("shift", 0.012, 0.823, "shift"),
+          key("space", 0.25, 0.893, "space"),
+          key("delete", 0.87, 0.823, "delete"),
+          key("Return", 0.76, 0.893, "Return"),
+        ],
+      },
+    };
+
+    expect(
+      await errorCode(tool.execute(services, { udid: UDID, selector: { text: "Submit" } }))
+    ).toBe(FAILURE_CODES.ELEMENT_UNDER_KEYBOARD);
+    expect(sent).toEqual([]);
+  });
+
   it("taps a button of an app's own PIN pad", async () => {
     const labels = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "Face ID", "0", "Delete"];
     const key = (label: string, i: number): DescribeNode => ({
