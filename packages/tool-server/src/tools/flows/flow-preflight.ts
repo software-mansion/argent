@@ -685,13 +685,7 @@ export function unsetVarRefusal(
   vars: FlowVars,
   platform?: string
 ): PreflightRefusal | undefined {
-  const problem = unsetVarProblem(
-    [...flow.steps, ...(flow.shutdown ?? [])],
-    vars,
-    undefined,
-    undefined,
-    platform
-  );
+  const problem = unsetVarProblem([...flow.steps, ...(flow.shutdown ?? [])], vars, { platform });
   if (!problem) return undefined;
   return {
     code: FAILURE_CODES.FLOW_FILE_INVALID,
@@ -710,13 +704,10 @@ export function fragmentUnsetVarProblem(
   vars: FlowVars,
   platform?: string
 ): string | undefined {
-  return unsetVarProblem(
-    [...fragment.steps, ...(fragment.shutdown ?? [])],
-    vars,
-    `Fragment "${escapeInline(target)}" step`,
-    undefined,
-    platform
-  );
+  return unsetVarProblem([...fragment.steps, ...(fragment.shutdown ?? [])], vars, {
+    label: `Fragment "${escapeInline(target)}" step`,
+    platform,
+  });
 }
 
 /**
