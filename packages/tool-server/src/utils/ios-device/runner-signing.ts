@@ -1,6 +1,7 @@
 import { FAILURE_CODES, withFailureSignal } from "@argent/registry";
 import { teamsCoveringDevice } from "./provisioning-profiles";
 import { announceDetectedSigningTeam, detectSigningTeams } from "./team-detect";
+import { xcodeAccountTeamIds } from "./xcode-accounts";
 
 /**
  * Signing for the on-device runner: the team the build signs under, and the
@@ -39,10 +40,12 @@ function signingConfigForTeam(teamId: string): RunnerSigningConfig {
 
 /**
  * Resolve signing: `ARGENT_IOS_TEAM_ID` when set, otherwise a team detected
- * from this Mac's keychain (memoized). With several teams, `udid` narrows the
- * pick to teams whose provisioning profile already lists that phone, since those
- * can build for it without registering it; the newest of those wins. Without any,
- * the newest team wins, and building against the phone can register it.
+ * from this Mac's keychain (memoized). With several teams, the pick is narrowed
+ * to those signed into Xcode, when any is, since automatic signing cannot
+ * provision the runner under any other. Then `udid` narrows it to teams whose
+ * provisioning profile already lists that phone, since those can build for it
+ * without registering it; the newest of those wins. Without any, the newest
+ * team wins, and building against the phone can register it.
  * Throws only when neither yields a team, and that error prompts an Xcode
  * sign-in: with no certificate in the keychain, naming a team id could not
  * make the build signable anyway.
@@ -54,9 +57,9 @@ export async function resolveRunnerSigningConfig(udid?: string): Promise<RunnerS
     return signingConfigForTeam(envTeamId);
   }
 
-  const teams = await detectSigningTeams();
+  const detected = await detectSigningTeams();
 
-  if (teams.length === 0) {
+  if (detected.length === 0) {
     throw signingTeamError(
       "No Apple Development signing certificate was found in this Mac's keychain, " +
         "so the on-device runner cannot be signed. Open Xcode > Settings > Accounts " +
@@ -66,15 +69,20 @@ export async function resolveRunnerSigningConfig(udid?: string): Promise<RunnerS
     );
   }
 
+  const accountTeams = detected.length > 1 ? await xcodeAccountTeamIds() : new Set<string>();
+  const signedIn = detected.filter((team) => accountTeams.has(team.teamId));
+  const teams = signedIn.length > 0 ? signedIn : detected;
+
   const covering = udid && teams.length > 1 ? await teamsCoveringDevice(udid) : new Set<string>();
   const winner = teams.find((team) => covering.has(team.teamId)) ?? teams[0]!;
 
   announceDetectedSigningTeam(
-    teams,
+    detected,
     winner,
     udid
       ? { udid, coveringTeams: teams.filter((team) => covering.has(team.teamId)).length }
-      : undefined
+      : undefined,
+    teams.length
   );
 
   return signingConfigForTeam(winner.teamId);

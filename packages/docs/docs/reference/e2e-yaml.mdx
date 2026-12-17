@@ -173,10 +173,10 @@ steps:
   - launch: com.example.notes
 ```
 
-| Key           | Value                                                                                                                                 |
-| ------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
-| `platform`    | `ios`, `android`, `chromium`, `vega`, or `macos`, or a list of them. `ios` also covers a remote simulator, where the audio tools fail |
-| `runtimeKind` | `mobile` for mobile targets and Chromium. `tv` for TV runtimes. Mac apps match neither                                                |
+| Key           | Value                                                                                                     |
+| ------------- | --------------------------------------------------------------------------------------------------------- |
+| `platform`    | `ios`, `android`, `chromium`, `vega`, or `macos`, or a list of them. `ios` also covers a remote simulator |
+| `runtimeKind` | `mobile` for mobile targets and Chromium. `tv` for TV runtimes. Mac apps match neither                    |
 
 The block must have one key or both keys. A target must satisfy all keys in the block. Parsing rejects an unknown key and an unknown value.
 
@@ -445,7 +445,7 @@ Each step contains one directive. See [Shutdown](#shutdown) for cleanup after a 
 
 | Directive         | Shape                                                              | Description                                                                                                                          |
 | ----------------- | ------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------ |
-| `launch`          | `<app id>` or `{ native, ios, android, vega, chromium, macos }`    | Terminate and start the app, then wait until the app is ready                                                                        |
+| `launch`          | `<app id>` or `{ native, ios, android, vega, chromium, macos }`    | Restart the app, optionally with a [deep link](#launch-with-a-deep-link), and wait for startup                                       |
 | `tap`             | `<selector>`, `{ x, y }`, or `{ on, times, button, modifiers }`    | Tap an element or a point at normalized coordinates. `times: 2` double-taps (double-clicks on Chromium and Mac apps)                 |
 | `long-press`      | `<selector>`, `{ x, y }`, or `{ on, duration }`                    | Press and hold. `duration` in milliseconds, at most 10000                                                                            |
 | `swipe`           | `<direction>` or `{ from, direction, to, by, momentum, duration }` | Move one finger across the screen. `direction` is the travel of the finger. See [Swipe](#swipe)                                      |
@@ -586,7 +586,18 @@ Use the map form for an E2E test that runs on more than one platform:
 - launch: { ios: { app: com.acme.app, args: [-FeatureFlag, YES] }, android: com.acme.app }
 ```
 
-`native` is one id for iOS, Android, Vega, and macOS. A per-platform key replaces it for that platform. `macos` takes the bundle id of a [Mac app](/docs/features/mac-apps). `chromium` accepts a relative or absolute app path, or `{ path, args }`. `ios` and `macos` accept a bundle id, or `{ app, args }`. On an iOS simulator, a physical iPhone, or a Mac app, Argent passes `args` to the app process at launch. A Mac app gets no arguments when the launch step has no `args`. Each arg must be a string, so quote a number or boolean: `"5"`, not `5`. A launch that has no id for the platform of the run is an error.
+A platform entry replaces the entire `native` entry. The launch fails if Argent finds no entry for the platform and no default.
+
+| Key        | Value                                                                |
+| ---------- | -------------------------------------------------------------------- |
+| `native`   | App ID or `{ app, url }`. Default for all platforms except Chromium. |
+| `ios`      | Bundle ID or `{ app, args, url }`                                    |
+| `android`  | Package name or `{ app, url }`                                       |
+| `vega`     | App ID                                                               |
+| `macos`    | [Mac app](/docs/features/mac-apps) bundle ID or `{ app, args }`      |
+| `chromium` | Relative or absolute app path or `{ path, args }`                    |
+
+`args` and `url` are optional. On an iOS simulator, a physical iPhone, or a Mac app, Argent passes `args` to the app at startup. A Mac app receives no arguments if you omit `args`. Quote numbers and booleans in `args` so that each argument is a string.
 
 A run on a remote simulator uses the `ios` entry. If the map has no `ios` entry, the run uses the `native` entry.
 
@@ -595,6 +606,55 @@ To record a launch with arguments on iOS, write the `launch` step with an `ios: 
 An Android app that starts from a non-launcher activity has no `launch:` form. Record `restart-app` with `activity` as a `tool` step and keep the E2E test as a fragment.
 
 On Android, a slow cold start can take longer than Android waits for the first screen of the app (10 seconds on most devices). Then the `launch` step passes with a warning, and the app can still be starting. Put an `await` for an element of the first screen after the `launch` step. For details, see [`launch-app` and `restart-app` on Android](/docs/reference/tools#devices-and-apps).
+
+A step can pass with a warning. `launch` and `tool: restart-app` show the tool’s `note` as a warning. On local Apple simulators and Android, `tool: launch-app` and `tool: open-url` with a target app do the same. On Mac apps and physical iPhones, these two tools keep the note in the step result.
+
+#### Launch with a deep link
+
+In any file version, add `url` to `ios`, `android`, or `native` to restart the app with a deep link. Use `await` to check that the destination screen appears.
+
+```yaml
+- launch:
+    native: { app: com.acme.app, url: "acme://orders/42" }
+- await: { visible: { id: order-42 } }
+```
+
+Include a scheme in the URL. You can use [vars](#var-references), [script outputs](#script-output), and `{{secret:NAME}}` placeholders in `url`. Reports show the placeholder. Use literal values for `app` and `args`.
+
+Argent resolves references only in the URL for the current platform. It checks the scheme after substitution. Without a device, `argent e2e check` reports a missing launch variable only if every entry requires it.
+
+`url` works on local iOS and tvOS simulators, physical iPhones, and Android devices and emulators except apksim. On unsupported targets, Argent rejects the URL before it stops the app.
+
+- For Mac apps or Vega, override `native` with a platform entry that omits `url`. For HarmonyOS, omit `url` from `native`.
+- For Argent Cloud simulators, switch to a local simulator. For apksim, switch to an Android emulator.
+- On Apple simulators, combining `args` and `url` requires a custom scheme and the Argent launch helper. Otherwise, the step fails before it stops the app.
+- On Android, the link goes directly to the package. A successful launch does not confirm App Links verification.
+
+See [Deep links](/docs/reference/tools#deep-links) for scheme registration and troubleshooting.
+
+#### Send a link to the running app
+
+Wait for the app to start, then use `tool: open-url` to send a link without restarting it. For example, a running React Native app receives a `url` event. At startup, the app can read the link with `Linking.getInitialURL()`.
+
+```yaml
+- launch: com.acme.app
+- await: { visible: { id: home } }
+- tool: open-url
+  args: { url: "acme://orders/42" }
+- await: { visible: { id: order-42 } }
+```
+
+Set `bundleId` in `args` to target an app for this link only. Later steps still check the app that the test launched. Physical iPhones require `bundleId` for custom schemes.
+
+If you omit `bundleId` on Android or a local Apple simulator, Argent uses these rules.
+
+- For a custom scheme, Argent first tries the app from the last `launch`, `tool: launch-app`, or `tool: restart-app` step.
+- The system chooses the app if the test has not launched one. It also chooses if the app no longer exists or does not accept the link.
+- The system always handles HTTP and HTTPS links. On Apple simulators, it also handles `sms` and `maps` links.
+
+On Apple simulators, only version 3 tests select the last app automatically. Versions 1 and 2 pass the step to [`open-url`](/docs/reference/tools#open-a-url) as written. A fragment uses the calling test’s version and last launched app. Record the fragment after launching that app.
+
+On a local iOS simulator, an “Open in …?” prompt can leave the link unopened even when the step passes. Version 3 reports a warning. Check the app name, then add a `tap` step on a button of the prompt: `tap: { text: Open }` opens the link, and `tap: { text: Cancel }` cancels it. If the link opens another app, switch to that app with a `tool: launch-app` step before you check it. In versions 1 and 2, the runner does not see the prompt, so answer it with a `tool: alert` step.
 
 ### Launch a Mac app
 
@@ -1079,7 +1139,7 @@ If a reference has no value or fallback, Argent rejects the test before the firs
 
 ### Secrets in vars
 
-Use `{{secret:NAME}}` for credentials. Literal credentials in `--var` can appear in shell history and in the `re-run:` command. A var that contains a secret placeholder can go in `type` text, tool arguments, or a [script’s `env`](#script-environment). Argent rejects it in selectors and checks.
+Use `{{secret:NAME}}` for credentials. Literal credentials in `--var` can appear in shell history and in the `re-run:` command. A var that contains a secret placeholder can go in `type` text, tool arguments, a `launch` entry’s `url`, or a [script’s `env`](#script-environment). Argent rejects it in selectors and checks.
 
 Argent reports the placeholder. A step other than a script that contains a secret placeholder suppresses failure screenshots for the rest of the run. Argent also omits that step’s runner tree from the recording result. See [Typed secrets in a report](#typed-secrets-in-a-report).
 
@@ -1305,13 +1365,13 @@ Argent resolves references when the step runs. A missing or `null` value causes 
 
 #### Fields that take a reference
 
-Use references in tool arguments, selectors and their scopes, `type` text, `equals` or `contains` comparisons, and a script step’s `env` values.
+Use references in tool arguments, selectors and their scopes, `type` text, `equals` or `contains` comparisons, a `launch` entry’s `url`, and a script step’s `env` values.
 
 - When a tool argument is exactly one reference, Argent keeps its JSON type. Return a string from the script if the argument requires text. The `vars` argument of `tool: e2e-execute` accepts a reference to a whole map or references in individual values.
 - In text fields, Argent converts numbers and booleans to text. A fallback uses its written form, so `1.10` remains `"1.10"`. Reference a scalar inside an object or list to use it as text.
-- After substitution, each selector value needs a visible character. The `type` text and `contains` value must be non-empty.
+- After substitution, each selector value needs a visible character. The `type` text and `contains` value must be non-empty. A `launch` URL must include a scheme.
 
-Use literal values for `echo`, `launch`, `run`, `snapshot.cropOn`, and `matches` regular expressions. For `tool: e2e-execute`, only `vars` accepts references. The same fields take [var references](#var-references).
+Use literal values for `echo`, all `launch` fields except `url`, `run`, `snapshot.cropOn`, and `matches` regular expressions. For `tool: e2e-execute`, only `vars` accepts references. The same fields take [var references](#var-references).
 
 #### Check an output
 

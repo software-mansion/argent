@@ -52,6 +52,7 @@ import { settingsSchema } from "../system-settings/schema";
 // match engine defines it.
 export { SELECTOR_RELATIONS };
 import { SECRET_PLACEHOLDER_MARKER } from "../../utils/secrets";
+import { writtenUrlScheme } from "../../utils/url-schemes";
 import { MACOS_APPS_FLAG, isFlagOffered, isToolExposed } from "../../utils/capability";
 import { MACOS_MODIFIERS, type MacosModifier } from "../../utils/macos-modifiers";
 import { withKeyedLock } from "../../utils/keyed-lock";
@@ -779,27 +780,30 @@ export function __flowFileLockCountForTesting(): number {
 type ChromiumLaunch = string | { path: string; args?: string[] };
 
 /**
- * An ios or macos `launch` target: a bundle id (bare string) or a bundle id
- * plus the arguments passed to the app process at launch, on a simulator, a
- * physical iPhone or a Mac.
+ * An installed-app `launch` target: an app id (bare string) or the app id in
+ * `app` with what it starts with. `args` are the arguments passed to the app
+ * process at launch (`ios` and `macos`). `url` is the deep link the app starts
+ * with, as its launch URL (`ios`, `android` and `native`). The parser allows
+ * each field only under those keys ({@link APP_LAUNCH_FIELDS}).
  */
-type AppLaunch = string | { app: string; args?: string[] };
+type AppLaunch = string | { app: string; args?: string[]; url?: string };
 
 /**
  * The app a `launch` step starts from scratch. A bare string applies to every
  * platform; the map targets a specific id per platform (chromium takes a path —
- * see {@link ChromiumLaunch}), and `ios` and `macos` may carry launch args
- * ({@link AppLaunch}).
+ * see {@link ChromiumLaunch}), and `ios`, `android`, `native` and `macos` may
+ * carry launch args or a URL ({@link AppLaunch}).
  * `native` is a shared id for the installed-app platforms (ios/android/vega/macos),
- * overridden by a specific `ios`/`android`/`vega`/`macos` key. A flow that BEGINS
- * with a `launch` step is standalone; one that doesn't is a fragment.
+ * overridden by a specific `ios`/`android`/`vega`/`macos` key as a whole entry:
+ * nothing of the `native` entry carries over. A flow that BEGINS with a `launch`
+ * step is standalone; one that doesn't is a fragment.
  */
 export type Launch =
   | string
   | {
-      native?: string;
+      native?: AppLaunch;
       ios?: AppLaunch;
-      android?: string;
+      android?: AppLaunch;
       vega?: string;
       macos?: AppLaunch;
       chromium?: ChromiumLaunch;
@@ -1144,14 +1148,38 @@ export function appIdForPlatform(launch: Launch | undefined, platform: string): 
     if (c === undefined) return null;
     return typeof c === "string" ? c : c.path;
   }
+  const entry = appLaunchEntry(launch, platform);
+  if (entry === undefined) return null;
+  return typeof entry === "string" ? entry : entry.app;
+}
+
+/**
+ * The installed-app entry a launch map holds for a device platform: its own
+ * key, else `native`, as a whole.
+ */
+function appLaunchEntry(launch: Exclude<Launch, string>, platform: string): AppLaunch | undefined {
+  const key = launchEntryKey(launch, platform);
+  return key === undefined ? undefined : (launch as Record<string, AppLaunch | undefined>)[key];
+}
+
+/** The key of the entry {@link appLaunchEntry} picks, or undefined for Chromium. */
+function launchEntryKey(launch: Exclude<Launch, string>, platform: string): string | undefined {
   const key = authoringPlatform(platform);
-  if (key === "ios" || key === "macos") {
-    const entry = launch[key];
-    if (entry !== undefined) return typeof entry === "string" ? entry : entry.app;
-    return launch.native ?? null;
-  }
-  const v = (launch as Record<string, string | undefined>)[key];
-  return v ?? launch.native ?? null;
+  if (key === "chromium") return undefined;
+  const own = Object.hasOwn(launch, key)
+    ? (launch as Record<string, AppLaunch | undefined>)[key]
+    : undefined;
+  return own !== undefined ? key : "native";
+}
+
+/**
+ * The deep link the entry {@link appIdForPlatform} picks for `platform` starts
+ * the app with, or undefined when it declares none.
+ */
+export function appLaunchUrl(launch: Launch | undefined, platform: string): string | undefined {
+  if (launch === undefined || typeof launch === "string") return undefined;
+  const entry = appLaunchEntry(launch, platform);
+  return entry !== undefined && typeof entry !== "string" ? entry.url : undefined;
 }
 
 /**
@@ -2976,21 +3004,60 @@ function parseChromiumLaunch(raw: unknown): ChromiumLaunch | null {
   return null;
 }
 
+/** The fields the object form of each installed-app launch key takes. */
+const APP_LAUNCH_FIELDS = {
+  ios: ["app", "args", "url"],
+  android: ["app", "url"],
+  native: ["app", "url"],
+  macos: ["app", "args"],
+} as const;
+type AppLaunchKey = keyof typeof APP_LAUNCH_FIELDS;
+
 /**
- * Parse an ios or macos launch value: a bundle id (bare string) or `{ app, args? }`.
- * Returns null when the shape is invalid (caller reports the launch error).
+ * Why a launch `url` cannot start an app, or undefined. A URL needs a scheme.
+ * When the scheme itself comes from a `{{secret:NAME}}` placeholder, the tool
+ * checks it once it substitutes the value.
  */
-function parseAppLaunch(raw: unknown, key: "ios" | "macos"): AppLaunch | null {
+function launchUrlProblem(where: string, url: string): string | undefined {
+  const known = url.split(SECRET_PLACEHOLDER_MARKER)[0]!;
+  if (known.length < url.length && !known.includes(":")) return undefined;
+  if (writtenUrlScheme(url) !== undefined) return undefined;
+  return `\`${where}\` is ${JSON.stringify(url)}, which has no scheme: a URL needs one, such as myapp://path`;
+}
+
+/**
+ * Parse an installed-app launch value: an app id (bare string) or the object
+ * form with the fields {@link APP_LAUNCH_FIELDS} allows for `key`. Returns null
+ * when the shape is invalid (caller reports the launch error).
+ */
+function parseAppLaunch(raw: unknown, key: AppLaunchKey): AppLaunch | null {
   if (typeof raw === "string" && raw.length > 0) return raw;
   if (raw !== null && typeof raw === "object" && !Array.isArray(raw)) {
     const b = raw as Record<string, unknown>;
-    rejectUnknownKeys({ launch: { [key]: raw } }, b, ["app", "args"], `launch.${key}`);
+    const where = `launch.${key}`;
+    rejectUnknownKeys({ launch: { [key]: raw } }, b, APP_LAUNCH_FIELDS[key], where);
     if (typeof b.app !== "string" || b.app.length === 0) return null;
-    if (b.args === undefined) return { app: b.app };
-    if (Array.isArray(b.args))
-      rejectUnquotedLaunchArg({ launch: { [key]: raw } }, b.args, `launch.${key}`);
-    if (!Array.isArray(b.args) || !b.args.every((a) => typeof a === "string")) return null;
-    return { app: b.app, args: b.args as string[] };
+    const entry: { app: string; args?: string[]; url?: string } = { app: b.app };
+    if (b.args !== undefined) {
+      if (Array.isArray(b.args)) rejectUnquotedLaunchArg({ launch: { [key]: raw } }, b.args, where);
+      if (!Array.isArray(b.args) || !b.args.every((a) => typeof a === "string")) return null;
+      entry.args = b.args as string[];
+    }
+    if (b.url !== undefined) {
+      if (typeof b.url !== "string" || b.url.length === 0) {
+        badEntry(
+          { launch: { [key]: raw } },
+          `${where}.url takes a URL as a non-empty string, such as myapp://path`
+        );
+      }
+      // A reference is checked once it resolves (resolveStepReferences).
+      const problem = holdsReferenceMarker(b.url)
+        ? undefined
+        : launchUrlProblem(`${where}.url`, b.url);
+      if (problem) badEntry({ launch: { [key]: raw } }, problem);
+      entry.url = b.url;
+    }
+    return entry;
   }
   return null;
 }
@@ -3007,14 +3074,7 @@ function parseLaunch(raw: unknown): Launch {
     });
     const keys = Object.keys(b);
     if (keys.length > 0) {
-      const out: {
-        native?: string;
-        ios?: AppLaunch;
-        android?: string;
-        vega?: string;
-        macos?: AppLaunch;
-        chromium?: ChromiumLaunch;
-      } = {};
+      const out: Exclude<Launch, string> = {};
       let valid = true;
       for (const k of keys) {
         if (k === "chromium") {
@@ -3024,13 +3084,14 @@ function parseLaunch(raw: unknown): Launch {
             break;
           }
           out.chromium = c;
-        } else if (k === "ios" || k === "macos") {
-          const entry = parseAppLaunch(b[k], k);
+        } else if (Object.hasOwn(APP_LAUNCH_FIELDS, k)) {
+          const key = k as AppLaunchKey;
+          const entry = parseAppLaunch(b[k], key);
           if (entry === null) {
             valid = false;
             break;
           }
-          out[k] = entry;
+          out[key] = entry;
         } else if (typeof b[k] === "string" && (b[k] as string).length > 0) {
           (out as Record<string, string>)[k] = b[k] as string;
         } else {
@@ -3047,7 +3108,8 @@ function parseLaunch(raw: unknown): Launch {
       `({ native | ${namedLaunchPlatforms()
         .filter((p) => p !== "chromium")
         .join(" | ")}: <app id>, ` +
-      `ios${isFlagOffered(MACOS_APPS_FLAG) ? " | macos" : ""}: { app, args }, ` +
+      `ios: { app, args, url }, android | native: { app, url }, ` +
+      `${isFlagOffered(MACOS_APPS_FLAG) ? "macos: { app, args }, " : ""}` +
       `chromium: <app path> | { path, args } })`
   );
 }
@@ -4173,14 +4235,16 @@ interface StepField {
    * What the parser asks of the field as written, asked again of the resolved
    * value: `visible` for a selector, which an empty or blank value would let
    * match any element, `nonEmpty` for text a check compares with or a step
-   * types.
+   * types, `url` for a launch URL, which needs a scheme.
    */
-  required?: "visible" | "nonEmpty";
+  required?: "visible" | "nonEmpty" | "url";
+  /** The launch-map key of the entry the field belongs to: a run resolves only the entry its device reads. */
+  launchEntry?: string;
   /**
    * Takes a var that holds a `{{secret:NAME}}` placeholder: text a step types,
-   * and a tool's arguments, where the tool resolves the placeholder as it would
-   * one spelled in the file. Anywhere else the placeholder would be compared
-   * as literal text that is never on screen.
+   * a tool's arguments and a launch URL, where the tool resolves the
+   * placeholder as it would one spelled in the file. Anywhere else the
+   * placeholder would be compared as literal text that is never on screen.
    */
   secretOk?: boolean;
 }
@@ -4454,10 +4518,33 @@ function* outputReferenceFields(step: FlowStep): Generator<StepField> {
         }
       }
       return;
-    // Which app and which test a step starts are spelled in the file.
-    case "launch":
-      yield* argFields(step.app, "launch", undefined);
+    // Which app and which test a step starts are spelled in the file. The
+    // link a launch starts the app with is not.
+    case "launch": {
+      const app = step.app;
+      if (typeof app === "string") {
+        yield { where: "launch", value: app };
+        return;
+      }
+      for (const [key, entry] of Object.entries(app)) {
+        if (typeof entry !== "object" || entry === null || !("url" in entry)) {
+          yield* argFields(entry, `launch.${key}`, undefined);
+          continue;
+        }
+        const { url, ...rest } = entry;
+        yield* argFields(rest, `launch.${key}`, undefined);
+        if (url === undefined) continue;
+        yield {
+          where: `launch.${key}.url`,
+          value: url,
+          set: (v) => (entry.url = v as string),
+          required: "url",
+          secretOk: true,
+          launchEntry: key,
+        };
+      }
       return;
+    }
     case "run":
       yield { where: "run", value: step.flow };
       return;
@@ -4487,20 +4574,31 @@ export function holdsReferenceMarker(text: string): boolean {
  * `step` with each var and output reference in its own fields resolved, as a
  * copy; the steps a block holds resolve when they run. Vars resolve first: a
  * var's value holds no reference, and an output's value is never read for one.
- * Throws a {@link StepReferenceError}.
+ * With `platform`, a launch resolves only the entry that platform's device
+ * reads. Throws a {@link StepReferenceError}.
  */
 export function resolveStepReferences<S extends FlowStep>(
   step: S,
   output: FlowOutput,
-  vars: FlowVars
+  vars: FlowVars,
+  platform?: string
 ): S {
   if (![...outputReferenceFields(step)].some((field) => holdsReferenceMarker(field.value))) {
     return step;
   }
   const copy = structuredClone(step);
   const fields = [...outputReferenceFields(copy)];
+  // A launch entry for another platform does not run, so its references
+  // need no value: a script before the launch may produce only this one.
+  const runs =
+    platform !== undefined && copy.kind === "launch" && typeof copy.app !== "string"
+      ? launchEntryKey(copy.app, platform)
+      : undefined;
   for (const field of fields) {
     if (!field.set || !holdsReferenceMarker(field.value)) continue;
+    if (platform !== undefined && field.launchEntry !== undefined && field.launchEntry !== runs) {
+      continue;
+    }
     let value: unknown = field.value;
     if (holdsVarMarker(field.value)) {
       const secret = field.secretOk ? undefined : secretVarNames(field.value, vars)[0];
@@ -4518,6 +4616,10 @@ export function resolveStepReferences<S extends FlowStep>(
     if (field.required === "nonEmpty" && value === "") {
       throw new StepReferenceError(`\`${field.where}\` resolved to an empty value`);
     }
+    if (field.required === "url") {
+      const problem = launchUrlProblem(field.where, value as string);
+      if (problem) throw new StepReferenceError(problem);
+    }
     field.set(value);
   }
   return copy;
@@ -4526,7 +4628,7 @@ export function resolveStepReferences<S extends FlowStep>(
 function secretVarReason(where: string, name: string): string {
   return (
     `\`${where}\` takes {{var:${name}}}, whose value is a {{secret:...}} placeholder. ` +
-    "A secret resolves only in text a step types, a tool's arguments and a script's env; " +
+    "A secret resolves only in text a step types, a tool's arguments, a launch url, and a script's env; " +
     "here it would be compared as literal text that is never on screen"
   );
 }
@@ -4578,23 +4680,34 @@ function stepReferenceProblem(step: FlowStep): string | undefined {
  * Why a step of `steps` (blocks included) references a var that `vars` does
  * not set and gives no fallback, or undefined. A run asks it before the first
  * step, and of a `run:` fragment when it loads, since every var is known then.
+ *
+ * A launch url needs its vars only on the platform whose device reads its
+ * entry: with `platform`, only that entry counts; without, only a var every
+ * entry of the map needs, which no platform can run without.
  */
 export function unsetVarProblem(
   steps: FlowStep[],
   vars: FlowVars,
-  label = "Step",
-  trail: number[] = []
+  {
+    label = "Step",
+    trail = [],
+    platform,
+  }: { label?: string; trail?: number[]; platform?: string } = {}
 ): string | undefined {
   for (const [i, step] of steps.entries()) {
     const at = [...trail, i + 1];
-    const fields: Array<{ where: string; value: string }> = [...outputReferenceFields(step)];
+    const fields: Array<{ where: string; value: string; launchEntry?: string }> = [
+      ...outputReferenceFields(step),
+    ];
     if (step.kind === "script" && step.env) {
       for (const [name, value] of Object.entries(step.env)) {
         fields.push({ where: `script.env.${name}`, value });
       }
     }
+    const needed = step.kind === "launch" ? launchVarFilter(step.app, platform) : undefined;
     for (const field of fields) {
       for (const name of requiredVarNames(field.value)) {
+        if (field.launchEntry !== undefined && needed && !needed(field.launchEntry, name)) continue;
         if (!varIsSet(vars, name)) {
           return (
             `${label} ${at.join(".")} (\`${step.kind}\`): \`${field.where}\` takes {{var:${name}}}, ` +
@@ -4605,10 +4718,33 @@ export function unsetVarProblem(
       }
     }
     const inner = blockSteps(step);
-    const problem = inner ? unsetVarProblem(inner, vars, label, at) : undefined;
+    const problem = inner
+      ? unsetVarProblem(inner, vars, { label, trail: at, platform })
+      : undefined;
     if (problem) return problem;
   }
   return undefined;
+}
+
+/**
+ * Whether a run on `platform` needs var `name` of a launch entry: only in the
+ * entry that platform reads, or, with no platform, when every entry needs it.
+ */
+function launchVarFilter(
+  app: Launch,
+  platform: string | undefined
+): ((entry: string, name: string) => boolean) | undefined {
+  if (typeof app === "string") return undefined;
+  if (platform !== undefined) {
+    const runs = launchEntryKey(app, platform);
+    return (entry) => entry === runs;
+  }
+  const needs = Object.values(app).map((entry) =>
+    typeof entry === "object" && entry !== null && "url" in entry && entry.url !== undefined
+      ? new Set(requiredVarNames(entry.url))
+      : new Set<string>()
+  );
+  return (_entry, name) => needs.every((names) => names.has(name));
 }
 
 function assertOutputReferences(steps: FlowStep[], trail: number[] = [], label = "Step"): void {

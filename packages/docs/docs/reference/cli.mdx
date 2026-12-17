@@ -129,7 +129,7 @@ Pass `--capture` to wait for the screen to settle and print the screenshot path 
 `argent run` refuses `--out` and exits with code `2` before it calls the tool in these cases:
 
 - The call does not return an image and does not capture after an action.
-- The arguments contain a `{{secret:NAME}}` placeholder. The screen could show the typed secret.
+- The arguments contain a `{{secret:NAME}}` placeholder. A screenshot could expose the secret.
 
 When `--capture` is set on a call that does not capture after an action, `argent run` prints a note on stderr. `--capture` also prints a note on stderr when the capture after the action fails or times out. In that case, or while a profiler records on the device, `--out` leaves the file unchanged and `argent run` exits with code `1`.
 
@@ -346,5 +346,5 @@ The client is part of the Argent install:
   - `status` fails for a different reason.
   - `ARGENT_CLOUD_SESSION` is not a valid session name.
   - The path of the daemon socket is longer than 103 bytes, because `HOME` or the session name is too long.
-- `argent doctor --verbose` also shows the client and its version, and whether you are logged in when the client daemon is running. `argent doctor` does not start the client daemon. But the login check is a client command: it hands a daemon from an older client to Argent’s client, and it starts a new daemon if the daemon stops during the check.
+- `argent doctor --verbose` shows the client version. If the daemon answers, the report also shows the login state, including pending sign-in. The client can take over an older daemon during this check. If the daemon stops during the check, `status` can renew the saved sign-in.
 - `argent uninstall` removes the client with Argent. It leaves a standalone `argent-cloud` install alone.

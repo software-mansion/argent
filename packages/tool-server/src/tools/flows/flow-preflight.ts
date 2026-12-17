@@ -703,14 +703,16 @@ export async function unrunnableScriptRefusal(
 /**
  * The refusal of the root e2e test `flowName` when a step references a var
  * that `vars`, the file's defaults under the run's own, does not set. Every
- * var is known before the first step, so this is an authoring mistake.
+ * var is known before the first step, so this is an authoring mistake. With
+ * no `platform`, a launch url var counts only when every entry needs it.
  */
 export function unsetVarRefusal(
   flow: FlowFile,
   flowName: string,
-  vars: FlowVars
+  vars: FlowVars,
+  platform?: string
 ): PreflightRefusal | undefined {
-  const problem = unsetVarProblem([...flow.steps, ...(flow.shutdown ?? [])], vars);
+  const problem = unsetVarProblem([...flow.steps, ...(flow.shutdown ?? [])], vars, { platform });
   if (!problem) return undefined;
   return {
     code: FAILURE_CODES.FLOW_FILE_INVALID,
@@ -726,13 +728,13 @@ export function unsetVarRefusal(
 export function fragmentUnsetVarProblem(
   fragment: FlowFile,
   target: string,
-  vars: FlowVars
+  vars: FlowVars,
+  platform?: string
 ): string | undefined {
-  return unsetVarProblem(
-    [...fragment.steps, ...(fragment.shutdown ?? [])],
-    vars,
-    `Fragment "${escapeInline(target)}" step`
-  );
+  return unsetVarProblem([...fragment.steps, ...(fragment.shutdown ?? [])], vars, {
+    label: `Fragment "${escapeInline(target)}" step`,
+    platform,
+  });
 }
 
 /**

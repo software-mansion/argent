@@ -12,6 +12,8 @@ export interface DeviceUsage {
   id: string;
   lastUsedAt: number;
   busy: boolean;
+  /** The session that holds the device with `claim-device` `hold`, and when that hold lapses (ms since epoch). */
+  heldBy?: { session: string; until: number };
 }
 
 const DEVICE_USAGE_TIMEOUT_MS = 2_000;
@@ -22,13 +24,13 @@ const DEVICE_USAGE_TIMEOUT_MS = 2_000;
  * keeps none alive. Rejects when a running tool-server does not list its
  * devices, which are then unknown.
  */
-export async function fetchDeviceUsage(): Promise<DeviceUsage[]> {
+export async function fetchDeviceUsage(homeDir?: string): Promise<DeviceUsage[]> {
   // Unlike assertPrivateArgentHome, creates no home.
-  const refusal = argentHomeRefusal();
+  const refusal = argentHomeRefusal(homeDir);
   if (refusal) throw new UnsafeArgentHomeError(refusal);
   // Two records can name one URL. A stale one has a token the server refuses.
   const readsByUrl = new Map<string, Array<Promise<DeviceUsage[] | string | null>>>();
-  for (const { state } of await readAllToolsServerStates()) {
+  for (const { state } of await readAllToolsServerStates(homeDir)) {
     if (!isToolsServerProcessAlive(state.pid)) continue;
     const url = formatToolsServerUrl(healthCheckHost(state.host ?? "127.0.0.1"), state.port);
     readsByUrl.set(url, [...(readsByUrl.get(url) ?? []), readDeviceUsage(url, state.token)]);
@@ -53,10 +55,12 @@ export async function fetchDeviceUsage(): Promise<DeviceUsage[]> {
   for (const device of devices) {
     const key = device.id.toLowerCase();
     const seen = byId.get(key);
+    const heldBy = seen?.heldBy ?? device.heldBy;
     byId.set(key, {
       id: seen && seen.lastUsedAt > device.lastUsedAt ? seen.id : device.id,
       lastUsedAt: Math.max(seen?.lastUsedAt ?? 0, device.lastUsedAt),
       busy: (seen?.busy ?? false) || device.busy,
+      ...(heldBy ? { heldBy } : {}),
     });
   }
   return [...byId.values()];

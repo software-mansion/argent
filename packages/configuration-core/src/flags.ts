@@ -132,6 +132,7 @@ const PROJECT_MARKERS = [".argent", ".git", "package.json"];
 export interface FlagsPathOptions {
   cwd?: string;
   homeDir?: string;
+  argentHome?: string;
 }
 
 /**
@@ -158,7 +159,7 @@ export function resolveProjectRoot(startDir: string): string {
 
 export function getFlagsPath(scope: FlagScope, options: FlagsPathOptions = {}): string {
   if (scope === "global") {
-    return path.join(argentHomeDir({ homeDir: options.homeDir }), "flags.json");
+    return path.join(argentHomeDir(options), "flags.json");
   }
   const cwd = options.cwd ?? process.cwd();
   return path.join(resolveProjectRoot(cwd), ".argent", "flags.json");

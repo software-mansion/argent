@@ -99,6 +99,19 @@ describe("deviceUsage", () => {
     ]);
   });
 
+  it("adds the holder of a held device, and a held device no tool call used", () => {
+    const services = snapshot({ [`SimulatorServer:${UDID}`]: { lastUsedAt: 300 } });
+    const held = [
+      { device: UDID.toLowerCase(), session: "a", lastUsedAt: 100, busy: true, until: 900 },
+      { device: "emulator-5554", session: "b", lastUsedAt: 50, busy: false, until: 800 },
+    ];
+
+    expect(deviceUsage(services, held)).toEqual([
+      { id: UDID, lastUsedAt: 300, busy: true, heldBy: { session: "a", until: 900 } },
+      { id: "emulator-5554", lastUsedAt: 50, busy: false, heldBy: { session: "b", until: 800 } },
+    ]);
+  });
+
   it("reports a physical or remote UDID in upper case and a serial as its latest use spelled it", () => {
     const services = snapshot({
       "IosDeviceRunner:00008110-001a2b3c4d5e801e": { lastUsedAt: 100 },
