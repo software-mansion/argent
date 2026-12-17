@@ -93,14 +93,7 @@ function noDedicatedContainerError(
   );
 }
 
-interface VerifiedContainer {
-  /** Exact path returned by `simctl`, used for `defaults delete` so cfprefsd matches its cached domain path. */
-  reported: string;
-  /** Symlink-resolved path verified to be a per-app sandbox container, used for filesystem deletion. */
-  resolved: string;
-}
-
-async function dataContainer(udid: string, bundleId: string): Promise<VerifiedContainer> {
+async function dataContainer(udid: string, bundleId: string): Promise<string> {
   const container = await simctl(
     udid,
     ["get_app_container", udid, bundleId, "data"],
@@ -121,7 +114,7 @@ async function dataContainer(udid: string, bundleId: string): Promise<VerifiedCo
   ) {
     throw noDedicatedContainerError(udid, bundleId, container);
   }
-  return { reported: container, resolved };
+  return container;
 }
 
 /**
@@ -191,8 +184,8 @@ export const iosImpl: PlatformImpl<ClearAppDataServices, ClearAppDataParams, Cle
       ["privacy", udid, "reset", "all", bundleId],
       "ios_clear_app_data_privacy_reset"
     );
-    await clearPreferences(udid, container.reported);
-    await emptyContainer(udid, bundleId, container.resolved);
+    await clearPreferences(udid, container);
+    await emptyContainer(udid, bundleId, container);
     if (!resetKeychain) return { bundleId, cleared: true };
     await simctl(udid, ["keychain", udid, "reset"], "ios_clear_app_data_keychain_reset");
     return { bundleId, cleared: true, keychainReset: true };
