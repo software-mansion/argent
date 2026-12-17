@@ -1,3 +1,4 @@
+import { setTimeout as sleep } from "node:timers/promises";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { DeviceInfo, Registry } from "@argent/registry";
 import type { UiTree, UiTreeNode } from "../src/tools/ui-tree/index";
@@ -5,6 +6,7 @@ import type { UiTree, UiTreeNode } from "../src/tools/ui-tree/index";
 let screens: (UiTree | Error)[];
 let checks = 0;
 let reads = 0;
+let checkDelayMs = 0;
 vi.mock("../src/tools/ui-tree/ios", () => ({
   adaptAxTree: (tree: UiTree) => tree,
 }));
@@ -24,8 +26,10 @@ function screenAfterOpen(): UiTree {
 
 const registry = {
   resolveService: async () => ({
-    foregroundApp: async () => {
+    foregroundApp: async (timeoutMs = 5_000) => {
       checks++;
+      await sleep(Math.min(checkDelayMs, timeoutMs));
+      if (checkDelayMs > timeoutMs) throw new Error("ax-service query timed out: foreground_app");
       return { bundleId: "com.apple.Preferences", alertVisible: !!screenAfterOpen().alertVisible };
     },
     tree: async () => {
@@ -84,6 +88,7 @@ const open = (url: string) => openUrl.handler({}, { udid: "SIM", url }, device);
 beforeEach(() => {
   checks = 0;
   reads = 0;
+  checkDelayMs = 0;
 });
 
 describe("open-url pending system prompt", () => {
@@ -99,6 +104,12 @@ describe("open-url pending system prompt", () => {
 
   it("reports a prompt that shows after the first checks", async () => {
     screens = [targetApp, targetApp, openPrompt];
+    expect(await open("linkdemo://x")).toMatchObject({ opened: false, pendingAlert: { title } });
+  });
+
+  it("reports a prompt when the screen check answers after the poll window", async () => {
+    screens = [openPrompt];
+    checkDelayMs = 700;
     expect(await open("linkdemo://x")).toMatchObject({ opened: false, pendingAlert: { title } });
   });
 

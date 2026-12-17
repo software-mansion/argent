@@ -17,9 +17,14 @@ const PENDING_ALERT_NOTE =
 
 type Impl = PlatformImpl<OpenUrlServices, OpenUrlParams, OpenUrlResult>;
 
-function withinMs<T>(ms: number, work: Promise<T>): Promise<T | undefined> {
-  const timeUp = sleep(Math.max(0, ms)).then(() => undefined);
-  return Promise.race([work, timeUp]);
+async function withinMs<T>(ms: number, work: Promise<T>): Promise<T | undefined> {
+  const cancel = new AbortController();
+  const timeUp = sleep(ms, undefined, { signal: cancel.signal }).catch(() => undefined);
+  try {
+    return await Promise.race([work, timeUp]);
+  } finally {
+    cancel.abort();
+  }
 }
 
 async function axService(registry: Registry, device: DeviceInfo): Promise<AXServiceApi> {
@@ -41,12 +46,11 @@ async function readOpenPrompt(ax: AXServiceApi): Promise<PendingAlert | undefine
   }
 }
 
-async function alertVisible(ax: AXServiceApi, deadline: number): Promise<boolean> {
-  const check = ax
-    .foregroundApp(ALERT_WAIT_MS)
+function alertVisible(ax: AXServiceApi): Promise<boolean> {
+  return ax
+    .foregroundApp()
     .then((front) => front.alertVisible)
     .catch(() => false);
-  return (await withinMs(deadline - Date.now(), check)) ?? false;
 }
 
 async function waitForOpenPrompt(
@@ -56,10 +60,10 @@ async function waitForOpenPrompt(
   if (await isTvOsSimulator(device.id)) return undefined;
   const ax = await axService(registry, device);
   const deadline = Date.now() + ALERT_WAIT_MS;
-  let visible = await alertVisible(ax, deadline);
+  let visible = await alertVisible(ax);
   while (!visible && Date.now() + ALERT_POLL_MS < deadline) {
     await sleep(ALERT_POLL_MS);
-    visible = await alertVisible(ax, deadline);
+    visible = await alertVisible(ax);
   }
   return visible ? readOpenPrompt(ax) : undefined;
 }
