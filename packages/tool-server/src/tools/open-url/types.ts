@@ -5,6 +5,12 @@ export interface OpenUrlParams {
   bundleId?: string;
 }
 
+export interface PendingAlert {
+  title?: string;
+  message?: string;
+  buttons: string[];
+}
+
 export interface OpenUrlResult {
   opened: boolean;
   url: string;
@@ -13,6 +19,8 @@ export interface OpenUrlResult {
    * never on Chromium.
    */
   note?: string;
+  /** iOS simulator: the system prompt that holds the URL until it is answered. */
+  pendingAlert?: PendingAlert;
 }
 
 export type OpenUrlServices = Record<string, never>;
