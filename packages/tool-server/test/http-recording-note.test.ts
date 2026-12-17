@@ -7,6 +7,7 @@ import {
   buildScreenRecordingNote,
   clearActiveScreenRecording,
   getActiveScreenRecordings,
+  getScreenRecordingsOf,
   markScreenRecordingFinalized,
   registerActiveScreenRecording,
 } from "../src/utils/screen-recording-reminder";
@@ -164,6 +165,38 @@ describe("HTTP screen-recording reminder note", () => {
     expect(res.body.note).toContain("screen-recording-stop");
   });
 
+  it("gives a session's reminder only to that session", async () => {
+    registerActiveScreenRecording(UDID, Date.now(), 180, "agent-a");
+    handle = createHttpApp(stubRegistry());
+    const call = (session?: string) => {
+      const req = request(handle.app).post("/tools/test-tool");
+      return (session ? req.set("x-argent-session", session) : req).send({}).expect(200);
+    };
+
+    const own = await call("agent-a");
+    expect(own.body.note).toContain(`device ${UDID}`);
+    expect(own.body.note).not.toContain("another agent");
+
+    expect((await call("agent-b")).body).not.toHaveProperty("note");
+    expect((await call()).body).not.toHaveProperty("note");
+  });
+
+  it("gives a reminder started without a session only to callers without one", async () => {
+    registerActiveScreenRecording(UDID, Date.now(), 180);
+    handle = createHttpApp(stubRegistry());
+
+    const sessionless = await request(handle.app).post("/tools/test-tool").send({}).expect(200);
+    expect(sessionless.body.note).toContain(`device ${UDID}`);
+    expect(sessionless.body.note).toContain("another agent");
+
+    const withSession = await request(handle.app)
+      .post("/tools/test-tool")
+      .set("x-argent-session", "agent-b")
+      .send({})
+      .expect(200);
+    expect(withSession.body).not.toHaveProperty("note");
+  });
+
   it("does NOT include a note on tool error responses", async () => {
     registerActiveScreenRecording(UDID, Date.now(), 180);
     const errorRegistry = {
@@ -207,6 +240,13 @@ describe("screen-recording reminder state & note builder", () => {
 
     clearActiveScreenRecording(UDID);
     expect(getActiveScreenRecordings()).toHaveLength(0);
+  });
+
+  it("treats an empty session like no session", () => {
+    registerActiveScreenRecording(UDID, 1_000, 180, "");
+    expect(getActiveScreenRecordings()[0]?.session).toBeUndefined();
+    expect(getScreenRecordingsOf("")).toHaveLength(1);
+    expect(getScreenRecordingsOf(undefined)).toHaveLength(1);
   });
 
   it("marking an unknown device as finalized is a no-op", () => {

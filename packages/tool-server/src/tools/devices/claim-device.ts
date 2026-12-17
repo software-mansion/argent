@@ -27,7 +27,9 @@ const zodSchema = z
       .min(0)
       .max(MAX_WAIT_SECONDS)
       .default(0)
-      .describe("How long to wait for another session to free the device before DEVICE_IN_USE."),
+      .describe(
+        `How long to wait, at most ${MAX_WAIT_SECONDS} s, for another session to free the device before DEVICE_IN_USE.`
+      ),
   })
   .strict();
 
@@ -75,6 +77,11 @@ async function assertClaimable(registry: Registry, udid: string, device: string)
   }
 }
 
+function afterWaiting(error: DeviceInUseError, waitedMs: number): DeviceInUseError {
+  error.message = `Still in use after waiting ${Math.round(waitedMs / 1_000)} s. ${error.message}`;
+  return error;
+}
+
 export function createClaimDeviceTool(
   registry: Registry
 ): ToolDefinition<Params, ClaimDeviceResult> {
@@ -103,7 +110,10 @@ export function createClaimDeviceTool(
       ctx.signal?.throwIfAborted();
       const waitMs = Math.max(0, params.waitSeconds * 1_000 - (Date.now() - startedAt));
       const claim = await deviceClaims.claimWithin(ctx.session, [device], waitMs, ctx.signal);
-      if (!claim.ok) throw new DeviceInUseError(claim.device, ctx.session, claim.hold);
+      if (!claim.ok) {
+        const error = new DeviceInUseError(claim.device, ctx.session, claim.hold);
+        throw params.waitSeconds > 0 ? afterWaiting(error, Date.now() - startedAt) : error;
+      }
       claim.done(true);
       if (params.hold) deviceClaims.holdUntilRelease(ctx.session, device);
       return { claimed: device, hold: deviceClaims.isHeldUntilRelease(device) };

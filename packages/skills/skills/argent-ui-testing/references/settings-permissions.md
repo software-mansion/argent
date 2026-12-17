@@ -21,5 +21,6 @@ The first matching row wins.
 - **iOS simulator only on Apple platforms.** A physical iPhone has no host-side TCC switch, so the tool does not apply there.
 - **A pre-launch `deny` suppresses the prompt on iOS only.** On iOS a TCC denial answers the app's request, so no dialog appears. On Android a `deny` clears the grant but sets no "user-fixed" flag, so the app's next request still shows the system dialog: a pre-launch `deny` there tests the revoked _state_, not a suppressed prompt.
 - **Android `reset` below API 33 can't clear "don't ask again".** It revokes the grant, but clearing the user-fixed flag needs Android 13 / API 33+, so the dialog may stay suppressed on older devices.
+- **iOS stores a change for an app that is not installed yet.** A grant or deny applies once the app installs, and the result's `note` says the app is missing; check the bundle id if you expected it installed. Location grants still need the app installed first.
 - **Set permissions before `launch-app`.** A change can terminate a running app; if you change one while it runs, `restart-app` afterwards.
 - **Android `location-always`**: a `grant` also adds fine and coarse location, since background alone can't read location.

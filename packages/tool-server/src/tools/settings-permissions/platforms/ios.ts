@@ -59,7 +59,7 @@ const NON_TCC_GRANT_NEEDS_INSTALL: ReadonlySet<PermissionName> = new Set([
 // Lets one handler serve local (`xcrun simctl`) and remote (`sim-remote`) sims
 // without an `isRemote` branch. Only local can probe install state
 // (`get_app_container`); sim-remote has no such verb, so it omits the probe and
-// the location pre-grant guard is skipped there.
+// the location pre-grant guard and the not-installed note are skipped there.
 interface IosPrivacyBackend {
   run(udid: string, simctlAction: string, service: string, bundleId: string): Promise<void>;
   /**
@@ -103,6 +103,19 @@ const remoteBackend: IosPrivacyBackend = {
   run: remoteSimctlPrivacy,
 };
 
+function notInstalledNote(
+  bundleId: string,
+  udid: string,
+  action: PermissionAction,
+  permission: PermissionName
+): string {
+  const outcome =
+    action === "reset" || NON_TCC_GRANT_NEEDS_INSTALL.has(permission)
+      ? "Nothing is stored for it now."
+      : "The change is stored and applies once an app with this bundle id is installed.";
+  return `${bundleId} is not installed on ${udid}. ${outcome} Check the bundle id if you expected an installed app.`;
+}
+
 function buildIosHandler(
   backend: IosPrivacyBackend
 ): PlatformImpl<
@@ -128,25 +141,22 @@ function buildIosHandler(
       );
     }
 
+    const installed = await backend.isInstalled?.(udid, bundleId);
     // A pre-install location grant silently records nothing, so reject it up
-    // front instead of reporting a success that never happened.
-    if (action === "grant" && NON_TCC_GRANT_NEEDS_INSTALL.has(permission) && backend.isInstalled) {
-      const installed = await backend.isInstalled(udid, bundleId);
-      // An undefined verdict falls through so the privacy call reports the real
-      // cause.
-      if (installed === false) {
-        throw new FailureError(
-          `Cannot grant '${permission}' to ${bundleId} on ${udid}: the app is not installed. ` +
-            `Location authorization isn't stored in TCC and isn't applied to a bundle id until the app ` +
-            `exists on the device, so a pre-install grant would silently do nothing — install the app first, then grant.`,
-          {
-            error_code: FAILURE_CODES.IOS_SETTINGS_PERMISSION_FAILED,
-            failure_stage: "ios_settings_permission_app_not_installed",
-            failure_area: "tool_server",
-            error_kind: "not_found",
-          }
-        );
-      }
+    // front instead of reporting a success that never happened. An undefined
+    // verdict falls through so the privacy call reports the real cause.
+    if (action === "grant" && NON_TCC_GRANT_NEEDS_INSTALL.has(permission) && installed === false) {
+      throw new FailureError(
+        `Cannot grant '${permission}' to ${bundleId} on ${udid}: the app is not installed. ` +
+          `Location authorization isn't stored in TCC and isn't applied to a bundle id until the app ` +
+          `exists on the device, so a pre-install grant would silently do nothing — install the app first, then grant.`,
+        {
+          error_code: FAILURE_CODES.IOS_SETTINGS_PERMISSION_FAILED,
+          failure_stage: "ios_settings_permission_app_not_installed",
+          failure_area: "tool_server",
+          error_kind: "not_found",
+        }
+      );
     }
 
     const applied: string[] = [];
@@ -196,6 +206,9 @@ function buildIosHandler(
       permission,
       bundleId,
       applied,
+      ...(installed === false
+        ? { note: notInstalledNote(bundleId, udid, action, permission) }
+        : {}),
     };
   };
 }
