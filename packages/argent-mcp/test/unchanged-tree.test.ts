@@ -496,6 +496,27 @@ describe("formatTreeDiff", () => {
   it("finds no diff when only a single trailing newline differs", () => {
     expect(formatTreeDiff(LONG_TREE, `${LONG_TREE}\n`)).toBeNull();
   });
+
+  it("lists refs that changed on unchanged lines in one line", () => {
+    const post = (likes: string, reply: string, like: string) =>
+      [
+        `  AXStaticText "${likes}" @(0.3,0.22)`,
+        `  [${reply}] AXButton "Reply" @(0.3,0.25)`,
+        `  [${like}] AXButton "Like" @(0.6,0.25)`,
+      ].join("\n");
+    const before = `${LONG_TREE}\n${post("3 likes", "e5", "e6")}`;
+    const after = `${LONG_TREE}\n${post("4 likes", "e9", "e10")}`;
+
+    expect(formatTreeDiff(before, after)).toBe(
+      [
+        `  ${LONG_TREE.split("\n").at(-1)}`,
+        '-   AXStaticText "3 likes" @(0.3,0.22)',
+        '+   AXStaticText "4 likes" @(0.3,0.22)',
+        '    [e9] AXButton "Reply" @(0.3,0.25)',
+        "~ refs renumbered: e5 -> e9, e6 -> e10",
+      ].join("\n")
+    );
+  });
 });
 
 describe("unchangedTreeNote", () => {

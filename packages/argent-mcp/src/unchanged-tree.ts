@@ -278,16 +278,71 @@ function splitTreeLines(tree: string): string[] {
   return stripTrailingNewline(tree).split("\n");
 }
 
+const ELEMENT_REF_RE = /^(\s*)\[(e\d+)\] /;
+
+function refOf(line: string): string | undefined {
+  return ELEMENT_REF_RE.exec(line)?.[2];
+}
+
+function withoutRef(line: string): string {
+  return line.replace(ELEMENT_REF_RE, "$1");
+}
+
+interface RefDiff {
+  ops: EditOp[];
+  /** `old -> new` for lines that kept their text and place under a new ref. */
+  renumbered: string[];
+}
+
+/**
+ * Puts the refs back into a diff of lines compared without them. A line that
+ * only gained or lost its ref is a change; one that only changed its ref is
+ * not, and is listed as renumbered.
+ */
+function withRefs(
+  ops: readonly EditOp[],
+  before: readonly string[],
+  after: readonly string[]
+): RefDiff {
+  const diff: RefDiff = { ops: [], renumbered: [] };
+  let i = 0;
+  let j = 0;
+  for (const op of ops) {
+    if (op.kind === "del") diff.ops.push({ kind: "del", line: before[i++]! });
+    else if (op.kind === "ins") diff.ops.push({ kind: "ins", line: after[j++]! });
+    else {
+      const was = refOf(before[i]!);
+      const now = refOf(after[j]!);
+      if (was !== now && (!was || !now)) {
+        diff.ops.push({ kind: "del", line: before[i]! }, { kind: "ins", line: after[j]! });
+      } else {
+        if (was !== now) diff.renumbered.push(`${was} -> ${now}`);
+        diff.ops.push({ kind: "eq", line: after[j]! });
+      }
+      i++;
+      j++;
+    }
+  }
+  return diff;
+}
+
 /**
  * An order-preserving `-` / `+` line diff (with surrounding context) from
- * `base` to `next`, without a header. Null when the trees are identical, when
- * line edits exceed the bound, or when the diff exceeds `MAX_DIFF_RATIO` of
- * `next`.
+ * `base` to `next`, without a header, then one line of the refs that changed
+ * on unchanged lines. Null when the trees are identical, when line edits
+ * exceed the bound, or when the diff exceeds `MAX_DIFF_RATIO` of `next`.
  */
 export function formatTreeDiff(base: string, next: string): string | null {
-  const ops = diffLines(splitTreeLines(base), splitTreeLines(next));
-  if (ops === null || ops.every((op) => op.kind === "eq")) return null;
-  const text = renderHunks(ops).join("\n");
+  const before = splitTreeLines(base);
+  const after = splitTreeLines(next);
+  const compared = diffLines(before.map(withoutRef), after.map(withoutRef));
+  if (compared === null) return null;
+  const { ops, renumbered } = withRefs(compared, before, after);
+  const changed = ops.some((op) => op.kind !== "eq");
+  if (!changed && renumbered.length === 0) return null;
+  const renumberedLine =
+    renumbered.length > 0 ? [`~ refs renumbered: ${renumbered.join(", ")}`] : [];
+  const text = [...(changed ? renderHunks(ops) : []), ...renumberedLine].join("\n");
   return fitsRatio(text, next) ? text : null;
 }
 

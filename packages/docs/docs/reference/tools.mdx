@@ -687,7 +687,7 @@ Argent does not repeat an element tree that the agent already has. Each element 
 
 - When the two are identical, the result contains a note in place of the element tree. The note gives the id of the last element tree and the tool that returned it.
 - When some elements changed, the result contains the changes that `describe` returns with `changes: true`: each line shows the element as the element tree prints it, with `+` for an element that appeared, `-` for an element that went, and `~` for an element that stayed and changed. Elements that kept their place and changed only their ref share one line, such as `~ refs renumbered: e4 -> e9, e5 -> e10`. The changes have a new `Tree id` and name the id of the element tree they change.
-- In these cases, the result contains a line diff against that id instead, with `-` lines that are gone and `+` lines that are new:
+- In these cases, the result contains a line diff against that id instead, with `-` lines that are gone and `+` lines that are new, and the same line of renumbered refs for lines that changed only their ref:
   - `describe` returns no changes.
   - `describe` cut its changes short, elements moved or changed size, or the nesting, the root, or the software keyboard changed.
   - The changes compare against another element tree, for example after a parallel call on the same device.
