@@ -41,12 +41,12 @@ When `argent link` or `ARGENT_TOOLS_URL` names a remote tool-server, the client 
 
 `createArgentClient(options?)` takes these options. Each option replaces the environment variable that it names, for this client only:
 
-| Option      | Replaces                             | Description                                                                                                                                                       |
-| ----------- | ------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `homeDir`   | `ARGENT_HOME_DIR`                    | The [Argent home](/docs/reference/configuration#argent-home). The client uses the link and the tool-server of this home. It starts the tool-server when none runs |
-| `toolsUrl`  | `ARGENT_TOOLS_URL` and `argent link` | The URL of the tool-server to call                                                                                                                                |
-| `authToken` | `ARGENT_AUTH_TOKEN`                  | The token of the tool-server that `toolsUrl` names                                                                                                                |
-| `session`   | `ARGENT_SESSION`                     | The session of each call. See [Device claims](/docs/reference/tools#device-claims)                                                                                |
+| Option      | Replaces                             | Description                                                                                                                                                                                            |
+| ----------- | ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `homeDir`   | `ARGENT_HOME_DIR`                    | The [Argent home](/docs/reference/configuration#argent-home). The client uses the link and the tool-server of this home, also when `ARGENT_TOOLS_URL` is set. It starts the tool-server when none runs |
+| `toolsUrl`  | `ARGENT_TOOLS_URL` and `argent link` | The URL of the tool-server to call. Takes precedence over `homeDir`                                                                                                                                    |
+| `authToken` | `ARGENT_AUTH_TOKEN`                  | The token of the tool-server that `toolsUrl` names                                                                                                                                                     |
+| `session`   | `ARGENT_SESSION`                     | The session of each call. See [Device claims](/docs/reference/tools#device-claims)                                                                                                                     |
 
 One client can make calls for several sessions. Give the session of each call in `options.session` of `callTool`:
 
@@ -62,11 +62,11 @@ await argent.stopServer(); // stops the tool-server of /path/to/app/argent-home
 
 `createArgentClient(options?)` returns an `ArgentClient` with these methods:
 
-| Method                            | Description                                                                                                                                                                                            |
-| --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `listTools(options?)`             | Returns the tools: `name`, `description`, and `inputSchema` (a JSON Schema of the arguments). The list omits the old names of renamed tools. `options.signal` stops the call                           |
-| `callTool(name, args?, options?)` | Calls one tool and returns `{ data, note?, failure? }`. See [Call results](#call-results)                                                                                                              |
-| `stopServer()`                    | Stops the local tool-server of the installed package in the Argent home of the client, like `argent server stop`. Resolves to `false` when no tool-server runs. The next call starts a new tool-server |
+| Method                            | Description                                                                                                                                                                  |
+| --------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `listTools(options?)`             | Returns the tools: `name`, `description`, and `inputSchema` (a JSON Schema of the arguments). The list omits the old names of renamed tools. `options.signal` stops the call |
+| `callTool(name, args?, options?)` | Calls one tool and returns `{ data, note?, failure? }`. See [Call results](#call-results)                                                                                    |
+| `stopServer()`                    | Stops the local tool-server of the installed package, like `argent server stop`. Resolves to `false` when no tool-server runs. The next call starts a new tool-server        |
 
 `callTool` takes these options:
 
@@ -114,12 +114,7 @@ const usage = await getDeviceUsage();
 const recent = usage.filter((d) => d.busy || Date.now() - d.lastUsedAt < 10 * 60_000);
 ```
 
-When a session holds a device with `claim-device` and `hold`, the entry of the device has `heldBy`:
-
-| Field            | Value                                                                                         |
-| ---------------- | --------------------------------------------------------------------------------------------- |
-| `heldBy.session` | The session that holds the device                                                             |
-| `heldBy.until`   | The time when the hold ends if the session makes no call to the device, in epoch milliseconds |
+When a session holds a device with `claim-device` and `hold`, the entry of the device has `heldBy`: `session`, the session that holds the device, and `until`, the time when the hold ends if the session makes no call to the device, in epoch milliseconds.
 
 ## TypeScript
 
