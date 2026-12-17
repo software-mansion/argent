@@ -370,7 +370,7 @@ export function tapCoverAt(
 /**
  * Give `coveredBy` to each leaf whose center, where the runner taps, goes to
  * an unrelated receiver ({@link tapCoverAt}). A receiver in the input method's
- * window gives no mark: `stampKeyboardCovers` names the keyboard after this
+ * window gives a leaf outside it no mark: `stampKeyboardCovers` names the keyboard after this
  * pass, as the tap refusal sees it. `leaves` maps each emitted leaf to its
  * view.
  */
