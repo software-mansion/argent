@@ -45,7 +45,7 @@ const zodSchema = z.object({
     .enum(["get", "accept", "dismiss", "press"])
     .optional()
     .describe(
-      'get: read the dialog. accept: press its affirmative button (Allow While Using App, Allow, OK). dismiss: press its negative button (Don\'t Allow, Deny, Cancel) or Wait, else a lone OK, else Android back; never a lone Delete or other action. press: press `button`. Default "press" with `button`, else "get".'
+      'get: read the dialog. accept: press its affirmative button (Allow While Using App, Allow, OK). dismiss: press its negative button (Don\'t Allow, Deny, Cancel), or Wait on an "isn\'t responding" dialog, else a lone OK, else Android back; never a lone Delete or other action. press: press `button`. Default "press" with `button`, else "get".'
     ),
   button: z.string().min(1).optional().describe('Button label to press with action "press".'),
 });
