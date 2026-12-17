@@ -9,7 +9,7 @@ import { getDescribeTapPoint } from "../describe/contract";
 import { iosRequires } from "../describe/platforms/ios";
 import { androidRequires } from "../describe/platforms/android";
 import { readIosUiTree } from "../ui-tree/ios";
-import { readAndroidUiTree } from "../ui-tree/android";
+import { readAndroidScreen } from "../ui-tree/android";
 import {
   findAndroidAlert,
   findButtonByLabel,
@@ -45,7 +45,7 @@ const zodSchema = z.object({
     .enum(["get", "accept", "dismiss", "press"])
     .optional()
     .describe(
-      'get: read the dialog. accept: press its affirmative button (Allow While Using App, Allow, OK). dismiss: press its negative button (Don\'t Allow, Deny, Cancel), else a lone OK, else Android back; never a lone Delete or other action. press: press `button`. Default "press" with `button`, else "get".'
+      'get: read the dialog. accept: press its affirmative button (Allow While Using App, Allow, OK). dismiss: press its negative button (Don\'t Allow, Deny, Cancel), else a lone OK, else Android back; never Delete or another action. press: press `button`. Default "press" with `button`, else "get".'
     ),
   button: z
     .string()
@@ -192,8 +192,11 @@ Returns { present, title, message, buttons, source, pressed, closed }. closed: f
       android: {
         requires: androidRequires,
         handler: async (_services, params, device) => {
-          const read = async () =>
-            findAndroidAlert(nonEmptyTree(await readAndroidUiTree(registry, device)));
+          const read = async () => {
+            const screen = await readAndroidScreen(registry, device);
+            nonEmptyTree(screen.tree);
+            return findAndroidAlert(screen);
+          };
           return handleAlert(registry, params, read);
         },
       },
