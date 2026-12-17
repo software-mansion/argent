@@ -116,6 +116,7 @@ function bootIdentity(device: string): Promise<string | null> {
 interface Claim {
   device: string;
   session: string;
+  claimedAt: number;
   lastUsedAt: number;
   activeCalls: number;
   boot: Promise<string | null>;
@@ -131,8 +132,12 @@ interface Waiter {
   session: string;
 }
 
-/** Why a call to a device was refused. */
-export type Refusal = "held" | "waited-for" | "busy";
+/** Another session's live claim on a device of this tool-server. */
+export interface Holder {
+  session: string;
+  since: number;
+  hold: Hold;
+}
 
 export type ClaimResult =
   | { ok: true; done: (succeeded?: boolean, result?: unknown) => void }
@@ -319,11 +324,18 @@ export class DeviceClaims implements LeaseHolder {
     return [...this.claims.keys()].some((key) => this.isHeldUntilRelease(key));
   }
 
-  /** Why a call from `session` to `device` is refused. */
-  refusal(device: string, session?: string): Refusal {
-    if (this.isHeldUntilRelease(device)) return "held";
-    const waiters = this.waiters.get(foldCase(device)) ?? [];
-    return waiters.some((waiter) => waiter.session !== session) ? "waited-for" : "busy";
+  /** The live claim of a session other than `session` on `device`. */
+  holderOf(device: string, session?: string): Holder | undefined {
+    const claim = this.liveClaim(device);
+    const hold = this.holdOf(device);
+    if (!claim || claim.session === session || !hold) return undefined;
+    return { session: claim.session, since: claim.claimedAt, hold };
+  }
+
+  /** The session first in line for `device`, unless it is `session`. */
+  waiterFor(device: string, session?: string): string | undefined {
+    const first = this.waiters.get(foldCase(device))?.[0];
+    return first?.session === session ? undefined : first?.session;
   }
 
   /**
@@ -432,6 +444,7 @@ export class DeviceClaims implements LeaseHolder {
   holdOf(device: string): Hold | undefined {
     const claim = this.liveClaim(device);
     if (!claim) return this.withoutSession.has(device) ? { until: "call" } : undefined;
+    if (claim.released) return { until: "call" };
     if (claim.untilRelease) {
       const inMs = this.endOf(claim) - this.now();
       return {
@@ -503,8 +516,7 @@ export class DeviceClaims implements LeaseHolder {
   }
 
   private waitedForByAnother(session: string, device: string): boolean {
-    const first = this.waiters.get(foldCase(device))?.[0];
-    return first !== undefined && first.session !== session;
+    return this.waiterFor(device, session) !== undefined;
   }
 
   private enqueue(waiter: Waiter, devices: readonly string[]): void {
@@ -548,6 +560,7 @@ export class DeviceClaims implements LeaseHolder {
     const claim = existing ?? {
       device,
       session,
+      claimedAt: this.now(),
       lastUsedAt: this.now(),
       activeCalls: 0,
       boot: this.identify(device),
@@ -647,16 +660,12 @@ export function deviceInUseMessage(device: string, session?: string, hold?: Hold
       `${holdEnd(hold)} Pick another device from list-devices, retry later, or ask the user.`
     );
   }
-  const refusal = deviceClaims.refusal(device, session);
-  if (refusal === "held") {
+  const holder = deviceClaims.holderOf(device, session);
+  const waiter = deviceClaims.waiterFor(device, session);
+  if (holder) return heldHereMessage(device, holder, waiter);
+  if (waiter !== undefined) {
     return (
-      `Device ${device} is held by another Argent session until that session calls release-device or leaves the device idle for ${HELD_IDLE_MINUTES} min. ` +
-      `Pick another device from list-devices or ask the user.`
-    );
-  }
-  if (refusal === "waited-for") {
-    return (
-      `Another Argent session is waiting for device ${device} and gets it next. ` +
+      `Argent session ${waiter} is waiting for device ${device} and gets it next. ` +
       `Pick another device from list-devices or ask the user.`
     );
   }
@@ -664,6 +673,30 @@ export function deviceInUseMessage(device: string, session?: string, hold?: Hold
     `Device ${device} is in use by another Argent session. Pick another device from list-devices, ` +
     `retry after ${CLAIM_IDLE_SECONDS} s (the claim ends once the device is idle that long), or ask the user.`
   );
+}
+
+function heldHereMessage(
+  device: string,
+  { session, since, hold }: Holder,
+  waiter: string | undefined
+): string {
+  const by = `Device ${device} has been claimed by Argent session ${session} since ${isoSeconds(since)}`;
+  const held = hold.until === "idle" && hold.untilRelease === true;
+  const claim = held
+    ? `${by}, held with claim-device. It lapses in ${duration(hold.inMs)} unless that session calls release-device sooner or uses the device again.`
+    : `${by} through its tool calls. ${holdEnd(hold)}`;
+  if (waiter !== undefined) {
+    return (
+      `${claim} Argent session ${waiter} is waiting for it and gets it next. ` +
+      `Pick another device from list-devices or ask the user.`
+    );
+  }
+  if (held) return `${claim} Pick another device from list-devices or ask the user.`;
+  return `${claim} Pick another device from list-devices, retry then, or ask the user.`;
+}
+
+function isoSeconds(ms: number): string {
+  return new Date(ms).toISOString().replace(/\.\d+Z$/, "Z");
 }
 
 function holdEnd(hold: Hold): string {

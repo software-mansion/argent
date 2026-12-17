@@ -1,6 +1,7 @@
 import type { DescribeFrame } from "../describe/contract";
 import type { UiTree, UiTreeNode } from "../ui-tree/index";
 import { isSystemDialogWindow } from "../ui-tree/android";
+import { FULL_SCREEN, intersect } from "../ui-tree/ios";
 import { InvalidToolInputError } from "../../utils/capability";
 
 export interface AlertButton {
@@ -18,6 +19,8 @@ export interface FoundAlert {
   source: "system" | "app";
   /** Closes the dialog without pressing any of its buttons. */
   cancel?: AlertButton;
+  /** A popover that a tap outside it closes, where the keyboard leaves no point above or below it to tap. */
+  coveredOutside?: true;
 }
 
 export type AlertAction = "accept" | "dismiss";
@@ -38,6 +41,8 @@ const SCREEN_EDGE = 0.03;
 // Keeps a tap outside a popover off the status bar and the home indicator.
 const OUTSIDE_TAP_MIN_Y = 0.12;
 const OUTSIDE_TAP_MAX_Y = 0.88;
+// Keeps it off the edge of the keyboard: where the popover meets the keyboard, a tap between them hits either.
+const OUTSIDE_TAP_KEYBOARD_GAP = 0.01;
 
 const BAR_TYPES = new Set(["NavigationBar", "TabBar"]);
 
@@ -161,20 +166,57 @@ function spans(frame: DescribeFrame, y: number): boolean {
   return y >= frame.y && y <= frame.y + frame.height;
 }
 
-function outsideTap(root: UiTreeNode, popover: UiTreeNode): AlertButton | undefined {
+function holdsScreen(frame: DescribeFrame): boolean {
+  return frame.x <= 0 && frame.y <= 0 && frame.x + frame.width >= 1 && frame.y + frame.height >= 1;
+}
+
+/**
+ * The top edge of what the app draws in the windows in front of the popover's
+ * window: the keyboard, with its predictions bar and the app's input accessory,
+ * docked at the bottom. A tap there or below lands on them, not on the region
+ * that closes the popover. Their windows and some containers hold the whole
+ * screen and draw nothing of their own. A frame counts only within its
+ * ancestors' frames: a container in the predictions bar reaches far above the
+ * bar. 1 when nothing is in front.
+ */
+function frontTop(root: UiTreeNode, popover: UiTreeNode): number {
+  const own = root.children.findIndex((window) => findNode([window], (node) => node === popover));
+  if (own < 0) return 1;
+  let top = 1;
+  const walk = (node: UiTreeNode, clip: DescribeFrame): void => {
+    const frame = visibleFrame(node);
+    const shown = frame ? intersect(frame, clip) : clip;
+    if (!shown) return;
+    if (frame && !holdsScreen(shown)) top = Math.min(top, shown.y);
+    for (const child of node.children) walk(child, shown);
+  };
+  for (const window of root.children.slice(own + 1)) walk(window, FULL_SCREEN);
+  return top;
+}
+
+function outsideTap(
+  root: UiTreeNode,
+  popover: UiTreeNode
+): Pick<FoundAlert, "cancel" | "coveredOutside"> {
   const frame = popover.frame;
-  if (!frame || !findNode([root], (node) => node.identifier === DISMISS_REGION_ID)) {
-    return undefined;
-  }
+  if (!frame || !findNode([root], (node) => node.identifier === DISMISS_REGION_ID)) return {};
+  const front = frontTop(root, popover);
   const bottom = frame.y + frame.height;
   const above = frame.y / 2;
-  const below = (bottom + 1) / 2;
+  const below = (bottom + front) / 2;
   const bars = barFrames(root);
-  const y = (frame.y >= 1 - bottom ? [above, below] : [below, above])
+  const y = (frame.y >= front - bottom ? [above, below] : [below, above])
     .map((middle) => Math.min(OUTSIDE_TAP_MAX_Y, Math.max(OUTSIDE_TAP_MIN_Y, middle)))
-    .find((y) => !spans(frame, y) && !bars.some((bar) => spans(bar, y)));
-  if (y === undefined) return undefined;
-  return { label: "outside the popover", frame: { x: 0.5, y, width: 0, height: 0 } };
+    .find(
+      (y) =>
+        y <= front - OUTSIDE_TAP_KEYBOARD_GAP &&
+        !spans(frame, y) &&
+        !bars.some((bar) => spans(bar, y))
+    );
+  // With nothing in front, the popover itself or the bars take both points: no
+  // keyboard to blame, so dismiss falls back to the buttons as for any dialog.
+  if (y === undefined) return front < 1 ? { coveredOutside: true } : {};
+  return { cancel: { label: "outside the popover", frame: { x: 0.5, y, width: 0, height: 0 } } };
 }
 
 /** The subtrees after the last covered node: what the accessibility service found covering the app. */
@@ -205,8 +247,7 @@ function dialogIn(root: UiTreeNode): FoundAlert | undefined {
   const dialog = findDialog(root);
   const alert = dialog && toAlert([dialog.node], sourceOf(root));
   if (!dialog || !alert) return undefined;
-  const cancel = dialog.popover && outsideTap(root, dialog.popover);
-  return cancel ? { ...alert, cancel } : alert;
+  return dialog.popover ? { ...alert, ...outsideTap(root, dialog.popover) } : alert;
 }
 
 /**
@@ -244,6 +285,7 @@ const ANDROID_DIALOG_IDS = new Set([
 ]);
 
 const ANDROID_DIALOG_PANEL_ID = /:id\/(alertTitle|select_dialog_listview)$/;
+const ANDROID_LIST_ID = /:id\/select_dialog_listview$/;
 const ANDROID_PROGRESS_ID = "android:id/progress";
 
 const ANDROID_BACK_KEY: AlertButton = {
@@ -305,7 +347,10 @@ export function findAndroidAlert(tree: UiTree): FoundAlert | undefined {
     if (!dialog && !floats(root.frame)) continue;
     const source = system ? "system" : "app";
     const alert = withAndroidTexts(readAlert([root], source), root);
-    if (alert.buttons.length > 0) return dialog ? { ...alert, cancel: ANDROID_BACK_KEY } : alert;
+    if (alert.buttons.length > 0) {
+      const buttons = [...listChoices(root, { checkable: false }), ...alert.buttons];
+      return dialog ? { ...alert, buttons, cancel: ANDROID_BACK_KEY } : { ...alert, buttons };
+    }
     if (holdsId(root, isButtonlessDialogId)) return buttonlessDialog(root, source);
   }
   return undefined;
@@ -319,6 +364,32 @@ function labelOf(root: UiTreeNode, test: (id: string) => boolean): string | unde
   return node && readable(node.label);
 }
 
+/** A row of a single-choice or multi-choice list: it holds a radio button or a check box. */
+function isCheckable(row: UiTreeNode): boolean {
+  return Boolean(findNode([row], (n) => n.checked !== undefined));
+}
+
+/**
+ * The rows of a list dialog. Tapping a row of a setItems list answers the
+ * dialog, as an iOS action sheet's buttons do, so the rows count as its buttons.
+ * With `checkable: false`, the rows of a single-choice or multi-choice list are
+ * left out: in a dialog with buttons they are form state, and a button answers.
+ */
+function listChoices(root: UiTreeNode, { checkable }: { checkable: boolean }): AlertButton[] {
+  const list = findNode(
+    [root],
+    (n) => n.identifier !== undefined && ANDROID_LIST_ID.test(n.identifier)
+  );
+  return (list?.children ?? []).flatMap((row) => {
+    // A row that is already a Button was collected into `alert.buttons`.
+    if (row.covered || isButton(row)) return [];
+    const frame = visibleFrame(row);
+    const label = readable(row.label) ?? collect([row]).texts[0];
+    if (!frame || !label || (!checkable && isCheckable(row))) return [];
+    return [{ label, frame, ...(row.disabled ? { disabled: true } : {}) }];
+  });
+}
+
 /** Only the texts with dialog ids: the other texts are list choices or a changing percentage. */
 function buttonlessDialog(root: UiTreeNode, source: FoundAlert["source"]): FoundAlert {
   const texts = [
@@ -329,7 +400,7 @@ function buttonlessDialog(root: UiTreeNode, source: FoundAlert["source"]): Found
   return {
     ...(title !== undefined ? { title } : {}),
     ...(message !== undefined ? { message } : {}),
-    buttons: [],
+    buttons: listChoices(root, { checkable: true }),
     source,
     cancel: ANDROID_BACK_KEY,
   };
@@ -414,7 +485,9 @@ function assertEnabled(button: AlertButton): AlertButton {
 }
 
 function tapsOutsidePopover(alert: FoundAlert): boolean {
-  return alert.cancel !== undefined && alert.cancel.key === undefined;
+  return (
+    alert.coveredOutside === true || (alert.cancel !== undefined && alert.cancel.key === undefined)
+  );
 }
 
 function onlyButton(alert: FoundAlert, action: AlertAction): AlertButton | undefined {
@@ -439,6 +512,11 @@ export function pickButton(alert: FoundAlert, action: AlertAction): AlertButton 
     if (match) return assertEnabled(match);
   }
   if (action === "dismiss" && alert.cancel) return alert.cancel;
+  if (action === "dismiss" && alert.coveredOutside) {
+    throw new InvalidToolInputError(
+      `Nothing was tapped: the keyboard and the bars leave no point above or below the popover to tap. Hide the keyboard and call alert again, or use action "press" with one of the buttons: ${buttonList(alert)}.`
+    );
+  }
   const next = alert.buttons.length > 0 ? ' Use action "press" with one of them.' : "";
   throw new InvalidToolInputError(
     `No button of the alert reads as "${action}". Buttons: ${buttonList(alert)}.${next}`
