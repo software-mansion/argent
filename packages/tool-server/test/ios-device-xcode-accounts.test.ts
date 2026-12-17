@@ -2,23 +2,26 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { xcodeAccountTeamIds } from "../src/utils/ios-device/xcode-accounts";
 
 // `defaults read com.apple.dt.Xcode <key>` output, as macOS prints it.
-const SIGNED_IN = `{
-    "IDE.Identifiers.Prod" =     (
-                {
-            identifier = "0C1D2E3F-4A5B-6C7D-8E9F-0A1B2C3D4E5F";
+const PERSONAL = "0C1D2E3F-4A5B-6C7D-8E9F-0A1B2C3D4E5F";
+const COMPANY = "9F8E7D6C-5B4A-3F2E-1D0C-BA9876543210";
+
+function accountList(...identifiers: string[]): string {
+  const entries = identifiers.map(
+    (id) => `                {
+            identifier = "${id}";
             username = "dev@example.com";
-        }
-    );
-}
-`;
-const SIGNED_OUT = `{
+        }`
+  );
+  return `{
     "IDE.Identifiers.Prod" =     (
-    );
+${entries.join(",\n")}${entries.length > 0 ? "\n" : ""}    );
 }
 `;
-// Two Apple IDs, the second a member of two teams.
+}
+
+// The company Apple ID is a member of two teams.
 const TEAM_CACHE = `{
-    "0C1D2E3F-4A5B-6C7D-8E9F-0A1B2C3D4E5F" =     (
+    "${PERSONAL}" =     (
                 {
             isFreeProvisioningTeam = 1;
             teamID = PERSONAL01;
@@ -26,7 +29,7 @@ const TEAM_CACHE = `{
             teamType = "Personal Team";
         }
     );
-    "9F8E7D6C-5B4A-3F2E-1D0C-BA9876543210" =     (
+    "${COMPANY}" =     (
                 {
             isFreeProvisioningTeam = 0;
             teamID = COMPANY001;
@@ -44,6 +47,7 @@ const TEAM_CACHE = `{
 `;
 
 const xcodeDefaults = new Map<string, string>();
+const calls: unknown[][] = [];
 
 vi.mock("node:child_process", async () => {
   const actual = await vi.importActual<typeof import("node:child_process")>("node:child_process");
@@ -52,9 +56,10 @@ vi.mock("node:child_process", async () => {
     execFile: (
       cmd: string,
       args: readonly string[],
-      _opts: unknown,
+      opts: unknown,
       cb: (err: Error | null, out?: { stdout: string; stderr: string }) => void
     ) => {
+      calls.push([cmd, args, opts]);
       const [verb, domain, key] = args;
       const stdout =
         cmd === "defaults" && verb === "read" && domain === "com.apple.dt.Xcode"
@@ -69,18 +74,40 @@ vi.mock("node:child_process", async () => {
   };
 });
 
-afterEach(() => xcodeDefaults.clear());
+afterEach(() => {
+  xcodeDefaults.clear();
+  calls.length = 0;
+});
 
 describe("xcodeAccountTeamIds", () => {
-  it("reads every team of every signed-in Apple ID", async () => {
-    xcodeDefaults.set("DVTDeveloperAccountManagerAppleIDLists", SIGNED_IN);
+  it("reads every team of every signed-in Apple ID, each read bounded", async () => {
+    xcodeDefaults.set("DVTDeveloperAccountManagerAppleIDLists", accountList(PERSONAL, COMPANY));
     xcodeDefaults.set("IDEProvisioningTeamByIdentifier", TEAM_CACHE);
 
     expect([...(await xcodeAccountTeamIds())]).toEqual(["PERSONAL01", "COMPANY001", "0COMPANY02"]);
+    expect(calls).toEqual([
+      [
+        "defaults",
+        ["read", "com.apple.dt.Xcode", "DVTDeveloperAccountManagerAppleIDLists"],
+        { timeout: 5_000 },
+      ],
+      [
+        "defaults",
+        ["read", "com.apple.dt.Xcode", "IDEProvisioningTeamByIdentifier"],
+        { timeout: 5_000 },
+      ],
+    ]);
   });
 
-  it("ignores the cached teams once no Apple ID is signed in", async () => {
-    xcodeDefaults.set("DVTDeveloperAccountManagerAppleIDLists", SIGNED_OUT);
+  it("skips the cached teams of an Apple ID that is no longer signed in", async () => {
+    xcodeDefaults.set("DVTDeveloperAccountManagerAppleIDLists", accountList(PERSONAL));
+    xcodeDefaults.set("IDEProvisioningTeamByIdentifier", TEAM_CACHE);
+
+    expect([...(await xcodeAccountTeamIds())]).toEqual(["PERSONAL01"]);
+  });
+
+  it("reads no team once no Apple ID is signed in", async () => {
+    xcodeDefaults.set("DVTDeveloperAccountManagerAppleIDLists", accountList());
     xcodeDefaults.set("IDEProvisioningTeamByIdentifier", TEAM_CACHE);
 
     expect(await xcodeAccountTeamIds()).toEqual(new Set());

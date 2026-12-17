@@ -5,9 +5,10 @@ import { promisify } from "node:util";
  * Read which teams the Apple IDs signed into Xcode belong to. The runner builds
  * with automatic signing, which can provision it only under such a team.
  *
- * Xcode caches its accounts' teams under `IDEProvisioningTeamByIdentifier`, and
- * the cache outlives signing out of the last account, so it counts only while
- * `DVTDeveloperAccountManagerAppleIDLists` lists an account.
+ * Xcode caches each account's teams under `IDEProvisioningTeamByIdentifier`,
+ * keyed by the account's identifier, and an entry can outlive its account, so
+ * only the entries of accounts `DVTDeveloperAccountManagerAppleIDLists` still
+ * lists count.
  */
 
 const execFileAsync = promisify(execFile);
@@ -21,16 +22,27 @@ async function readXcodeDefault(key: string): Promise<string> {
 }
 
 async function readXcodeAccountTeamIds(): Promise<Set<string>> {
-  const [accounts, teams] = await Promise.all([
+  const [accountList, teamCache] = await Promise.all([
     readXcodeDefault("DVTDeveloperAccountManagerAppleIDLists"),
     readXcodeDefault("IDEProvisioningTeamByIdentifier"),
   ]);
+  const accounts = new Set(
+    [...accountList.matchAll(/^\s*identifier = "?([^";]+)"?;$/gm)].map((match) => match[1]!)
+  );
+  const teams = new Set<string>();
+  let account: string | undefined;
 
-  if (!/"IDE\.Identifiers\.Prod" =\s*\(\s*[^\s)]/.test(accounts)) {
-    return new Set();
+  for (const line of teamCache.split("\n")) {
+    // `defaults read` indents the cache's keys, the account identifiers, by four spaces.
+    account = /^ {4}"?([^"\s][^"]*?)"? = /.exec(line)?.[1] ?? account;
+    const team = /^\s*teamID = ([A-Z0-9]{10});$/.exec(line)?.[1];
+
+    if (team && account && accounts.has(account)) {
+      teams.add(team);
+    }
   }
 
-  return new Set([...teams.matchAll(/\bteamID = ([A-Z0-9]{10});/g)].map((match) => match[1]!));
+  return teams;
 }
 
 type AccountReader = () => Promise<Set<string>>;
