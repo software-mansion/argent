@@ -79,11 +79,18 @@ import {
   CLAIM_DEVICE_TOOL_ID,
   DeviceInUseError,
   RELEASE_DEVICE_TOOL_ID,
+  claimKey,
   claimTargets,
   deviceClaims,
   deviceInUseMessage,
   parseSession,
 } from "./utils/device-claims";
+import {
+  DeviceNotConnectedError,
+  asDeviceNotConnected,
+  presenceTarget,
+  whileDevicePresent,
+} from "./utils/device-presence";
 import type { Server as HttpServer } from "node:http";
 import {
   CHROMIUM_CDP_NAMESPACE,
@@ -173,6 +180,23 @@ function streamErrorMessage(err: unknown): string {
   const notImplementedErr = findErrorInCauseChain(err, NotImplementedOnPlatformError);
   if (notImplementedErr) return notImplementedErr.message;
   return formatErrorForAgent(err);
+}
+
+function mayBeDeviceFault(err: unknown): boolean {
+  const notFromDevice = [
+    DeviceInUseError,
+    InvalidToolInputError,
+    UnsupportedOperationError,
+    NotImplementedOnPlatformError,
+  ];
+  const signal = getFailureSignal(err);
+  return (
+    !(err instanceof ToolNotFoundError) &&
+    signal?.error_code !== FAILURE_CODES.TOOL_INPUT_INVALID &&
+    signal?.error_kind !== "unsupported" &&
+    !findDependencyMissing(err) &&
+    notFromDevice.every((ctor) => !findErrorInCauseChain(err, ctor))
+  );
 }
 
 function findErrorInCauseChain<T extends Error>(
@@ -1410,32 +1434,37 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
       if (invalidatesTree) invalidateSettledTree(invalidationTarget);
       let succeeded = false;
       let result: unknown;
+      const presenceDevice = presenceTarget(toolId, parsedData);
       try {
-        const data = await registry.invokeTool(name, parsedData, {
-          signal: controller.signal,
-          ...(resolvedFileInputs ? { fileInputs: resolvedFileInputs } : {}),
-          // The argent client marks every call it sends over a link. A false
-          // mark makes the recorder stricter for that caller and keeps its
-          // recording in memory, sent back in client-file directives.
-          ...(firstHeader(req.headers[LINKED_CALL_HEADER]) === "1" ? { linked: true } : {}),
-          // A client released before the rename writes client files only under
-          // `.argent/flows/`, so the recorder keeps its recordings there.
-          ...(firstHeader(req.headers[E2E_DIR_CLIENT_HEADER]) === "1"
-            ? {}
-            : { legacyE2eDir: true }),
-          ...(firstHeader(req.headers[REUSE_SETTLED_TREE_HEADER]) === "1"
-            ? { reuseSettledTree: true }
-            : {}),
-          ...(clientSecrets ? { clientSecrets } : {}),
-          ...(clientFlags ? { clientFlags } : {}),
-          ...(telemetryOff ? { telemetryOff: true } : {}),
-          ...(session ? { session } : {}),
-          toolInvocationId,
-          ...(recordChildInvocation ? { recordChildInvocation } : {}),
-          ...(wantsStream
-            ? { emitProgress: (event: unknown) => writeLine({ event: "progress", data: event }) }
-            : {}),
-        });
+        const invoke = () =>
+          registry.invokeTool(name, parsedData, {
+            signal: controller.signal,
+            ...(resolvedFileInputs ? { fileInputs: resolvedFileInputs } : {}),
+            // The argent client marks every call it sends over a link. A false
+            // mark makes the recorder stricter for that caller and keeps its
+            // recording in memory, sent back in client-file directives.
+            ...(firstHeader(req.headers[LINKED_CALL_HEADER]) === "1" ? { linked: true } : {}),
+            // A client released before the rename writes client files only under
+            // `.argent/flows/`, so the recorder keeps its recordings there.
+            ...(firstHeader(req.headers[E2E_DIR_CLIENT_HEADER]) === "1"
+              ? {}
+              : { legacyE2eDir: true }),
+            ...(firstHeader(req.headers[REUSE_SETTLED_TREE_HEADER]) === "1"
+              ? { reuseSettledTree: true }
+              : {}),
+            ...(clientSecrets ? { clientSecrets } : {}),
+            ...(clientFlags ? { clientFlags } : {}),
+            ...(telemetryOff ? { telemetryOff: true } : {}),
+            ...(session ? { session } : {}),
+            toolInvocationId,
+            ...(recordChildInvocation ? { recordChildInvocation } : {}),
+            ...(wantsStream
+              ? { emitProgress: (event: unknown) => writeLine({ event: "progress", data: event }) }
+              : {}),
+          });
+        const data = presenceDevice
+          ? await whileDevicePresent(presenceDevice, controller, invoke)
+          : await invoke();
         succeeded = true;
         result = data;
         // Gate on `updateInstallable`, not `updateAvailable`, and advertise the
@@ -1500,7 +1529,13 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
         } else {
           res.json({ data, ...notePayload, ...profilingPayload, ...failurePayload });
         }
-      } catch (err: unknown) {
+      } catch (caught: unknown) {
+        const err = mayBeDeviceFault(caught)
+          ? await asDeviceNotConnected(caught, presenceDevice, controller.signal)
+          : caught;
+        if (err instanceof DeviceNotConnectedError && session) {
+          deviceClaims.release(session, claimKey(err.device), { keepHeld: true });
+        }
         /**
          * Attribution, applied once here rather than at ~30 throw sites. A
          * failure on a provider-supplied device names the provider and points
@@ -1554,6 +1589,10 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
           res
             .status(400)
             .json({ error: explain(unsupportedErr.message), ...errorSignalFields(err) });
+          return;
+        }
+        if (err instanceof DeviceNotConnectedError) {
+          res.status(409).json({ error: err.message, ...errorSignalFields(err) });
           return;
         }
         const deviceInUseErr = findErrorInCauseChain(err, DeviceInUseError);
