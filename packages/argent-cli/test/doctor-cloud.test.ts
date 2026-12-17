@@ -70,6 +70,37 @@ describe.skipIf(process.platform === "win32")("argent doctor: Argent Cloud", () 
     ]);
   });
 
+  it.each([
+    [3, "After browser approval"],
+    [0, "The current login is still active"],
+  ] as const)("reports pending sign-in as info when status exits with %i", async (code, advice) => {
+    bundled.binaryPath.mockReturnValue(
+      fakeClient(
+        path.join(dir, "pkg", "argent-cloud"),
+        `echo '{"pending_login":{"user_code":"ABCD-1234"}}'; exit ${code}`
+      )
+    );
+    await listen();
+
+    expect(argentCloudChecks(await probeArgentCloud())[1]).toEqual({
+      status: "info",
+      label: "Argent Cloud: sign-in pending",
+      detail: expect.stringContaining(advice),
+    });
+  });
+
+  it("keeps malformed status output out of the report", async () => {
+    bundled.binaryPath.mockReturnValue(
+      fakeClient(path.join(dir, "pkg", "argent-cloud"), "echo 'ABCD-1234 is not JSON'")
+    );
+    await listen();
+
+    const check = argentCloudChecks(await probeArgentCloud())[1];
+    expect(check?.status).toBe("warn");
+    expect(check?.detail).toContain("invalid JSON");
+    expect(check?.detail).not.toContain("ABCD-1234");
+  });
+
   it("reports a logged-out client as info", async () => {
     bundled.binaryPath.mockReturnValue(
       fakeClient(
