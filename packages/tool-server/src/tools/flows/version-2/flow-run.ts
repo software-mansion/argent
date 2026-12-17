@@ -2765,8 +2765,11 @@ async function execBlockStep(state: ExecState, step: BlockStep, scope: StepScope
   switch (step.kind) {
     case "when":
       return execWhenStep(state, step, scope);
+    // Device blocks need format version 3, which this runner never reads.
+    case "device":
+      throw new Error("An e2e test older than version 3 has no device blocks.");
     default: {
-      const unhandled: never = step.kind;
+      const unhandled: never = step;
       void unhandled;
     }
   }

@@ -74,16 +74,17 @@ steps:
   - await: { idle: true }
 ```
 
-The file has six top-level keys:
+The file has seven top-level keys:
 
-| Key                     | Required | Description                                                                       |
-| ----------------------- | -------- | --------------------------------------------------------------------------------- |
-| `steps`                 | yes      | The list of steps. Argent runs the steps in order                                 |
-| `shutdown`              | no       | Steps that run after `steps`, also when a step failed. See [Shutdown](#shutdown)  |
-| `executionPrerequisite` | no       | One sentence that names the start state. Only a fragment can declare it           |
-| `requires`              | no       | The targets that the E2E test supports. See [Requirements](#requirements)         |
-| `vars`                  | no       | The inputs of the E2E test, with their default values. See [Vars](#vars)          |
-| `version`               | no       | The file format version. Use `3`. Argent sets this key when it starts a recording |
+| Key                     | Required | Description                                                                                 |
+| ----------------------- | -------- | ------------------------------------------------------------------------------------------- |
+| `steps`                 | yes      | The list of steps. Argent runs the steps in order                                           |
+| `shutdown`              | no       | Steps that run after `steps`, also when a step failed. See [Shutdown](#shutdown)            |
+| `executionPrerequisite` | no       | One sentence that names the start state. Only a fragment can declare it                     |
+| `requires`              | no       | The targets that the E2E test supports. See [Requirements](#requirements)                   |
+| `devices`               | no       | The devices that the E2E test drives. See [Multi-device E2E tests](#multi-device-e2e-tests) |
+| `vars`                  | no       | The inputs of the E2E test, with their default values. See [Vars](#vars)                    |
+| `version`               | no       | The file format version. Use `3`. Argent sets this key when it starts a recording           |
 
 Argent reads a file without `version` as version 1. Set `version: 3` in a new file you write by hand. See [Repair or update an existing test](#repair-or-update-an-existing-test) before changing an existing file. Argent refuses a file with an unsupported version.
 
@@ -190,6 +191,8 @@ The requirements change how Argent selects the device:
 - An E2E test that has no step that acts on a device runs without a device. Argent checks its requirements only against `--platform` or `--device`.
 
 A `run:` fragment can also declare `requires`. When the run device does not satisfy the requirements of the fragment, the `run:` step fails.
+
+An E2E test that drives two or more devices declares the requirements of each device in `devices:`, and has no top-level `requires`. See [Multi-device E2E tests](#multi-device-e2e-tests).
 
 `e2e-start-recording` replaces the whole file, including the `requires` block. To keep the block when you record an E2E test again, pass it in the `requires` argument of the tool.
 
@@ -459,6 +462,7 @@ Each step contains one directive. See [Shutdown](#shutdown) for cleanup after a 
 | `run`             | `<path>`                                                           | Run another E2E test file inline. See [Composition](#composition)                                                                    |
 | `script`          | `{ path, timeout, env }`                                           | Run a local JavaScript or TypeScript file in a new Node process. See [Local scripts](#local-scripts)                                 |
 | `when`            | `{ <condition> }` or `{ platform }`, with `steps:`                 | Run the nested steps only when the condition holds. See [Optional steps](#optional-steps)                                            |
+| `device`          | `<name>`, with `steps:`                                            | Run the nested steps on the device of the name. See [Multi-device E2E tests](#multi-device-e2e-tests)                                |
 | `echo`            | `<message>`                                                        | Print a message in the report                                                                                                        |
 | `tool`            | `<tool name>`, with `args:` and optional `delayMs:`                | Call any Argent tool with the given arguments                                                                                        |
 
@@ -913,6 +917,102 @@ Argent applies the rule of the table at each level:
 - When a guard of the list is a platform guard for a different platform, Argent saves the step without running it.
 
 A list with one guard works like one guard. A file can have at most 20 levels of blocks.
+
+## Multi-device E2E tests
+
+One E2E test can drive two or more devices (for example, two users of a chat app). Declare the devices in a top-level `devices:` map. Put the steps of each device in a `device:` block. Both keys need `version: 3`.
+
+```yaml
+version: 3
+devices:
+  alice: { platform: ios, runtimeKind: mobile }
+  bob: { platform: android, runtimeKind: mobile }
+steps:
+  - device: alice
+    steps:
+      - launch: com.example.chat
+      - tap: { text: Chat with bob }
+      - type: { into: { id: message }, text: Hello bob }
+      - tap: { text: Send }
+  - device: bob
+    steps:
+      - launch: com.example.chat
+      - await: { visible: { text: Hello bob }, timeout: 10000 }
+  - device: alice
+    steps:
+      - await: { visible: { text: Read }, timeout: 10000 }
+```
+
+### Devices
+
+`devices:` maps two or more names to requirements. The requirements of a name have the shape of a [`requires` block](#requirements): `platform`, `runtimeKind`, or both. An empty map (`{}`) accepts any device. A name starts with a letter and holds letters, digits, `_`, and `-`.
+
+- A file with `devices:` has no top-level `requires`.
+- The file holds no device ids. The run binds each name to a device. See [Bind the names to devices](#bind-the-names-to-devices).
+- A `run:` fragment cannot declare `devices:`.
+- An older Argent refuses the file, because `devices` is an unknown top-level key for it.
+
+### Device blocks
+
+A `device:` block holds `device: <name>` and `steps:`. Argent runs the steps of the block on the device that the run binds to the name. The name must be in `devices:`. The same device can have many blocks. Argent runs the steps one at a time, in file order.
+
+- A device block goes only at the top level of `steps:` or `shutdown:`. A device block cannot be in a `when:` block or in another device block.
+- A `when:` block can be in a device block.
+- Each step that acts on a device must be in a device block. The steps that need no device can be outside the blocks: `echo`, `script`, and `assert: { output: … }`.
+
+In a device block, each step kind acts on the device of the block:
+
+| Step               | Behavior in a device block                                                                         |
+| ------------------ | -------------------------------------------------------------------------------------------------- |
+| `launch`, `tap`, … | The step acts on the device of the block                                                           |
+| `when:`            | A `platform` guard tests the device of the block                                                   |
+| `run:`             | The fragment runs on the device of the block                                                       |
+| `tool:`            | Argent sets the device arguments of the tool to the device of the block                            |
+| `snapshot`         | Argent captures the device of the block. See [Snapshots on two devices](#snapshots-on-two-devices) |
+| `script`           | The `ARGENT_DEVICE_*` variables hold the device of the block. Outside the blocks, they are not set |
+
+### Wait for another device
+
+Use `await` with a `timeout` on the device that receives a change from another device. In the example, bob waits up to 10 seconds for the message from alice. When the message does not arrive, the `await` step of bob fails.
+
+### Snapshots on two devices
+
+Argent keys a baseline by the snapshot name, the platform, and the capture geometry. The key does not include the device. In one run, a snapshot whose key an earlier step used compares with the capture of that earlier step. Thus a snapshot with the same name on two devices with the same platform and capture geometry compares the screen of bob with the screen of alice. Give each device its own snapshot names, unless the two screens must look the same.
+
+### Bind the names to devices
+
+| Entry point      | Binding                                                 |
+| ---------------- | ------------------------------------------------------- |
+| `argent e2e run` | `--device <name>=<id>`. Repeat the option for each name |
+| `e2e-execute`    | `device_map: { <name>: <id>, … }`                       |
+
+```bash
+argent e2e run chat.yaml --device alice=<UDID> --device bob=<SERIAL>
+```
+
+Bind each name, so that you know which device plays which part. For each name that you do not bind, Argent picks a device:
+
+- Argent picks from the booted devices that satisfy the requirements of the name, except the devices that are already bound.
+- Argent binds the names in the order of `devices:`. Names with the same requirements (for example, two iOS simulators) get the matching devices in order.
+- Argent never picks a physical iPhone. Bind it to its name.
+- `--platform` (or `platform`) limits the pick to that platform. When the platform does not satisfy the requirements of a name, Argent does not run the E2E test.
+
+Argent refuses the run before step 1 in these cases:
+
+- A bound name is not in `devices:`.
+- Two names have the same device.
+- A run of a multi-device E2E test gives a plain `--device <id>` (or `device`).
+- A run of a one-device E2E test gives `--device <name>=<id>` (or `device_map`).
+
+When no booted device that satisfies the requirements of a name is left, Argent does not run the E2E test. A single E2E test run reports `not run (requires not met)`. A directory run skips the E2E test with `skipped (requires not met)`. The reason names each name that Argent could not bind.
+
+In a directory run, `--device <name>=<id>` applies to each multi-device E2E test that has that name in `devices:`. A plain `--device <id>` applies to the one-device E2E tests. Thus one command can run multi-device E2E tests that use different names.
+
+### Multi-device report
+
+The `--json` report of a multi-device E2E test holds `devices`, a map of each name to the id of its device. The top-level `device` of the report is `""`, as in a run that acts on no device. Each step of a device block holds `device`, the name of its device. This includes the line of the block itself (kind `device`) and the skipped steps of a block that did not run.
+
+The plain output shows each block as a `device:` line with the name and the id. The steps of the block are indented under that line. A failed step names its device.
 
 ## Composition
 
@@ -1376,7 +1476,7 @@ When Argent finds no E2E test and no invalid `suite.config.yaml` file in `<dir>`
 
 | Option                  | Description                                                                                                                                                                                                                                                                                                                                                               |
 | ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `--device <id>`         | The device to run on. Argent detects the device when you omit the option. A physical iPhone is never detected; name it here                                                                                                                                                                                                                                               |
+| `--device <id>`         | The device to run on. Argent detects the device when you omit the option. A physical iPhone is never detected; name it here. For a multi-device E2E test, give `--device <name>=<id>` for each name. See [Bind the names to devices](#bind-the-names-to-devices)                                                                                                          |
 | `--platform <p>`        | `ios`, `android`, `chromium`, `vega`, `macos`, or `ios-remote`. Narrows the detection. `ios` still never picks a physical iPhone, and never picks a remote simulator either                                                                                                                                                                                               |
 | `--update-baselines`    | Write the snapshot baselines instead of comparing them. Also writes the baselines of the E2E tests that `tool: e2e-execute` steps run, unless the step sets `updateBaselines`                                                                                                                                                                                             |
 | `--var NAME=value`      | Set a var for this run. The value starts after the first `=`. Repeat for more names. For one name, the last value wins. See [Vars](#vars)                                                                                                                                                                                                                                 |
@@ -1405,29 +1505,29 @@ Each step line shows the time of the step before the reason (for example, `(1.2s
 
 A directory run prints a numbered header for each E2E test. Under the header Argent prints each step of that E2E test that failed or carries a warning, with its artifact paths. Argent then prints one outcome line. After the last E2E test, Argent prints a `Failed e2e tests` section when one or more E2E tests failed. Argent prints a summary of all E2E tests at the end.
 
-A directory run skips an E2E test when the target does not satisfy its `requires` block. The outcome line is `skipped (requires not met)`. The next line gives the reason. When the directory run skips all E2E tests, the summary starts with `NONE RAN` and the exit code is 2.
+A directory run skips an E2E test when the target does not satisfy its `requires` block, or when Argent cannot bind a name of its `devices:` map. The outcome line is `skipped (requires not met)`. The next line gives the reason. When the directory run skips all E2E tests, the summary starts with `NONE RAN` and the exit code is 2.
 
 An E2E test that fails its steps lets the directory run continue. So does an E2E test that the tool-server rejects up front, such as an invalid file or a device that Argent cannot resolve. So does an E2E test when the upload of one of its fragments fails. A transport failure ends the directory run. So does a rejection that the tool-server does not mark as a validation error, and a reply that is not a report. Argent counts the E2E tests after the failure as skipped.
 
 The outcome line of an E2E test that produced a report gives the result, the step counts, and the time of that E2E test. The outcome line of an E2E test that produced no report states the reason. A single E2E test run prints the same reason under the name of the E2E test.
 
-| Outcome line                        | Meaning                                                                                   |
-| ----------------------------------- | ----------------------------------------------------------------------------------------- |
-| `not run (invalid e2e test)`        | The tool-server rejected the E2E test file or one of its steps                            |
-| `not run (needs a newer Argent)`    | The E2E test file has a `version` that is higher than the version this Argent reads       |
-| `not run (no device resolved)`      | Argent did not resolve one device for the E2E test                                        |
-| `not run (requires not met)`        | The target does not satisfy the `requires` block. Single E2E test runs only               |
-| `not run (recording open)`          | A recording of the E2E test is open. Call `e2e-finish-recording` first                    |
-| `skipped (requires not met)`        | The target does not satisfy the `requires` block. Directory runs only                     |
-| `not run (rejected)`                | The tool-server rejected the E2E test for another reason                                  |
-| `not run (upload failed)`           | The upload of a `run:` fragment failed, so the CLI did not send the E2E test              |
-| `did not finish (run error)`        | The run failed before it produced a report                                                |
-| `did not finish (no run report)`    | The tool-server answered without a run report                                             |
-| `not run (batch stopped)`           | An earlier failure ended the directory run. Directory runs only                           |
-| `skipped (earlier test failed)`     | An earlier E2E test of the same suite failed. Directory runs only                         |
-| `skipped (invalid suite config)`    | The E2E test is in a suite with an invalid `suite.config.yaml` file. Directory runs only  |
-| `not run (invalid suite config)`    | The outcome line of an invalid `suite.config.yaml` file. Directory runs only              |
-| `not run (tool-server unreachable)` | The CLI did not connect to the tool-server that `argent link` or `ARGENT_TOOLS_URL` names |
+| Outcome line                        | Meaning                                                                                                                 |
+| ----------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| `not run (invalid e2e test)`        | The tool-server rejected the E2E test file or one of its steps                                                          |
+| `not run (needs a newer Argent)`    | The E2E test file has a `version` that is higher than the version this Argent reads                                     |
+| `not run (no device resolved)`      | Argent did not resolve one device for the E2E test                                                                      |
+| `not run (requires not met)`        | The target does not satisfy the `requires` block, or Argent cannot bind a name of `devices:`. Single E2E test runs only |
+| `not run (recording open)`          | A recording of the E2E test is open. Call `e2e-finish-recording` first                                                  |
+| `skipped (requires not met)`        | The target does not satisfy the `requires` block, or Argent cannot bind a name of `devices:`. Directory runs only       |
+| `not run (rejected)`                | The tool-server rejected the E2E test for another reason                                                                |
+| `not run (upload failed)`           | The upload of a `run:` fragment failed, so the CLI did not send the E2E test                                            |
+| `did not finish (run error)`        | The run failed before it produced a report                                                                              |
+| `did not finish (no run report)`    | The tool-server answered without a run report                                                                           |
+| `not run (batch stopped)`           | An earlier failure ended the directory run. Directory runs only                                                         |
+| `skipped (earlier test failed)`     | An earlier E2E test of the same suite failed. Directory runs only                                                       |
+| `skipped (invalid suite config)`    | The E2E test is in a suite with an invalid `suite.config.yaml` file. Directory runs only                                |
+| `not run (invalid suite config)`    | The outcome line of an invalid `suite.config.yaml` file. Directory runs only                                            |
+| `not run (tool-server unreachable)` | The CLI did not connect to the tool-server that `argent link` or `ARGENT_TOOLS_URL` names                               |
 
 The `Failed e2e tests` section has one entry for each E2E test that failed. Each entry holds these items:
 
@@ -1462,7 +1562,7 @@ When a single E2E test run fails its steps, Argent prints the first step that fa
 
 A directory run with `--json` writes one document. The document holds `ok`, `total`, `passed`, `failed`, `skipped`, `durationMs`, and an `e2eTests` array. `durationMs` is the time of the directory run in milliseconds. The array holds one entry for each E2E test of the run, and one entry for each invalid `suite.config.yaml` file. Each entry holds the `path` and the `status`. An entry holds `report` when the E2E test produced one, whether it passed or failed its steps. An entry holds `error` instead when the tool call produced no report: a rejected run, a run error, or a reply that is not a report. Such an entry also holds `error_code` and `error_kind` when the tool-server or the CLI sets them. `--json-stream` puts the same two fields on its `error` record. An entry with the status `skip` holds neither. An entry that Argent skipped for its `requires` block or for its suite holds `reason`. `ok` is `false` when the directory run skipped all E2E tests.
 
-A single E2E test run with `--json` writes the report of that E2E test. The report holds `e2eTest`, the name of the E2E test, and `startedAt`, the start of the run in epoch milliseconds, and `durationMs`, the time of the run in milliseconds. Each step holds `e2eTest`, the E2E test or fragment that the step belongs to. Each step that ran holds its own `startedAt`, in epoch milliseconds, and `durationMs`. Each `progress` record of `--json-stream` holds one step, with the same `startedAt` and `durationMs`. When the run gets no report, Argent writes one JSON object on stderr instead. The object holds `event` and `error`. It also holds `error_code` and `error_kind` when the tool-server or the CLI sets them. `--json-stream` writes the same object on stdout.
+A single E2E test run with `--json` writes the report of that E2E test. The report holds `e2eTest`, the name of the E2E test, and `startedAt`, the start of the run in epoch milliseconds, and `durationMs`, the time of the run in milliseconds. Each step holds `e2eTest`, the E2E test or fragment that the step belongs to. Each step that ran holds its own `startedAt`, in epoch milliseconds, and `durationMs`. Each `progress` record of `--json-stream` holds one step, with the same `startedAt` and `durationMs`. The report of a multi-device E2E test also holds `devices`. See [Multi-device report](#multi-device-report). When the run gets no report, Argent writes one JSON object on stderr instead. The object holds `event` and `error`. It also holds `error_code` and `error_kind` when the tool-server or the CLI sets them. `--json-stream` writes the same object on stdout.
 
 With `--json`, Argent writes these objects on stderr, one on each line. Argent writes one object for each of these errors:
 
@@ -1601,6 +1701,8 @@ When an earlier failure stopped the directory run, Argent still reports the `sui
 | `legacy`     | `true` for an entry in `.argent/flows`                                                                                           |
 | `shadowedBy` | The path of an earlier entry with the same name. `argent e2e run <name>` runs that entry instead. Only when such an entry exists |
 | `suite`      | The path of the suite directory, in the same form as `path`. Only for an entry in a suite                                        |
+| `requires`   | The top-level `requires` block of a one-device E2E test, as the file gives it. Only when the file has the block                  |
+| `devices`    | The top-level `devices:` map of a multi-device E2E test, as the file gives it. Only when the file has the map                    |
 | `warning`    | The problem, as one of the codes below. Only when a code applies                                                                 |
 
 | `warning` code         | Meaning                                                                                                                                                            |
@@ -1609,6 +1711,8 @@ When an earlier failure stopped the directory run, Argent still reports the `sui
 | `syntax-error`         | The file has a YAML syntax error                                                                                                                                   |
 | `invalid-suite-config` | The E2E test is in a suite with an invalid `suite.config.yaml` file. A directory run skips it. The entry of an invalid `suite.config.yaml` file also has this code |
 | `not-in-suite`         | The `tests` list of the suite does not name the file. A directory run does not run it                                                                              |
+
+The `requires` and `devices` fields show only the top-level block of the file. They do not show the `requires` blocks of its `run:` fragments.
 
 When a file has a suite code and a file code, the entry holds the suite code.
 
@@ -1622,6 +1726,12 @@ When a file has a suite code and a file code, the entry holds the suite code.
       "name": "login",
       "legacy": true,
       "shadowedBy": ".argent/e2e/login.yaml"
+    },
+    {
+      "path": ".argent/e2e/chat.yaml",
+      "name": "chat",
+      "legacy": false,
+      "devices": { "alice": { "platform": "ios" }, "bob": { "platform": "android" } }
     }
   ]
 }
@@ -1629,7 +1739,7 @@ When a file has a suite code and a file code, the entry holds the suite code.
 
 When Argent finds no E2E test and no invalid `suite.config.yaml` file, the array is empty and the exit code is 0. When neither `.argent/e2e` nor `.argent/flows` exists, the document also holds a top-level `warning` field with the code `no-e2e-directory`. The top-level `warning` field is not the `warning` field of an entry. With `--json`, Argent writes no notes on stderr. With `--json`, a usage error writes one JSON object with `event` and `error` on stderr and gives exit code 2.
 
-`argent e2e list <dir> --json` gives each entry only the `path` field, and the `suite` and `warning` fields when they apply. With `--json`, Argent writes each `<dir>` error as the JSON error object on stderr.
+`argent e2e list <dir> --json` gives each entry only the `path` field, and the `suite`, `warning`, `requires`, and `devices` fields when they apply. With `--json`, Argent writes each `<dir>` error as the JSON error object on stderr.
 
 ### The `argent e2e check` command
 
@@ -1643,6 +1753,13 @@ When Argent finds no E2E test and no invalid `suite.config.yaml` file, the array
 - The tool-server is remote, and the E2E test is not self-contained. For example, the E2E test has a `script:` step.
 - The project sets an `e2e.baselinesDirectory` outside its Git repository, or outside the project when there is no Git repository.
 - A recording of the E2E test is still open on the tool-server.
+- A [multi-device E2E test](#multi-device-e2e-tests) has a problem with its devices:
+  - A `device:` block names a device that `devices:` does not declare.
+  - A device block is in a `when:` block or in another device block.
+  - A step that acts on a device is outside a device block.
+  - `devices:` names fewer than two devices.
+  - The file has `devices:` and a top-level `requires` block.
+  - The file has `devices:` and a `version` lower than 3.
 
 When a file has steps that are not valid, the command reports each of these steps, also in `when:` blocks and in the `shutdown` list. Then the command does no other check of that file. For example, the command does not check the `requires` block, the other steps, or the files that the steps reach. A problem with the full file (for example, a YAML syntax error or an unknown top-level key) is one problem.
 
@@ -1671,7 +1788,7 @@ The tool-server that the CLI uses does the check. Thus the check uses the tools,
 The command does not do the checks that depend on the target of a run:
 
 - The checks that depend on `--device` or `--platform`. For example, a run with `--device chromium-cdp-<port>` accepts a leading launch that the command reports.
-- The `requires` block, the selectors, the apps, and the snapshot baselines.
+- The `requires` block, the binding of the `devices:` names, the selectors, the apps, and the snapshot baselines.
 
 The command checks the tool arguments with the same rules as the tool uses in a run. For the tools that a `run-sequence` step calls, the command checks only for retired and unknown arguments.
 
@@ -1687,12 +1804,12 @@ The position names the steps from the E2E test to the problem (for example, `ste
 
 `argent e2e check --json` writes one document on stdout. The document holds `ok` and an `e2eTests` array with one entry. The entry holds `path`, `ok`, and a `problems` array. Each problem holds these fields:
 
-| Field     | Description                                                                                                                                                                                                                                                                                              |
-| --------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `file`    | The path of the E2E test                                                                                                                                                                                                                                                                                 |
-| `at`      | The position of the problem, as a list with one entry for each level from the E2E test to the problem. See the next table. Not for a problem of the full file. Not for the retired argument, TypeScript, leading launch, and unset var problems of the E2E test itself: Their message gives the location |
-| `code`    | The error code that `argent e2e run` gives when it rejects the E2E test before the first step. Only for a problem of the E2E test itself. Not for a problem that makes one step fail, or for a problem in a file that the E2E test reaches                                                               |
-| `message` | The problem                                                                                                                                                                                                                                                                                              |
+| Field     | Description                                                                                                                                                                                                                                                                                                                      |
+| --------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `file`    | The path of the E2E test                                                                                                                                                                                                                                                                                                         |
+| `at`      | The position of the problem, as a list with one entry for each level from the E2E test to the problem. See the next table. Not for a problem of the full file. Not for the retired argument, TypeScript, leading launch, unset var, and outside-a-device-block problems of the E2E test itself: Their message gives the location |
+| `code`    | The error code that `argent e2e run` gives when it rejects the E2E test before the first step. Only for a problem of the E2E test itself. Not for a problem that makes one step fail, or for a problem in a file that the E2E test reaches                                                                                       |
+| `message` | The problem                                                                                                                                                                                                                                                                                                                      |
 
 Each entry of `at` holds these fields:
 
@@ -1703,6 +1820,7 @@ Each entry of `at` holds these fields:
 | `run`      | The `run:` target of the step, as the file gives it. Only when the next entry is in that fragment                 |
 | `e2e`      | The name or the `e2e_test_path` of the `tool: e2e-execute` step. Only when the next entry is in that E2E test     |
 | `when`     | `true`. Only when the next entry is in the `when:` block of the step                                              |
+| `device`   | The name of the `device:` block of the step. Only when the next entry is in that block                            |
 
 ```json
 {

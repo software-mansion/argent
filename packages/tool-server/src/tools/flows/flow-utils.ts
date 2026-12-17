@@ -925,6 +925,8 @@ export type FlowStep =
   // `flow` is the as-written YAML path, resolved against the containing file's directory.
   | { kind: "run"; flow: string }
   | { kind: "when"; condition: WhenCondition; steps: FlowStep[] }
+  // The steps run on the device the test's `devices:` declares under the name `device`.
+  | { kind: "device"; device: string; steps: FlowStep[] }
   | {
       kind: "tap";
       selector?: FlowSelector;
@@ -1025,6 +1027,12 @@ export type FlowFile = {
   requires?: FlowRequires;
   /** Default values of the test's vars. Absent when the file sets none. */
   vars?: FlowVars;
+  /**
+   * The devices a multi-device test drives, by name, each with the targets it
+   * accepts. A `device:` block runs its steps on one of them. Absent for a test
+   * on one device, which uses {@link requires} instead.
+   */
+  devices?: Record<string, FlowRequires>;
   steps: FlowStep[];
   /**
    * Steps that run after {@link steps} whatever their outcome, unless the run
@@ -1081,6 +1089,8 @@ export function precedesLeadingLaunch(step: FlowStep): boolean {
     // launch, so a cross-platform test can set a platform-only setting first.
     case "when":
       return step.condition.kind !== "ui" && step.steps.every(precedesLeadingLaunch);
+    case "device":
+      return step.steps.every(precedesLeadingLaunch);
     case "launch":
     case "run":
     case "tool":
@@ -1313,6 +1323,7 @@ type YamlStep =
   | { launch: Launch }
   | { run: string }
   | { when: YamlWhenBody; steps: YamlStep[] }
+  | { device: string; steps: YamlStep[] }
   | { tool: string; args?: Record<string, unknown>; delayMs?: number }
   | { tap: TapBody }
   | { "long-press": YamlTarget | { on: YamlTarget; duration?: number } }
@@ -1333,6 +1344,10 @@ type YamlFoldBody = FoldPosture | number | { posture?: FoldPosture; angle?: numb
 
 type YamlFlowFile = {
   version?: number;
+  devices?: Record<
+    string,
+    { platform?: WhenPlatform | WhenPlatform[]; runtimeKind?: FlowRuntimeKind } | null
+  >;
   requires?: { platform?: WhenPlatform | WhenPlatform[]; runtimeKind?: FlowRuntimeKind };
   executionPrerequisite?: string;
   vars?: FlowVars;
@@ -1863,6 +1878,8 @@ function toYamlStep(step: FlowStep): YamlStep {
               );
       return { when, steps: step.steps.map(toYamlStep) };
     }
+    case "device":
+      return { device: step.device, steps: step.steps.map(toYamlStep) };
     case "tap": {
       // Parsing strips default options, so a plain tap serializes as just its target.
       const target = targetToYaml(step);
@@ -3042,6 +3059,7 @@ const STEP_DIRECTIVE_KEYS: readonly string[] = [
   "launch",
   "run",
   "when",
+  "device",
   "tool",
   "tap",
   "long-press",
@@ -3074,7 +3092,10 @@ const STEP_DIRECTIVE_KEYS: readonly string[] = [
  * At parse time these keys are exempt from the single-key sibling check,
  * because their own parser validates their siblings with pointed messages.
  */
-export const BLOCK_DIRECTIVE_KEYS = ["when"] as const satisfies readonly FlowStep["kind"][];
+export const BLOCK_DIRECTIVE_KEYS = [
+  "when",
+  "device",
+] as const satisfies readonly FlowStep["kind"][];
 
 /** The step kinds {@link BLOCK_DIRECTIVE_KEYS} names. */
 type BlockDirectiveKind = (typeof BLOCK_DIRECTIVE_KEYS)[number];
@@ -3087,9 +3108,15 @@ export type BlockStep = Extract<FlowStep, { kind: BlockDirectiveKind }>;
  * (`echo` included), whether that list is `shutdown:`, and what the step holds
  * that the next level is in.
  */
-export type StepLevel = { step: number; shutdown?: true; run?: string; e2e?: string } & Partial<
-  Record<BlockDirectiveKind, true>
->;
+export type StepLevel = {
+  step: number;
+  shutdown?: true;
+  run?: string;
+  e2e?: string;
+  when?: true;
+  /** The name a `device:` block runs on. */
+  device?: string;
+};
 
 /** `at` with its last level marked as holding `holds`. */
 export function intoStep(at: StepLevel[], holds: Omit<StepLevel, "step">): StepLevel[] {
@@ -3732,6 +3759,124 @@ function parseWhenStep(
 }
 
 /**
+ * Parse a `device` step, `{ device: <name>, steps: [...] }`: its steps run on
+ * the device the test's `devices:` declares under that name.
+ */
+function parseDeviceStep(
+  raw: Record<string, unknown>,
+  depth: number,
+  sink?: StepErrorSink,
+  at: StepLevel[] = []
+): FlowStep {
+  assertBlockDepth(raw, depth);
+  if (!Object.keys(raw).every((k) => k === "device" || k === "steps")) {
+    badEntry(raw, "a device step takes exactly { device: <name from devices:>, steps: [...] }");
+  }
+  if (typeof raw.device !== "string" || !DEVICE_NAME.test(raw.device)) {
+    badEntry(raw, "device must name a device of the top-level `devices:` map");
+  }
+  const steps = parseBlockSteps(
+    raw,
+    depth,
+    "device needs a non-empty steps list",
+    sink && { errors: sink.errors, within: intoStep(at, { device: raw.device as string }) }
+  );
+  return { kind: "device", device: raw.device as string, steps };
+}
+
+/** A name in `devices:`. */
+const DEVICE_NAME = /^[A-Za-z][A-Za-z0-9_-]*$/;
+
+function deviceFileError(detail: string, stage = "flow_file_validate"): FailureError {
+  return new FailureError(`Invalid e2e test file: ${detail}`, {
+    error_code: FAILURE_CODES.FLOW_FILE_INVALID,
+    failure_stage: stage,
+    failure_area: "tool_server",
+    error_kind: "validation",
+  });
+}
+
+/** Parse the top-level `devices:` map. */
+function parseDevices(raw: unknown): Record<string, FlowRequires> {
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
+    throw deviceFileError(
+      "devices must map each device name to its requirements, for example `alice: { platform: ios }`",
+      "flow_file_parse"
+    );
+  }
+  const out: Record<string, FlowRequires> = {};
+  const entries = Object.entries(raw as Record<string, unknown>);
+  if (entries.length < 2) {
+    throw deviceFileError(
+      "devices must name two or more devices; a test on one device uses requires instead",
+      "flow_file_parse"
+    );
+  }
+  for (const [name, value] of entries) {
+    if (!DEVICE_NAME.test(name)) {
+      throw deviceFileError(
+        `device name ${JSON.stringify(name)} must start with a letter and hold only letters, digits, _, and -`,
+        "flow_file_parse"
+      );
+    }
+    // `{}` and an empty value accept any device, as a file without `requires` does.
+    const empty =
+      value === null ||
+      (typeof value === "object" && !Array.isArray(value) && Object.keys(value).length === 0);
+    out[name] = empty ? {} : parseRequires(value);
+  }
+  return out;
+}
+
+/**
+ * The rules of `devices:` and `device:` blocks that span the whole file: no
+ * `requires` beside `devices:`, blocks only at the top level of `steps:` and
+ * `shutdown:`, and every block naming a declared device.
+ */
+function assertDeviceBlocks(flow: FlowFile): void {
+  if (flow.devices && flow.requires) {
+    throw deviceFileError(
+      "a test with devices has no top-level requires: put the requirements of each device under its name in devices"
+    );
+  }
+  const undeclared = new Set<string>();
+  const walk = (list: readonly FlowStep[], topLevel: boolean) => {
+    for (const step of list) {
+      if (step.kind === "device") {
+        if (!topLevel) {
+          throw deviceFileError(
+            `the device block for ${step.device} is inside another block: device blocks go only at the top level of steps and shutdown`
+          );
+        }
+        if (!flow.devices || !Object.hasOwn(flow.devices, step.device)) {
+          undeclared.add(step.device);
+        }
+      }
+      const inner = blockSteps(step);
+      if (inner) walk(inner, false);
+    }
+  };
+  walk(flow.steps, true);
+  walk(flow.shutdown ?? [], true);
+  if (undeclared.size > 0) {
+    const names = [...undeclared].join(", ");
+    throw deviceFileError(
+      flow.devices
+        ? `device ${names} is not declared under devices, which names ${Object.keys(flow.devices).join(", ")}`
+        : `device ${names} needs a top-level devices map that declares it`
+    );
+  }
+}
+
+/** Whether the file declares devices or holds a `device:` block. */
+export function usesDevices(flow: FlowFile): boolean {
+  return (
+    flow.devices !== undefined ||
+    [...flow.steps, ...(flow.shutdown ?? [])].some((step) => step.kind === "device")
+  );
+}
+
+/**
  * The report/display name of a `run:` target — its YAML basename stem. Parse
  * guarantees the stem is a safe flow name, so this is also the fragment's
  * attribution in step reports — except when the stem collides with the root
@@ -4318,6 +4463,7 @@ function* outputReferenceFields(step: FlowStep): Generator<StepField> {
       return;
     // A script's env values resolve when the step runs, over the run's vars
     // (`runFlowScriptStep`), and parse through `scriptEnvProblem`.
+    case "device":
     case "script":
     case "idle":
     case "wait":
@@ -4693,6 +4839,7 @@ function fromYamlStep(
   if ("launch" in raw) return { kind: "launch", app: parseLaunch(raw.launch) };
   if ("run" in raw) return { kind: "run", flow: parseRunTarget(raw, raw.run) };
   if ("when" in raw) return parseWhenStep(entry, blockDepth, sink, at);
+  if ("device" in raw) return parseDeviceStep(entry, blockDepth, sink, at);
 
   if ("tap" in raw) return parseTap((raw as { tap: unknown }).tap, raw);
 
@@ -5015,6 +5162,13 @@ function requiresToYaml({ platform, runtimeKind }: FlowRequires): YamlFlowFile["
 export function serializeFlow(flow: FlowFile): string {
   const doc: YamlFlowFile = {
     version: FLOW_FILE_VERSION,
+    ...(flow.devices
+      ? {
+          devices: Object.fromEntries(
+            Object.entries(flow.devices).map(([name, req]) => [name, requiresToYaml(req) ?? {}])
+          ),
+        }
+      : {}),
     ...(flow.requires ? { requires: requiresToYaml(flow.requires) } : {}),
     ...(flow.vars ? { vars: flow.vars } : {}),
     steps: flow.steps.map(toYamlStep),
@@ -5036,6 +5190,7 @@ export function serializeFlow(flow: FlowFile): string {
 }
 
 export function validateFlow(flow: FlowFile): void {
+  assertDeviceBlocks(flow);
   assertBlockNesting(flow.steps);
   assertBlockNesting(flow.shutdown ?? []);
   assertOutputReferences(flow.steps);
@@ -5162,6 +5317,7 @@ function parseFlowContent(content: string, stepErrors?: StepParseError[]): FlowF
     "version",
     "executionPrerequisite",
     "requires",
+    "devices",
     "vars",
     "steps",
     "shutdown",
@@ -5209,6 +5365,7 @@ function parseFlowContent(content: string, stepErrors?: StepParseError[]): FlowF
     executionPrerequisite: parsed.executionPrerequisite ?? "",
     ...(parsed.requires === undefined ? {} : { requires: parseRequires(parsed.requires) }),
     ...(parsed.vars === undefined ? {} : { vars: parsed.vars }),
+    ...(parsed.devices === undefined ? {} : { devices: parseDevices(parsed.devices) }),
     steps,
     ...(shutdown.length > 0 ? { shutdown } : {}),
   };
@@ -5242,6 +5399,12 @@ function parseFlowContent(content: string, stepErrors?: StepParseError[]): FlowF
         failure_area: "tool_server",
         error_kind: "validation",
       }
+    );
+  }
+  if (version < FLOW_FILE_VERSION && usesDevices(flow)) {
+    throw deviceFileError(
+      "devices and device blocks need `version: 3` at the top of the file",
+      "flow_file_parse"
     );
   }
   if (version < FLOW_FILE_VERSION) olderFormatVersions.set(flow, version);

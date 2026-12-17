@@ -396,6 +396,14 @@ const FLOW_STEP_DEFINITIONS: {
     },
     target: (step) => whenLabel(step.condition, (ui) => conditionLabel(ui, selectorLabel)),
   },
+  "device": {
+    role: "other",
+    summary: (step) => {
+      const count = step.steps.length;
+      return `${step.device} (${count} step${count === 1 ? "" : "s"})`;
+    },
+    target: (step) => step.device,
+  },
   "tap": POINT_GESTURE_STEP,
   "long-press": POINT_GESTURE_STEP,
   "swipe": {

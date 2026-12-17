@@ -116,6 +116,13 @@ const CASES = {
       target: "sub\\ndir/login.yaml",
     },
   ],
+  "device": [
+    {
+      step: { kind: "device", device: "alice", steps: [{ kind: "echo", message: "hi" }] },
+      summary: "1. device: alice (1 step)",
+      target: "alice",
+    },
+  ],
   "when": [
     {
       step: {
@@ -529,8 +536,9 @@ describe("flow step definitions", () => {
     // summary renders the step parsed back from the file. The whole table goes
     // through the trip, so the two lines agree for every kind.
     for (const [label, testCase] of CASE_LIST) {
-      const parsed = parseFlow(serializeFlow({ executionPrerequisite: "", steps: [testCase.step] }))
-        .steps[0];
+      const devices = testCase.step.kind === "device" ? { devices: { alice: {}, bob: {} } } : {};
+      const flow = { version: 3, executionPrerequisite: "", steps: [testCase.step], ...devices };
+      const parsed = parseFlow(serializeFlow(flow)).steps[0];
       expect(`${label} ${summarizeStep(parsed, 1)}`).toBe(
         `${label} ${summarizeStep(testCase.step, 1)}`
       );

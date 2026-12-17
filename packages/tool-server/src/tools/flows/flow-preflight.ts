@@ -33,6 +33,7 @@ import {
   secretVarProblem,
   unknownToolMessage,
   unsetVarProblem,
+  usesDevices,
   type FlowFile,
   type FlowStep,
   type Launch,
@@ -48,7 +49,7 @@ import { locateScript, typeScriptScriptRefusal } from "./flow-script-step";
 import { mergeScriptEnv } from "./script/flow-script-executor";
 import type { FlowVars } from "./flow-vars";
 import { DEVICE_BIND_KEYS, DEVICE_BIND_LIST_KEYS } from "./flow-device-keys";
-import { bindDeviceArgsTo } from "./flow-device";
+import { bindDeviceArgsTo, stepOutsideDeviceBlocks } from "./flow-device";
 
 /** The input schemas of a tool a `tool:` step can call. */
 type CallableTool = Pick<ToolDefinition, "inputSchema" | "zodSchema">;
@@ -93,7 +94,7 @@ export function* walkSteps(
       yield* walkSteps(
         inner,
         ` of the ${step.kind}: block at ${where}`,
-        intoStep(at, { [step.kind]: true })
+        intoStep(at, step.kind === "device" ? { device: step.device } : { [step.kind]: true })
       );
     }
   }
@@ -339,8 +340,11 @@ export async function fragmentLoadRefusal(
   fragment: FlowFile,
   target: string
 ): Promise<string | undefined> {
-  const refusedArg = findRefusedToolArg(schemas, fragment);
   const shown = escapeInline(target);
+  if (usesDevices(fragment)) {
+    return `fragment "${shown}" declares devices. A run: fragment runs on the device of the block that runs it, so it cannot declare devices or hold device blocks`;
+  }
+  const refusedArg = findRefusedToolArg(schemas, fragment);
   if (refusedArg) return `fragment "${shown}" ${refusedArgReason(refusedArg)}`;
   const unrunnableScript = await findUnrunnableScript(fragment);
   return unrunnableScript ? `fragment "${shown}" cannot run. ${unrunnableScript}` : undefined;
@@ -660,6 +664,26 @@ function refusedArgRefusals(
   }));
 }
 
+/**
+ * The refusal of the multi-device e2e test `flowName` when a step that acts on
+ * a device stands outside every `device:` block, so no device is named for it.
+ */
+export function deviceBlockRefusal(
+  schemas: ToolSchemaLookup,
+  flow: FlowFile,
+  flowName: string
+): PreflightRefusal | undefined {
+  const outside = stepOutsideDeviceBlocks({ getTool: schemas }, flow);
+  if (!outside) return undefined;
+  const names = Object.keys(flow.devices ?? {}).join(", ");
+  return {
+    code: FAILURE_CODES.FLOW_FILE_INVALID,
+    message:
+      `E2E test "${flowName}" was not run. Its ${outside.where} as written (echo included) ` +
+      `acts on a device outside a device block. Put it in a \`device:\` block that names one of ${names}.`,
+  };
+}
+
 /** The {@link findUnrunnableScript} refusal of the root e2e test `flowName`. */
 export async function unrunnableScriptRefusal(
   flow: FlowFile,
@@ -966,6 +990,7 @@ async function checkTest(
     return followReferences(walk, flow, stack, flowName, edge?.prefix ?? [], vars, floor);
   }
   const refusals = [
+    deviceBlockRefusal(walk.schemas, flow, flowName),
     ...refusedArgRefusals(walk.schemas, flow, flowName),
     await unrunnableScriptRefusal(flow, flowName),
     vars && unsetVarRefusal(flow, flowName, scopeVars(vars)),

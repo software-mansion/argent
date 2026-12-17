@@ -67,6 +67,8 @@ Besides taps and text, a step can:
 
 A script can return a value, such as the ID of a user that it creates, for later steps. Use [vars](/docs/reference/e2e-yaml#vars) to run the same test with different accounts or server URLs, and [set them before recording](/docs/reference/e2e-yaml#set-vars-while-recording) the steps that use them. Use a secret placeholder for credentials. Use [shutdown steps](/docs/reference/e2e-yaml#shutdown) to clean up data that the test creates. Argent runs them after the main steps pass or fail.
 
+One E2E test can also drive two or more devices (for example, two users of a chat app). Each part of the test names the device that runs it, and Argent runs the parts in file order. See [Multi-device E2E tests](/docs/reference/e2e-yaml#multi-device-e2e-tests).
+
 The [E2E YAML reference](/docs/reference/e2e-yaml#example) shows a recorded E2E test step by step. To fix a test that no longer passes, see [Repair or update an existing test](/docs/reference/e2e-yaml#repair-or-update-an-existing-test).
 
 <a id="replaying-a-flow" />
@@ -88,6 +90,7 @@ Put E2E tests that depend on each other in a suite (for example, one test adds a
 - “Record the path from the start screen to the checkout summary as an E2E test named checkout.”
 - “Run the checkout E2E test and tell me which step fails.”
 - “Run the login E2E test on the iOS simulator and on the Android emulator. Compare the results.”
+- “Run the chat E2E test with alice on the iOS simulator and bob on the Android emulator.”
 - “Record the checkout E2E test. Before the app starts, seed the cart with `scripts/seed-cart.mjs`.”
 - “Profile the app while you run the search E2E test. Then apply my fix and run the E2E test again.”
 - “Put the add-post and delete-post E2E tests in a suite. Run add-post first.”
@@ -95,7 +98,7 @@ Put E2E tests that depend on each other in a suite (for example, one test adds a
 
 ## Limits
 
-- A replay runs on one booted device. When more than one device is booted, name the device. Argent never selects a physical iPhone automatically: Name it in the instruction.
+- A replay runs on one booted device, or on one device for each name of a multi-device E2E test. When more than one device is booted, name the device. Argent never selects a physical iPhone automatically: Name it in the instruction.
 - During a recording, no other agent can use the device, and the status bar of an iOS simulator or Android device shows fixed values.
 - An E2E test does not reset the data of the app. A step that adds an item adds another item on each replay. Start the test with a launch of the app or with a step that restores a known state.
 - The agent records a launch step for iOS, Android, Vega, Chromium, Electron, and [Mac](/docs/features/mac-apps) apps. For Chromium and Electron, the path and the arguments of the launch step must match how the app started during the recording.

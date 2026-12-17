@@ -86,13 +86,18 @@ export interface StepReport {
   startedAt?: number;
   /** The step is from a `shutdown:` block, which runs after the test's steps. */
   shutdown?: boolean;
+  /** The device name (a key of the report's `devices`) of the `device:` block the step ran in. */
+  device?: string;
 }
 
 export interface FlowReport {
   e2eTest?: string;
   /** The `e2eTest` of a tool-server that predates that field. */
   flow?: string;
+  /** Empty on a multi-device run, which names its devices in `devices`. */
   device: string;
+  /** A multi-device run's devices: test file name -> device id. */
+  devices?: Record<string, string>;
   executionPrerequisite?: string;
   ok: boolean;
   /** A `shutdown:` step failed, so the run cleaned up only partly. */
@@ -210,7 +215,9 @@ A test can declare a \`requires:\` block (platform, runtimeKind) that names the
 targets it supports. A directory run skips each test whose requirements the
 target does not meet, so the same directory runs on each platform without a
 separate list of tests. A single-test run fails instead. A directory run where
-no test ran exits 2.
+no test ran exits 2. A multi-device test declares a \`devices:\` map of names
+to such requirements instead, and is skipped the same way when a name finds no
+device.
 
 The CLI sends a run to its tool-server: the local one that starts
 automatically, or the one that \`argent link\` or ARGENT_TOOLS_URL names. Over
@@ -240,9 +247,9 @@ Subcommands:
                              subdirectories), or in .argent/e2e and
                              .argent/flows (legacy) with notes on stderr.
                              --json prints { "e2eTests": [...] } instead, with
-                             path and an optional warning and suite per entry,
-                             plus name, legacy and shadowedBy when no dir is
-                             given
+                             path and an optional warning, suite, and the
+                             test's requires or devices map per entry, plus
+                             name, legacy and shadowedBy when no dir is given
   check <test|test.yaml> [--var NAME=value ...] [--json]
                              Check an e2e test without a device and without
                              running a step: parse it, apply the checks \`run\`
@@ -259,7 +266,12 @@ Subcommands:
                              message) per test
 
 Options (run):
-  --device <id>          Device id to run against (auto-detected when omitted)
+  --device <id>          Device id to run against (auto-detected when omitted).
+                         For a test with a devices: map, repeat
+                         --device name=id to bind its names; an unbound
+                         name is auto-detected. A directory run sends each
+                         such test the bindings of its own names, and a
+                         plain id only to the other tests
   --platform <p>         ${platforms.join(" | ")} — narrow
                          auto-detection (ios never picks a remote simulator)
   --update-baselines     Write/refresh screenshot baselines instead of diffing,
@@ -309,7 +321,7 @@ const RUN_OPTIONS = {
   "json": { kind: "boolean" },
   "json-stream": { kind: "boolean" },
   "recursive": { kind: "boolean", alias: "r" },
-  "device": { kind: "value" },
+  "device": { kind: "value", repeatable: true },
   // The tool-server's schema rejection carries no error_kind, so in a directory
   // run it would stop the whole batch.
   "platform": { kind: "value", choices: SELECTABLE_PLATFORMS },
@@ -336,6 +348,8 @@ export function parseRunArgs(argv: string[]): {
    */
   flowRef?: string;
   device?: string;
+  /** `--device name=id` values: a multi-device test's name -> device id. */
+  deviceMap?: Record<string, string>;
   platform?: string;
   output?: string;
   /** `--var NAME=value`, in order; a later value for a name wins. */
@@ -372,11 +386,16 @@ export function parseRunArgs(argv: string[]): {
     jsonStream: options["json-stream"] === true,
   };
   // Their reads are truthy-guarded, so "" would be silently dropped.
-  for (const name of ["device", "output", "secrets-file"] as const) {
+  for (const name of ["output", "secrets-file"] as const) {
     if (options[name] === "") throw new FlagParseException(`--${name} requires a value`);
   }
+  if ((options.device as string[] | undefined)?.includes("")) {
+    throw new FlagParseException("--device requires a value");
+  }
   if (positionals[0] !== undefined) out.flowRef = positionals[0];
-  if (options.device !== undefined) out.device = options.device as string;
+  if (options.device !== undefined) {
+    Object.assign(out, parseDeviceFlags(options.device as string[]));
+  }
   if (options.platform !== undefined) out.platform = options.platform as string;
   if (options.output !== undefined) out.output = options.output as string;
   if (options.var !== undefined) out.vars = parseVarFlags(options.var as string[]);
@@ -390,6 +409,49 @@ export function parseRunArgs(argv: string[]): {
 }
 
 const VAR_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+/** A name in a test's `devices:` map, as the tool-server accepts it. */
+const DEVICE_NAME_RE = /^[A-Za-z][A-Za-z0-9_-]*$/;
+
+/**
+ * `--device` values: one plain device id, and any number of `name=id` bindings
+ * for a multi-device test. Which of them fits the test is the tool-server's
+ * call; only input no test could take is refused here.
+ */
+function parseDeviceFlags(values: readonly string[]): {
+  device?: string;
+  deviceMap?: Record<string, string>;
+} {
+  let device: string | undefined;
+  const deviceMap: Record<string, string> = {};
+  for (const entry of values) {
+    const eq = entry.indexOf("=");
+    if (eq === -1) {
+      if (device !== undefined) {
+        throw new FlagParseException(
+          `--device takes one device id, got ${JSON.stringify(device)} and ${JSON.stringify(entry)}; bind the devices of a multi-device test with --device name=id`
+        );
+      }
+      device = entry;
+      continue;
+    }
+    const name = entry.slice(0, eq);
+    const id = entry.slice(eq + 1);
+    if (!DEVICE_NAME_RE.test(name) || id === "") {
+      throw new FlagParseException(
+        `--device takes a device id or name=id, with a name of letters, digits, _ and -, starting with a letter; got ${JSON.stringify(entry)}`
+      );
+    }
+    if (Object.hasOwn(deviceMap, name)) {
+      throw new FlagParseException(`--device binds ${JSON.stringify(name)} more than once`);
+    }
+    deviceMap[name] = id;
+  }
+  return {
+    ...(device !== undefined && { device }),
+    ...(Object.keys(deviceMap).length > 0 && { deviceMap }),
+  };
+}
 
 /**
  * Checked here rather than left to the tool-server, which would refuse the
@@ -446,20 +508,46 @@ function e2eTestOf(r: { e2eTest?: string; flow?: string }): string | undefined {
   return r.e2eTest ?? r.flow;
 }
 
-function stepLabel(s: StepReport, topFlow: string | undefined): string {
+/**
+ * Where a report ran: its device id, or a multi-device run's `name: id` pairs.
+ * Empty when the run needed no device.
+ */
+function reportDevices(report: FlowReport): string {
+  const devices = report.devices;
+  if (typeof devices === "object" && devices !== null) {
+    const pairs = Object.entries(devices)
+      .filter(([, id]) => typeof id === "string")
+      .map(([name, id]) => `${name}: ${id}`);
+    if (pairs.length > 0) return pairs.join(", ");
+  }
+  return report.device;
+}
+
+/**
+ * `withDevice` names the device a step of a multi-device run ran on, for the
+ * failure views that print the step without its `device` block marker above it.
+ */
+function stepLabel(s: StepReport, topFlow: string | undefined, withDevice = false): string {
   const owner = e2eTestOf(s);
   const where = owner && owner !== topFlow ? ` [${owner}]` : "";
   const what = s.tool ?? s.target;
-  return `${what ? `${s.kind} ${what}` : s.kind}${where}`;
+  const on =
+    withDevice && typeof s.device === "string" && s.kind !== "device" ? ` on ${s.device}` : "";
+  return `${what ? `${s.kind} ${what}` : s.kind}${where}${on}`;
 }
 
-export function renderStepLine(s: StepReport, n: number, topFlow: string | undefined): string {
+export function renderStepLine(
+  s: StepReport,
+  n: number,
+  topFlow: string | undefined,
+  withDevice = false
+): string {
   // A reason can quote a multi-line error (a YAML code frame, a child's
   // stderr): its later lines go under the step, not to column 0.
   const [head, ...more] = s.reason ? String(s.reason).split("\n") : [];
   const reason = head !== undefined ? ` — ${head}` : "";
   const glyph = s.status === "pass" && s.warning ? "⚠" : STATUS_GLYPH[s.status];
-  const line = `  ${glyph} ${String(n).padStart(2)} ${stepIndent(s.depth)}${stepLabel(s, topFlow)}${durationSuffix(s.durationMs)}${reason}`;
+  const line = `  ${glyph} ${String(n).padStart(2)} ${stepIndent(s.depth)}${stepLabel(s, topFlow, withDevice)}${durationSuffix(s.durationMs)}${reason}`;
   return [line, ...more.map((text) => renderUnderStepLine(s, n, text))].join("\n");
 }
 
@@ -493,7 +581,8 @@ export function renderSummary(report: FlowReport, opts: { withDevice?: boolean }
   // run can move onto runner-booted instances (each move marked on its launch
   // step's reason), so "on <id>" would blame the wrong instance for steps after
   // a move. Empty when the flow needed no device.
-  const where = opts.withDevice && report.device ? ` (started on ${report.device})` : "";
+  const devices = opts.withDevice ? reportDevices(report) : "";
+  const where = devices ? ` (started on ${devices})` : "";
   // Four zeros on a passing run read as though nothing happened: narration is
   // not counted, so a flow of only narration counts nothing. Only on a pass.
   const nothingCounted =
@@ -565,7 +654,7 @@ export function renderFailedSteps(report: FlowReport): string[] {
       inShutdown = true;
       lines.push(SHUTDOWN_HEADER);
     }
-    lines.push(renderStepLine(s, n, e2eTestOf(report)));
+    lines.push(renderStepLine(s, n, e2eTestOf(report), true));
     if (s.warning) lines.push(renderUnderStepLine(s, n, `⚠ ${s.warning}`));
     lines.push(...scriptLog);
     if (s.artifacts && typeof s.artifacts === "object") {
@@ -617,7 +706,7 @@ export function summarizeFailure(report: FlowReport): Pick<FailedFlow, "headline
   const first = failing[0];
   if (first) {
     const label = (f: { s: StepReport; n: number }) =>
-      `step ${f.n} ${stepLabel(f.s, e2eTestOf(report))}`;
+      `step ${f.n} ${stepLabel(f.s, e2eTestOf(report), true)}`;
     const lines = first.s.reason ? [String(first.s.reason)] : [];
     for (const line of unwritten) lines.push(`baseline not written: ${line}`);
     // The steps' own failure leads; a cleanup that failed after it is a second
@@ -708,7 +797,7 @@ function rerunCommand(
   projectRoot: string,
   args: Pick<
     ReturnType<typeof parseRunArgs>,
-    "device" | "platform" | "output" | "updateBaselines" | "vars" | "secretsFile"
+    "device" | "deviceMap" | "platform" | "output" | "updateBaselines" | "vars" | "secretsFile"
   >
 ): string {
   const pathArg = (p: string) => shellQuoteArg(optionSafePath(p));
@@ -721,6 +810,9 @@ function rerunCommand(
     pathArg(SAFE_FLOW_NAME.test(shown) ? `.${path.sep}${shown}` : shown),
   ];
   if (args.device) parts.push("--device", shellQuoteArg(args.device));
+  for (const [name, id] of Object.entries(args.deviceMap ?? {})) {
+    parts.push("--device", shellQuoteArg(`${name}=${id}`));
+  }
   if (args.platform) parts.push("--platform", shellQuoteArg(args.platform));
   if (args.updateBaselines) parts.push("--update-baselines");
   if (args.output) parts.push("--output", pathArg(path.join(args.output, path.dirname(rel))));
@@ -1101,7 +1193,8 @@ export function exitAfterFlush(
 
 export function renderReport(report: FlowReport): string {
   const lines: string[] = [];
-  lines.push(`E2E test "${e2eTestOf(report)}"${report.device ? ` on ${report.device}` : ""}`);
+  const devices = reportDevices(report);
+  lines.push(`E2E test "${e2eTestOf(report)}"${devices ? ` on ${devices}` : ""}`);
   if (report.executionPrerequisite) {
     lines.push(`  assumes: ${report.executionPrerequisite}`);
   }
@@ -1156,31 +1249,55 @@ const E2E_FILE_WARNING_TEXT: Record<E2eFileWarning, string> = {
   "empty": "is empty",
 };
 
+/** A test file's top-level `requires` and `devices`, each only when it is a map. */
+interface E2eTestTargets {
+  requires?: Record<string, unknown>;
+  devices?: Record<string, unknown>;
+}
+
+function yamlMap(value: unknown): Record<string, unknown> | undefined {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : undefined;
+}
+
 /**
- * "ok" for an object with a top-level `steps` key or a newer integer `version`, and
- * for an unreadable file.
+ * `shape` is "ok" for an object with a top-level `steps` key or a newer integer
+ * `version`, and for an unreadable file.
  * An empty file and a syntax error in a file with `steps` or a top-level `version:`
- * are kept with a warning. Everything else is "skip".
+ * are kept with a warning. Everything else is "skip". A kept test also carries
+ * its top-level `requires` and `devices` maps.
  */
-async function checkE2eTestShape(filePath: string): Promise<"skip" | "ok" | E2eFileWarning> {
+async function checkE2eTestShape(
+  filePath: string
+): Promise<{ shape: "skip" | "ok" | E2eFileWarning } & E2eTestTargets> {
   let content: string;
   try {
     content = (await fsp.readFile(filePath, "utf8")).trim();
   } catch {
-    return "ok";
+    return { shape: "ok" };
   }
-  if (content.length === 0) return "empty";
+  if (content.length === 0) return { shape: "empty" };
   // Avoids parsing large unrelated YAML, such as a lockfile.
-  if (!content.includes("steps") && !/^version:/m.test(content)) return "skip";
+  if (!content.includes("steps") && !/^version:/m.test(content)) return { shape: "skip" };
   let parsed: unknown;
   try {
     parsed = parseYaml(content, { logLevel: "error" });
   } catch {
-    return "syntax-error";
+    return { shape: "syntax-error" };
   }
-  if (typeof parsed !== "object" || parsed === null) return "skip";
-  const { version } = parsed as { version?: unknown };
-  return (Number.isInteger(version) && Number(version) > 1) || "steps" in parsed ? "ok" : "skip";
+  if (typeof parsed !== "object" || parsed === null) return { shape: "skip" };
+  const { version, requires, devices } = parsed as Record<string, unknown>;
+  if (!(Number.isInteger(version) && Number(version) > 1) && !("steps" in parsed)) {
+    return { shape: "skip" };
+  }
+  const requiresMap = yamlMap(requires);
+  const devicesMap = yamlMap(devices);
+  return {
+    shape: "ok",
+    ...(requiresMap && { requires: requiresMap }),
+    ...(devicesMap && { devices: devicesMap }),
+  };
 }
 
 /**
@@ -1494,6 +1611,8 @@ async function resolveE2eTarget(
   return { kind: "file", path: flowPath, name: flowName };
 }
 
+type E2eFileEntry = { path: string; warning?: E2eFileWarning } & E2eTestTargets;
+
 /**
  * Runnable e2e tests and suite manifests under `dir`, sorted by path relative
  * to it. Used by both `list` and a directory `run`. The recursive walk skips
@@ -1503,8 +1622,8 @@ async function resolveE2eTarget(
 async function collectFlowFiles(
   dir: string,
   recursive: boolean
-): Promise<{ files: { path: string; warning?: E2eFileWarning }[]; manifests: string[] }> {
-  const found: { path: string; warning?: E2eFileWarning }[] = [];
+): Promise<{ files: E2eFileEntry[]; manifests: string[] }> {
+  const found: E2eFileEntry[] = [];
   const manifests: string[] = [];
   const walk = async (current: string, rel: string): Promise<void> => {
     for (const entry of await fsp.readdir(current, { withFileTypes: true })) {
@@ -1530,9 +1649,9 @@ async function collectFlowFiles(
       if (!SAFE_FLOW_NAME.test(path.basename(entry.name, ".yaml"))) continue;
       const filePath = path.join(current, entry.name);
       if (!(await isRunnableFlowFile(filePath))) continue;
-      const shape = await checkE2eTestShape(filePath);
+      const { shape, ...targets } = await checkE2eTestShape(filePath);
       if (shape === "skip") continue;
-      found.push({ path: entryRel, ...(shape !== "ok" && { warning: shape }) });
+      found.push({ path: entryRel, ...(shape !== "ok" && { warning: shape }), ...targets });
     }
   };
   await walk(dir, "");
@@ -1561,6 +1680,7 @@ function buildRunPayload(
     prerequisiteAcknowledged: true,
   };
   if (args.device) payload.device = args.device;
+  if (args.deviceMap) payload.device_map = args.deviceMap;
   if (args.platform) payload.platform = args.platform;
   if (args.updateBaselines) payload.updateBaselines = true;
   if (args.vars) payload.vars = args.vars;
@@ -1837,6 +1957,24 @@ const INVALID_SUITE_SIGNAL = {
 };
 
 /**
+ * A directory run's flags for one of its tests: a multi-device test (one with
+ * a top-level `devices:` map, whose names are `declared`) gets the `name=id`
+ * bindings of its own names, a one-device test the plain device id, so one
+ * command line serves tests with different names.
+ */
+function deviceArgsFor(
+  args: ReturnType<typeof parseRunArgs>,
+  declared: readonly string[] | undefined
+): ReturnType<typeof parseRunArgs> {
+  const { device, deviceMap, ...rest } = args;
+  if (declared) {
+    const own = Object.entries(deviceMap ?? {}).filter(([name]) => declared.includes(name));
+    return own.length > 0 ? { ...rest, deviceMap: Object.fromEntries(own) } : rest;
+  }
+  return device !== undefined ? { ...rest, device } : rest;
+}
+
+/**
  * Run the discovered flows in `dir` sequentially. Prints each flow's failing
  * steps and warnings, then its outcome (no live step lines), then a flow-level
  * summary; a flow failing its steps — or one the tool-server rejects up front
@@ -1883,6 +2021,9 @@ async function runFlowDirectory(
   printWarnings(
     plan.unlisted.map((file) => unlistedWarning(file.path, file.suite.manifest)),
     args.json
+  );
+  const declaredNames = new Map(
+    found.files.flatMap((file) => (file.devices ? [[file.path, Object.keys(file.devices)]] : []))
   );
   const runOrder = plan.entries.flatMap<BatchEntry>((entry) =>
     entry.kind === "test"
@@ -1961,11 +2102,12 @@ async function runFlowDirectory(
       continue;
     }
     const flowPath = path.join(dir, rel);
-    const rerun = rerunCommand(flowPath, rel, projectRoot, args);
+    const testArgs = deviceArgsFor(args, declaredNames.get(rel));
+    const rerun = rerunCommand(flowPath, rel, projectRoot, testArgs);
     let report: FlowReport | undefined;
     try {
       // No onProgress: batch output is failures-only, never live step lines.
-      const resp = await callTool(RUN_TOOL_ID, buildRunPayload(flowPath, projectRoot, args));
+      const resp = await callTool(RUN_TOOL_ID, buildRunPayload(flowPath, projectRoot, testArgs));
       if (isFlowReport(resp.data)) report = resp.data;
     } catch (thrown) {
       const unreachableErr = await toolServerUnreachable(thrown);
@@ -2232,7 +2374,7 @@ export async function e2e(argv: string[], options: E2eCommandOptions): Promise<v
       shadowedBy?: string;
       suite?: string;
       warning?: E2eFileWarning | "invalid-suite-config" | "not-in-suite";
-    };
+    } & E2eTestTargets;
     // Plain mode leaves out of stdout the tests a suite config keeps from running.
     const rows: { entry: ListEntry; listed: boolean; notes: string[] }[] = [];
     const byName = new Map<string, string>();
@@ -2254,7 +2396,7 @@ export async function e2e(argv: string[], options: E2eCommandOptions): Promise<v
         );
       }
       anyDir = true;
-      const fileWarnings = new Map(found.files.map((file) => [file.path, file.warning]));
+      const files = new Map(found.files.map((file) => [file.path, file]));
       const plan = await planDirectoryRun(
         path.resolve(dir),
         found.files.map((file) => file.path),
@@ -2267,7 +2409,8 @@ export async function e2e(argv: string[], options: E2eCommandOptions): Promise<v
         notRun?: { warning: "invalid-suite-config" | "not-in-suite"; notes: string[] }
       ): void => {
         const shown = show(rel);
-        const fileWarning = fileWarnings.get(rel);
+        const file = files.get(rel);
+        const fileWarning = file?.warning;
         const warning = notRun?.warning ?? fileWarning;
         let entry: ListEntry;
         if (listDir !== undefined) {
@@ -2286,6 +2429,8 @@ export async function e2e(argv: string[], options: E2eCommandOptions): Promise<v
         }
         if (inSuite) entry.suite = optionSafePath(path.dirname(path.join(dir, rel)));
         if (warning !== undefined) entry.warning = warning;
+        if (file?.requires) entry.requires = file.requires;
+        if (file?.devices) entry.devices = file.devices;
         const notes = notRun?.notes ?? [
           ...(entry.shadowedBy === undefined
             ? []

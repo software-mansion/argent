@@ -156,6 +156,12 @@ Locally, fragment cleanup recorded in the main list is typically deferred until 
 
 Over a link, use a current CLI or MCP adapter for file-backed `run:` and `snapshot:` steps. Prefer regular files under `project_root`. The actual destination of a symlink must be in an allowed location and have a supported extension. For declared `tool:` file arguments, use absolute paths to PNG, YAML, or supported audio files such as WAV and MP3.
 
+## Multi-device tests
+
+For one test across devices (for example two chat users), declare `devices:` with two or more names, each with `requires`-shaped requirements (`{}` for any), and wrap each device's steps in a top-level `device: <name>` block. Needs `version: 3`; no top-level `requires`. Only `echo`, `wait`, `script`, and `assert: { output }` may sit outside blocks. Blocks run in file order; on the receiving device, use `await` with a `timeout`.
+
+The recorder writes one device: record each part, then combine them by hand. Run with `--device <name>=<id>` for every name (`device_map` on `e2e-execute`). An unbound name takes the first free booted device that meets its requirements, in `devices:` order. Snapshot keys do not include the device: give each device its own snapshot names unless both screens should match.
+
 ## Vars
 
 Set ordinary test inputs with `e2e-start-recording.vars` or `e2e-set-vars` before recording steps that use them. Reference them as `"{{var:NAME}}"`. Supply a value or a fallback such as `"{{var:NAME ?? guest}}"`. Override defaults with `e2e-execute.vars` or `--var NAME=value`. For credentials, use secret placeholders and keep them out of selectors, logs, and expected text.
