@@ -1,6 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingHttpHeaders, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 
 const callTool = vi.fn();
 const materializeArtifacts = vi.fn();
@@ -36,46 +39,34 @@ const { createArgentClient, ArgentToolError, getDeviceUsage, listFlags } =
   await import("../src/client.js");
 
 const servers: Server[] = [];
+const homes: string[] = [];
 
 afterEach(async () => {
   vi.unstubAllEnvs();
+  for (const home of homes.splice(0)) rmSync(home, { recursive: true, force: true });
   await Promise.all(servers.splice(0).map((server) => new Promise((r) => server.close(r))));
 });
 
-interface ToolRequest {
-  tool: string;
-  args: Record<string, unknown>;
+interface ToolCall {
+  path?: string;
   headers: IncomingHttpHeaders;
 }
 
-type ToolAnswer = { status: number; body: unknown };
-
-/** A tool-server that lists `tools` and answers each call with `answer`. */
-async function fakeToolServer(
-  tools: string[],
-  answer: (request: ToolRequest) => ToolAnswer
-): Promise<{ url: string; requests: ToolRequest[] }> {
-  const requests: ToolRequest[] = [];
+/** A tool-server with `list-devices` that records each tool call. */
+async function fakeToolServer(): Promise<{ url: string; port: number; calls: ToolCall[] }> {
+  const calls: ToolCall[] = [];
   const server = createServer((req, res) => {
-    let body = "";
-    req.on("data", (chunk: Buffer) => (body += chunk.toString()));
-    req.on("end", () => {
-      const tool = req.url?.startsWith("/tools/") ? req.url.slice("/tools/".length) : "";
-      const request = { tool, args: body ? JSON.parse(body) : {}, headers: req.headers };
-      requests.push(request);
-      const { status, body: reply } = tool
-        ? answer(request)
-        : {
-            status: 200,
-            body: { tools: tools.map((name) => ({ name, description: "", inputSchema: {} })) },
-          };
-      res.writeHead(status, { "Content-Type": "application/json" });
-      res.end(JSON.stringify(reply));
+    if (req.method === "POST") calls.push({ path: req.url, headers: req.headers });
+    const tools = [{ name: "list-devices", description: "", inputSchema: {} }];
+    req.resume().on("end", () => {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(req.method === "POST" ? { data: { devices: [] } } : { tools }));
     });
   });
   servers.push(server);
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
-  return { url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, requests };
+  const { port } = server.address() as AddressInfo;
+  return { url: `http://127.0.0.1:${port}`, port, calls };
 }
 
 async function useRealToolsClient(): Promise<void> {
@@ -85,23 +76,8 @@ async function useRealToolsClient(): Promise<void> {
   materializeArtifacts.mockImplementation(async (data: unknown) => ({ result: data, images: [] }));
 }
 
-/** Claims held until release, one session per device, as claim-device and release-device keep them. */
-function claimsByDevice(): (request: ToolRequest) => ToolAnswer {
-  const holders = new Map<string, string>();
-  return ({ tool, args, headers }) => {
-    const session = String(headers["x-argent-session"]);
-    const udid = String(args.udid);
-    if (tool === "release-device") {
-      const released = holders.get(udid) === session && holders.delete(udid);
-      return { status: 200, body: { data: { released: released ? [udid] : [] } } };
-    }
-    const holder = holders.get(udid);
-    if (holder !== undefined && holder !== session) {
-      return { status: 409, body: { error: `held by ${holder}`, error_code: "DEVICE_IN_USE" } };
-    }
-    holders.set(udid, session);
-    return { status: 200, body: { data: { claimed: udid, hold: true } } };
-  };
+function sent(calls: ToolCall[]): Array<[string | undefined, unknown, unknown]> {
+  return calls.map((c) => [c.path, c.headers.authorization, c.headers["x-argent-session"]]);
 }
 
 beforeEach(() => {
@@ -248,7 +224,6 @@ describe("createArgentClient", () => {
     // The shared server: this process has no Argent Cloud credential.
     expect(killToolServer).toHaveBeenCalledWith(
       expect.stringMatching(/tool-server\.cjs$/),
-      undefined,
       undefined
     );
     await argent.listTools();
@@ -260,60 +235,53 @@ describe("createArgentClient", () => {
 });
 
 describe("createArgentClient options", () => {
-  it("calls the tool-server, token, and session it is given in place of the environment", async () => {
+  it("calls the tool-server, token, and session it is given, and the session of each call", async () => {
     await useRealToolsClient();
-    const server = await fakeToolServer(["list-devices"], () => ({
-      status: 200,
-      body: { data: { devices: [] } },
-    }));
+    const server = await fakeToolServer();
     vi.stubEnv("ARGENT_TOOLS_URL", "http://127.0.0.1:9");
     vi.stubEnv("ARGENT_AUTH_TOKEN", "env-token");
     vi.stubEnv("ARGENT_SESSION", "env-session");
 
-    const argent = createArgentClient({ toolsUrl: `${server.url}/`, authToken: "t", session: "s" });
+    const argent = createArgentClient({ toolsUrl: `${server.url}/`, authToken: "t", session: "a" });
     const result = await argent.callTool("list-devices");
+    await argent.callTool("list-devices", {}, { session: "b" });
 
     expect(result.data).toEqual({ devices: [] });
-    expect(server.requests.map((r) => [r.tool, r.headers.authorization])).toEqual([
-      ["", "Bearer t"],
-      ["list-devices", "Bearer t"],
+    expect(sent(server.calls)).toEqual([
+      ["/tools/list-devices", "Bearer t", "a"],
+      ["/tools/list-devices", "Bearer t", "b"],
     ]);
-    expect(server.requests[1]!.headers["x-argent-session"]).toBe("s");
   });
 
-  it("claims and releases a device for each session of its calls apart", async () => {
+  it("calls the tool-server of the home it is given, also when ARGENT_TOOLS_URL is set", async () => {
     await useRealToolsClient();
-    const server = await fakeToolServer(["claim-device", "release-device"], claimsByDevice());
-    const argent = createArgentClient({ toolsUrl: server.url, session: "a" });
-    const claimAs = (session?: string) =>
-      argent.callTool("claim-device", { udid: "U1", hold: true }, { session });
+    const server = await fakeToolServer();
+    const home = mkdtempSync(join(tmpdir(), "argent-client-home-"));
+    homes.push(home);
+    const link = { url: server.url, host: "127.0.0.1", port: server.port, createdAt: "" };
+    writeFileSync(join(home, "link.json"), JSON.stringify({ ...link, token: "home-token" }));
+    vi.stubEnv("ARGENT_TOOLS_URL", "http://127.0.0.1:9");
+    vi.stubEnv("ARGENT_AUTH_TOKEN", "env-token");
 
-    await claimAs();
-    const refused = await claimAs("b").catch((e: unknown) => e);
-    const notHeld = await argent.callTool("release-device", { udid: "U1" }, { session: "b" });
-    const released = await argent.callTool("release-device", { udid: "U1" });
-    const claimed = await claimAs("b");
+    await createArgentClient({ homeDir: home }).callTool("list-devices");
 
-    expect(refused).toBeInstanceOf(ArgentToolError);
-    expect(refused).toMatchObject({ code: "DEVICE_IN_USE", message: "held by a" });
-    expect(notHeld.data).toEqual({ released: [] });
-    expect(released.data).toEqual({ released: ["U1"] });
-    expect(claimed.data).toEqual({ claimed: "U1", hold: true });
+    expect(sent(server.calls)).toEqual([["/tools/list-devices", "Bearer home-token", undefined]]);
   });
 
   it("stops the tool-server and reads the device usage of the home it is given", async () => {
     killToolServer.mockResolvedValue(true);
     fetchDeviceUsage.mockResolvedValue([]);
 
-    await createArgentClient({ homeDir: "/host/argent-home" }).stopServer();
-    await getDeviceUsage({ homeDir: "/host/argent-home" });
+    await createArgentClient({ homeDir: "argent-home" }).stopServer();
+    await getDeviceUsage({ homeDir: "argent-home" });
 
+    const home = resolve("argent-home");
     expect(killToolServer).toHaveBeenCalledWith(
       expect.stringMatching(/tool-server\.cjs$/),
       undefined,
-      "/host/argent-home"
+      home
     );
-    expect(fetchDeviceUsage).toHaveBeenCalledWith("/host/argent-home");
+    expect(fetchDeviceUsage).toHaveBeenCalledWith(home);
   });
 });
 

@@ -30,6 +30,12 @@ export function resolveHomeDir(options: ConfigPathOptions = {}): string {
  * `~/.argent`. An explicit `homeDir` option wins over the variable.
  */
 export function argentHomeDir(options: ConfigPathOptions = {}): string {
-  const override = options.homeDir ? null : nonEmpty(process.env[ARGENT_HOME_DIR_ENV]);
-  return override ? path.resolve(override.trim()) : path.join(resolveHomeDir(options), ".argent");
+  const override = options.homeDir ? null : argentHomeFrom(process.env[ARGENT_HOME_DIR_ENV]);
+  return override ?? path.join(resolveHomeDir(options), ".argent");
+}
+
+/** An Argent home given as a path, such as `ARGENT_HOME_DIR`, made absolute. Null when blank. */
+export function argentHomeFrom(dir: string | undefined): string | null {
+  const value = nonEmpty(dir);
+  return value ? path.resolve(value.trim()) : null;
 }

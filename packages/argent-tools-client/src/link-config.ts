@@ -75,10 +75,11 @@ export interface ResolvedToolsUrl {
 
 /**
  * Precedence: ARGENT_TOOLS_URL (token from ARGENT_AUTH_TOKEN) > <argent-home>/link.json
- * (token from the file) > null, where the caller falls back to auto-spawn.
+ * (token from the file) > null, where the caller falls back to auto-spawn. A
+ * `home` passed in skips ARGENT_TOOLS_URL.
  */
-export async function getResolvedToolsUrl(home: string = LINK_DIR): Promise<ResolvedToolsUrl> {
-  const envUrl = process.env.ARGENT_TOOLS_URL;
+export async function getResolvedToolsUrl(home?: string): Promise<ResolvedToolsUrl> {
+  const envUrl = home === undefined ? process.env.ARGENT_TOOLS_URL : undefined;
   if (envUrl) {
     const link = await readLinkConfig(home);
     const envToken = process.env[AUTH_TOKEN_ENV];

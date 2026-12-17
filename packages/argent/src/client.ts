@@ -6,7 +6,7 @@
  * The public types are declared here rather than re-exported, so the emitted
  * client.d.ts references no private workspace package.
  */
-import { FLAG_REGISTRY, isFeatureEnabled } from "@argent/configuration-core";
+import { argentHomeFrom, FLAG_REGISTRY, isFeatureEnabled } from "@argent/configuration-core";
 import {
   createToolsClient,
   fetchDeviceUsage,
@@ -147,7 +147,11 @@ export interface CallToolOptions {
 
 /** Each option replaces the environment variable it names. */
 export interface ArgentClientOptions {
-  /** The Argent home, in place of `ARGENT_HOME_DIR`. Its tool-server and link are used. */
+  /**
+   * The Argent home, in place of `ARGENT_HOME_DIR`. Its link and tool-server
+   * are used, also when `ARGENT_TOOLS_URL` is set. A relative path is resolved
+   * against the working directory.
+   */
   homeDir?: string;
   /** A tool-server to call, in place of `ARGENT_TOOLS_URL` and `argent link`. */
   toolsUrl?: string;
@@ -215,7 +219,11 @@ export interface DeviceUsage {
  * not list its devices, which are then unknown.
  */
 export function getDeviceUsage(options?: { homeDir?: string }): Promise<DeviceUsage[]> {
-  return fetchDeviceUsage(options?.homeDir);
+  return fetchDeviceUsage(absoluteHome(options?.homeDir));
+}
+
+function absoluteHome(homeDir: string | undefined): string | undefined {
+  return argentHomeFrom(homeDir) ?? undefined;
 }
 
 /** `args` may be omitted only when the tool has no required argument. */
@@ -258,16 +266,20 @@ function toolsClientFor(options: ArgentClientOptions): ToolsClient {
   });
 }
 
-export function createArgentClient(clientOptions: ArgentClientOptions = {}): ArgentClient {
+function stopToolServer(homeDir: string | undefined): Promise<boolean> {
+  const { bundlePath } = BUNDLED_RUNTIME_PATHS;
+  return homeDir === undefined
+    ? killToolServer(bundlePath, clientCloudProfile())
+    : killToolServer(bundlePath, clientCloudProfile(), homeDir);
+}
+
+export function createArgentClient(options: ArgentClientOptions = {}): ArgentClient {
+  const clientOptions = { ...options, homeDir: absoluteHome(options.homeDir) };
   let client = toolsClientFor(clientOptions);
 
   async function stopServer(): Promise<boolean> {
     // The server this client reaches, not another session's.
-    const stopped = await killToolServer(
-      BUNDLED_RUNTIME_PATHS.bundlePath,
-      clientCloudProfile(),
-      clientOptions.homeDir
-    );
+    const stopped = await stopToolServer(clientOptions.homeDir);
     // The tools client caches the server it reached; drop it with the server.
     client = toolsClientFor(clientOptions);
     return stopped;
