@@ -277,7 +277,11 @@ describe("url on Android", () => {
 
     await tool.execute!({}, { udid: EMULATOR, bundleId: BUNDLE_ID, url: URL });
 
-    expect(adb.calls).toEqual([`am force-stop '${BUNDLE_ID}'`, START]);
+    expect(adb.calls).toEqual([
+      `cmd package query-activities --brief -a android.intent.action.VIEW -d 'myapp://p/a?x=1&y='\\''2'\\''#frag' '${BUNDLE_ID}'; true`,
+      `am force-stop '${BUNDLE_ID}'`,
+      START,
+    ]);
   });
 
   it("launch-app sends the intent without stopping the app", async () => {
@@ -306,7 +310,9 @@ describe("url on Android", () => {
       cmd.startsWith("am start")
         ? "Starting: Intent { act=android.intent.action.VIEW dat=myapp://x }\n" +
           "Error: Activity not started, unable to resolve Intent { act=android.intent.action.VIEW dat=myapp://x }\n"
-        : "";
+        : cmd.startsWith("pm path")
+          ? `package:/data/app/${BUNDLE_ID}/base.apk\n`
+          : "";
     const tool = createLaunchAppTool(makeRegistry());
 
     const err = await failure(
@@ -342,6 +348,65 @@ describe("url on Android, failures by tool", () => {
     );
 
     expect(getFailureSignal(err)?.error_code).toBe(code);
+  });
+});
+
+describe("url on Android, an app that does not take the link", () => {
+  const UNRESOLVED =
+    "Starting: Intent { act=android.intent.action.VIEW dat=myapp://x }\n" +
+    "Error: Activity not started, unable to resolve Intent { act=android.intent.action.VIEW dat=myapp://x }\n";
+  const QUERY = `cmd package query-activities --brief -a android.intent.action.VIEW -d 'myapp://x' '${BUNDLE_ID}'; true`;
+  // As Android 15 and 16 print it: an activity whose filter has no category DEFAULT is listed, but am start does not reach it.
+  const NO_DEFAULT =
+    "1 activities found:\n  Activity #0:\n" +
+    "    priority=0 preferredOrder=0 match=0x208000 specificIndex=-1 isDefault=false\n" +
+    `    ${BUNDLE_ID}/.NoDefault\n`;
+  const ACCEPTED = NO_DEFAULT.replace("isDefault=false", "isDefault=true");
+
+  it("launch-app says an app that is not installed is not installed", async () => {
+    adb.reply = (cmd) => (cmd.startsWith("am start") ? UNRESOLVED : "");
+    const tool = createLaunchAppTool(makeRegistry());
+
+    const err = await failure(
+      tool.execute!({}, { udid: EMULATOR, bundleId: BUNDLE_ID, url: "myapp://x" })
+    );
+
+    expect(err.message).toContain("It is not installed");
+    expect(getFailureSignal(err)?.failure_stage).toBe("android_launch_url_not_installed");
+  });
+
+  it.each([
+    ["no activity", "No activities found\n"],
+    ["only an activity without category DEFAULT", NO_DEFAULT],
+  ])("restart-app does not stop the app when %s takes the link", async (_label, query) => {
+    adb.reply = (cmd) =>
+      cmd.startsWith("cmd package query-activities")
+        ? query
+        : cmd.startsWith("pm path")
+          ? `package:/data/app/${BUNDLE_ID}/base.apk\n`
+          : "Status: ok\n";
+    const tool = createRestartAppTool(makeRegistry());
+
+    const err = await failure(
+      tool.execute!({}, { udid: EMULATOR, bundleId: BUNDLE_ID, url: "myapp://x" })
+    );
+
+    expect(err.message).toContain("The app was not stopped");
+    expect(getFailureSignal(err)?.failure_stage).toBe("android_launch_url_unresolved");
+    expect(adb.calls.some((cmd) => cmd.startsWith("am force-stop"))).toBe(false);
+  });
+
+  it("restart-app checks the link, then stops the app and starts it", async () => {
+    adb.reply = (cmd) => (cmd === QUERY ? ACCEPTED : "Status: ok\n");
+    const tool = createRestartAppTool(makeRegistry());
+
+    await tool.execute!({}, { udid: EMULATOR, bundleId: BUNDLE_ID, url: "myapp://x" });
+
+    expect(adb.calls.map((cmd) => cmd.split(" ").slice(0, 3).join(" "))).toEqual([
+      "cmd package query-activities",
+      "am force-stop 'dev.example.app'",
+      "am start -W",
+    ]);
   });
 });
 
@@ -425,7 +490,9 @@ describe("a secret in url", () => {
       options
     );
 
-    expect(adb.calls[1]).toContain(`-d 'myapp://login?t=${SECRET}'`);
+    expect(adb.calls.find((cmd) => cmd.startsWith("am start"))).toContain(
+      `-d 'myapp://login?t=${SECRET}'`
+    );
     expect(JSON.stringify(result)).not.toContain(SECRET);
     expect(typedSecrets()).toEqual([{ name: "TOKEN", value: SECRET }]);
   });
@@ -434,7 +501,9 @@ describe("a secret in url", () => {
     adb.reply = (cmd) =>
       cmd.startsWith("am start")
         ? `Error: Activity not started, unable to resolve Intent { dat=myapp://login?t=${SECRET} }\n`
-        : "";
+        : cmd.startsWith("pm path")
+          ? `package:/data/app/${BUNDLE_ID}/base.apk\n`
+          : "";
     const tool = createRestartAppTool(makeRegistry());
 
     const err = await failure(

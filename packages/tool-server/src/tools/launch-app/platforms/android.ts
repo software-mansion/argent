@@ -186,6 +186,63 @@ export function launcherStartArgs(category: string | null): string {
  * activity that takes the intent receives it in `onNewIntent`. Returns the
  * note of {@link assertAmStartOk}.
  */
+/**
+ * Before restart-app stops the app: fail when no activity of it would take the
+ * URL. `am start` with the package reaches only an activity whose VIEW filter
+ * has category DEFAULT, which query-activities marks `isDefault=true`. With
+ * `activity` the intent names the activity and reaches it whatever its
+ * filters, so nothing is checked. Output Argent cannot read leaves the
+ * decision to `am start`.
+ */
+export async function assertAndroidAppTakesUrl(
+  udid: string,
+  bundleId: string,
+  url: string,
+  activity: string | undefined,
+  errorCode: FailureCode
+): Promise<void> {
+  if (activity) return;
+  const out = await adbShell(
+    udid,
+    `cmd package query-activities --brief -a android.intent.action.VIEW -d ${shellQuote(url)} ${shellQuote(bundleId)}; true`,
+    { timeoutMs: 10_000 }
+  ).catch(() => "");
+  if (/isDefault=true/.test(out) || !/activities found/i.test(out)) return;
+  throw await urlNotTaken(udid, bundleId, errorCode, ". The app was not stopped.");
+}
+
+/** No activity of the app took the URL: the app is not installed, or none accepts the link. */
+async function urlNotTaken(
+  udid: string,
+  bundleId: string,
+  errorCode: FailureCode,
+  ending: string
+): Promise<FailureError> {
+  const pmPath = await adbShell(udid, `pm path ${shellQuote(bundleId)}; true`);
+  if (!pmPath.includes("package:")) {
+    return new FailureError(
+      `Could not open the URL in ${bundleId}. ` +
+        (await notInstalledHint(udid, bundleId, await isAndroidTv(udid))).trim(),
+      {
+        error_code: errorCode,
+        failure_stage: "android_launch_url_not_installed",
+        failure_area: "tool_server",
+        error_kind: "not_found",
+      }
+    );
+  }
+  return new FailureError(
+    `${bundleId} has no activity that accepts the URL. Check the intent filter in its manifest ` +
+      `(action VIEW, category DEFAULT, and the URL's scheme and host)${ending}`,
+    {
+      error_code: errorCode,
+      failure_stage: "android_launch_url_unresolved",
+      failure_area: "tool_server",
+      error_kind: "subprocess",
+    }
+  );
+}
+
 export async function startAndroidAppWithUrl(
   udid: string,
   bundleId: string,
@@ -204,16 +261,7 @@ export async function startAndroidAppWithUrl(
     { timeoutMs: 30_000 }
   );
   if (/unable to resolve Intent|No Activity found/i.test(out)) {
-    throw new FailureError(
-      `${bundleId} has no activity that accepts the URL. Check the intent filter in its manifest ` +
-        `(action VIEW, category DEFAULT, and the URL's scheme and host): ${out.trim()}`,
-      {
-        error_code: errorCode,
-        failure_stage: "android_launch_url_unresolved",
-        failure_area: "tool_server",
-        error_kind: "subprocess",
-      }
-    );
+    throw await urlNotTaken(udid, bundleId, errorCode, `: ${out.trim()}`);
   }
   try {
     return assertAmStartOk(out);
