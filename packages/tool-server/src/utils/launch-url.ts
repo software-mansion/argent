@@ -40,7 +40,7 @@ function assertUrlSupported(device: DeviceInfo): void {
 }
 
 /** `url` with no scheme. `shown` is the value as the caller wrote it, placeholders unresolved. */
-function assertHasScheme(url: string, shown: string): void {
+export function assertHasScheme(url: string, shown: string): void {
   if (urlScheme(url)) return;
   throw new InvalidToolInputError(
     `\`url\` '${shown}' has no scheme. A URL needs one, such as myapp://path or https://.`,

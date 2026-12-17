@@ -495,6 +495,30 @@ export const URL_NOT_ACCEPTED_STAGES: ReadonlySet<string> = new Set([
 ]);
 
 /**
+ * Stages that, with the error kind `not_found`, say the pinned app is not
+ * installed, such as after a `tool: uninstall-app` step. The link then goes to
+ * the system, as before the app was launched. The iOS stage is also a failed
+ * read of an installed app, which is not this case.
+ */
+const APP_NOT_INSTALLED_STAGES: ReadonlySet<string> = new Set([
+  "ios_launch_url_app_container",
+  "android_launch_url_not_installed",
+]);
+
+/**
+ * A routed `open-url` call failed before the link reached the app, so the step
+ * runs as written. Exported for tests.
+ */
+export function sendAsWritten(err: unknown): boolean {
+  const signal = getFailureSignal(err);
+  const stage = signal?.failure_stage ?? "";
+  return (
+    URL_NOT_ACCEPTED_STAGES.has(stage) ||
+    (signal?.error_kind === "not_found" && APP_NOT_INSTALLED_STAGES.has(stage))
+  );
+}
+
+/**
  * The app a `tool: open-url` step that names no `bundleId` sends its link to:
  * the launch pin, for a custom scheme, on an iOS or tvOS simulator or Android,
  * where `open-url` checks that the app takes the link (see
@@ -3422,8 +3446,8 @@ async function runScriptStep(
 
 /**
  * Runs a `tool:` step's tool. With a `receiver` (see {@link pinnedUrlReceiver})
- * the call goes to that app first; when the app does not take the link as
- * written, the step runs again as the file wrote it, unless the run was
+ * the call goes to that app first; when the app does not take the link or is
+ * not installed, the step runs again as the file wrote it, unless the run was
  * cancelled. `routedTo` names the app only when the routed call returned.
  */
 async function invokeToolStep(
@@ -3445,8 +3469,7 @@ async function invokeToolStep(
     );
     return { result, routedTo: receiver };
   } catch (err) {
-    const stage = getFailureSignal(err)?.failure_stage;
-    if (signal?.aborted || !stage || !URL_NOT_ACCEPTED_STAGES.has(stage)) throw err;
+    if (signal?.aborted || !sendAsWritten(err)) throw err;
     return { result: await invokeSubTool(registry, ctx, toolName, args, extra) };
   }
 }

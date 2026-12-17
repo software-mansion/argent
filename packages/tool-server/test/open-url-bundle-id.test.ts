@@ -15,6 +15,8 @@ const exec = vi.hoisted(() => ({
   running: false,
   /** Reading the app's Info.plist fails. */
   plistFails: false,
+  /** The app is not installed. */
+  missing: false,
 }));
 
 vi.mock("node:child_process", async () => {
@@ -31,6 +33,13 @@ vi.mock("node:child_process", async () => {
             stderr: "",
           });
         else callback(null, { stdout: '{"ok":true,"pid":42}\n', stderr: "" });
+        return;
+      }
+      if (cmd === "xcrun" && args.includes("get_app_container") && exec.missing) {
+        callback(new Error("Failed to get the app container: No such file or directory"), {
+          stdout: "",
+          stderr: "",
+        });
         return;
       }
       if (cmd === "plutil" && exec.plistFails) {
@@ -71,7 +80,12 @@ vi.mock("../src/utils/ios-devices", () => ({
   isTvOsSimulator: vi.fn(async () => false),
 }));
 
-const adb = vi.hoisted(() => ({ calls: [] as string[], reply: "Status: ok\n", apksim: false }));
+const adb = vi.hoisted(() => ({
+  calls: [] as string[],
+  reply: "Status: ok\n",
+  apksim: false,
+  missing: false,
+}));
 
 vi.mock("../src/utils/adb", async (importActual) => ({
   ...(await importActual<typeof import("../src/utils/adb")>()),
@@ -79,7 +93,7 @@ vi.mock("../src/utils/adb", async (importActual) => ({
     // The apksim check: a read, kept out of the commands the device ran.
     if (cmd === "getprop ro.droidsim") return adb.apksim ? "1\n" : "";
     adb.calls.push(cmd);
-    if (cmd.startsWith("pm path ")) return "package:/data/app/base.apk\n";
+    if (cmd.startsWith("pm path ")) return adb.missing ? "" : "package:/data/app/base.apk\n";
     return adb.reply;
   }),
   runAdb: vi.fn(async (args: string[]) => {
@@ -101,7 +115,8 @@ import { iosRemoteImpl } from "../src/tools/open-url/platforms/ios-remote";
 import { assertIosUrlLaunchInFront } from "../src/utils/ios-url-launch";
 import { __primeDepCacheForTests, __resetDepCacheForTests } from "../src/utils/check-deps";
 import { __resetLaunchHelperForTests } from "../src/utils/ios-launch-helper";
-import { URL_NOT_ACCEPTED_STAGES } from "../src/tools/flows/flow-run";
+import { URL_NOT_ACCEPTED_STAGES, sendAsWritten } from "../src/tools/flows/flow-run";
+import { InvalidToolInputError } from "../src/utils/capability";
 
 const SIM = "AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA";
 const EMULATOR = "emulator-5554";
@@ -145,15 +160,31 @@ beforeEach(() => {
   exec.schemes = [];
   exec.running = false;
   exec.plistFails = false;
+  exec.missing = false;
   adb.calls.length = 0;
   adb.reply = "Status: ok\n";
   adb.apksim = false;
+  adb.missing = false;
   helper.present = false;
   helper.refusal = "";
   __resetLaunchHelperForTests();
   vi.mocked(assertIosUrlLaunchInFront).mockClear();
   __resetDepCacheForTests();
   __primeDepCacheForTests(["xcrun", "adb"]);
+});
+
+describe("open-url with bundleId and a URL with no scheme", () => {
+  it.each([
+    ["an iOS simulator", SIM],
+    ["Android", EMULATOR],
+  ])("is refused on %s before anything runs", async (_n, udid) => {
+    const err = await failure(open({ udid, url: "no-scheme", bundleId: APP }));
+
+    expect(err).toBeInstanceOf(InvalidToolInputError);
+    expect(err.message).toContain("has no scheme");
+    expect(simctl()).toEqual([]);
+    expect(adb.calls).toEqual([]);
+  });
 });
 
 describe("open-url with bundleId on an iOS simulator", () => {
@@ -236,6 +267,16 @@ describe("open-url with bundleId on an iOS simulator", () => {
     expect(assertIosUrlLaunchInFront).not.toHaveBeenCalled();
   });
 
+  it("fails for an app that is not installed, so a routed e2e step runs as written", async () => {
+    exec.missing = true;
+
+    const err = await failure(open({ udid: SIM, url: "myapp://orders/7", bundleId: APP }));
+
+    expect(err.message).toContain(`${APP} is not installed`);
+    expect(sendAsWritten(err)).toBe(true);
+    expect(simctl()).toEqual(["get_app_container"]);
+  });
+
   it("fails with open-url's own code when the app's URL schemes cannot be read", async () => {
     exec.plistFails = true;
 
@@ -245,6 +286,7 @@ describe("open-url with bundleId on an iOS simulator", () => {
       error_code: FAILURE_CODES.IOS_OPEN_URL_FAILED,
       failure_stage: "ios_launch_url_info_plist",
     });
+    expect(sendAsWritten(err)).toBe(false);
     expect(simctl()).toEqual(["get_app_container"]);
   });
 
@@ -307,6 +349,21 @@ describe("open-url with bundleId on Android", () => {
     expect(err.message).toContain(`${APP} has no activity that accepts the URL`);
     expect(getFailureSignal(err)?.error_code).toBe(FAILURE_CODES.ANDROID_OPEN_URL_FAILED);
     expect([...URL_NOT_ACCEPTED_STAGES]).toContain(getFailureSignal(err)?.failure_stage);
+  });
+
+  it("fails for a package that is not installed, so a routed e2e step runs as written", async () => {
+    adb.missing = true;
+    adb.reply =
+      "Error: Activity not started, unable to resolve Intent { act=android.intent.action.VIEW }\n";
+
+    const err = await failure(open({ udid: EMULATOR, url: "myapp://orders/7", bundleId: APP }));
+
+    expect(err.message).toContain(`Could not open the URL in ${APP}`);
+    expect(getFailureSignal(err)).toMatchObject({
+      error_code: FAILURE_CODES.ANDROID_OPEN_URL_FAILED,
+      failure_stage: "android_launch_url_not_installed",
+    });
+    expect(sendAsWritten(err)).toBe(true);
   });
 });
 

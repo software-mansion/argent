@@ -12,6 +12,7 @@ import { SIMCTL_KILL_SIGNAL } from "../../../utils/simctl-config";
 import { armSimulator } from "../../../utils/simulator-watcher";
 import { XcodeFirstLaunchPendingError } from "../../../utils/dependency-errors";
 import { prepareIosAppLaunch } from "../../../utils/ios-app-launch";
+import { assertHasScheme } from "../../../utils/launch-url";
 import {
   assertIosUrlLaunchInFront,
   launchIosSimulatorAppWithUrl,
@@ -31,6 +32,7 @@ export function makeIosImpl(
         // The path `launch-app` with `url` takes: a running app receives the
         // link in the scene, with no prompt, and an app that does not run
         // starts as launch-app starts it.
+        assertHasScheme(params.url, params.url);
         const prepared = await prepareIosAppLaunch(registry, device, params.udid);
         if (prepared.blocked) return prepared.blocked;
         const opened = await launchIosSimulatorAppWithUrl({

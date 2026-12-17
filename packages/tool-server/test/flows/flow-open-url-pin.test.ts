@@ -229,6 +229,27 @@ describe("tool: open-url after a launch", () => {
       }),
     ],
     [
+      "an iOS app that is no longer installed",
+      IOS,
+      new InvalidToolInputError(
+        "com.acme.app is not installed on X. Install it with reinstall-app.",
+        {
+          failure_stage: "ios_launch_url_app_container",
+          error_kind: "not_found",
+        }
+      ),
+    ],
+    [
+      "an Android package that is no longer installed",
+      ANDROID,
+      new FailureError("Could not open the URL in com.acme.app. It is not installed.", {
+        error_code: FAILURE_CODES.ANDROID_OPEN_URL_FAILED,
+        failure_stage: "android_launch_url_not_installed",
+        failure_area: "tool_server",
+        error_kind: "not_found",
+      }),
+    ],
+    [
       "an Android package with no activity for the link",
       ANDROID,
       new FailureError("com.acme.app has no activity that accepts the URL.", {
@@ -284,6 +305,8 @@ describe("tool: open-url after a launch", () => {
 
   it.each([
     [IOS, FAILURE_CODES.IOS_OPEN_URL_FAILED, "ios_launch_url_simctl_openurl"],
+    // simctl failed to read the app's container: the app may well be installed.
+    [IOS, FAILURE_CODES.IOS_OPEN_URL_FAILED, "ios_launch_url_app_container"],
     // A chooser is on screen: the system would show one again.
     [ANDROID, FAILURE_CODES.ANDROID_OPEN_URL_FAILED, "android_launch_url_chooser"],
   ])(

@@ -2,6 +2,7 @@ import { FAILURE_CODES, FailureError } from "@argent/registry";
 import type { PlatformImpl } from "../../../utils/cross-platform-tool";
 import { runAdb } from "../../../utils/adb";
 import { isApksim, unsupportedOnApksim } from "../../../utils/apksim";
+import { assertHasScheme } from "../../../utils/launch-url";
 import {
   followNativeNetworkCapture,
   startAndroidAppWithUrl,
@@ -24,6 +25,7 @@ export const androidImpl: PlatformImpl<OpenUrlServices, OpenUrlParams, OpenUrlRe
       // Asked first: apksim refuses the launch command's shell operators, which
       // would read as a failed launch.
       if (await isApksim(params.udid)) throw unsupportedOnApksim("opening URLs");
+      assertHasScheme(params.url, params.url);
       // The intent `launch-app` with `url` sends: a running activity that
       // takes it receives it in `onNewIntent`.
       const note = await startAndroidAppWithUrl(
