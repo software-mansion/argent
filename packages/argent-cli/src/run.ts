@@ -345,8 +345,9 @@ settled=false or debugger-status's not_connected.
         )
       );
     } else {
-      console.error(`Error: ${summary}\n`);
       printToolHelp(meta);
+      console.log();
+      console.error(`Error: ${summary}`);
     }
     await trackRunFailure(toolName, startedAt, {
       ...failure,

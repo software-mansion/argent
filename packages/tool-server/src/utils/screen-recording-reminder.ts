@@ -16,6 +16,8 @@ interface ActiveScreenRecording {
   status: ScreenRecordingStatus;
   /** Why the capture ended; interpolated mid-sentence, so a readable clause. */
   finalizedReason?: string;
+  /** The session that started the recording; only its calls get the reminder. */
+  session?: string;
 }
 
 const activeRecordings = new Map<string, ActiveScreenRecording>();
@@ -23,13 +25,15 @@ const activeRecordings = new Map<string, ActiveScreenRecording>();
 export function registerActiveScreenRecording(
   deviceId: string,
   startedAtMs: number,
-  timeLimitSeconds: number
+  timeLimitSeconds: number,
+  session?: string
 ): void {
   activeRecordings.set(deviceId, {
     deviceId,
     startedAtMs,
     timeLimitSeconds,
     status: "recording",
+    ...(session ? { session } : {}),
   });
 }
 
@@ -53,6 +57,12 @@ export function getActiveScreenRecordings(): ActiveScreenRecording[] {
   return [...activeRecordings.values()];
 }
 
+/** The recordings `session` started; without a session, those no session started. */
+export function getScreenRecordingsOf(session: string | undefined): ActiveScreenRecording[] {
+  const owner = session || undefined;
+  return getActiveScreenRecordings().filter((recording) => recording.session === owner);
+}
+
 /** Test-only: keeps entries from leaking reminders across cases. */
 export function __resetActiveScreenRecordingsForTesting(): void {
   activeRecordings.clear();
@@ -66,14 +76,15 @@ function formatElapsed(elapsedMs: number): string {
 }
 
 /**
- * Attached to every tool result while a recording is live (http.ts). Unlike the
- * update note it is never suppressed: a forgotten recording costs disk and a
- * video truncated at the cap, so it repeats until `screen-recording-stop`
- * clears the entry.
+ * Attached to every tool result of the session that started a live recording
+ * (http.ts). Unlike the update note it is never suppressed: a forgotten
+ * recording costs disk and a video truncated at the cap, so it repeats until
+ * `screen-recording-stop` clears the entry.
  */
 export function buildScreenRecordingNote(
   recordings: ActiveScreenRecording[],
-  nowMs: number
+  nowMs: number,
+  session?: string
 ): string {
   const lines = recordings.map((r) => {
     const stopCall = `call \`screen-recording-stop\` with { "udid": "${r.deviceId}" }`;
@@ -88,10 +99,10 @@ export function buildScreenRecordingNote(
       `Once you have captured what you need, ${stopCall} to finalize and retrieve the video.`
     );
   });
-  // The tool-server is shared, so this note also reaches agents that did not
-  // start the capture.
-  lines.push(
-    "(If a recording was started by another agent sharing this tool-server, leave it to them.)"
-  );
+  if (!session) {
+    lines.push(
+      "(If a recording was started by another agent sharing this tool-server, leave it to them.)"
+    );
+  }
   return lines.join("\n");
 }

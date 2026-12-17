@@ -110,7 +110,7 @@ The command exits with code `1` when a check fails (`✖`). Warnings (`⚠`) do 
 
 ## `argent run`
 
-`argent run <tool>` calls a tool by name. Run `argent run <tool> --help` to list the flags of the tool. The command exits with code `1` when the tool fails or when the result reports a failure (see [Tool-server API](/docs/reference/tool-server-api#failure-in-the-response)).
+`argent run <tool>` calls a tool by name. Run `argent run <tool> --help` to list the flags of the tool. The command exits with code `1` when the tool fails or when the result reports a failure (see [Tool-server API](/docs/reference/tool-server-api#failure-in-the-response)). When a flag of the tool is missing or has a value the tool does not accept, `argent run` without `--json` prints the flags of the tool on stdout, then the error on stderr, and exits with code `2`.
 
 | Option                  | Description                                                                                                                                         |
 | ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |

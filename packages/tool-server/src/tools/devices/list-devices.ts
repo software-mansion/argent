@@ -53,7 +53,7 @@ import {
   type VegaDevice,
 } from "../../utils/vega-devices";
 import { listExternalDevices, type ExternalDevice } from "../../utils/external-devices";
-import { claimKey, deviceClaims, type ClaimOwner } from "../../utils/device-claims";
+import { claimKey, deviceClaims, type ClaimOwner, type Holder } from "../../utils/device-claims";
 import {
   CLOUD_ANDROID_DEVICE_ID,
   CLOUD_ANDROID_LIFETIME_NOTE,
@@ -225,7 +225,15 @@ type ListedDevice = (
   | IosRemoteDevice
   | MacosAppDevice
   | VegaDevice
-) & { claim?: ClaimOwner };
+) & { claim?: ClaimOwner; holder?: ListedHolder };
+
+/** The other session that claims a device, as list-devices shows it. */
+interface ListedHolder {
+  session: string;
+  since: string;
+  hold: boolean;
+  endsInSeconds?: number;
+}
 
 type DeviceUsage = { inUse?: true; idleSeconds?: number };
 
@@ -743,10 +751,24 @@ function listedDeviceId(device: ListedDevice): string | undefined {
   return undefined;
 }
 
+function listedHolder({ session, since, hold }: Holder): ListedHolder {
+  const listed: ListedHolder = {
+    session,
+    since: new Date(since).toISOString(),
+    hold: hold.until !== "call" && hold.untilRelease === true,
+  };
+  if (hold.until !== "call") listed.endsInSeconds = Math.ceil(hold.inMs / 1_000);
+  return listed;
+}
+
 async function withClaim(device: ListedDevice, session: string | undefined): Promise<ListedDevice> {
   const id = listedDeviceId(device);
-  const claim = id === undefined ? undefined : await deviceClaims.ownerOf(claimKey(id), session);
-  return claim ? { ...device, claim } : device;
+  if (id === undefined) return device;
+  const key = claimKey(id);
+  const claim = await deviceClaims.ownerOf(key, session);
+  if (!claim) return device;
+  const holder = claim === "another session" ? deviceClaims.holderOf(key, session) : undefined;
+  return holder ? { ...device, claim, holder: listedHolder(holder) } : { ...device, claim };
 }
 
 function withUsage(
@@ -886,7 +908,7 @@ export function createListDevicesTool(
   return {
     id: LIST_DEVICES_TOOL_ID,
     description: `List available targets (ready devices first): iOS simulators/iPhones, Android emulators/AVDs/phones, Chromium apps, Vega devices, <flag:harmonyos>HarmonyOS, </flag:harmonyos><flag:macos-apps>Mac apps, </flag:macos-apps>and Argent Cloud simulators (\`ios-remote\`).
-Use when starting a session to discover target ids. Returns { devices, notes? }. Pass a ready device's \`udid\`, \`serial\`, or \`id\` to other tools; start stopped targets via \`boot-device\`. Use physical phones (\`kind: 'device'\`) only when asked. \`runtimeKind: 'tv'\` uses \`tv-remote\`, not gestures. Fails if device discovery errors; surface \`notes\` if a needed platform is unavailable. Skip a device with \`claim: 'another session'\`: another Argent session drives it.
+Use when starting a session to discover target ids. Returns { devices, notes? }. Pass a ready device's \`udid\`, \`serial\`, or \`id\` to other tools; start stopped targets via \`boot-device\`. Use physical phones (\`kind: 'device'\`) only when asked. \`runtimeKind: 'tv'\` uses \`tv-remote\`, not gestures. Fails if device discovery errors; surface \`notes\` if a needed platform is unavailable. Skip a device with \`claim: 'another session'\`: another Argent session drives it. \`holder\` says which session, since when, whether it holds the device until it releases it (\`hold\`), and when its claim ends (\`endsInSeconds\`).
 \`inUse: true\` marks a device that a tool call used through a session that is still open on this tool-server, which every agent on this argent install shares, so it may be yours or another agent's; \`idleSeconds\` is the time since a tool last used it, and a large value suggests a forgotten session. A device that is not running never carries them. Informational only; blind to other argent installs, other programs, tools that only run a platform command (e.g. \`reinstall-app\`, native profiling<flag:macos-apps> past \`native-profiler-start\` on a Mac app</flag:macos-apps>, \`native-network-logs\` and \`network-conditions\` on Android, screen recording past \`screen-recording-start\` on a local device, \`keyboard\` on Android and \`describe\` there without its helper app, \`tv-remote\` on Android TV, or \`boot-device\` while the device boots), a debugger session connected with a \`logicalDeviceId\`, <flag:harmonyos>HarmonyOS, </flag:harmonyos>and every Vega tool except the debugger and network tools.`,
     zodSchema,
     alwaysLoad: true,
