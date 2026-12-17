@@ -325,6 +325,8 @@ function listChoices(root: UiTreeNode, { checkable }: { checkable: boolean }): A
     (n) => n.identifier !== undefined && ANDROID_LIST_ID.test(n.identifier)
   );
   return (list?.children ?? []).flatMap((row) => {
+    // A row that is already a Button was collected into `alert.buttons`.
+    if (row.covered || isButton(row)) return [];
     const frame = visibleFrame(row);
     const label = readable(row.label) ?? collect([row]).texts[0];
     if (!frame || !label || (!checkable && isCheckable(row))) return [];

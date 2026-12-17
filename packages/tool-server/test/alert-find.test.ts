@@ -214,6 +214,16 @@ describe("findAndroidAlert", () => {
     expect(pickButton(alert, "dismiss").label).toBe("Cancel");
   });
 
+  it("does not duplicate a list row that is itself a button", () => {
+    const buttonRow = (label: string, i: number) =>
+      button("com.example:id/choice", label, `[72,${1060 + i * 120}][1008,${1180 + i * 120}]`);
+    const alert = findAndroidAlert(
+      android(listDialog(["Red", "Green"].map(buttonRow), CANCEL), appWindow)
+    )!;
+    expect(alert.buttons.map((b) => b.label)).toEqual(["Red", "Green", "Cancel"]);
+    expect(findButtonByLabel(alert, "Green").frame.y).toBeCloseTo(1180 / 2400);
+  });
+
   it("finds a progress dialog and a list dialog without titles by their ids", () => {
     const progress = node(
       {
