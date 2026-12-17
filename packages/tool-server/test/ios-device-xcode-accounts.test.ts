@@ -1,120 +1,142 @@
+import { EventEmitter } from "node:events";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { xcodeAccountTeamIds } from "../src/utils/ios-device/xcode-accounts";
 
-// `defaults read com.apple.dt.Xcode <key>` output, as macOS prints it.
+const XCODE = "com.apple.dt.Xcode";
+const XCODEBUILD = "com.apple.dt.xcodebuild";
+const ACCOUNT_LIST = "DVTDeveloperAccountManagerAppleIDLists";
+const TEAM_CACHE = "IDEProvisioningTeamByIdentifier";
+
 const PERSONAL = "0C1D2E3F-4A5B-6C7D-8E9F-0A1B2C3D4E5F";
 const COMPANY = "9F8E7D6C-5B4A-3F2E-1D0C-BA9876543210";
+// The identifier the personal Apple ID had before it was removed and added again.
+const STALE_PERSONAL = "188FEBFF-8B6E-41AF-AE79-250469BC2CF0";
 
-function accountList(...identifiers: string[]): string {
-  const entries = identifiers.map(
-    (id) => `                {
-            identifier = "${id}";
-            username = "dev@example.com";
-        }`
-  );
-  return `{
-    "IDE.Identifiers.Prod" =     (
-${entries.join(",\n")}${entries.length > 0 ? "\n" : ""}    );
+function accountList(...identifiers: string[]) {
+  return {
+    "IDE.Identifiers.Prod": identifiers.map((identifier) => ({
+      identifier,
+      username: "dev@example.com",
+    })),
+  };
 }
-`;
+
+function team(teamID: string, teamName: string) {
+  return { isFreeProvisioningTeam: "0", teamID, teamName, teamType: "Company" };
 }
 
 // The company Apple ID is a member of two teams.
-const TEAM_CACHE = `{
-    "${PERSONAL}" =     (
-                {
-            isFreeProvisioningTeam = 1;
-            teamID = PERSONAL01;
-            teamName = "Jan Kowalski \\\\U0141 (Personal Team)";
-            teamType = "Personal Team";
-        }
-    );
-    "${COMPANY}" =     (
-                {
-            isFreeProvisioningTeam = 0;
-            teamID = COMPANY001;
-            teamName = "Example Corp";
-            teamType = Company;
-        },
-                {
-            isFreeProvisioningTeam = 0;
-            teamID = 0COMPANY02;
-            teamName = "Example Corp QA";
-            teamType = Company;
-        }
-    );
-}
-`;
+const TEAMS = {
+  [PERSONAL]: [team("PERSONAL01", "Jan Kowalski (Personal Team)")],
+  [COMPANY]: [team("COMPANY001", "Example Corp"), team("0COMPANY02", "Example Corp QA")],
+};
 
-const xcodeDefaults = new Map<string, string>();
-const calls: unknown[][] = [];
+// Each key's plist, by "<domain> <key>". `defaults` prints it and plutil, here an
+// echo, converts it to JSON, so the fixtures are the JSON plutil would print.
+const prefs = new Map<string, unknown>();
+const defaultsOptions: unknown[] = [];
+
+function setDefault(domain: string, key: string, value: unknown): void {
+  prefs.set(`${domain} ${key}`, value);
+}
+
+function runCommand(cmd: string, args: readonly string[], opts: unknown) {
+  let input = "";
+  const stdin = Object.assign(new EventEmitter(), {
+    end: (data: string) => {
+      input = data;
+    },
+  });
+  const result = Promise.resolve().then(() => {
+    if (cmd === "plutil") return { stdout: input, stderr: "" };
+
+    const [verb, domain, key] = args;
+    const value = cmd === "defaults" && verb === "read" ? prefs.get(`${domain} ${key}`) : undefined;
+    if (cmd === "defaults") defaultsOptions.push(opts);
+    if (value === undefined) {
+      throw new Error(`The domain/default pair of (${domain}, ${key}) does not exist`);
+    }
+    return { stdout: JSON.stringify(value), stderr: "" };
+  });
+  return Object.assign(result, { child: { stdin } });
+}
 
 vi.mock("node:child_process", async () => {
   const actual = await vi.importActual<typeof import("node:child_process")>("node:child_process");
+  const { promisify } = await vi.importActual<typeof import("node:util")>("node:util");
   return {
     ...actual,
-    execFile: (
-      cmd: string,
-      args: readonly string[],
-      opts: unknown,
-      cb: (err: Error | null, out?: { stdout: string; stderr: string }) => void
-    ) => {
-      calls.push([cmd, args, opts]);
-      const [verb, domain, key] = args;
-      const stdout =
-        cmd === "defaults" && verb === "read" && domain === "com.apple.dt.Xcode"
-          ? xcodeDefaults.get(key!)
-          : undefined;
-      if (stdout === undefined) {
-        cb(new Error(`The domain/default pair of (${domain}, ${key}) does not exist`));
-      } else {
-        cb(null, { stdout, stderr: "" });
-      }
-    },
+    execFile: Object.assign(() => undefined, {
+      [promisify.custom]: runCommand,
+    }),
   };
 });
 
 afterEach(() => {
-  xcodeDefaults.clear();
-  calls.length = 0;
+  prefs.clear();
+  defaultsOptions.length = 0;
 });
 
 describe("xcodeAccountTeamIds", () => {
   it("reads every team of every signed-in Apple ID, each read bounded", async () => {
-    xcodeDefaults.set("DVTDeveloperAccountManagerAppleIDLists", accountList(PERSONAL, COMPANY));
-    xcodeDefaults.set("IDEProvisioningTeamByIdentifier", TEAM_CACHE);
+    setDefault(XCODE, ACCOUNT_LIST, accountList(PERSONAL, COMPANY));
+    setDefault(XCODE, TEAM_CACHE, TEAMS);
 
-    expect([...(await xcodeAccountTeamIds())]).toEqual(["PERSONAL01", "COMPANY001", "0COMPANY02"]);
-    expect(calls).toEqual([
-      [
-        "defaults",
-        ["read", "com.apple.dt.Xcode", "DVTDeveloperAccountManagerAppleIDLists"],
-        { timeout: 5_000 },
-      ],
-      [
-        "defaults",
-        ["read", "com.apple.dt.Xcode", "IDEProvisioningTeamByIdentifier"],
-        { timeout: 5_000 },
-      ],
-    ]);
+    expect(await xcodeAccountTeamIds()).toEqual(
+      new Set(["PERSONAL01", "COMPANY001", "0COMPANY02"])
+    );
+    expect(defaultsOptions).not.toHaveLength(0);
+    for (const opts of defaultsOptions) {
+      expect(opts).toMatchObject({ timeout: expect.any(Number) });
+    }
   });
 
   it("skips the cached teams of an Apple ID that is no longer signed in", async () => {
-    xcodeDefaults.set("DVTDeveloperAccountManagerAppleIDLists", accountList(PERSONAL));
-    xcodeDefaults.set("IDEProvisioningTeamByIdentifier", TEAM_CACHE);
+    setDefault(XCODE, ACCOUNT_LIST, accountList(PERSONAL));
+    setDefault(XCODE, TEAM_CACHE, TEAMS);
+    setDefault(XCODEBUILD, TEAM_CACHE, TEAMS);
 
-    expect([...(await xcodeAccountTeamIds())]).toEqual(["PERSONAL01"]);
+    expect(await xcodeAccountTeamIds()).toEqual(new Set(["PERSONAL01"]));
+  });
+
+  it("reads a team from xcodebuild's cache when Xcode.app's is keyed by the account's old identifier", async () => {
+    setDefault(XCODE, ACCOUNT_LIST, accountList(PERSONAL));
+    setDefault(XCODE, TEAM_CACHE, { [STALE_PERSONAL]: TEAMS[PERSONAL] });
+    setDefault(XCODEBUILD, TEAM_CACHE, { [PERSONAL]: TEAMS[PERSONAL] });
+
+    expect(await xcodeAccountTeamIds()).toEqual(new Set(["PERSONAL01"]));
+  });
+
+  it("reads the teams of the one domain that has a cache", async () => {
+    setDefault(XCODE, ACCOUNT_LIST, accountList(PERSONAL, COMPANY));
+    setDefault(XCODEBUILD, TEAM_CACHE, TEAMS);
+
+    expect(await xcodeAccountTeamIds()).toEqual(
+      new Set(["PERSONAL01", "COMPANY001", "0COMPANY02"])
+    );
+  });
+
+  it("counts only production accounts", async () => {
+    setDefault(XCODE, ACCOUNT_LIST, {
+      ...accountList(PERSONAL),
+      "IDE.Identifiers.UAT": [{ identifier: COMPANY }],
+    });
+    setDefault(XCODE, TEAM_CACHE, TEAMS);
+
+    expect(await xcodeAccountTeamIds()).toEqual(new Set(["PERSONAL01"]));
   });
 
   it("reads no team once no Apple ID is signed in", async () => {
-    xcodeDefaults.set("DVTDeveloperAccountManagerAppleIDLists", accountList());
-    xcodeDefaults.set("IDEProvisioningTeamByIdentifier", TEAM_CACHE);
+    setDefault(XCODE, ACCOUNT_LIST, accountList());
+    setDefault(XCODE, TEAM_CACHE, TEAMS);
+    setDefault(XCODEBUILD, TEAM_CACHE, TEAMS);
 
     expect(await xcodeAccountTeamIds()).toEqual(new Set());
   });
 
   it("reads no team when Xcode has never stored an account", async () => {
-    xcodeDefaults.set("IDEProvisioningTeamByIdentifier", TEAM_CACHE);
+    setDefault(XCODE, TEAM_CACHE, TEAMS);
+    setDefault(XCODEBUILD, TEAM_CACHE, TEAMS);
 
     expect(await xcodeAccountTeamIds()).toEqual(new Set());
   });
