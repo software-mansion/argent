@@ -14,7 +14,6 @@ import {
   type Stacking,
   type TapCover,
 } from "../tools/flows/flow-android-hit";
-import { TYPE_INPUT_METHOD } from "../tools/ui-tree/android";
 import { frameContains } from "./ui-tree-match";
 
 type Point = { x: number; y: number };
@@ -178,11 +177,6 @@ function viewOf(hit: AndroidStacking, node: DescribeNode): ParsedXmlNode | undef
   return named.length === 1 ? named[0] : undefined;
 }
 
-function isKeyboardView(hit: AndroidStacking, view: ParsedXmlNode): boolean {
-  const win = hit.stack.places.get(view)?.win;
-  return Number(win?.root.attrs["window-type"]) === TYPE_INPUT_METHOD;
-}
-
 /**
  * A point of `node` that a tap reaches on an Android screen, as e2e steps
  * judge it: `point` when nothing else takes it, else the middle of the largest
@@ -200,7 +194,7 @@ export function androidTapPoint(
   const coverAt = (p: Point) =>
     tapCoverAt(hit.stack, view, p.x * hit.width, p.y * hit.height, hit.width, hit.height);
   const cover = coverAt(point);
-  if (!cover || ("keyboard" in cover && isKeyboardView(hit, view))) return { point };
+  if (!cover) return { point };
   if ("keyboard" in cover || !cover.rect) return { cover };
   const strips = stripsAround(onScreen(node.frame), toFrame(cover.rect, hit.width, hit.height));
   const free = strips
