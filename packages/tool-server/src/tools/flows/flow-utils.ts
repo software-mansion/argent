@@ -4542,9 +4542,11 @@ function stepReferenceProblem(step: FlowStep): string | undefined {
 export function unsetVarProblem(
   steps: FlowStep[],
   vars: FlowVars,
-  label = "Step",
-  trail: number[] = [],
-  platform?: string
+  {
+    label = "Step",
+    trail = [],
+    platform,
+  }: { label?: string; trail?: number[]; platform?: string } = {}
 ): string | undefined {
   for (const [i, step] of steps.entries()) {
     const at = [...trail, i + 1];
@@ -4570,7 +4572,9 @@ export function unsetVarProblem(
       }
     }
     const inner = blockSteps(step);
-    const problem = inner ? unsetVarProblem(inner, vars, label, at, platform) : undefined;
+    const problem = inner
+      ? unsetVarProblem(inner, vars, { label, trail: at, platform })
+      : undefined;
     if (problem) return problem;
   }
   return undefined;
