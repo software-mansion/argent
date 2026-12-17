@@ -102,6 +102,19 @@ vi.mock("../src/utils/adb", async (importActual) => ({
   }),
 }));
 
+// The one read of an "Open in" prompt, after the in-front check found the app not in front.
+const prompt = vi.hoisted(() => ({
+  shown: undefined as { title?: string; buttons: string[] } | undefined,
+  reads: 0,
+}));
+vi.mock("../src/tools/open-url/pending-alert", async (importActual) => ({
+  ...(await importActual<typeof import("../src/tools/open-url/pending-alert")>()),
+  readPendingOpenPrompt: vi.fn(async () => {
+    prompt.reads++;
+    return prompt.shown;
+  }),
+}));
+
 // The in-front check reads the accessibility service; record the hold it is given.
 vi.mock("../src/utils/ios-url-launch", async (importActual) => ({
   ...(await importActual<typeof import("../src/utils/ios-url-launch")>()),
@@ -113,6 +126,7 @@ import type { NativeDevtoolsApi } from "../src/blueprints/native-devtools";
 import { createOpenUrlTool } from "../src/tools/open-url";
 import { iosRemoteImpl } from "../src/tools/open-url/platforms/ios-remote";
 import { assertIosUrlLaunchInFront } from "../src/utils/ios-url-launch";
+import { PENDING_ALERT_NOTE } from "../src/tools/open-url/pending-alert";
 import { __primeDepCacheForTests, __resetDepCacheForTests } from "../src/utils/check-deps";
 import { __resetLaunchHelperForTests } from "../src/utils/ios-launch-helper";
 import { URL_NOT_ACCEPTED_STAGES, sendAsWritten } from "../src/tools/flows/flow-run";
@@ -168,7 +182,10 @@ beforeEach(() => {
   helper.present = false;
   helper.refusal = "";
   __resetLaunchHelperForTests();
-  vi.mocked(assertIosUrlLaunchInFront).mockClear();
+  prompt.shown = undefined;
+  prompt.reads = 0;
+  vi.mocked(assertIosUrlLaunchInFront).mockReset();
+  vi.mocked(assertIosUrlLaunchInFront).mockResolvedValue(undefined);
   __resetDepCacheForTests();
   __primeDepCacheForTests(["xcrun", "adb"]);
 });
@@ -240,6 +257,71 @@ describe("open-url with bundleId on an iOS simulator", () => {
     ]);
     expect(simctl()).toEqual(["get_app_container", "openurl"]);
     expect(holdGiven()).toEqual({ byHelper: false, ranBefore: { apps: new Set([APP]) } });
+  });
+
+  describe("when the in-front check finds the app not in front", () => {
+    const OPEN_IN = { title: "Open in “App”?", buttons: ["Cancel", "Open"] };
+    const notRunning = new Error(`${APP} was not running after opening the URL`);
+
+    it.each([
+      ["fails", () => vi.mocked(assertIosUrlLaunchInFront).mockRejectedValue(notRunning)],
+      [
+        "finds an alert over the app",
+        () =>
+          vi
+            .mocked(assertIosUrlLaunchInFront)
+            .mockResolvedValue("A system alert is showing over the app."),
+      ],
+    ])(
+      "without the helper reports an Open in prompt as a plain open-url does, when the check %s",
+      async (_n, arrange) => {
+        exec.schemes = ["myapp"];
+        prompt.shown = OPEN_IN;
+        arrange();
+
+        const res = await open({ udid: SIM, url: "myapp://orders/7", bundleId: APP });
+
+        expect(res).toEqual({
+          opened: false,
+          url: "myapp://orders/7",
+          note: PENDING_ALERT_NOTE,
+          pendingAlert: OPEN_IN,
+        });
+      }
+    );
+
+    it("without the helper keeps the check's error when no Open in prompt shows", async () => {
+      exec.schemes = ["myapp"];
+      vi.mocked(assertIosUrlLaunchInFront).mockRejectedValue(notRunning);
+
+      expect(await failure(open({ udid: SIM, url: "myapp://orders/7", bundleId: APP }))).toBe(
+        notRunning
+      );
+      expect(prompt.reads).toBe(1);
+    });
+
+    it("through the helper keeps the check's error and reads no prompt, as none can hold the URL", async () => {
+      helper.present = true;
+      exec.schemes = ["myapp"];
+      prompt.shown = OPEN_IN;
+      vi.mocked(assertIosUrlLaunchInFront).mockRejectedValue(notRunning);
+
+      expect(await failure(open({ udid: SIM, url: "myapp://orders/7", bundleId: APP }))).toBe(
+        notRunning
+      );
+      expect(prompt.reads).toBe(0);
+    });
+
+    it("reads no prompt when the app came to the front", async () => {
+      exec.schemes = ["myapp"];
+      prompt.shown = OPEN_IN;
+
+      expect(await open({ udid: SIM, url: "myapp://orders/7", bundleId: APP })).toEqual({
+        opened: true,
+        url: "myapp://orders/7",
+      });
+      expect(prompt.reads).toBe(0);
+    });
   });
 
   it("returns the in-front check's note, when a system alert shows over the app", async () => {

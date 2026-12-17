@@ -15,7 +15,7 @@ vi.mock("../src/utils/ios-devices", async () => {
   return { ...actual, isTvOsSimulator: async () => false };
 });
 
-import { reportingPendingAlert } from "../src/tools/open-url/pending-alert";
+import { readPendingOpenPrompt, reportingPendingAlert } from "../src/tools/open-url/pending-alert";
 
 const device = { platform: "ios", id: "SIM" } as unknown as DeviceInfo;
 function screenAfterOpen(): UiTree {
@@ -99,7 +99,7 @@ describe("open-url pending system prompt", () => {
       opened: false,
       pendingAlert: { title, buttons: ["Cancel", "Open"] },
     });
-    expect(result.note).toMatch(/alert/);
+    expect(result).toMatchObject({ note: expect.stringMatching(/alert/) });
   });
 
   it("reports a prompt that shows after the first checks", async () => {
@@ -127,6 +127,29 @@ describe("open-url pending system prompt", () => {
   it("ignores a system alert other than an Open in prompt", async () => {
     screens = [systemAlert("“LinkDemo” Would Like to Send You Notifications")];
     expect(await open("linkdemo://x")).toEqual({ opened: true, url: "linkdemo://x" });
+  });
+
+  it("leaves a call with bundleId to its own in-front check, with no wait", async () => {
+    screens = [openPrompt];
+    const result = await openUrl.handler(
+      {},
+      { udid: "SIM", url: "linkdemo://x", bundleId: "com.argent.linkdemo" },
+      device
+    );
+    expect(result).toEqual({ opened: true, url: "linkdemo://x" });
+    expect(checks).toBe(0);
+  });
+
+  it("reads the prompt once, with no wait, for the in-front check of a call with bundleId", async () => {
+    screens = [openPrompt];
+    expect(await readPendingOpenPrompt(registry, "linkdemo://x", device)).toEqual({
+      title,
+      buttons: ["Cancel", "Open"],
+    });
+    expect(checks).toBe(0);
+    expect(reads).toBe(1);
+    expect(await readPendingOpenPrompt(registry, "https://example.com", device)).toBeUndefined();
+    expect(reads).toBe(1);
   });
 
   it("does not read the screen for web URLs", async () => {

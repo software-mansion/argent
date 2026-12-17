@@ -13,6 +13,7 @@ import { armSimulator } from "../../../utils/simulator-watcher";
 import { XcodeFirstLaunchPendingError } from "../../../utils/dependency-errors";
 import { prepareIosAppLaunch } from "../../../utils/ios-app-launch";
 import { assertHasScheme } from "../../../utils/launch-url";
+import { PENDING_ALERT_NOTE, readPendingOpenPrompt } from "../pending-alert";
 import {
   assertIosUrlLaunchInFront,
   launchIosSimulatorAppWithUrl,
@@ -43,14 +44,32 @@ export function makeIosImpl(
           launchEnv: prepared.launch.launchEnv,
           errorCode: FAILURE_CODES.IOS_OPEN_URL_FAILED,
         });
-        const note = await assertIosUrlLaunchInFront(
-          registry,
-          device,
-          params.bundleId,
-          params.url,
-          options?.signal,
-          opened
-        );
+        // The launch helper gives the URL to the app itself, so no prompt can
+        // hold it. Opened through the system, a prompt that the scheme approval
+        // did not prevent is reported as a plain open-url reports it.
+        const held = async () =>
+          opened.byHelper ? undefined : readPendingOpenPrompt(registry, params.url, device);
+        let note: string | undefined;
+        try {
+          note = await assertIosUrlLaunchInFront(
+            registry,
+            device,
+            params.bundleId,
+            params.url,
+            options?.signal,
+            opened
+          );
+        } catch (err) {
+          const pendingAlert = await held();
+          if (!pendingAlert) throw err;
+          return { opened: false, url: params.url, note: PENDING_ALERT_NOTE, pendingAlert };
+        }
+        if (note) {
+          const pendingAlert = await held();
+          if (pendingAlert) {
+            return { opened: false, url: params.url, note: PENDING_ALERT_NOTE, pendingAlert };
+          }
+        }
         const networkCapture = await prepared.launch.networkCaptureAfterLaunch(
           params.bundleId,
           options?.signal

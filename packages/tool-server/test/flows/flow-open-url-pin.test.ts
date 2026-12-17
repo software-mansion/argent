@@ -84,6 +84,8 @@ let appNote: string | undefined;
 let webNote: string | undefined;
 /** What open-url throws when a call names no app. */
 let writtenRefusal: Error | undefined;
+/** The prompt that holds the link when a call names no app, as open-url reports it. */
+let writtenPrompt: Record<string, unknown> | undefined;
 /** The note launch-app and restart-app return. */
 let launchNote: string | undefined;
 /** A tool that aborts the run during its call, then resolves, as a check cut short does. */
@@ -104,6 +106,8 @@ function registry(): Registry {
           throw refusal;
         }
         if (args.bundleId === undefined && writtenRefusal) throw writtenRefusal;
+        if (args.bundleId === undefined && writtenPrompt)
+          return { opened: false, url: args.url, ...writtenPrompt };
         if (args.bundleId !== undefined && blocked) return blocked;
         if (args.bundleId !== undefined && appNote)
           return { opened: true, url: args.url, note: appNote };
@@ -152,6 +156,7 @@ beforeEach(async () => {
   appNote = undefined;
   webNote = undefined;
   writtenRefusal = undefined;
+  writtenPrompt = undefined;
   launchNote = undefined;
   abortDuring = undefined;
   tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "flow-open-url-pin-"));
@@ -283,6 +288,31 @@ describe("tool: open-url after a launch", () => {
     expect(statuses(r)).toEqual(["launch:pass", "tool:pass", "assert:pass"]);
     expect(r.steps[1]!.result).toMatchObject({ note: webNote });
     expect(r.steps[1]!.warning).toBeUndefined();
+  });
+
+  it.each([
+    ["after the pinned app refused the link", true],
+    ["with no pinned app", false],
+  ])("warns that the link waits behind a prompt when it ran as written %s", async (_n, launch) => {
+    refusal = new InvalidToolInputError("com.acme.app does not declare the URL scheme 'other'.", {
+      failure_stage: "ios_launch_url_scheme_undeclared",
+    });
+    const note = "iOS asks whether to open the app, so the URL has not opened.";
+    writtenPrompt = {
+      note,
+      pendingAlert: { title: "Open in “Other”?", buttons: ["Cancel", "Open"] },
+    };
+
+    const r = await run(openStep("other://x"), IOS, launch);
+    const step = r.steps[launch ? 1 : 0]!;
+
+    expect(step.status).toBe("pass");
+    expect(step.result).toMatchObject({
+      opened: false,
+      pendingAlert: { buttons: ["Cancel", "Open"] },
+    });
+    expect(step.warning).toBe(note);
+    expect(step.args).not.toHaveProperty("bundleId");
   });
 
   it("fails the step with the error of the open as written", async () => {

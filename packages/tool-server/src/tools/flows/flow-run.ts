@@ -554,7 +554,9 @@ export function pinnedUrlReceiver(
  * `launch-app` and `open-url` with `bundleId` bring the same news on an iOS or
  * tvOS simulator and on Android. Their notes on a Mac app and a physical
  * iPhone are advice: the app already ran, the iPhone's signing, a link that
- * opens in Safari. Exported for tests.
+ * opens in Safari. An `open-url` result with `pendingAlert` is news on every
+ * path, also a step run as written: a system prompt holds the link, so it has
+ * not opened. Exported for tests.
  */
 export function launchNoteWarning(
   toolName: string,
@@ -566,6 +568,7 @@ export function launchNoteWarning(
   if (typeof note !== "string" || !note) return undefined;
   if (toolName === "restart-app") return note;
   if (toolName !== "launch-app" && toolName !== "open-url") return undefined;
+  if (toolName === "open-url" && (result as { pendingAlert?: unknown }).pendingAlert) return note;
   const { bundleId } = (args ?? {}) as { bundleId?: unknown };
   if (typeof bundleId !== "string" || !device) return undefined;
   if (isIosPhysicalDevice(device)) return undefined;
