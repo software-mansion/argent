@@ -11,9 +11,9 @@ import type { DescribeFrame, DescribeNode, DescribeTreeData } from "../contract"
  * Describe the current screen on a physical iOS device.
  * Adapts the XCUITest runner snapshot into the describe contract tree.
  * `markKeyboard`: copy the runner's `keyboard` mark onto the nodes, for the e2e
- * runner's tree; the describe tool leaves it off. `unclamped`: leave frames
- * running past the screen, for the e2e runner's tree, which clamps them itself
- * ({@link clampToScreen}).
+ * runner's tree and taps by ref or selector; the describe tool leaves it off.
+ * `unclamped`: leave frames running past the screen, for the e2e runner's
+ * tree, which clamps them itself ({@link clampToScreen}).
  */
 export async function describeIosDevice(
   registry: Registry,
