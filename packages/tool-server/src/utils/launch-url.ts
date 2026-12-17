@@ -2,7 +2,7 @@ import type { DeviceInfo, InvokeToolOptions } from "@argent/registry";
 import { isApksim, unsupportedOnApksim } from "./apksim";
 import { InvalidToolInputError } from "./capability";
 import { isIosPhysicalDevice, resolveDevice } from "./device-info";
-import { redactSecretsFromError, resolveSecretPlaceholders } from "./secrets";
+import { redactSecretsFromErrorChain, resolveSecretPlaceholders } from "./secrets";
 import { noteTypedSecrets } from "./typed-secrets";
 import { urlScheme } from "./url-schemes";
 
@@ -87,10 +87,7 @@ export function withLaunchUrl<
     try {
       return await execute(services, { ...params, url }, options);
     } catch (err) {
-      for (let e: unknown = err, depth = 0; e instanceof Error && depth < 8; depth++) {
-        redactSecretsFromError(e, secrets);
-        e = e.cause;
-      }
+      redactSecretsFromErrorChain(err, secrets);
       throw err;
     }
   };
