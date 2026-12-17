@@ -172,10 +172,10 @@ steps:
   - launch: com.example.notes
 ```
 
-| Key           | Value                                                                                                                                 |
-| ------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
-| `platform`    | `ios`, `android`, `chromium`, `vega`, or `macos`, or a list of them. `ios` also covers a remote simulator, where the audio tools fail |
-| `runtimeKind` | `mobile` for mobile targets and Chromium. `tv` for TV runtimes. Mac apps match neither                                                |
+| Key           | Value                                                                                                     |
+| ------------- | --------------------------------------------------------------------------------------------------------- |
+| `platform`    | `ios`, `android`, `chromium`, `vega`, or `macos`, or a list of them. `ios` also covers a remote simulator |
+| `runtimeKind` | `mobile` for mobile targets and Chromium. `tv` for TV runtimes. Mac apps match neither                    |
 
 The block must have one key or both keys. A target must satisfy all keys in the block. Parsing rejects an unknown key and an unknown value.
 
