@@ -112,7 +112,7 @@ const ELEMENT_TYPES = [
   "StatusItem",
 ];
 
-const FULL_SCREEN: DescribeFrame = { x: 0, y: 0, width: 1, height: 1 };
+export const FULL_SCREEN: DescribeFrame = { x: 0, y: 0, width: 1, height: 1 };
 
 export function intersect(a: DescribeFrame, b: DescribeFrame): DescribeFrame | undefined {
   const x = Math.max(a.x, b.x);

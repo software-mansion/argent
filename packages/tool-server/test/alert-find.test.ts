@@ -567,12 +567,30 @@ describe("findIosAlert", () => {
       );
     });
 
-    it("keeps the earlier outcome when nothing is in front of the popover", () => {
+    it("falls back to the buttons when nothing is in front of the popover", () => {
       const frame = { x: 0.2, y: 0.05, width: 0.6, height: 0.9 };
       expect(pickButton(findIosAlert(app(frame, ["Done"], []))!, "dismiss").label).toBe("Done");
       expect(() =>
         pickButton(findIosAlert(app(frame, ["Share", "Duplicate"], []))!, "dismiss")
       ).toThrow(/No button of the alert reads as "dismiss"/);
+    });
+
+    it("ignores the popover's own children when the popover is the root node", () => {
+      const frame = { x: 0.2, y: 0.1, width: 0.6, height: 0.2 };
+      const rootPopover = iosTree([
+        ax("Popover", { frame }, [
+          ax("Other", { identifier: "PopoverDismissRegion", frame: screen }),
+          ax("Group", { label: "Discard?", frame }, [
+            ax("Button", {
+              label: "Discard",
+              frame: { x: 0.2, y: 0.15, width: 0.6, height: 0.08 },
+            }),
+          ]),
+        ]),
+      ]);
+      const outside = pickButton(findIosAlert(rootPopover)!, "dismiss");
+      expect(outside.label).toBe("outside the popover");
+      expect(outside.frame.y).toBeGreaterThan(frame.y + frame.height);
     });
 
     describe("in landscape", () => {

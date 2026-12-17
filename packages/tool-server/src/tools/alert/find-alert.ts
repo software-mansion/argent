@@ -1,7 +1,7 @@
 import type { DescribeFrame } from "../describe/contract";
 import type { UiTree, UiTreeNode } from "../ui-tree/index";
 import { isSystemDialogWindow } from "../ui-tree/android";
-import { intersect } from "../ui-tree/ios";
+import { FULL_SCREEN, intersect } from "../ui-tree/ios";
 import { InvalidToolInputError } from "../../utils/capability";
 
 export interface AlertButton {
@@ -45,8 +45,6 @@ const OUTSIDE_TAP_MAX_Y = 0.88;
 const OUTSIDE_TAP_KEYBOARD_GAP = 0.01;
 
 const BAR_TYPES = new Set(["NavigationBar", "TabBar"]);
-
-const FULL_SCREEN: DescribeFrame = { x: 0, y: 0, width: 1, height: 1 };
 
 function readable(text: string | undefined): string | undefined {
   const trimmed = text?.trim();
@@ -183,6 +181,7 @@ function holdsScreen(frame: DescribeFrame): boolean {
  */
 function frontTop(root: UiTreeNode, popover: UiTreeNode): number {
   const own = root.children.findIndex((window) => findNode([window], (node) => node === popover));
+  if (own < 0) return 1;
   let top = 1;
   const walk = (node: UiTreeNode, clip: DescribeFrame): void => {
     const frame = visibleFrame(node);
