@@ -117,7 +117,7 @@ describe("findAndroidAlert", () => {
     expect(pickButton(alert, "dismiss")).toMatchObject({ label: "back", key: "back" });
   });
 
-  it("never dismisses with button2 when its label is not a negative one", () => {
+  it("never dismisses with button2 or accepts with button1 when its label reads the other way", () => {
     const dialog = (negative: string, positive: string) =>
       node(
         {
@@ -213,7 +213,7 @@ describe("findAndroidAlert", () => {
     expect(findAndroidAlert(android(player, appWindow))).toBeUndefined();
   });
 
-  it("does not report a keyboard, an overlay, or an unfocused system window with dialog ids", () => {
+  it("skips keyboards, overlays, and unfocused system windows; keeps a system window without focus info", () => {
     const window = (type: string, focused?: string) =>
       node(
         {
