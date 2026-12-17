@@ -140,6 +140,9 @@ describe("findAndroidAlert", () => {
     const reversed = findAndroidAlert(android(dialog("Delete", "Cancel"), appWindow))!;
     expect(pickButton(reversed, "dismiss").label).toBe("Cancel");
     expect(() => pickButton(reversed, "accept")).toThrow('Buttons: "Delete", "Cancel".');
+
+    const keepEditing = findAndroidAlert(android(dialog("Discard", "Keep editing"), appWindow))!;
+    expect(() => pickButton(keepEditing, "accept")).toThrow('Buttons: "Discard", "Keep editing".');
   });
 
   it("does not report the volume panel or another system overlay", () => {
@@ -208,6 +211,24 @@ describe("findAndroidAlert", () => {
         button("com.example:id/buy", "Purchase album", "[130,1380][950,1480]")
     );
     expect(findAndroidAlert(android(player, appWindow))).toBeUndefined();
+  });
+
+  it("does not report a keyboard, an overlay, or an unfocused system window with dialog ids", () => {
+    const window = (type: string, focused?: string) =>
+      node(
+        {
+          "class": "android.widget.FrameLayout",
+          "window-type": type,
+          ...(focused ? { "window-focused": focused } : {}),
+          "package": "com.example.overlay",
+          "bounds": "[72,900][1008,1500]",
+        },
+        button("android:id/button1", "OK", "[780,1380][980,1480]")
+      );
+    expect(findAndroidAlert(android(window("2"), appWindow))).toBeUndefined();
+    expect(findAndroidAlert(android(window("4"), appWindow))).toBeUndefined();
+    expect(findAndroidAlert(android(window("3", "false"), appWindow))).toBeUndefined();
+    expect(findAndroidAlert(android(window("3"), appWindow))).toMatchObject({ source: "app" });
   });
 
   it("finds nothing on a plain app screen", () => {

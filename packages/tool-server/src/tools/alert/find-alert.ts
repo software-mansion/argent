@@ -306,6 +306,19 @@ function isSystemDialog(root: UiTreeNode, window: AndroidWindow | undefined): bo
   }
 }
 
+/** An app or system window that the helper does not report unfocused: not a keyboard or an overlay. */
+function mayHoldDialog(window: AndroidWindow | undefined): boolean {
+  switch (window?.type) {
+    case undefined:
+    case TYPE_APPLICATION:
+      return true;
+    case TYPE_SYSTEM:
+      return window.focused !== false;
+    default:
+      return false;
+  }
+}
+
 function floatingDialog(root: UiTreeNode, window: AndroidWindow | undefined): boolean {
   return floats(root.frame) && takesFocus(window);
 }
@@ -319,9 +332,11 @@ function floatingDialog(root: UiTreeNode, window: AndroidWindow | undefined): bo
 export function findAndroidAlert({ tree, windows }: AndroidScreen): FoundAlert | undefined {
   for (const [i, root] of tree.roots.entries()) {
     if (root.covered) continue;
-    const system = isSystemDialog(root, windows[i]);
+    const window = windows[i];
+    const system = isSystemDialog(root, window);
+    if (!system && !mayHoldDialog(window)) continue;
     const dialog = system || holdsId(root, isDialogId) || holdsPanelId(root);
-    if (!dialog && !floatingDialog(root, windows[i])) continue;
+    if (!dialog && !floatingDialog(root, window)) continue;
     const source = system ? "system" : "app";
     const alert = withAndroidTexts(readAlert([root], source), root);
     if (alert.buttons.length > 0) return dialog ? { ...alert, cancel: ANDROID_BACK_KEY } : alert;
@@ -417,6 +432,16 @@ const ACKNOWLEDGE_LABELS = ["ok", "okay", "got it", "done"];
 
 const ANDROID_POSITIVE_ID = "android:id/button1";
 
+const DECLINE_LABELS = new Set([
+  ...PREFERRED.dismiss.labels,
+  "no thanks",
+  "decline",
+  "skip",
+  "keep",
+  "keep editing",
+  "stay",
+]);
+
 function buttonList(alert: FoundAlert): string {
   return alert.buttons.length > 0 ? alert.buttons.map((b) => `"${b.label}"`).join(", ") : "none";
 }
@@ -443,8 +468,7 @@ function onlyButton(alert: FoundAlert, action: AlertAction): AlertButton | undef
 
 function androidPositive(alert: FoundAlert): AlertButton | undefined {
   const button = alert.buttons.find((b) => b.identifier === ANDROID_POSITIVE_ID);
-  const negative = button && PREFERRED.dismiss.labels.includes(normalize(button.label));
-  return negative ? undefined : button;
+  return button && !DECLINE_LABELS.has(normalize(button.label)) ? button : undefined;
 }
 
 export function pickButton(alert: FoundAlert, action: AlertAction): AlertButton {
