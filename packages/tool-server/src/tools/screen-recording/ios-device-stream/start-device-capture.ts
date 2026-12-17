@@ -20,6 +20,7 @@ export async function startIosDeviceCapture(
     watermark: boolean;
     trimStatic: boolean;
     showTouches: boolean | undefined;
+    session?: string;
   }
 ): Promise<StartRecordingResult> {
   // Everything that refuses a start is checked before the helper starts: the
@@ -52,6 +53,7 @@ export async function startIosDeviceCapture(
     watermark: opts.watermark,
     trimStatic: opts.trimStatic,
     releaseStreamSource: source.close,
+    session: opts.session,
   });
   // No touch markers: simulator-server draws them, and a phone runs none.
   return opts.showTouches === true ? { ...started, warning: NO_TOUCH_MARKERS_WARNING } : started;

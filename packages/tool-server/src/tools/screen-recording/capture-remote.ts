@@ -92,6 +92,7 @@ export async function startRemoteCapture(
     watermark: boolean;
     trimStatic: boolean;
     showTouches: boolean;
+    session?: string;
   }
 ): Promise<StartRecordingResult> {
   assertNoActiveRecording(api, "screen_recording_start");
@@ -154,7 +155,12 @@ export async function startRemoteCapture(
   };
   api.remote = remote;
   api.startPending = false;
-  registerActiveScreenRecording(api.deviceId, api.wallClockStartMs, params.timeLimitSeconds);
+  registerActiveScreenRecording(
+    api.deviceId,
+    api.wallClockStartMs,
+    params.timeLimitSeconds,
+    params.session
+  );
   // This recording's own stop will succeed, so an earlier teardown breadcrumb
   // would never be consumed — and would later blame a genuine "no active
   // recording" on an unrelated teardown.
