@@ -20,15 +20,17 @@ For a standalone test, record a leading `launch:`. Startup `system-settings`, ec
 - launch: com.example.notes
 - launch: { native: com.example.notes, chromium: ../../app }
 - launch: { ios: { app: com.example.notes, args: ["--demo"] }, android: com.example.notes }
-- launch:
-    ios: { app: com.example.notes, url: "notes://note/{{var:noteId}}" }
-    android: { app: com.example.notes, url: "notes://note/{{var:noteId}}" }
+- launch: { native: { app: com.example.notes, url: "notes://note/{{var:noteId}}" } }
 - launch: { chromium: { path: ../../app, args: ["--enable-feature-flag"] } }
 ```
 
 Platform keys (`ios`, `android`, `chromium`, `vega`, `macos`) override the whole `native` entry. Remote iOS simulators use `ios`. For a non-launcher Android activity, use `tool: restart-app` with `activity` in a fragment.
 
-To start on a deep-linked screen, add `url` to an `ios`, `android`, or `native` entry, then `await` the target screen. The app gets it as its launch link, with no system prompt. `url` needs a scheme and takes vars, outputs, and `{{secret:NAME}}`. `app` and `args` stay literal. A run resolves and requires only the `url` of the entry its platform reads, so a var only another entry uses can stay unset; `e2e check` flags a `url` var as unset only when every entry uses it. Not on Mac apps, Vega, HarmonyOS, apksim, or Argent Cloud simulators. On an iOS simulator, not together with `args`. On Android, an `https` link reaches the app without App Links verification. To send a link to whatever app the system picks, use `tool: open-url` instead.
+To test a deep link at startup, set `url` in `ios`, `android`, or `native`. Follow `launch` with `await` for an element unique to the destination screen. On Android and Apple simulators, use `tool: open-url` to test which app the system selects.
+
+- Include a scheme. Use vars, script outputs, or `{{secret:NAME}}` only in `url`. Keep `app` and `args` literal.
+- Supply vars for the selected entry even if `argent e2e check` passes. It flags a missing URL var only when every entry needs it.
+- Use a local iOS/tvOS simulator, a physical iPhone, or Android except apksim. Omit `args` on Apple simulators. Android targets the package directly, so the launch cannot verify App Links.
 
 Chromium and Electron recordings attach to the booted window. Save its path and arguments for replay. Relative paths resolve from the YAML directory. On replay, a leading launch attaches to an explicit device or boots from the saved path. Later launches can start a fresh window. Keep app window dimensions consistent for snapshots.
 
@@ -75,7 +77,7 @@ Send one entry as a YAML string in `e2e-add-step.step`. The leading dash is opti
 
 | Directive                 | Example                                                                          | Use                                                                                |
 | ------------------------- | -------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------- |
-| `launch`                  | `launch: com.example.notes`                                                      | [Start the app](#file-shape-and-launch), optionally at a deep link `url`           |
+| `launch`                  | `launch: com.example.notes`                                                      | [Start the app](#file-shape-and-launch), optionally with a deep link               |
 | `tap`                     | `tap: { on: { id: row }, times: 2 }`                                             | Double-tap or double-click. Use `on` with options.                                 |
 | `long-press`              | `long-press: { on: { id: note }, duration: 700 }`                                | Hold up to 10000 ms                                                                |
 | `swipe`                   | `swipe: { from: { id: note }, direction: left }`                                 | Finger travel. See [variants](#gesture-targets).                                   |
