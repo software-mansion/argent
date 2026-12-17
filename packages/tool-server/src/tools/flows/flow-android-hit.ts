@@ -310,6 +310,10 @@ function viewName(node: ParsedXmlNode): string {
   });
 }
 
+function isInputMethodWindow(win: Win): boolean {
+  return Number(win.root.attrs["window-type"]) === TYPE_INPUT_METHOD;
+}
+
 /** The name of a window that takes a tap with no tappable view of its own at the point. */
 function windowName(win: Win): string {
   const pkg = win.root.attrs.package;
@@ -345,7 +349,7 @@ export function tapCoverAt(
   const at = receiverAt(stack, x, y, screenW, screenH);
   if (!at) return undefined;
   if (at.win !== place.win) {
-    if (Number(at.win.root.attrs["window-type"]) === TYPE_INPUT_METHOD) return { keyboard: true };
+    if (isInputMethodWindow(at.win)) return { keyboard: true };
     // A window below does not cover: the node's own window does not take
     // touches at the point.
     if (at.win.z > place.win.z) return undefined;
@@ -369,8 +373,8 @@ export function tapCoverAt(
 
 /**
  * Give `coveredBy` to each leaf whose center, where the runner taps, goes to
- * an unrelated receiver ({@link tapCoverAt}). A receiver in the input method's
- * window gives a leaf outside it no mark: `stampKeyboardCovers` names the keyboard after this
+ * an unrelated receiver ({@link tapCoverAt}). The input method's window gives
+ * no mark and takes none: `stampKeyboardCovers` names the keyboard after this
  * pass, as the tap refusal sees it. `leaves` maps each emitted leaf to its
  * view.
  */
@@ -381,6 +385,8 @@ export function stampCovers(
   screenH: number
 ): void {
   for (const [leaf, node] of leaves) {
+    const win = stack.places.get(node)?.win;
+    if (win && isInputMethodWindow(win)) continue;
     const cover = tapCoverAt(
       stack,
       node,
