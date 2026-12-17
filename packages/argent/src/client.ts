@@ -14,7 +14,10 @@ import {
   killToolServer,
   clientCloudProfile,
   materializeArtifacts,
+  SESSION_HEADER,
   ToolInvocationError,
+  type CallToolOptions as ToolsCallOptions,
+  type ToolsClient,
 } from "@argent/tools-client";
 import { BUNDLED_RUNTIME_PATHS } from "./bundled-paths.js";
 import type { ArgentToolArgs } from "./tool-args.generated.js";
@@ -138,6 +141,20 @@ export interface CallToolOptions {
   onProgress?: (event: unknown) => void;
   /** Stop waiting for the call. It rejects with the signal's reason, not ArgentToolError. */
   signal?: AbortSignal;
+  /** The Argent session of this call, in place of the client's `session`. */
+  session?: string;
+}
+
+/** Each option replaces the environment variable it names. */
+export interface ArgentClientOptions {
+  /** The Argent home, in place of `ARGENT_HOME_DIR`. Its tool-server and link are used. */
+  homeDir?: string;
+  /** A tool-server to call, in place of `ARGENT_TOOLS_URL` and `argent link`. */
+  toolsUrl?: string;
+  /** The token of `toolsUrl`, in place of `ARGENT_AUTH_TOKEN`. */
+  authToken?: string;
+  /** The Argent session of every call, in place of `ARGENT_SESSION`. */
+  session?: string;
 }
 
 /** The tool-server rejected or failed a call. */
@@ -184,6 +201,11 @@ export interface DeviceUsage {
   lastUsedAt: number;
   /** A tool call is using the device now. */
   busy: boolean;
+  /**
+   * The session that holds the device with `claim-device` and `hold`, and when
+   * that hold lapses without another call, in ms since epoch.
+   */
+  heldBy?: { session: string; until: number };
 }
 
 /**
@@ -192,8 +214,8 @@ export interface DeviceUsage {
  * it. Empty when no tool-server runs. Rejects when a running tool-server does
  * not list its devices, which are then unknown.
  */
-export function getDeviceUsage(): Promise<DeviceUsage[]> {
-  return fetchDeviceUsage();
+export function getDeviceUsage(options?: { homeDir?: string }): Promise<DeviceUsage[]> {
+  return fetchDeviceUsage(options?.homeDir);
 }
 
 /** `args` may be omitted only when the tool has no required argument. */
@@ -209,20 +231,45 @@ export interface ArgentClient {
     ...params: CallToolParams<N>
   ): Promise<ArgentToolResult<T>>;
   /**
-   * Stop this install's local tool-server, like `argent server stop`. The next
-   * call starts a fresh one. Resolves false when none was running.
+   * Stop this install's local tool-server in the client's Argent home, like
+   * `argent server stop`. The next call starts a fresh one. Resolves false
+   * when none was running.
    */
   stopServer(): Promise<boolean>;
 }
 
-export function createArgentClient(): ArgentClient {
-  let client = createToolsClient({ paths: BUNDLED_RUNTIME_PATHS });
+function toolsClientFor(options: ArgentClientOptions): ToolsClient {
+  const { homeDir, toolsUrl, authToken, session } = options;
+  return createToolsClient({
+    paths: BUNDLED_RUNTIME_PATHS,
+    homeDir,
+    ...(toolsUrl !== undefined
+      ? {
+          baseUrl: async () => ({
+            url: toolsUrl.replace(/\/+$/, ""),
+            token: authToken ?? "",
+            remote: true,
+          }),
+        }
+      : {}),
+    ...(session !== undefined
+      ? { headers: () => ({ [SESSION_HEADER]: session }), ignoreEnvSession: true }
+      : {}),
+  });
+}
+
+export function createArgentClient(clientOptions: ArgentClientOptions = {}): ArgentClient {
+  let client = toolsClientFor(clientOptions);
 
   async function stopServer(): Promise<boolean> {
     // The server this client reaches, not another session's.
-    const stopped = await killToolServer(BUNDLED_RUNTIME_PATHS.bundlePath, clientCloudProfile());
+    const stopped = await killToolServer(
+      BUNDLED_RUNTIME_PATHS.bundlePath,
+      clientCloudProfile(),
+      clientOptions.homeDir
+    );
     // The tools client caches the server it reached; drop it with the server.
-    client = createToolsClient({ paths: BUNDLED_RUNTIME_PATHS });
+    client = toolsClientFor(clientOptions);
     return stopped;
   }
 
@@ -240,7 +287,7 @@ export function createArgentClient(): ArgentClient {
     options?: CallToolOptions
   ): Promise<ArgentToolResult<T>> {
     try {
-      const response = await client.callTool(name, args, options);
+      const response = await client.callTool(name, args, withSessionHeader(options));
       const { url, token } = await client.baseUrl();
       // Aborted after the reply: skip materialization, which can copy or download files.
       options?.signal?.throwIfAborted();
@@ -273,4 +320,10 @@ export function createArgentClient(): ArgentClient {
   }
 
   return { listTools, callTool, stopServer };
+}
+
+function withSessionHeader(options: CallToolOptions | undefined): ToolsCallOptions | undefined {
+  if (options?.session === undefined) return options;
+  const { session, ...rest } = options;
+  return { ...rest, headers: { [SESSION_HEADER]: session } };
 }

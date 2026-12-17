@@ -167,6 +167,8 @@ export interface CreateToolsClientOptions {
   headers?: () => Record<string, string>;
   /** Never send `ARGENT_SESSION`, for a client whose `headers` name its own session. */
   ignoreEnvSession?: boolean;
+  /** The Argent home whose link and tool-server to use, in place of `ARGENT_HOME_DIR`. */
+  homeDir?: string;
   /**
    * Refuse a relative `project_root` or `e2e_test_path` instead of resolving
    * it against `process.cwd()`. For a client whose working directory need not
@@ -743,11 +745,11 @@ export function createToolsClient(options: CreateToolsClientOptions = {}): Tools
   // never sends to one tool-server with the file rules of another.
   async function route(): Promise<ToolsServerHandle & { remote: boolean }> {
     if (options.baseUrl) return options.baseUrl();
-    assertPrivateArgentHome();
+    assertPrivateArgentHome(options.homeDir);
     // Precedence lives in getResolvedToolsUrl. An override without a token means
     // the caller owns an unauthenticated server; with no override, auto-spawn a
     // local, token-authenticated one.
-    const resolved = await getResolvedToolsUrl();
+    const resolved = await getResolvedToolsUrl(options.homeDir);
     if (resolved.url) {
       if (!linkedNoticeShown) {
         linkedNoticeShown = true;
@@ -762,7 +764,7 @@ export function createToolsClient(options: CreateToolsClientOptions = {}): Tools
           "tools-client: cannot spawn tool-server without `paths`; set ARGENT_TOOLS_URL or pass paths to createToolsClient()"
         );
       }
-      cached = await ensureToolsServer(options.paths);
+      cached = await ensureToolsServer(options.paths, process.env, options.homeDir);
     }
     return { ...cached, remote: false };
   }
@@ -808,7 +810,7 @@ export function createToolsClient(options: CreateToolsClientOptions = {}): Tools
     assertFiniteNumbers(args);
     let finalArgs = canonicalArgsOrRefuse(name, args);
     const envSession =
-      options.ignoreEnvSession || hasSessionHeader(options.headers?.() ?? {})
+      options.ignoreEnvSession || hasSessionHeader({ ...options.headers?.(), ...opts?.headers })
         ? undefined
         : sessionFromEnv();
     const { url, token, remote } = await route();
