@@ -59,6 +59,7 @@ const zodSchema = z.object({
     ),
   url: z
     .string()
+    .trim()
     .min(1)
     .optional()
     .describe(

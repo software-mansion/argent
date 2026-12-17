@@ -168,6 +168,54 @@ beforeEach(() => {
   __resetLaunchHelperForTests();
 });
 
+describe("url input", () => {
+  it.each([
+    [SIM, "http://"],
+    [EMULATOR, "https://"],
+  ])("on %s, restart-app refuses %s before it stops the app", async (udid, url) => {
+    const tool = createRestartAppTool(makeRegistry());
+
+    const err = await failure(tool.execute!({}, { udid, bundleId: BUNDLE_ID, url }));
+
+    expect(err.message).toContain(`\`url\` '${url}' is not a valid http(s) URL.`);
+    expect(getFailureSignal(err)?.failure_stage).toBe("launch_url_invalid");
+    expect([...exec.calls, ...adb.calls]).toEqual([]);
+  });
+
+  it("checks an http(s) URL once its placeholder is resolved", async () => {
+    const tool = createLaunchAppTool(makeRegistry());
+    const options = {
+      clientSecrets: clientSecrets({ HOST: "example.com", BAD: "http://" }),
+      artifacts: new ArtifactStore(),
+    };
+
+    await tool.execute!(
+      {},
+      { udid: EMULATOR, bundleId: BUNDLE_ID, url: "https://{{secret:HOST}}/x" },
+      options
+    );
+    const err = await failure(
+      tool.execute!({}, { udid: EMULATOR, bundleId: BUNDLE_ID, url: "{{secret:BAD}}" }, options)
+    );
+
+    expect(adb.calls).toEqual([
+      `am start -W -a android.intent.action.VIEW -d 'https://example.com/x' '${BUNDLE_ID}' 2>&1 || true`,
+    ]);
+    expect(err.message).toContain("`url` '{{secret:BAD}}' is not a valid http(s) URL.");
+  });
+
+  it.each([
+    ["launch-app", createLaunchAppTool],
+    ["restart-app", createRestartAppTool],
+  ] as const)("%s trims surrounding whitespace and refuses a blank url", (_name, create) => {
+    const schema = create(makeRegistry()).zodSchema!;
+    const parse = (url: string) => schema.safeParse({ udid: SIM, bundleId: BUNDLE_ID, url });
+
+    expect((parse(" myapp://x ").data as { url?: string } | undefined)?.url).toBe("myapp://x");
+    expect(parse("   ").success).toBe(false);
+  });
+});
+
 describe("url on an iOS simulator", () => {
   it("restart-app approves the scheme as the URL spells it, stops the app, then opens the URL", async () => {
     declares("myapp");

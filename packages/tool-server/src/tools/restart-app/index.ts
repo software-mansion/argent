@@ -54,6 +54,7 @@ const zodSchema = z.object({
     .describe('Apple targets only: process launch args, e.g. `["-FeatureFlag", "YES"]`.'),
   url: z
     .string()
+    .trim()
     .min(1)
     .optional()
     .describe(
