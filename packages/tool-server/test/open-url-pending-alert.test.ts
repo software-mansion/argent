@@ -99,7 +99,7 @@ describe("open-url pending system prompt", () => {
       opened: false,
       pendingAlert: { title, buttons: ["Cancel", "Open"] },
     });
-    expect(result.note).toMatch(/alert/);
+    expect(result.note).toMatch(/gesture-tap.*describe/);
   });
 
   it("reports a prompt that shows after the first checks", async () => {

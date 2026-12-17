@@ -346,5 +346,5 @@ The client is part of the Argent install:
   - `status` fails for a different reason.
   - `ARGENT_CLOUD_SESSION` is not a valid session name.
   - The path of the daemon socket is longer than 103 bytes, because `HOME` or the session name is too long.
-- `argent doctor --verbose` also shows the client and its version, and whether you are logged in when the client daemon is running. `argent doctor` does not start the client daemon. But the login check is a client command: it hands a daemon from an older client to Argent’s client, and it starts a new daemon if the daemon stops during the check.
+- `argent doctor --verbose` shows the client version. If the daemon answers, the report also shows the login state, including pending sign-in. The client can take over an older daemon during this check. If the daemon stops during the check, `status` can renew the saved sign-in.
 - `argent uninstall` removes the client with Argent. It leaves a standalone `argent-cloud` install alone.

@@ -37,9 +37,30 @@ The client connects to the tool-server of the installed package, and starts one 
 
 When `argent link` or `ARGENT_TOOLS_URL` names a remote tool-server, the client uses that tool-server.
 
+### Client options
+
+`createArgentClient(options?)` takes these options. Each option replaces an environment variable for this client only:
+
+| Option      | Description                                                                                                                                                                                                                                                      |
+| ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `homeDir`   | Replaces `ARGENT_HOME_DIR`. The [Argent home](/docs/reference/configuration#argent-home). The client uses the link, tool-server, global flags, secrets, and settings of this home, also when `ARGENT_TOOLS_URL` is set. It starts the tool-server when none runs |
+| `toolsUrl`  | Replaces `ARGENT_TOOLS_URL` and `argent link`. The URL of the tool-server to call. Takes precedence over `homeDir`                                                                                                                                               |
+| `authToken` | Replaces `ARGENT_AUTH_TOKEN`. The token of the tool-server that `toolsUrl` names                                                                                                                                                                                 |
+| `session`   | Replaces `ARGENT_SESSION`. The session of each call. See [Device claims](/docs/reference/tools#device-claims)                                                                                                                                                    |
+
+One client can make calls for several sessions. Give the session of each call in `options.session` of `callTool`:
+
+```js
+const argent = createArgentClient({ homeDir: "/path/to/app/argent-home" });
+await argent.callTool("claim-device", { udid, hold: true }, { session: "thread-1" });
+await argent.callTool("screenshot", { udid }, { session: "thread-1" });
+await argent.callTool("release-device", { udid }, { session: "thread-1" });
+await argent.stopServer(); // stops the tool-server of /path/to/app/argent-home
+```
+
 ## API
 
-`createArgentClient()` returns an `ArgentClient` with these methods:
+`createArgentClient(options?)` returns an `ArgentClient` with these methods:
 
 | Method                            | Description                                                                                                                                                                  |
 | --------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -53,15 +74,16 @@ When `argent link` or `ARGENT_TOOLS_URL` names a remote tool-server, the client 
 | --------------------------- | ----------------------------------------------------------- |
 | `options.onProgress(event)` | Receives progress events from a long-running tool           |
 | `options.signal`            | An `AbortSignal`. When it aborts, the client stops the call |
+| `options.session`           | The session of this call, in place of the client `session`  |
 
 The module also exports these members:
 
-| Export             | Description                                                                                                                                                                                                                                 |
-| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `getDeviceUsage()` | Returns the devices that the tool-servers of the Argent home use: `id`, `lastUsedAt`, and `busy`. Import it from `@swmansion/argent/client`, like `createArgentClient`. See [Device usage](#device-usage)                                   |
-| `listFlags()`      | Returns the feature flags, like `argent flags`: `name`, `description`, and `enabled`. Import it from `@swmansion/argent/client`, like `createArgentClient`                                                                                  |
-| `ArgentToolError`  | The error of a rejected or failed call: `message`, `code?`, `kind?`, and `issues?`                                                                                                                                                          |
-| Types              | `ArgentClient`, `ArgentToolName`, `ArgentToolArgs`, `ArgentToolResult`, `ArgentTool`, `CallToolOptions`, `ArgentFlag`, `DeviceUsage`, and the result types of the SDK-only tools: `UiTree`, `UiTreeNode`, `ForegroundApp`, and `FillResult` |
+| Export                     | Description                                                                                                                                                                                                                                                        |
+| -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `getDeviceUsage(options?)` | Returns the devices that the tool-servers of the Argent home use: `id`, `lastUsedAt`, `busy`, and `heldBy`. Import it from `@swmansion/argent/client`, like `createArgentClient`. See [Device usage](#device-usage)                                                |
+| `listFlags()`              | Returns the feature flags, like `argent flags`: `name`, `description`, and `enabled`. Import it from `@swmansion/argent/client`, like `createArgentClient`                                                                                                         |
+| `ArgentToolError`          | The error of a rejected or failed call: `message`, `code?`, `kind?`, and `issues?`                                                                                                                                                                                 |
+| Types                      | `ArgentClient`, `ArgentClientOptions`, `ArgentToolName`, `ArgentToolArgs`, `ArgentToolResult`, `ArgentTool`, `CallToolOptions`, `ArgentFlag`, `DeviceUsage`, and the result types of the SDK-only tools: `UiTree`, `UiTreeNode`, `ForegroundApp`, and `FillResult` |
 
 ### Call results
 
@@ -81,7 +103,7 @@ When the signal aborts, the client closes the connection, and the tool-server ab
 
 ## Device usage
 
-`getDeviceUsage()` reads [`GET /device-usage`](/docs/reference/tool-server-api#get-device-usage) from each tool-server of the [Argent home](/docs/reference/configuration#argent-home). It merges the devices of all tool-servers by `id`. The function does not start a tool-server, and the tool-servers do not count the request as activity. Thus, a program can call the function at an interval. When no tool-server runs, the function returns an empty list. `argent link` and `ARGENT_TOOLS_URL` do not change the function.
+`getDeviceUsage()` reads [`GET /device-usage`](/docs/reference/tool-server-api#get-device-usage) from each tool-server of the [Argent home](/docs/reference/configuration#argent-home). `options.homeDir` names a different Argent home. The function merges the devices of all tool-servers by `id`. The function does not start a tool-server, and the tool-servers do not count the request as activity. Thus, a program can call the function at an interval. When no tool-server runs, the function returns an empty list. `argent link` and `ARGENT_TOOLS_URL` do not change the function.
 
 The function throws when a tool-server runs but does not send its devices in 2 seconds, or when its Argent version does not have the route. The devices of that tool-server are unknown. The function also throws when the Argent home belongs to another user, or when other users can write to it.
 
@@ -91,6 +113,8 @@ import { getDeviceUsage } from "@swmansion/argent/client";
 const usage = await getDeviceUsage();
 const recent = usage.filter((d) => d.busy || Date.now() - d.lastUsedAt < 10 * 60_000);
 ```
+
+When a session holds a device with `claim-device` and `hold`, the entry of the device has `heldBy`: `session`, the session that holds the device, and `until`, the time when the hold ends if the session makes no call to the device, in epoch milliseconds.
 
 ## TypeScript
 

@@ -32,9 +32,12 @@ import { __resetTypedSecretsForTesting, noteTypedSecrets } from "../src/utils/ty
 class FakeLogProcess extends EventEmitter {
   stdout = new PassThrough();
   stderr = new PassThrough();
-  kill = vi.fn(() => {
-    this.emit("exit", null, "SIGTERM");
-    this.emit("close", null, "SIGTERM");
+  exitCode: number | null = null;
+  signalCode: NodeJS.Signals | null = null;
+  kill = vi.fn((sig?: NodeJS.Signals) => {
+    this.signalCode = sig ?? "SIGTERM";
+    this.emit("exit", null, this.signalCode);
+    this.emit("close", null, this.signalCode);
     return true;
   });
 
@@ -98,6 +101,21 @@ describe("LogBuffer", () => {
     const buffer = new LogBuffer(40);
     buffer.append("next");
     expect(buffer.linesSince(40).lines).toEqual([{ cursor: 40, text: "next" }]);
+  });
+
+  it("drops oldest lines when total characters exceed maxChars while keeping cursors accurate", () => {
+    const buffer = new LogBuffer(0, 100, 12);
+    buffer.append("12345");
+    buffer.append("67890");
+    buffer.append("abcde");
+
+    expect(buffer.cursor()).toBe(3);
+    const { lines, dropped } = buffer.linesSince(0);
+    expect(lines).toEqual([
+      { cursor: 1, text: "67890" },
+      { cursor: 2, text: "abcde" },
+    ]);
+    expect(dropped).toBe(1);
   });
 });
 
@@ -380,5 +398,193 @@ describe("device-logs tools", () => {
     processes[0]!.emit("close", 1, null);
 
     await expect(started).rejects.toThrow(/exited \(code 1\).*invalid time/);
+  });
+
+  it("redacts secrets at ingest so removing an env secret before read cannot leak buffered lines", async () => {
+    const prev = process.env.ARGENT_SECRET_INGEST_TEST;
+    process.env.ARGENT_SECRET_INGEST_TEST = "IngestSecretValue99";
+    try {
+      const { start, read } = tools();
+      await startWithHeader(start);
+      processes[0]!.print("token=IngestSecretValue99");
+      await flush();
+
+      delete process.env.ARGENT_SECRET_INGEST_TEST;
+
+      await expect(read.execute({}, { udid: UDID, since: 0 })).resolves.toEqual({
+        lines: ["token={{secret:INGEST_TEST}}"],
+        cursor: 1,
+      });
+    } finally {
+      if (prev === undefined) delete process.env.ARGENT_SECRET_INGEST_TEST;
+      else process.env.ARGENT_SECRET_INGEST_TEST = prev;
+    }
+  });
+
+  it("redacts a multi-line secret when its full sequence appears, without false positives on other keys or shadowing exact secrets", async () => {
+    const { start, read } = tools();
+    const pem = [
+      "-----BEGIN PRIVATE KEY-----",
+      "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7",
+      "-----END PRIVATE KEY-----",
+    ].join("\n");
+    const ctx = {
+      clientSecrets: new Map([
+        ["TLS_KEY", pem],
+        ["PAIR_A", "line-one-value\nSHAREDTOKEN123"],
+        ["EXACT_B", "SHAREDTOKEN123"],
+      ]),
+    } as never;
+
+    await startWithHeader(start);
+    processes[0]!.print(
+      // A different PEM key shares armor lines and must not be tagged as TLS_KEY.
+      "12-16 13:30:35.700  9017  9017 I App: -----BEGIN PRIVATE KEY-----",
+      "12-16 13:30:35.701  9017  9017 I App: DIFFERENT_KEY_BODY_999999999",
+      "12-16 13:30:35.702  9017  9017 I App: -----END PRIVATE KEY-----",
+      // The actual TLS_KEY logged across lines (with an interleaved system line).
+      "12-16 13:30:35.771  9017  9017 I App: key=-----BEGIN PRIVATE KEY-----",
+      "12-16 13:30:35.772  1000  1000 D Sys: unrelated noise",
+      "12-16 13:30:35.773  9017  9017 I App: MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7",
+      "12-16 13:30:35.774  9017  9017 I App: -----END PRIVATE KEY----- done",
+      // Standalone SHAREDTOKEN123 resolves to EXACT_B, not PAIR_A.
+      "12-16 13:30:35.775  9017  9017 I App: token=SHAREDTOKEN123"
+    );
+    await flush();
+
+    await expect(read.execute({}, { udid: UDID, since: 0 }, ctx)).resolves.toEqual({
+      lines: [
+        "12-16 13:30:35.700  9017  9017 I App: -----BEGIN PRIVATE KEY-----",
+        "12-16 13:30:35.701  9017  9017 I App: DIFFERENT_KEY_BODY_999999999",
+        "12-16 13:30:35.702  9017  9017 I App: -----END PRIVATE KEY-----",
+        "12-16 13:30:35.771  9017  9017 I App: key={{secret:TLS_KEY}}",
+        "12-16 13:30:35.772  1000  1000 D Sys: unrelated noise",
+        "12-16 13:30:35.773  9017  9017 I App: {{secret:TLS_KEY}}",
+        "12-16 13:30:35.774  9017  9017 I App: {{secret:TLS_KEY}} done",
+        "12-16 13:30:35.775  9017  9017 I App: token={{secret:EXACT_B}}",
+      ],
+      cursor: 8,
+    });
+  });
+
+  it("redacts a multi-line env secret at ingest so removing it before read cannot leak buffered lines", async () => {
+    const prev = process.env.ARGENT_SECRET_MULTILINE_INGEST;
+    process.env.ARGENT_SECRET_MULTILINE_INGEST = "first-secret-line\nsecond-secret-line";
+    try {
+      const { start, read } = tools();
+      await startWithHeader(start);
+      processes[0]!.print(
+        "12-16 13:30:35.800  9017  9017 I App: first-secret-line",
+        "12-16 13:30:35.801  9017  9017 I App: second-secret-line"
+      );
+      await flush();
+
+      delete process.env.ARGENT_SECRET_MULTILINE_INGEST;
+
+      await expect(read.execute({}, { udid: UDID, since: 0 })).resolves.toEqual({
+        lines: [
+          "12-16 13:30:35.800  9017  9017 I App: {{secret:MULTILINE_INGEST}}",
+          "12-16 13:30:35.801  9017  9017 I App: {{secret:MULTILINE_INGEST}}",
+        ],
+        cursor: 2,
+      });
+    } finally {
+      if (prev === undefined) delete process.env.ARGENT_SECRET_MULTILINE_INGEST;
+      else process.env.ARGENT_SECRET_MULTILINE_INGEST = prev;
+    }
+  });
+
+  it("clamps oversized lines and redacts a secret split across the truncation point", async () => {
+    const { start, read } = tools();
+    noteTypedSecrets(UDID, [{ name: "BIG_TOKEN", value: "SecretTailValue12345" }]);
+
+    await startWithHeader(start);
+    processes[0]!.print("x".repeat(16_375) + "SecretTailValue12345");
+    await flush();
+
+    const { lines } = await read.execute({}, { udid: UDID, since: 0 });
+    expect(lines).toHaveLength(1);
+    expect(lines[0]!.endsWith("{{secret:BIG_TOKEN}}<…>")).toBe(true);
+    expect(lines[0]).not.toContain("SecretTail");
+  });
+
+  it("bounds an oversized chunk without a newline immediately and resumes on the next line", async () => {
+    const { start, read } = tools();
+
+    await startWithHeader(start);
+    processes[0]!.stdout.write("a".repeat(20_000));
+    await flush();
+
+    const first = await read.execute({}, { udid: UDID, since: 0 });
+    expect(first.lines).toHaveLength(1);
+    expect(first.lines[0]!.length).toBe(16_384);
+    expect(first.lines[0]!.endsWith("<…>")).toBe(true);
+
+    processes[0]!.stdout.write("overflow-tail\nafter-newline\n");
+    await flush();
+    await expect(read.execute({}, { udid: UDID, since: first.cursor })).resolves.toEqual({
+      lines: ["after-newline"],
+      cursor: 2,
+    });
+  });
+
+  it("strips ADB_TRACE when spawning logcat without detaching from the server process group", async () => {
+    const prev = process.env.ADB_TRACE;
+    process.env.ADB_TRACE = "all";
+    try {
+      const { start } = tools();
+      const serial = `emulator-${5500 + deviceNumber}`;
+
+      const starting = start.execute({}, { udid: serial });
+      await vi.waitFor(() => expect(processes.length).toBe(1));
+      const marker = vi.mocked(adbShell).mock.calls[0]![1].split("log -t argent ")[1];
+      processes[0]!.print(`12-15 18:03:54.860  9020  9020 I argent  : ${marker}`);
+      await starting;
+
+      const spawnOpts = vi.mocked(spawn).mock.calls[0]![2] as {
+        detached?: boolean;
+        env?: NodeJS.ProcessEnv;
+      };
+      expect(spawnOpts.env?.ADB_TRACE).toBeUndefined();
+      expect(spawnOpts.detached).toBeUndefined();
+    } finally {
+      if (prev === undefined) delete process.env.ADB_TRACE;
+      else process.env.ADB_TRACE = prev;
+    }
+  });
+
+  it("destroys streams immediately on stop and escalates to SIGKILL after 2 s if SIGTERM is ignored", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const { start, stop } = tools();
+      await startWithHeader(start);
+
+      const wedged = processes[0]!;
+      wedged.kill = vi.fn(() => true);
+
+      await expect(stop.execute({}, { udid: UDID })).resolves.toEqual({ stopped: true });
+      expect(wedged.kill).toHaveBeenCalledWith("SIGTERM");
+      expect(wedged.kill).not.toHaveBeenCalledWith("SIGKILL");
+      expect(wedged.stdout.destroyed).toBe(true);
+      expect(wedged.stderr.destroyed).toBe(true);
+
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(wedged.kill).toHaveBeenCalledWith("SIGKILL");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("aborts startup immediately when the factory signal aborts even if the child ignores SIGTERM", async () => {
+    const controller = new AbortController();
+    const device = { id: UDID, name: "Sim", platform: "ios" as const, kind: "simulator" as const };
+    const started = deviceLogCaptureBlueprint.factory({}, UDID, { device }, controller.signal);
+    await vi.waitFor(() => expect(processes.length).toBe(1));
+    processes[0]!.kill = vi.fn(() => true);
+    controller.abort();
+
+    await expect(started).rejects.toThrow(/stopped while it started/);
+    expect(processes[0]!.kill).toHaveBeenCalledWith("SIGTERM");
+    expect(processes[0]!.stdout.destroyed).toBe(true);
   });
 });
