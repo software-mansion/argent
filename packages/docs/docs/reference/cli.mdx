@@ -180,15 +180,15 @@ The [`argent e2e` command](/docs/reference/e2e-yaml#the-argent-e2e-command) sect
 
 Options of `argent server start`:
 
-| Option                 | Description                                                                                                                                         |
-| ---------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `--port <n>`, `-p <n>` | The port to listen on. `0` picks a free port. Default: `3001`                                                                                       |
-| `--host <h>`           | The address to listen on. Default: `127.0.0.1`, which accepts connections from this machine only. Use `0.0.0.0` to listen on all network interfaces |
-| `--idle-timeout <m>`   | Stop after `<m>` minutes without requests. Default: `0`, which never stops                                                                          |
-| `--detach`, `-d`       | Start the tool-server in the background and return                                                                                                  |
-| `--force`              | Stop the running tool-server of this install first                                                                                                  |
-| `--no-auth`            | Do not require a token. Every client that can reach the port can use the tool-server                                                                |
-| `--json`               | Print one JSON line when the tool-server listens                                                                                                    |
+| Option                 | Description                                                                                                                                                   |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--port <n>`, `-p <n>` | The port to listen on. `0` picks a free port. Default: `3001`                                                                                                 |
+| `--host <h>`           | The address to listen on. Default: `127.0.0.1`, which accepts connections from this machine only. Use `0.0.0.0` to listen on all network interfaces           |
+| `--idle-timeout <m>`   | Stop after `<m>` minutes without requests, once no device claim is [held until release](/docs/reference/tools#device-claims). Default: `0`, which never stops |
+| `--detach`, `-d`       | Start the tool-server in the background and return                                                                                                            |
+| `--force`              | Stop the running tool-server of this install first                                                                                                            |
+| `--no-auth`            | Do not require a token. Every client that can reach the port can use the tool-server                                                                          |
+| `--json`               | Print one JSON line when the tool-server listens                                                                                                              |
 
 By default, `argent server start` creates a token and prints a connection string for [`argent link`](#argent-link). When a tool-server of this install already runs, the command exits with code `1`, unless you pass `--force`.
 

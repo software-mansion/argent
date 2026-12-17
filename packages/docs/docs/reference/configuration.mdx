@@ -238,6 +238,7 @@ These tools show each secret value exposed to Argent as its `{{secret:NAME}}` pl
 - Network tools: `view-network-logs`, `view-network-request-details`, `native-network-logs`, and `await-network-request`, on every capture layer.
 - Debugger tools: `debugger-log-registry` (console logs, uncaught errors, unhandled rejections, browser messages, and source paths) and `debugger-evaluate` (string results, object keys, and thrown runtime exceptions).
 - Chromium storage tools: `chromium-cookies` (`get`) and `chromium-storage` (`get`).
+- Device tools: `clipboard` (read) and `device-logs`. The `grep` of `device-logs-start` and `device-logs` matches the placeholder.
 
 The values come from these places:
 
@@ -252,11 +253,11 @@ Argent finds whole values in these forms:
 - URL-encoded, as `encodeURIComponent` or a form body writes it, with `+` for a space.
 - In a URL that the app did not encode, as the browser or a URL parser writes it.
 
-A value shorter than 6 characters counts only where no letter or digit is next to it. Thus a PIN `4821` stays in the number `14821`. Numbers and booleans stay unchanged in structured results. A body preview or log entry that Argent cuts inside a known value shows the placeholder, not the start of the value.
+A value shorter than 6 characters counts only where no letter or digit is next to it. Thus a PIN `4821` stays in the number `14821`. Numbers and booleans stay unchanged in structured results. A body preview or log entry that Argent or the iOS system log cuts inside a known value shows the placeholder in place of the start of the value.
 
 Argent redacts each line of the `debugger-log-registry` log file when it writes that line. During a debugger session, typed and received secrets apply at once, while Argent reloads secrets files about once per second. A secret that Argent learns later shows as its placeholder in `entries` and `clusters` while that value stays in memory and fits whole inside the preview. Earlier lines in `file`, or a value that the preview cut already split, stay as written.
 
-Argent does not find a partial slice that the app logs itself, or a value that the app or a URL parser changed (for example, a value in base64 or a URL that loses its tabs and line breaks). Data that is not a secret stays visible (for example, a token that the server issues).
+Argent does not find a partial slice that the app logs itself, a value that the system log splits across lines or that Android's log cuts, or a value that the app or a URL parser changed (for example, a value in base64 or a URL that loses its tabs and line breaks). Data that is not a secret stays visible (for example, a token that the server issues).
 
 ### Secrets over a link
 
@@ -338,7 +339,7 @@ A device provider that runs without your `ARGENT_HOME_DIR` (for example, an IDE)
 
 ### Tool-server
 
-`argent server start` sets the port, the address, and the idle timeout with `--port` (default `3001`), `--host` (default `127.0.0.1`), and `--idle-timeout` (default `0`, no timeout). A tool-server that Argent starts on demand uses a free port on `127.0.0.1`. It stops after 30 minutes without a request.
+`argent server start` sets the port, the address, and the idle timeout with `--port` (default `3001`), `--host` (default `127.0.0.1`), and `--idle-timeout` (default `0`, no timeout). A tool-server that Argent starts on demand uses a free port on `127.0.0.1`. It stops after 30 minutes without a request. A tool-server does not stop for idleness while a device claim is [held until release](/docs/reference/tools#device-claims).
 
 | Variable                      | Default                                  | Description                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | ----------------------------- | ---------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

@@ -1,0 +1,114 @@
+---
+sidebar_position: 3
+sidebar_label: e2e
+title: Run e2e tests on Argent Cloud iOS simulators
+description: The e2e testing framework runs its mobile tests on hosted iOS simulators with the @e2e-dev/argent-cloud package. Each worker reserves a session, installs your app, and releases the session after the run.
+sidebar_custom_props:
+  icon: brand-e2e
+---
+
+# e2e
+
+[e2e](https://e2e.com) runs its mobile tests on hosted iOS simulators with the `@e2e-dev/argent-cloud` package. Each e2e worker reserves its own session, installs your app on a simulator, and releases the session when the run ends.
+
+## Prerequisites
+
+- An Argent Cloud API key. Generate it in the [dashboard](https://dashboard.argent.swmansion.com/). e2e logs in with the API key only. It does not use the login of `argent cloud login`.
+- macOS with Apple silicon, or Linux on x86_64 or arm64 with glibc 2.35 or later. You do not need Xcode to run the tests.
+- Node.js 22.22.3 or later, or 24.8.0 or later.
+- Your app, built for the iOS simulator.
+
+`@e2e-dev/argent-cloud` installs the Argent Cloud CLI as a dependency. You do not need to install Argent or the CLI.
+
+## Set up
+
+1. Install e2e, its mobile engine, and the Argent Cloud package:
+
+   ```bash
+   npm install --save-dev e2e @e2e-dev/mobile @e2e-dev/argent-cloud
+   ```
+
+2. Set your API key in the environment that runs e2e:
+
+   ```bash
+   export ARGENT_CLOUD_API_KEY="paste-your-key-here"
+   ```
+
+   Without the key, the run stops with `argent() requires ARGENT_CLOUD_API_KEY in the run environment`. In CI, store the key as a secret.
+
+3. Build the app for the iOS simulator. For example, on a Mac with Xcode:
+
+   ```bash
+   xcodebuild build -scheme HelloApp -sdk iphonesimulator \
+     -destination 'generic/platform=iOS Simulator' \
+     -derivedDataPath build CODE_SIGNING_ALLOWED=NO
+   ```
+
+   The app is at `build/Build/Products/Debug-iphonesimulator/HelloApp.app`.
+
+4. Create `e2e.config.ts` with an iOS target. Set `device: argent()` on the mobile engine and `appPath` to your build:
+
+   ```ts title="e2e.config.ts"
+   import type { E2EConfig } from "e2e";
+   import { mobile } from "@e2e-dev/mobile";
+   import { argent } from "@e2e-dev/argent-cloud";
+
+   export default {
+     targets: [
+       {
+         name: "ios",
+         engine: mobile({ platform: "ios", device: argent() }),
+         app: {
+           bundleId: "dev.e2e.examples.swiftui",
+           appPath: "build/Build/Products/Debug-iphonesimulator/HelloApp.app",
+         },
+       },
+     ],
+     workers: 1,
+   } satisfies E2EConfig;
+   ```
+
+   Each worker reserves one session. A worker waits up to 10 minutes for a free session.
+
+## Write a test
+
+This test finds the elements by their test IDs. In SwiftUI, the test ID is the `accessibilityIdentifier`.
+
+```ts title="tests/greeting.e2e.ts"
+import { expect } from "e2e";
+import { test } from "@e2e-dev/mobile";
+
+test("greets the name you type", async ({ app, screen }) => {
+  await app.open();
+  await screen.getByTestId("greet").tap();
+  await expect(screen.getByTestId("error")).toHaveText("enter a name first.");
+
+  await screen.getByTestId("name").fill("Ada");
+  await screen.getByTestId("greet").tap();
+  await expect(screen.getByTestId("greeting")).toHaveText("hello, Ada!");
+  await screen.screenshot("greeting");
+});
+```
+
+## Run the tests
+
+```bash
+npx e2e run
+```
+
+e2e reserves a session, installs the app on an iPhone simulator, and runs the tests. The output names the session and the simulator. At the end of the run, e2e releases the session, also when a test fails.
+
+<Video
+  src="/video/e2e-argent-cloud.mp4"
+  width={1600}
+  height={900}
+  caption="npx e2e run leases a hosted iPhone simulator, runs the greeting test, and releases the session"
+/>
+
+When an assertion fails, e2e prints the locator, the expected text, and the text on the screen. It also writes a trace for each failed test to `.e2e/results/`.
+
+## Limits
+
+- `@e2e-dev/argent-cloud` runs iOS targets only. An Android target stops before it reserves a session. To test on a hosted Android emulator, use [Argent](/docs/cloud/integrations/argent#android-emulators).
+
+The [e2e Argent Cloud page](https://e2e.com/docs/integrations/argent) lists the provider options and the CI setup.
