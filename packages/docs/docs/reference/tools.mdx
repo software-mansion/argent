@@ -430,7 +430,7 @@ On Android, the result gives `fingerId`. To enroll a fingerprint on the emulator
 
 On an iOS simulator, `resetKeychain: true` also resets the simulator keychain. The keychain holds the items of all apps on the simulator and keeps them after an uninstall. Use it when the app keeps a sign-in token in the keychain. Android does not accept `resetKeychain`.
 
-The result gives `bundleId`, `cleared`, and `keychainReset` when the keychain was reset. The tool fails when the app is not installed, when the iOS simulator is not booted, and for an iOS system app without a data container, such as Settings.
+The result gives `bundleId`, `cleared`, and `keychainReset` when the keychain was reset. The tool fails when the app is not installed, when the iOS simulator is not booted, and for an iOS system app without a dedicated data container (such as Settings, or unsandboxed apps that share the simulator’s `data` directory).
 
 ### Device claims
 
