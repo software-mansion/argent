@@ -44,7 +44,7 @@ import {
 import { ToolNotFoundError } from "@argent/registry";
 import { createIdleTimer, IDLE_CHECK_INTERVAL_MS } from "./utils/idle-timer";
 import { DependencyMissingError, ensureDeps } from "./utils/check-deps";
-import { formatErrorForAgent } from "./utils/format-error";
+import { findInCauseChain, formatErrorForAgent } from "./utils/format-error";
 import { getUpdateState, isUpdateNoteSuppressed, suppressUpdateNote } from "./utils/update-checker";
 import { isUpdatingAutomatically } from "./tools/system/update-argent";
 import { buildUpdateNote } from "./update-utils";
@@ -182,13 +182,7 @@ function findErrorInCauseChain<T extends Error>(
   err: unknown,
   ctor: new (...args: never[]) => T
 ): T | null {
-  let current: unknown = err;
-  // Bounded against cyclic `.cause` chains.
-  for (let depth = 0; depth < 8 && current instanceof Error; depth++) {
-    if (current instanceof ctor) return current;
-    current = current.cause;
-  }
-  return null;
+  return findInCauseChain(err, (e): e is T => e instanceof ctor) ?? null;
 }
 
 function extractDeviceArg(data: unknown): string | null {

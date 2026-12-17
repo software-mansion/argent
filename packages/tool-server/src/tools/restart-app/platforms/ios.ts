@@ -75,7 +75,8 @@ export function makeIosImpl(
           bundleId,
           params.url,
           options?.signal,
-          opened
+          opened,
+          true
         );
       } else {
         await terminate();

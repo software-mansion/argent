@@ -1,6 +1,24 @@
 import { FAILURE_CODES, FailureError, type FailureCode } from "@argent/registry";
 
 /**
+ * The first error in the `.cause` chain of `err`, `err` included, that `test`
+ * accepts. Stops after 8 links, so a cyclic chain ends.
+ */
+export function findInCauseChain<T extends Error>(
+  err: unknown,
+  test: (e: Error) => e is T
+): T | undefined;
+export function findInCauseChain(err: unknown, test: (e: Error) => boolean): Error | undefined;
+export function findInCauseChain(err: unknown, test: (e: Error) => boolean): Error | undefined {
+  let current: unknown = err;
+  for (let depth = 0; depth < 8 && current instanceof Error; depth++) {
+    if (test(current)) return current;
+    current = current.cause;
+  }
+  return undefined;
+}
+
+/**
  * Flatten the error `.cause` chain into one message so the agent sees root
  * causes (`connect ECONNREFUSED …` behind `fetch failed`), skipping causes
  * whose text already appears earlier in the chain.

@@ -3,7 +3,13 @@ import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { PNG } from "pngjs";
-import { FAILURE_CODES, getFailureSignal, Registry, ToolExecutionError } from "@argent/registry";
+import {
+  FAILURE_CODES,
+  FailureError,
+  getFailureSignal,
+  Registry,
+  ToolExecutionError,
+} from "@argent/registry";
 import type { DescribeNode, DescribeTreeData } from "../../src/tools/describe/contract";
 
 // A step line (`e2e-add-step { step }`) runs one YAML step with the runner and
@@ -745,12 +751,75 @@ describe("a step line that fails", () => {
     expect(result.tree).toContain('"Lock screen"');
   });
 
+  // Shaped as restart-app raises them before it stops anything: same class,
+  // code, and stage. flow-launch-refusal.test.ts checks the real errors.
   it.each([
     [
       "refused its input",
-      () => new InvalidToolInputError("com.example.other does not declare the URL scheme 'acme'."),
+      () =>
+        new InvalidToolInputError(
+          "com.example.other does not declare the URL scheme 'acme', so a link with it would " +
+            "not open the app. ... The app was not stopped.",
+          { failure_stage: "ios_launch_url_scheme_undeclared" }
+        ),
     ],
     ["refused a url on apksim", () => unsupportedOnApksim("launching with `url`")],
+    [
+      "could not read the app container",
+      () =>
+        new FailureError(
+          "Could not read the URL schemes of com.example.other on SIM, so the URL was not opened.",
+          {
+            error_code: FAILURE_CODES.IOS_RESTART_LAUNCH_FAILED,
+            failure_stage: "ios_launch_url_app_container",
+            failure_area: "tool_server",
+            error_kind: "subprocess",
+          }
+        ),
+    ],
+    [
+      "could not approve the scheme",
+      () =>
+        new FailureError(
+          "Could not approve the URL scheme 'acme' for com.example.other on SIM, so the URL was " +
+            "not opened.",
+          {
+            error_code: FAILURE_CODES.IOS_RESTART_LAUNCH_FAILED,
+            failure_stage: "ios_launch_url_scheme_approval",
+            failure_area: "tool_server",
+            error_kind: "subprocess",
+          }
+        ),
+    ],
+    [
+      "found no activity for the url before the stop",
+      () =>
+        new FailureError(
+          "com.example.other has no activity that accepts the URL. Check the intent filter in " +
+            "its manifest (action VIEW, category DEFAULT, and the URL's scheme and host). " +
+            "The app was not stopped.",
+          {
+            error_code: FAILURE_CODES.ANDROID_RESTART_FAILED,
+            failure_stage: "android_restart_url_not_taken",
+            failure_area: "tool_server",
+            error_kind: "subprocess",
+          }
+        ),
+    ],
+    [
+      "found the app for the url not installed",
+      () =>
+        new FailureError(
+          "Could not open the URL in com.example.other. It is not installed on emulator-5554: " +
+            "install it with `reinstall-app`.",
+          {
+            error_code: FAILURE_CODES.ANDROID_RESTART_FAILED,
+            failure_stage: "android_launch_url_not_installed",
+            failure_area: "tool_server",
+            error_kind: "not_found",
+          }
+        ),
+    ],
   ])("keeps the pin and says nothing was stopped when restart-app %s", async (_n, refusal) => {
     serve([LOCK]);
     await flowStartRecordingTool.execute(
@@ -783,6 +852,43 @@ describe("a step line that fails", () => {
     expect(vi.mocked(fetchFlowTree).mock.calls[0]?.[2]).toEqual({
       bundleId: "com.android.settings",
     });
+  });
+
+  it("says the step may have stopped the app when the url found no activity after the stop", async () => {
+    serve([LOCK]);
+    await flowStartRecordingTool.execute(
+      {},
+      { udid: DEVICE, name: "unresolved", project_root: tmpDir }
+    );
+    await addStep("unresolved", "launch: com.android.settings");
+    const reg = registry();
+    const invoke = reg.invokeTool;
+    reg.invokeTool = vi.fn(async (id: string, args: Record<string, unknown>) => {
+      if (id === "restart-app") {
+        const err = new FailureError(
+          "com.example.other has no activity that accepts the URL. Check the intent filter in " +
+            "its manifest (action VIEW, category DEFAULT, and the URL's scheme and host): " +
+            "Error: Activity not started, unable to resolve Intent",
+          {
+            error_code: FAILURE_CODES.ANDROID_RESTART_FAILED,
+            failure_stage: "android_launch_url_unresolved",
+            failure_area: "tool_server",
+            error_kind: "subprocess",
+          }
+        );
+        throw new ToolExecutionError(id, err.message, { cause: err });
+      }
+      return invoke(id, args);
+    }) as Registry["invokeTool"];
+
+    const result = await addStep(
+      "unresolved",
+      'launch: { android: { app: com.example.other, url: "acme://x" } }',
+      {},
+      reg
+    );
+
+    expect(result.message).toContain("may have stopped com.example.other");
   });
 
   it("says that a script ran when it failed", async () => {

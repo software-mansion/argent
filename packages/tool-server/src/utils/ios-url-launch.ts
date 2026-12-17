@@ -55,7 +55,10 @@ export interface IosUrlOpened {
 export interface IosSimulatorUrlLaunch {
   udid: string;
   bundleId: string;
-  /** Resolved: secret placeholders already substituted. */
+  /**
+   * Resolved: secret placeholders already substituted. Has a scheme: callers
+   * check it first, as `withLaunchUrl` does, and own the message for a URL without one.
+   */
   url: string;
   /** Stops the app first, so the URL is its launch link. Without it a running app receives the URL. */
   stop?: () => Promise<void>;
@@ -97,8 +100,7 @@ export async function launchIosSimulatorAppWithUrl(
   launch: IosSimulatorUrlLaunch
 ): Promise<IosUrlOpened> {
   const { udid, bundleId, url } = launch;
-  const scheme = urlScheme(url);
-  if (!scheme) throw new InvalidToolInputError("`url` has no scheme, such as myapp://.");
+  const scheme = urlScheme(url)!;
   // `simctl launch` arms the simulator through the dispatch; here the app starts outside it.
   const prepare = async () => {
     await launch.ready;
@@ -120,12 +122,12 @@ export async function launchIosSimulatorAppWithUrl(
       appEnv: appEnvFromSimctlEnv(launch.launchEnv),
       errorCode: launch.errorCode,
     });
-    if (launched) return { byHelper: true };
+    if (launched === true) return { byHelper: true };
     if (launch.launchArgs?.length) {
       throw new InvalidToolInputError(
         "Launch arguments and a `url` cannot be combined on this simulator: the launch helper " +
-          "is missing or cannot run with this Xcode or macOS, and the fallback passes no " +
-          "arguments. Nothing was stopped or launched. Drop the launch arguments or the `url`.",
+          "cannot be used, and the fallback passes no arguments. Nothing was stopped or " +
+          `launched. Drop the launch arguments or the \`url\`. ${launched}`,
         { failure_stage: "ios_launch_url_fallback_with_args" }
       );
     }
@@ -263,6 +265,10 @@ async function assertAppDeclaresScheme(
  * the background. A system alert over the app cannot tell the app's own prompt
  * from one that asks to open the link in another app, so a running app under
  * one passes with the returned note.
+ *
+ * `stopped`: the app was stopped before the URL was opened, as restart-app
+ * does. The error then says when the app is not running, since an agent would
+ * otherwise take it to be still up behind the app in front.
  */
 export async function assertIosUrlLaunchInFront(
   registry: Registry,
@@ -270,7 +276,8 @@ export async function assertIosUrlLaunchInFront(
   bundleId: string,
   url: string,
   signal?: AbortSignal,
-  opened?: IosUrlOpened
+  opened?: IosUrlOpened,
+  stopped = false
 ): Promise<string | undefined> {
   const appsBefore = opened?.ranBefore?.apps;
   const hold: IosFrontHold | undefined = opened?.ranBefore && {
@@ -297,13 +304,15 @@ export async function assertIosUrlLaunchInFront(
   // Another app in front says enough; the home screen or no app does not.
   const otherApp = front?.bundleId !== undefined && front.bundleId !== SYSTEM_APP;
   if (typeof verdict === "object" && "other" in verdict && otherApp) {
-    throw notInFront(bundleId, url, verdict.other, byHelper);
+    const gone =
+      stopped && (await runningAppPid(device.id, bundleId).catch(() => undefined)) === null;
+    throw notInFront(bundleId, url, verdict.other, byHelper, gone);
   }
   const pid = await runningAppPid(device.id, bundleId).catch(() => undefined);
   if (pid === null) throw notRunning(bundleId, url, front, byHelper);
   if (verdict === "unknown") return undefined;
   if ("covered" in verdict) return byHelper ? HELPER_COVERED_NOTE : COVERED_NOTE;
-  throw notInFront(bundleId, url, verdict.other, byHelper);
+  throw notInFront(bundleId, url, verdict.other, byHelper, false);
 }
 
 function whyNotOpened(url: string, byHelper: boolean, running = false): string {
@@ -379,11 +388,14 @@ function notInFront(
   bundleId: string,
   url: string,
   front: AXForegroundAppResponse,
-  byHelper: boolean
+  byHelper: boolean,
+  stoppedAndGone: boolean
 ): FailureError {
+  const gone = stoppedAndGone ? ` ${bundleId} was stopped first and is not running now.` : "";
   return new FailureError(
     `${bundleId} was not in front after opening the URL: ${frontText(bundleId, front)}. ` +
-      advice(url, front, byHelper, true),
+      advice(url, front, byHelper, true) +
+      gone,
     {
       error_code: FAILURE_CODES.IOS_LAUNCH_URL_NOT_IN_FRONT,
       failure_stage: "ios_launch_url_not_in_front",

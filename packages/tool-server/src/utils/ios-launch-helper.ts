@@ -17,6 +17,8 @@ const HELPER_TIMEOUT_S = 30;
 const HELPER_KILL_AFTER_MS = (HELPER_TIMEOUT_S + 5) * 1000;
 /** The helper's exit when this Mac's simulator runtime cannot launch with a URL. Nothing ran. */
 const EXIT_UNAVAILABLE = 6;
+/** The most characters of the helper's or the loader's own text quoted in an error. */
+const QUOTE_MAX = 300;
 /** Spawn failures that say nothing about the helper itself, so they are not remembered. */
 const TRANSIENT_SPAWN_CODES = new Set<unknown>(["EAGAIN", "EMFILE", "ENFILE", "ENOMEM", "E2BIG"]);
 
@@ -47,19 +49,20 @@ export interface LaunchHelperRequest {
 }
 
 /**
- * Start the app with the URL through the launch helper. Resolves `false`, with
- * nothing launched, when the helper is missing, cannot start, or reports that
- * this Mac's simulator runtime cannot do it: the caller then takes the `simctl`
- * path. Any other failure throws, as the helper may have stopped or started the
- * app, and a second launch could run it twice.
+ * Start the app with the URL through the launch helper. Resolves `true` once it
+ * started. When the helper is missing, cannot start, or reports that this Mac's
+ * simulator runtime cannot do it, nothing was launched and it resolves a
+ * sentence saying which, for the caller's error if the `simctl` path cannot do
+ * the job either. Any other failure throws, as the helper may have stopped or
+ * started the app, and a second launch could run it twice.
  */
-export async function launchWithHelper(request: LaunchHelperRequest): Promise<boolean> {
-  if (helperCannotStart && !request.launchArgs?.length) return false;
+export async function launchWithHelper(request: LaunchHelperRequest): Promise<true | string> {
+  if (helperCannotStart && !request.launchArgs?.length) return "The launch helper could not start.";
   let binary: string;
   try {
     binary = simLauncherBinaryPath();
   } catch {
-    return false;
+    return "The launch helper is missing from this Argent install.";
   }
   const { nativeId } = await simctlTargetForUdid(request.udid);
   const deviceSet = await deviceSetForUdid(request.udid);
@@ -82,11 +85,16 @@ export async function launchWithHelper(request: LaunchHelperRequest): Promise<bo
     helperCannotStart = false;
     return true;
   } catch (err) {
-    if (exitCode(err) === EXIT_UNAVAILABLE) return false;
+    if (exitCode(err) === EXIT_UNAVAILABLE) {
+      const said = quote(helperReport(err).message, request.url);
+      return `The launch helper cannot run with this Xcode or macOS.${said && ` It said: ${said}`}`;
+    }
     if (couldNotStart(err)) {
+      const code = (err as { code?: unknown }).code;
       // A lack of processes or files passes.
-      if (!TRANSIENT_SPAWN_CODES.has((err as { code?: unknown }).code)) helperCannotStart = true;
-      return false;
+      if (!TRANSIENT_SPAWN_CODES.has(code)) helperCannotStart = true;
+      const why = typeof code === "string" ? code : loaderLine(err);
+      return `The launch helper could not start.${why && ` The system said: ${quote(why, request.url)}`}`;
     }
     throw helperFailure(err, request);
   }
@@ -144,6 +152,30 @@ function couldNotStart(err: unknown): boolean {
   );
 }
 
+/** The loader's first line, when it refused the binary. */
+function loaderLine(err: unknown): string {
+  return (
+    output((err as { stderr?: unknown }).stderr)
+      .split("\n")
+      .find((line) => /^dyld(\[\d+\])?:/.test(line)) ?? ""
+  );
+}
+
+/**
+ * Process text for an error: one line of at most QUOTE_MAX characters, with
+ * control and format characters removed and the URL replaced, as it may quote it.
+ */
+function quote(text: unknown, url: string): string {
+  if (typeof text !== "string") return "";
+  const line = text
+    .split(url)
+    .join("<url>")
+    .replace(/[\s\p{Cc}\p{Cf}]+/gu, " ")
+    .trim();
+  const chars = Array.from(line);
+  return chars.length > QUOTE_MAX ? `${chars.slice(0, QUOTE_MAX).join("")}…` : line;
+}
+
 /** The helper's one JSON line, when it printed one. */
 function helperReport(err: unknown): { code?: string; message?: string } {
   const line = output((err as { stdout?: unknown }).stdout)
@@ -168,10 +200,8 @@ function helperFailure(err: unknown, request: LaunchHelperRequest): Error {
   const code = exitCode(err);
   const killed = (err as { killed?: boolean }).killed === true;
   const report = helperReport(err);
-  // Its words, without the URL: they may quote it.
-  const said = report.message
-    ? ` The launch helper said: ${report.message.split(url).join("<url>")}`
-    : "";
+  const quoted = quote(report.message, url);
+  const said = quoted && ` The launch helper said: ${quoted}`;
   const signal = (stage: string, kind: FailureSignal["error_kind"]): FailureSignal => ({
     error_code: request.errorCode,
     failure_stage: `ios_launch_url_helper_${stage}`,
