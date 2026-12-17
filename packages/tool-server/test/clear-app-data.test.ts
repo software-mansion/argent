@@ -104,24 +104,24 @@ describe("clear-app-data on an iOS simulator", () => {
     container.path = "(null)";
     await expect(
       clearAppDataTool.execute({} as never, { udid: iosUdid, bundleId: "com.apple.Preferences" })
-    ).rejects.toThrow("com.apple.Preferences has no dedicated app data container");
+    ).rejects.toThrow("com.apple.Preferences has no data container");
     expect(simctlVerbs()).toEqual(["get_app_container"]);
   });
 
-  it("refuses an unsandboxed system app whose data path is the shared simulator data root", async () => {
+  it("refuses an app whose data path resolves to the shared simulator data root", async () => {
     const sharedDataRoot = join(simRoot, "data");
     await mkdir(join(sharedDataRoot, "Library/Preferences"), { recursive: true });
-    await writeFile(join(sharedDataRoot, "Library/Preferences/com.apple.sms.plist"), "keep");
+    await writeFile(join(sharedDataRoot, "Library/Preferences/com.example.shared.plist"), "keep");
     container.path = sharedDataRoot;
 
     await expect(
-      clearAppDataTool.execute({} as never, { udid: iosUdid, bundleId: "com.apple.MobileSMS" })
-    ).rejects.toThrow("com.apple.MobileSMS has no dedicated app data container");
+      clearAppDataTool.execute({} as never, { udid: iosUdid, bundleId: "com.example.shared" })
+    ).rejects.toThrow("com.example.shared does not have a dedicated app data container");
 
     expect(simctlVerbs()).toEqual(["get_app_container"]);
     expect(await readdir(join(sharedDataRoot, "Containers/Data/Application"))).toEqual([appUuid]);
     expect(await readdir(join(sharedDataRoot, "Library/Preferences"))).toEqual([
-      "com.apple.sms.plist",
+      "com.example.shared.plist",
     ]);
   });
 
@@ -140,7 +140,7 @@ describe("clear-app-data on an iOS simulator", () => {
 
     await expect(
       clearAppDataTool.execute({} as never, { udid: iosUdid, bundleId: "com.example.symlink" })
-    ).rejects.toThrow("com.example.symlink has no dedicated app data container");
+    ).rejects.toThrow("com.example.symlink does not have a dedicated app data container");
     expect(simctlVerbs()).toEqual(["get_app_container"]);
     expect(await readdir(join(sharedDataRoot, "Containers/Data/Application"))).toContain(appUuid);
   });
@@ -149,7 +149,7 @@ describe("clear-app-data on an iOS simulator", () => {
     await rm(join(container.path, metadata));
     await expect(
       clearAppDataTool.execute({} as never, { udid: iosUdid, bundleId: "com.example.app" })
-    ).rejects.toThrow("com.example.app has no dedicated app data container");
+    ).rejects.toThrow("com.example.app does not have a dedicated app data container");
     expect(simctlVerbs()).toEqual(["get_app_container"]);
     expect(await readdir(join(container.path, "Documents"))).toEqual(["notes.db"]);
   });
@@ -170,19 +170,21 @@ describe("clear-app-data on an iOS simulator", () => {
     expect(opts.killSignal).toBe("SIGKILL");
   });
 
-  it("wraps container filesystem errors as structured FailureErrors", async () => {
-    if (process.getuid?.() === 0) return;
-    await chmod(container.path, 0o500);
+  it.skipIf(process.getuid?.() === 0)(
+    "wraps container filesystem errors as structured FailureErrors",
+    async () => {
+      await chmod(container.path, 0o500);
 
-    const err = await clearAppDataTool
-      .execute({} as never, { udid: iosUdid, bundleId: "com.example.app" })
-      .catch((e: unknown) => e);
-    expect(err).toBeInstanceOf(FailureError);
-    expect(getFailureSignal(err)).toMatchObject({
-      error_code: FAILURE_CODES.IOS_CLEAR_APP_DATA_FAILED,
-      failure_stage: "ios_clear_app_data_empty_container",
-    });
-  });
+      const err = await clearAppDataTool
+        .execute({} as never, { udid: iosUdid, bundleId: "com.example.app" })
+        .catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(FailureError);
+      expect(getFailureSignal(err)).toMatchObject({
+        error_code: FAILURE_CODES.IOS_CLEAR_APP_DATA_FAILED,
+        failure_stage: "ios_clear_app_data_empty_container",
+      });
+    }
+  );
 });
 
 describe("clear-app-data on Android", () => {

@@ -76,14 +76,21 @@ async function hasContainerMetadata(container: string): Promise<boolean> {
   }
 }
 
-function noDedicatedContainerError(
-  udid: string,
-  bundleId: string,
-  container?: string
-): FailureError {
-  const detail = container ? ` (got ${container})` : "";
+function noContainerError(udid: string, bundleId: string): FailureError {
   return new FailureError(
-    `${bundleId} has no dedicated app data container on ${udid}${detail}, so Argent refused to clear it.`,
+    `${bundleId} has no data container on ${udid}, so there is nothing to clear.`,
+    {
+      error_code: FAILURE_CODES.IOS_CLEAR_APP_DATA_FAILED,
+      failure_stage: "ios_clear_app_data_no_container",
+      failure_area: "tool_server",
+      error_kind: "validation",
+    }
+  );
+}
+
+function unsafeContainerError(udid: string, bundleId: string, container: string): FailureError {
+  return new FailureError(
+    `${bundleId} does not have a dedicated app data container on ${udid} (got ${container}), so Argent refused to clear it.`,
     {
       error_code: FAILURE_CODES.IOS_CLEAR_APP_DATA_FAILED,
       failure_stage: "ios_clear_app_data_no_container",
@@ -101,18 +108,17 @@ async function dataContainer(udid: string, bundleId: string): Promise<string> {
     (detail) => describeContainerFailure(udid, bundleId, detail)
   );
   if (!isAbsolute(container)) {
-    throw noDedicatedContainerError(udid, bundleId);
+    throw noContainerError(udid, bundleId);
   }
-  // Unsandboxed system apps (such as Messages or Photos) can resolve to the
-  // simulator's shared `.../Devices/<UDID>/data` root rather than a per-app
-  // sandbox container; emptying that directory would wipe the whole simulator.
+  // Guard against deleting anything outside a per-app sandbox container
+  // (such as a simulator's shared `.../Devices/<UDID>/data` root or a symlink).
   const resolved = await realpath(container).catch(() => undefined);
   if (
     !resolved ||
     !APP_DATA_CONTAINER_PATTERN.test(resolved) ||
     !(await hasContainerMetadata(resolved))
   ) {
-    throw noDedicatedContainerError(udid, bundleId, container);
+    throw unsafeContainerError(udid, bundleId, container);
   }
   return container;
 }
