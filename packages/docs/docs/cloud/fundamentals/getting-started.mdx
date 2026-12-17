@@ -15,9 +15,9 @@ You need macOS on Apple silicon or Linux, and an account in the [Argent Cloud da
 
 ## Set up with an AI agent <span className="recommended-badge">Recommended</span>
 
-Start your agent and paste this prompt. The agent installs the Argent Cloud CLI if necessary. For a new browser sign-in, the agent runs `login` in a terminal. If the browser does not open, use the link from the agent. With CLI 1.8.0 or later, you can open it on any computer. With earlier versions, open it on the computer that runs the CLI.
+Start your agent and paste this prompt. The agent installs the Argent Cloud CLI if necessary. For a new browser sign-in, the agent runs `login` in a terminal. You can open the link from the agent on any computer.
 
-Sign in to the dashboard. With CLI 1.8.0 or later, check that the confirmation code matches the code from the agent. Earlier versions show no code. Select your organization if necessary. The agent asks you to click **Allow** within 5 minutes because earlier versions have a shorter approval window. With device authorization, the request expires after 10 minutes.
+Sign in to the dashboard. Check that the confirmation code matches the code from the agent. Select your organization if necessary. Click **Allow** within 10 minutes of the request.
 
 <Prompt label="Paste this prompt into your agent">
 
@@ -41,13 +41,7 @@ Argent includes the Argent Cloud CLI. Argent needs Node.js 22.18 or later, excep
 npx argent@latest init
 ```
 
-If you already use Argent, run `argent update`. Argent releases before 0.38.0 do not have the `argent cloud` command. Check the CLI version after the update:
-
-```bash
-argent cloud --version
-```
-
-These steps use Argent Cloud CLI 1.9.0 or later. A project lockfile or pnpm 11 can keep an older CLI version. If the version is older, see [Troubleshooting](/docs/cloud/reference/troubleshooting#cli-update) or follow the [earlier sign-in steps](/docs/cloud/fundamentals/installation#earlier-cli-versions).
+If you already use Argent, run `argent update`.
 
 If you do not use Argent, install the standalone CLI. Replace `argent cloud` with `argent-cloud` in each command on this page. See [Install without Argent](/docs/cloud/fundamentals/installation#install-argent-cloud).
 

@@ -40,7 +40,7 @@ Argent includes the Argent Cloud CLI. Run it as `argent cloud`. Without Argent, 
 | `argent cloud keepalive [TIME]`    | Reset the idle timeout of the daemon. Without `TIME`, the CLI sends one ping and exits. With `TIME` (`90s`, `30m`, `2h`, or a number of seconds), the CLI sends a ping every 5 seconds for that duration. The CLI rejects `0` and other units |
 | `argent cloud daemon stop`         | Stop the background daemon. The command releases every session of the daemon. It ends an API-key login but keeps a saved account sign-in                                                                                                      |
 
-The table lists the options for `login`. The `--wait`, `--background`, and `--no-browser` options require CLI 1.8.0 or later. The `--name` option and automatic sign-in after a restart require 1.9.0 or later.
+The table lists the options for `login`.
 
 | Option            | Description                                                                                                                                                                             |
 | ----------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

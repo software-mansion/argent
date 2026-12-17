@@ -33,9 +33,9 @@ The daemon keeps the API-key login token in memory. The CLI never writes an API 
 
 ## Signing in with your account
 
-CLI 1.8.0 and later support device authorization. The CLI shows a dashboard link and a confirmation code. Open the link on any computer. Click **Allow** only if the dashboard shows the same code as the CLI.
+The CLI uses device authorization for browser sign-in. The CLI shows a dashboard link and a confirmation code. Open the link on any computer. Click **Allow** only if the dashboard shows the same code as the CLI.
 
-The CLI or the background daemon uses a separate, private device code to check for approval. The browser does not need to connect to the computer that runs the CLI. [Earlier CLI versions](/docs/cloud/fundamentals/installation#earlier-cli-versions) and older servers can use a local callback instead.
+The CLI or the background daemon uses a separate, private device code to check for approval. The browser does not need to connect to the computer that runs the CLI.
 
 The CLI and daemon keep the account login token only in memory. The CLI saves the sign-in in one file per server in `~/.config/argent-cloud/sessions/`. If you set `XDG_CONFIG_HOME`, the CLI uses `$XDG_CONFIG_HOME/argent-cloud/sessions/`. Only your user account can read the file. `login` refuses a file that other users can read. The CLI saves only the refresh token as a credential. A separate file for each daemon name identifies the server, account, and organization to use after a restart.
 

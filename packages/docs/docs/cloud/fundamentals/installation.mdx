@@ -117,8 +117,6 @@ argent cloud acquire --platform ios
 
 ### Sign in with your account
 
-Run `argent cloud --version` to check the Argent Cloud CLI version. The steps below use version 1.9.0 or later.
-
 1. Run `argent cloud login` in a terminal. For a new sign-in, enter a computer name or press Enter to accept the default.
 2. If the browser does not open (for example, over SSH), open the link on any computer.
 3. Sign in to the [Argent Cloud dashboard](https://dashboard.argent.swmansion.com/). Check that the confirmation code matches the code in the terminal.
@@ -137,7 +135,7 @@ For a background sign-in, the agent checks `argent cloud status --json` before i
 
 #### Reuse or end a saved sign-in
 
-The CLI saves your sign-in. After a restart, run `argent cloud status` or `argent cloud acquire` directly. If you upgrade from a version before 1.9.0, run `argent cloud login` once. Run it once for each new `ARGENT_CLOUD_SESSION` name, too. The CLI can reuse the same saved sign-in for each name on the same server.
+The CLI saves your sign-in. After a restart, run `argent cloud status` or `argent cloud acquire` directly. Run `argent cloud login` once for each new `ARGENT_CLOUD_SESSION` name. The CLI can reuse the same saved sign-in for each name on the same server.
 
 To change the saved account or organization, run `argent cloud logout` before you sign in again. This command deletes the saved sign-in for all daemon names on the same server.
 
@@ -148,11 +146,6 @@ The saved sign-in ends in these cases:
 - You leave the organization.
 
 To end all saved sign-ins, open the menu at the bottom left of the dashboard. Select **Account settings**. Under **Argent Cloud sessions**, click **Sign out**. Click **Sign out** again to confirm.
-
-#### Earlier CLI versions
-
-- **1.8.x** supports the link and confirmation code, including sign-in through an agent. The CLI does not ask for a computer name. After a restart, run `argent cloud login` to reuse your saved sign-in.
-- **1.5.x through 1.7.x** require a terminal for browser sign-in. Over SSH, open the link on any computer and click **Allow** within 5 minutes. The browser redirects to an address that starts with `http://127.0.0.1:`. If the page does not load, copy the full address and paste it into `login`. Run `argent cloud login` again after a restart.
 
 ### Log in with an API key
 
