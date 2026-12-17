@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingHttpHeaders, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -282,6 +282,17 @@ describe("createArgentClient options", () => {
       home
     );
     expect(fetchDeviceUsage).toHaveBeenCalledWith(home);
+  });
+
+  it("refuses to stop the tool-server of a home other users can write", async () => {
+    const home = mkdtempSync(join(tmpdir(), "argent-client-home-"));
+    homes.push(home);
+    chmodSync(home, 0o777);
+
+    await expect(createArgentClient({ homeDir: home }).stopServer()).rejects.toThrow(
+      `The Argent home ${home} is writable by other users.`
+    );
+    expect(killToolServer).not.toHaveBeenCalled();
   });
 });
 

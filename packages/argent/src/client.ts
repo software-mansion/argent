@@ -8,6 +8,7 @@
  */
 import { argentHomeFrom, FLAG_REGISTRY, isFeatureEnabled } from "@argent/configuration-core";
 import {
+  argentHomeRefusal,
   createToolsClient,
   fetchDeviceUsage,
   getDeviceIdFromArgs,
@@ -16,6 +17,7 @@ import {
   materializeArtifacts,
   SESSION_HEADER,
   ToolInvocationError,
+  UnsafeArgentHomeError,
   type CallToolOptions as ToolsCallOptions,
   type ToolsClient,
 } from "@argent/tools-client";
@@ -266,7 +268,9 @@ function toolsClientFor(options: ArgentClientOptions): ToolsClient {
   });
 }
 
-function stopToolServer(homeDir: string | undefined): Promise<boolean> {
+async function stopToolServer(homeDir: string | undefined): Promise<boolean> {
+  const refusal = argentHomeRefusal(homeDir);
+  if (refusal) throw new UnsafeArgentHomeError(refusal);
   const { bundlePath } = BUNDLED_RUNTIME_PATHS;
   return homeDir === undefined
     ? killToolServer(bundlePath, clientCloudProfile())
