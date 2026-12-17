@@ -548,7 +548,7 @@ function findTarget(
   data: DescribeTreeData,
   target: ElementTarget,
   byFieldValue = false
-): { node: DescribeNode; point: TapPoint } {
+): { node: DescribeNode; point: TapPoint; data: DescribeTreeData } {
   const { tree, keys: markedKeys } = withoutKeyboardMarks(data.tree);
   const items = layoutDescribeTree(tree, { source: data.source });
   const found = target.ref
@@ -560,7 +560,7 @@ function findTarget(
   const node = switchInside(found) ?? found;
   const fields = IOS_READS.has(data.source) ? iosFloatingFieldsOver(tree, node) : [];
   const point = tapPointOf(node, target, fields, keyboardCover(tree, node, items, markedKeys));
-  return { node, point };
+  return { node, point, data: { ...data, tree } };
 }
 
 const ANDROID_VIEW_SOURCES: ReadonlySet<DescribeSource> = new Set([
@@ -601,8 +601,12 @@ export async function readTarget(
   target: ElementTarget,
   byFieldValue = false
 ): Promise<{ node: DescribeNode; point: TapPoint; data: DescribeTreeData }> {
-  const data = await readDescribeTree(registry, device, services);
-  const { node, point } = findTarget(device.id, data, target, byFieldValue);
+  const { node, point, data } = findTarget(
+    device.id,
+    await readDescribeTree(registry, device, services),
+    target,
+    byFieldValue
+  );
   if (!ANDROID_VIEW_SOURCES.has(data.source)) return { node, point, data };
   const hit = await readAndroidStacking(registry, device);
   return { node, point: hit ? androidPoint(hit, node, point, target) : point, data };
