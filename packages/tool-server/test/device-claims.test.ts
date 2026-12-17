@@ -1,4 +1,4 @@
-import { describe, it, expect, vi } from "vitest";
+import { afterEach, describe, it, expect, vi } from "vitest";
 import {
   DeviceClaims,
   claimPickedDevice,
@@ -334,6 +334,274 @@ describe("DeviceClaims", () => {
     expect((await claims.claim("b", [EMU])).ok).toBe(false);
     if (call.ok) call.done();
     expect((await claims.claim("b", [EMU])).ok).toBe(false);
+  });
+});
+
+describe("DeviceClaims hold until release", () => {
+  it("keeps a held claim past the idle window until release", async () => {
+    const time = clock();
+    const claims = new DeviceClaims(1_000, time.now, noBoot);
+    const call = await claims.claim("a", [SIM]);
+    if (call.ok) call.done(true);
+    claims.holdUntilRelease("a", SIM);
+
+    time.advance(60 * 60_000);
+    expect(await claims.claim("b", [SIM])).toEqual({ ok: false, device: SIM });
+
+    expect(claims.release("a", SIM)).toEqual([SIM]);
+    expect((await claims.claim("b", [SIM])).ok).toBe(true);
+  });
+
+  it("ends a held claim after 60 minutes without a call", async () => {
+    const time = clock();
+    const claims = new DeviceClaims(1_000, time.now, noBoot);
+    const call = await claims.claim("a", [SIM]);
+    if (call.ok) call.done(true);
+    claims.holdUntilRelease("a", SIM);
+
+    time.advance(59 * 60_000);
+    const again = await claims.claim("a", [SIM]);
+    if (again.ok) again.done(true);
+    time.advance(60 * 60_000);
+    expect(claims.hasHeld()).toBe(true);
+
+    time.advance(1);
+    expect(claims.hasHeld()).toBe(false);
+    expect((await claims.claim("b", [SIM])).ok).toBe(true);
+  });
+
+  it("keeps a held claim through a release with keepHeld, and ends a plain one", async () => {
+    const time = clock();
+    const claims = new DeviceClaims(1_000, time.now, noBoot);
+    const call = await claims.claim("a", [SIM, EMU]);
+    if (call.ok) call.done(true);
+    claims.holdUntilRelease("a", SIM);
+
+    expect(claims.release("a", SIM, { keepHeld: true })).toEqual([]);
+    expect(claims.release("a", EMU, { keepHeld: true })).toEqual([EMU]);
+    expect(await claims.claim("b", [SIM])).toEqual({ ok: false, device: SIM });
+    expect(claims.isHeldUntilRelease(SIM)).toBe(true);
+  });
+
+  it("keeps the hold when a claim that refreshes it is aborted", async () => {
+    const time = clock();
+    const claims = new DeviceClaims(1_000, time.now, noBoot);
+    const call = await claims.claim("a", [SIM]);
+    if (call.ok) call.done(true);
+    claims.holdUntilRelease("a", SIM);
+
+    await expect(claims.claimWithin("a", [SIM], 0, AbortSignal.abort())).rejects.toThrow();
+    expect(claims.isHeldUntilRelease(SIM)).toBe(true);
+    expect((await claims.claim("b", [SIM])).ok).toBe(false);
+  });
+
+  it("keeps the hold when the session claims the device again without hold", async () => {
+    const time = clock();
+    const claims = new DeviceClaims(1_000, time.now, noBoot);
+    const call = await claims.claim("a", [SIM]);
+    if (call.ok) call.done(true);
+    claims.holdUntilRelease("a", SIM);
+    const again = await claims.claim("a", [SIM]);
+    if (again.ok) again.done(true);
+
+    expect(claims.isHeldUntilRelease(SIM)).toBe(true);
+    expect(claims.hasHeld()).toBe(true);
+    claims.release("a");
+    expect(claims.hasHeld()).toBe(false);
+  });
+
+  it("ends the hold on release, also when the session calls again before its last call ends", async () => {
+    const time = clock();
+    const claims = new DeviceClaims(1_000, time.now, noBoot);
+    const running = await claims.claim("a", [SIM]);
+    claims.holdUntilRelease("a", SIM);
+    claims.release("a", SIM);
+    const cleanup = await claims.claim("a", [SIM]);
+    if (cleanup.ok) cleanup.done(true);
+    if (running.ok) running.done(true);
+
+    time.advance(1_001);
+    expect(claims.hasHeld()).toBe(false);
+    expect((await claims.claim("b", [SIM])).ok).toBe(true);
+  });
+
+  it("holds nothing for a session that does not claim the device", async () => {
+    const time = clock();
+    const claims = new DeviceClaims(1_000, time.now, noBoot);
+    const call = await claims.claim("a", [SIM]);
+    if (call.ok) call.done(true);
+    claims.holdUntilRelease("b", SIM);
+
+    time.advance(1_001);
+    expect((await claims.claim("b", [SIM])).ok).toBe(true);
+  });
+});
+
+describe("DeviceClaims wait", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("claims a device once the other session releases it within the wait", async () => {
+    vi.useFakeTimers();
+    const claims = new DeviceClaims(1_000, Date.now, noBoot);
+    const held = await claims.claim("a", [SIM]);
+    if (held.ok) held.done(true);
+    claims.holdUntilRelease("a", SIM);
+
+    const waiting = claims.claimWithin("b", [SIM], 10_000);
+    await vi.advanceTimersByTimeAsync(3_000);
+    claims.release("a");
+    await vi.advanceTimersByTimeAsync(1_000);
+
+    expect((await waiting).ok).toBe(true);
+    expect(await claims.ownerOf(SIM, "b")).toBe("this session");
+  });
+
+  it("fails with the device once the wait runs out", async () => {
+    vi.useFakeTimers();
+    const claims = new DeviceClaims(1_000, Date.now, noBoot);
+    const held = await claims.claim("a", [SIM]);
+    if (held.ok) held.done(true);
+    claims.holdUntilRelease("a", SIM);
+
+    const waiting = claims.claimWithin("b", [SIM], 5_000);
+    await vi.advanceTimersByTimeAsync(6_000);
+
+    expect(await waiting).toEqual({ ok: false, device: SIM });
+  });
+
+  it("gives a released device to the waiters in the order they started waiting", async () => {
+    vi.useFakeTimers();
+    const claims = new DeviceClaims(1_000, Date.now, noBoot);
+    const held = await claims.claim("a", [SIM]);
+    if (held.ok) held.done(true);
+    claims.holdUntilRelease("a", SIM);
+
+    const first = claims.claimWithin("w1", [SIM], 10_000);
+    await vi.advanceTimersByTimeAsync(300);
+    const second = claims.claimWithin("w2", [SIM], 10_000);
+    await vi.advanceTimersByTimeAsync(350);
+    claims.release("a");
+
+    expect(await claims.claim("intruder", [SIM])).toEqual({ ok: false, device: SIM });
+    expect(claims.refusal(SIM)).toBe("waited-for");
+    await vi.advanceTimersByTimeAsync(200);
+    expect(await claims.ownerOf(SIM, "w2")).toBe("another session");
+    await vi.advanceTimersByTimeAsync(200);
+    const firstClaim = await first;
+    expect(firstClaim.ok).toBe(true);
+    expect(await claims.ownerOf(SIM, "w1")).toBe("this session");
+    if (firstClaim.ok) firstClaim.done(true);
+
+    claims.release("w1");
+    await vi.advanceTimersByTimeAsync(600);
+    expect((await second).ok).toBe(true);
+  });
+
+  it("lets the next waiter in once the first one gives up", async () => {
+    vi.useFakeTimers();
+    const claims = new DeviceClaims(1_000, Date.now, noBoot);
+    const held = await claims.claim("a", [SIM]);
+    if (held.ok) held.done(true);
+    claims.holdUntilRelease("a", SIM);
+
+    const controller = new AbortController();
+    const first = claims.claimWithin("w1", [SIM], 10_000, controller.signal);
+    const firstOutcome = expect(first).rejects.toThrow(/abort/i);
+    await vi.advanceTimersByTimeAsync(100);
+    const second = claims.claimWithin("w2", [SIM], 10_000);
+    await vi.advanceTimersByTimeAsync(100);
+    controller.abort();
+    await firstOutcome;
+    claims.release("a");
+    await vi.advanceTimersByTimeAsync(600);
+
+    expect((await second).ok).toBe(true);
+  });
+
+  it("names no owner of a free device for a call without a session", async () => {
+    const claims = new DeviceClaims(1_000, Date.now, noBoot);
+    expect(await claims.ownerOf(SIM, undefined)).toBeUndefined();
+  });
+
+  it("names the waiters when a busy device has some, and lists it as another session's", async () => {
+    vi.useFakeTimers();
+    const claims = new DeviceClaims(1_000, Date.now, noBoot);
+    const held = await claims.claim("a", [SIM]);
+    if (held.ok) held.done(true);
+
+    const waiting = claims.claimWithin("w1", [SIM], 10_000);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(claims.refusal(SIM)).toBe("waited-for");
+    expect(claims.refusal(SIM, "w1")).toBe("busy");
+    claims.release("a");
+    expect(await claims.ownerOf(SIM, "c")).toBe("another session");
+
+    await vi.advanceTimersByTimeAsync(600);
+    expect((await waiting).ok).toBe(true);
+  });
+
+  it("does not keep a device for a caller that aborted during the claim", async () => {
+    vi.useFakeTimers();
+    let answer: (boot: string) => void = () => {};
+    const identify = vi.fn(async () => "boot-1");
+    const claims = new DeviceClaims(1_000, Date.now, identify);
+    const held = await claims.claim("a", [EMU]);
+    if (held.ok) held.done(true);
+
+    const controller = new AbortController();
+    const waiting = claims.claimWithin("b", [EMU], 10_000, controller.signal);
+    const outcome = expect(waiting).rejects.toThrow(/abort/i);
+    identify.mockImplementation(
+      () =>
+        new Promise<string>((resolve) => {
+          answer = resolve;
+        })
+    );
+    await vi.advanceTimersByTimeAsync(5_600);
+    controller.abort();
+    answer("boot-2");
+    await outcome;
+    expect((await claims.claim("c", [EMU])).ok).toBe(true);
+  });
+
+  it("does not keep a device for a caller that aborted during its first claim", async () => {
+    let answer: (boot: string) => void = () => {};
+    const identify = vi.fn(async () => "boot-1");
+    const claims = new DeviceClaims(1_000, Date.now, identify);
+    const held = await claims.claim("a", [EMU]);
+    if (held.ok) held.done(true);
+
+    identify.mockImplementation(
+      () =>
+        new Promise<string>((resolve) => {
+          answer = resolve;
+        })
+    );
+    const controller = new AbortController();
+    const waiting = claims.claimWithin("b", [EMU], 10_000, controller.signal);
+    const outcome = expect(waiting).rejects.toThrow(/abort/i);
+    await Promise.resolve();
+    controller.abort();
+    answer("boot-2");
+    await outcome;
+    expect(await claims.ownerOf(EMU, "c")).toBeUndefined();
+  });
+
+  it("stops waiting when the caller aborts", async () => {
+    vi.useFakeTimers();
+    const claims = new DeviceClaims(1_000, Date.now, noBoot);
+    const held = await claims.claim("a", [SIM]);
+    if (held.ok) held.done(true);
+    claims.holdUntilRelease("a", SIM);
+
+    const controller = new AbortController();
+    const waiting = claims.claimWithin("b", [SIM], 60_000, controller.signal);
+    const outcome = expect(waiting).rejects.toThrow(/abort/i);
+    await vi.advanceTimersByTimeAsync(1_000);
+    controller.abort();
+    await outcome;
   });
 });
 

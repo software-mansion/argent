@@ -5,7 +5,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import * as readline from "node:readline";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { DeviceClaims } from "../src/utils/device-claims";
+import { DeviceClaims, deviceInUseMessage } from "../src/utils/device-claims";
 
 const EMU = "emulator-5554";
 const OTHER_EMU = "emulator-5556";
@@ -95,8 +95,80 @@ describe("device claims across tool-servers", () => {
 
     const refused = await b.claims.claim("b", [EMU]);
     expect(refused).toMatchObject({ ok: false, device: EMU, hold: { until: "idle", inMs: 600 } });
+    expect(deviceInUseMessage(EMU, "b", !refused.ok ? refused.hold : undefined)).toContain(
+      "Its claim ends in 1 s."
+    );
     expect(await b.claims.ownerOf(EMU, "b")).toBe("another session");
     expect(a.freed).toEqual([]);
+  });
+
+  it("refuses another tool-server for the whole window of a held claim and says when it ends", async () => {
+    const dir = leaseDir();
+    const a = server(dir);
+    const b = server(dir);
+    expect(await claimAndEnd(a, "a")).toBe(true);
+    a.claims.holdUntilRelease("a", EMU);
+    a.advance(90_000);
+
+    const refused = await b.claims.claim("b", [EMU]);
+    expect(refused).toMatchObject({
+      ok: false,
+      hold: { until: "idle", inMs: 58.5 * 60_000, untilRelease: true },
+    });
+    expect(deviceInUseMessage(EMU, "b", !refused.ok ? refused.hold : undefined)).toContain(
+      "until that session calls release-device or leaves the device idle for 59 min more."
+    );
+    a.claims.release("a", EMU, { keepHeld: true });
+    expect(await claimAndEnd(b, "b")).toBe(false);
+    expect(a.freed).toEqual([]);
+  });
+
+  it("gives a device to a waiting claim of another tool-server once the holder releases it", async () => {
+    const dir = leaseDir();
+    const a = server(dir);
+    const b = server(dir);
+    expect(await claimAndEnd(a, "a")).toBe(true);
+    a.claims.holdUntilRelease("a", EMU);
+    let settled = false;
+    const waiting = b.claims.claimWithin("b", [EMU], 10_000).finally(() => (settled = true));
+    await new Promise((resolve) => setTimeout(resolve, 1_200));
+    expect(settled).toBe(false);
+
+    a.claims.release("a", EMU);
+    await new Promise((resolve) => setTimeout(resolve, 1_200));
+    expect(settled).toBe(false);
+    b.advance(5_000);
+    expect(await waiting).toMatchObject({ ok: true });
+    expect(a.freed).toEqual([EMU]);
+  });
+
+  it("tells another tool-server a held claim lasts at least the held window during a long call", async () => {
+    const dir = leaseDir();
+    const a = server(dir);
+    const b = server(dir);
+    const claim = await a.claims.claim("a", [EMU]);
+    expect(claim.ok).toBe(true);
+    a.claims.holdUntilRelease("a", EMU);
+    a.advance(61 * 60_000);
+
+    expect(await b.claims.claim("b", [EMU])).toMatchObject({
+      ok: false,
+      hold: { until: "idle", inMs: 60 * 60_000, untilRelease: true },
+    });
+  });
+
+  it("asks another tool-server once more right before a waiting claim runs out", async () => {
+    const dir = leaseDir();
+    const a = server(dir);
+    const b = server(dir);
+    expect(await claimAndEnd(a, "a")).toBe(true);
+    a.claims.holdUntilRelease("a", EMU);
+    const waiting = b.claims.claimWithin("b", [EMU], 3_000);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+
+    a.claims.release("a", EMU);
+    b.advance(2_600);
+    expect(await waiting).toMatchObject({ ok: true });
   });
 
   it("hands an idle device over after the holder stopped its services", async () => {

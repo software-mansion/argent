@@ -1,3 +1,4 @@
+import { setTimeout as sleep } from "node:timers/promises";
 import { parse as yamlParse } from "yaml";
 import {
   FAILURE_CODES,
@@ -22,7 +23,11 @@ import { DeviceLeases, type Hold, type LeaseHolder } from "./device-leases";
 
 const CLAIM_IDLE_SECONDS = 60;
 const CLAIM_IDLE_TIMEOUT_MS = CLAIM_IDLE_SECONDS * 1_000;
+const HELD_IDLE_MINUTES = 60;
+const HELD_IDLE_TIMEOUT_MS = HELD_IDLE_MINUTES * 60_000;
 const BOOT_PROBE_DEADLINE_MS = 3_000;
+const CLAIM_RETRY_MS = 500;
+const BOOT_RECHECK_MS = 5_000;
 export const CAPTURE_HOLD_MS = 30 * 60_000;
 
 /** The hold of a live e2e recording on its device, kept beside the capture holds. */
@@ -55,6 +60,7 @@ const READS_CAPTURED_DATA = new Set([
 const RECORDED_STEP_TOOL = "e2e-add-step";
 
 export const RELEASE_DEVICE_TOOL_ID = "release-device";
+export const CLAIM_DEVICE_TOOL_ID = "claim-device";
 
 const UUID_SHAPE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -117,7 +123,16 @@ interface Claim {
   captures: Map<string, number>;
   /** Released while a call was in flight: the claim ends when the last call does. */
   released?: boolean;
+  /** Kept past the idle window until the session releases it, or for {@link HELD_IDLE_TIMEOUT_MS} without a call. */
+  untilRelease?: boolean;
 }
+
+interface Waiter {
+  session: string;
+}
+
+/** Why a call to a device was refused. */
+export type Refusal = "held" | "waited-for" | "busy";
 
 export type ClaimResult =
   | { ok: true; done: (succeeded?: boolean, result?: unknown) => void }
@@ -126,10 +141,13 @@ export type ClaimResult =
 /**
  * Which session drives each device. A claim lasts while its session keeps
  * calling: it ends on release, or once the device has had no call in flight
- * for {@link CLAIM_IDLE_TIMEOUT_MS}, or once its id names another boot.
+ * for {@link CLAIM_IDLE_TIMEOUT_MS} ({@link HELD_IDLE_TIMEOUT_MS} when held
+ * until release), or once its id names another boot. Sessions that wait for a
+ * device get it in the order they started waiting.
  */
 export class DeviceClaims implements LeaseHolder {
   private readonly claims = new Map<string, Claim>();
+  private readonly waiters = new Map<string, Waiter[]>();
   /** Devices with a claim under way, which another tool-server may not take meanwhile. */
   private readonly taking = new Map<string, number>();
   /** Devices with a call without a session under way, which another tool-server may not take meanwhile. */
@@ -196,7 +214,11 @@ export class DeviceClaims implements LeaseHolder {
   ): Promise<string | undefined> {
     for (const device of devices) {
       const claim = this.liveClaim(device);
-      if (claim === undefined || claim.session === session) continue;
+      if (claim?.session === session) continue;
+      if (claim === undefined) {
+        if (this.waitedForByAnother(session, device)) return device;
+        continue;
+      }
       if (!(await this.isAnotherBoot(claim))) return device;
       this.drop(claim);
       return this.firstHeldHere(session, devices);
@@ -208,7 +230,8 @@ export class DeviceClaims implements LeaseHolder {
   private claimedMeanwhile(session: string, devices: readonly string[]): string | undefined {
     return devices.find((device) => {
       const claim = this.liveClaim(device);
-      return claim !== undefined && claim.session !== session;
+      if (claim === undefined) return this.waitedForByAnother(session, device);
+      return claim.session !== session;
     });
   }
 
@@ -238,16 +261,84 @@ export class DeviceClaims implements LeaseHolder {
   }
 
   /**
-   * Releases `session`'s claim on `device`, or on every device it holds. A
-   * device with a call in flight stays claimed until that call ends. Returns
-   * the released devices.
+   * Like {@link claim}, but while another session holds a device, waits in
+   * line for it until `waitMs` has passed. Rejects when `signal` aborts.
    */
-  release(session: string, device?: string): string[] {
+  async claimWithin(
+    session: string,
+    devices: readonly string[],
+    waitMs: number,
+    signal?: AbortSignal
+  ): Promise<ClaimResult> {
+    const deadline = this.now() + waitMs;
+    let result = await this.claim(session, devices);
+    if (result.ok || waitMs <= 0) return this.unlessAborted(result, session, devices, signal);
+    const waiter: Waiter = { session };
+    this.enqueue(waiter, devices);
+    try {
+      let checkedAt = this.now();
+      while (!result.ok && this.now() < deadline) {
+        await sleep(CLAIM_RETRY_MS, undefined, { signal });
+        const heldLonger = holdsPastCall(result) || this.claimedByAnother(session, devices);
+        const askedRecently = this.now() - checkedAt < BOOT_RECHECK_MS;
+        const lastTry = deadline - this.now() <= CLAIM_RETRY_MS;
+        if (heldLonger && askedRecently && !lastTry) continue;
+        checkedAt = this.now();
+        result = await this.claim(session, devices);
+      }
+      return this.unlessAborted(result, session, devices, signal);
+    } finally {
+      this.dequeue(waiter, devices);
+    }
+  }
+
+  private unlessAborted(
+    result: ClaimResult,
+    session: string,
+    devices: readonly string[],
+    signal?: AbortSignal
+  ): ClaimResult {
+    if (!result.ok || !signal?.aborted) return result;
+    result.done(false);
+    for (const device of devices) this.release(session, device, { keepHeld: true });
+    signal.throwIfAborted();
+    return result;
+  }
+
+  /** Keeps `session`'s claim on `device` past the idle window, until a release or {@link HELD_IDLE_TIMEOUT_MS} without a call. */
+  holdUntilRelease(session: string, device: string): void {
+    const claim = this.liveClaim(device);
+    if (claim?.session === session) claim.untilRelease = true;
+  }
+
+  isHeldUntilRelease(device: string): boolean {
+    return this.liveClaim(device)?.untilRelease === true;
+  }
+
+  hasHeld(): boolean {
+    return [...this.claims.keys()].some((key) => this.isHeldUntilRelease(key));
+  }
+
+  /** Why a call from `session` to `device` is refused. */
+  refusal(device: string, session?: string): Refusal {
+    if (this.isHeldUntilRelease(device)) return "held";
+    const waiters = this.waiters.get(foldCase(device)) ?? [];
+    return waiters.some((waiter) => waiter.session !== session) ? "waited-for" : "busy";
+  }
+
+  /**
+   * Releases `session`'s claim on `device`, or on every device it holds. A
+   * device with a call in flight stays claimed until that call ends. With
+   * `keepHeld`, a claim held until release stays. Returns the released devices.
+   */
+  release(session: string, device?: string, { keepHeld = false } = {}): string[] {
     const released: string[] = [];
     for (const key of [...this.claims.keys()]) {
       const claim = this.liveClaim(key);
       if (!claim || claim.released || claim.session !== session) continue;
       if (device !== undefined && key !== foldCase(device)) continue;
+      if (keepHeld && claim.untilRelease) continue;
+      claim.untilRelease = false;
       if (claim.activeCalls > 0) claim.released = true;
       else this.claims.delete(key);
       released.push(claim.device);
@@ -319,6 +410,9 @@ export class DeviceClaims implements LeaseHolder {
       if (!(await this.isAnotherBoot(claim))) return "another session";
       this.drop(claim);
     }
+    if (session !== undefined && this.waitedForByAnother(session, device)) {
+      return "another session";
+    }
     return (await this.leases?.peek(foldCase(device))) ? "another session" : undefined;
   }
 
@@ -338,10 +432,20 @@ export class DeviceClaims implements LeaseHolder {
   holdOf(device: string): Hold | undefined {
     const claim = this.liveClaim(device);
     if (!claim) return this.withoutSession.has(device) ? { until: "call" } : undefined;
+    if (claim.untilRelease) {
+      const inMs = this.endOf(claim) - this.now();
+      return {
+        until: "idle",
+        inMs: claim.activeCalls > 0 ? Math.max(inMs, HELD_IDLE_TIMEOUT_MS) : inMs,
+        untilRelease: true,
+      };
+    }
     const captureEnd = Math.max(0, ...claim.captures.values());
     if (claim.activeCalls > 0 && captureEnd <= this.now()) return { until: "call" };
-    const inMs = Math.max(claim.lastUsedAt, captureEnd) + this.idleTimeoutMs - this.now();
-    return { until: captureEnd > claim.lastUsedAt ? "capture" : "idle", inMs };
+    return {
+      until: captureEnd > claim.lastUsedAt ? "capture" : "idle",
+      inMs: this.endOf(claim) - this.now(),
+    };
   }
 
   private count(counts: Map<string, number>, keys: readonly string[], change: 1 | -1): void {
@@ -391,6 +495,32 @@ export class DeviceClaims implements LeaseHolder {
     if (start !== undefined) claim.captures.delete(start);
   }
 
+  private claimedByAnother(session: string, devices: readonly string[]): boolean {
+    return devices.some((device) => {
+      const claim = this.liveClaim(device);
+      return claim !== undefined && claim.session !== session;
+    });
+  }
+
+  private waitedForByAnother(session: string, device: string): boolean {
+    const first = this.waiters.get(foldCase(device))?.[0];
+    return first !== undefined && first.session !== session;
+  }
+
+  private enqueue(waiter: Waiter, devices: readonly string[]): void {
+    for (const key of devices.map(foldCase)) {
+      this.waiters.set(key, [...(this.waiters.get(key) ?? []), waiter]);
+    }
+  }
+
+  private dequeue(waiter: Waiter, devices: readonly string[]): void {
+    for (const key of devices.map(foldCase)) {
+      const rest = (this.waiters.get(key) ?? []).filter((queued) => queued !== waiter);
+      if (rest.length > 0) this.waiters.set(key, rest);
+      else this.waiters.delete(key);
+    }
+  }
+
   private drop(claim: Claim): void {
     const key = foldCase(claim.device);
     if (this.claims.get(key) === claim) this.claims.delete(key);
@@ -399,12 +529,18 @@ export class DeviceClaims implements LeaseHolder {
   private liveClaim(device: string): Claim | undefined {
     const claim = this.claims.get(foldCase(device));
     if (!claim) return undefined;
-    const idleSince = Math.max(claim.lastUsedAt, ...claim.captures.values());
-    if (claim.activeCalls === 0 && this.now() - idleSince > this.idleTimeoutMs) {
+    if (claim.activeCalls === 0 && this.now() > this.endOf(claim)) {
       this.claims.delete(foldCase(device));
       return undefined;
     }
     return claim;
+  }
+
+  /** When `claim` lapses unless a call comes first. */
+  private endOf(claim: Claim): number {
+    const idleSince = Math.max(claim.lastUsedAt, ...claim.captures.values());
+    const timeoutMs = claim.untilRelease ? HELD_IDLE_TIMEOUT_MS : this.idleTimeoutMs;
+    return idleSince + timeoutMs;
   }
 
   private hold(device: string, session: string): Claim {
@@ -423,6 +559,11 @@ export class DeviceClaims implements LeaseHolder {
     this.claims.set(foldCase(device), claim);
     return claim;
   }
+}
+
+/** Another tool-server refused with a claim that outlasts its current call. */
+function holdsPastCall(result: ClaimResult): boolean {
+  return !result.ok && result.hold !== undefined && result.hold.until !== "call";
 }
 
 /** The tool an e2e-add-step call runs: the tool of a step line that is one `tool:` step. */
@@ -450,8 +591,8 @@ function captureHoldMs(result: unknown): number | undefined {
 
 /** Refuses a call with `DEVICE_IN_USE`; the HTTP layer answers it with 409. */
 export class DeviceInUseError extends Error {
-  constructor(device: string, hold?: Hold) {
-    super(deviceInUseMessage(device, hold));
+  constructor(device: string, session?: string, hold?: Hold) {
+    super(deviceInUseMessage(device, session, hold));
     this.name = "DeviceInUseError";
     withFailureSignal(this, {
       error_code: FAILURE_CODES.DEVICE_IN_USE,
@@ -492,23 +633,43 @@ export function parseSession(header: string | undefined): string | null | undefi
   return isValidSession(session) ? session : null;
 }
 
-export function deviceInUseMessage(device: string, hold?: Hold): string {
-  if (!hold) {
+export function deviceInUseMessage(device: string, session?: string, hold?: Hold): string {
+  if (hold?.until === "idle" && hold.untilRelease) {
     return (
-      `Device ${device} is in use by another Argent session. Pick another device from list-devices, ` +
-      `retry after ${CLAIM_IDLE_SECONDS} s (the claim ends once the device is idle that long), or ask the user.`
+      `Device ${device} is held by a session of another Argent tool-server (a different install or Argent home) ` +
+      `until that session calls release-device or leaves the device idle for ${duration(hold.inMs)} more. ` +
+      `Pick another device from list-devices or ask the user.`
+    );
+  }
+  if (hold) {
+    return (
+      `Device ${device} is in use by another Argent tool-server (a different install or Argent home). ` +
+      `${holdEnd(hold)} Pick another device from list-devices, retry later, or ask the user.`
+    );
+  }
+  const refusal = deviceClaims.refusal(device, session);
+  if (refusal === "held") {
+    return (
+      `Device ${device} is held by another Argent session until that session calls release-device or leaves the device idle for ${HELD_IDLE_MINUTES} min. ` +
+      `Pick another device from list-devices or ask the user.`
+    );
+  }
+  if (refusal === "waited-for") {
+    return (
+      `Another Argent session is waiting for device ${device} and gets it next. ` +
+      `Pick another device from list-devices or ask the user.`
     );
   }
   return (
-    `Device ${device} is in use by another Argent tool-server (a different install or Argent home). ` +
-    `${holdEnd(hold)} Pick another device from list-devices, retry later, or ask the user.`
+    `Device ${device} is in use by another Argent session. Pick another device from list-devices, ` +
+    `retry after ${CLAIM_IDLE_SECONDS} s (the claim ends once the device is idle that long), or ask the user.`
   );
 }
 
 function holdEnd(hold: Hold): string {
   if (hold.until === "call")
     return `Its claim ends at most ${CLAIM_IDLE_SECONDS} s after its current call.`;
-  if (hold.until === "idle") return `Its claim ends in ${Math.ceil(hold.inMs / 1_000)} s.`;
+  if (hold.until === "idle") return `Its claim ends in ${duration(hold.inMs)}.`;
   return (
     `Its claim ends ${CLAIM_IDLE_SECONDS} s after its capture stops, ` +
     `at the latest in ${Math.ceil(hold.inMs / 60_000)} min.`
@@ -523,6 +684,10 @@ export async function heldByAnotherSession(
   return (await deviceClaims.ownerOf(claimKey(deviceId), session)) === "another session";
 }
 
+function duration(ms: number): string {
+  return ms < 2 * 60_000 ? `${Math.ceil(ms / 1_000)} s` : `${Math.ceil(ms / 60_000)} min`;
+}
+
 /** Claims a device a tool picked itself, after the HTTP gate saw no device in its arguments. */
 export async function claimPickedDevice(
   session: string | undefined,
@@ -531,7 +696,7 @@ export async function claimPickedDevice(
   if (!session) return deviceClaims.callWithoutSession([claimKey(deviceId)]);
   const claim = await deviceClaims.claim(session, [claimKey(deviceId)]);
   if (!claim.ok) {
-    throw new DeviceInUseError(claim.device, claim.hold);
+    throw new DeviceInUseError(claim.device, session, claim.hold);
   }
   return claim.done;
 }

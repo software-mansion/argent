@@ -6,7 +6,7 @@
 | --------------------------- | ---------------------------------------- | -------------------------------------------------------------------------- |
 | Several known steps         | `run-sequence`                           | One call, one screenshot at the end                                        |
 | Open / restart app          | `launch-app` / `restart-app`             | Never tap home-screen icons; `restart-app` clears in-memory state          |
-| Find an app's bundle id     | `list-apps`                              | Installed apps, TVs included; `includeSystem: true` adds OS apps           |
+| Find an app's bundle id     | `list-apps`                              | iOS/tvOS sim, Android incl. TV; `includeSystem: true` adds OS apps         |
 | Uninstall app               | `uninstall-app`                          | iOS sim, iPhone, Android; iOS keychain stays; install with `reinstall-app` |
 | Open URL / deep link        | `open-url`                               | Web pages, deep links, URL schemes                                         |
 | Fresh first launch          | `clear-app-data`                         | Keeps the install; `resetKeychain` (iOS sim) also signs the app out        |

@@ -79,6 +79,7 @@ import { isProfiling } from "./utils/profiling-devices";
 import { attributeDeviceForTelemetry, type DeviceAttribution } from "./utils/telemetry-platform";
 import { deriveInvalidParams } from "./utils/invalid-params";
 import {
+  CLAIM_DEVICE_TOOL_ID,
   DeviceInUseError,
   RELEASE_DEVICE_TOOL_ID,
   claimTargets,
@@ -635,7 +636,9 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
   }, 60_000);
   uploadSweeper.unref();
 
-  const idleTimer = createIdleTimer(options?.idleTimeoutMs ?? 0, options?.onIdle);
+  const idleTimer = createIdleTimer(options?.idleTimeoutMs ?? 0, options?.onIdle, () =>
+    deviceClaims.hasHeld()
+  );
   let toolCallsInFlight = 0;
   // A connected MCP session lists tools every 30 s as a health check, which
   // keeps the idle timer warm. The automatic update waits for tool calls alone.
@@ -1278,7 +1281,8 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
       if (callerGone) return;
 
       let endClaim: ((succeeded: boolean, result: unknown) => void) | undefined;
-      if (session && def.id !== RELEASE_DEVICE_TOOL_ID) {
+      const managesClaims = def.id === RELEASE_DEVICE_TOOL_ID || def.id === CLAIM_DEVICE_TOOL_ID;
+      if (session && !managesClaims) {
         const claim = await deviceClaims.claim(
           session,
           claimTargets(parsedData),
@@ -1296,7 +1300,7 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
             parsedData
           );
           res.status(409).json({
-            error: deviceInUseMessage(claim.device, claim.hold),
+            error: deviceInUseMessage(claim.device, session, claim.hold),
             error_code: FAILURE_CODES.DEVICE_IN_USE,
             error_kind: "validation",
           });

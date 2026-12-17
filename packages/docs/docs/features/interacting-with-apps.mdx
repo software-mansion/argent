@@ -92,7 +92,7 @@ The agent also controls the device:
 
 ## Several agents at the same time
 
-Each agent works on its own device, and another agent selects a different device. This also holds for agents on different Argent installs or Argent homes of one user. Subagents in one editor share the devices of that editor. Argent frees a device when the agent disconnects or stops using it. See [Device claims](/docs/reference/tools#device-claims).
+Each agent works on its own device, and another agent selects a different device. This also holds for agents on different Argent installs or Argent homes of one user. Subagents in one editor share the devices of that editor. Argent frees a device when the agent disconnects or stops using it, unless a script holds it with `claim-device`. See [Device claims](/docs/reference/tools#device-claims).
 
 ## Limits
 
