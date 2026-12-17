@@ -208,14 +208,25 @@ export async function assertAndroidAppTakesUrl(
     { timeoutMs: 10_000 }
   ).catch(() => "");
   if (/isDefault=true/.test(out) || !/activities found/i.test(out)) return;
-  throw await urlNotTaken(udid, bundleId, errorCode, ". The app was not stopped.");
+  throw await urlNotTaken(
+    udid,
+    bundleId,
+    errorCode,
+    "android_restart_url_not_taken",
+    ". The app was not stopped."
+  );
 }
 
-/** No activity of the app took the URL: the app is not installed, or none accepts the link. */
+/**
+ * No activity of the app took the URL: the app is not installed, or none accepts
+ * the link. `stage` is for the second case, and tells whether the app was
+ * stopped first.
+ */
 async function urlNotTaken(
   udid: string,
   bundleId: string,
   errorCode: FailureCode,
+  stage: "android_restart_url_not_taken" | "android_launch_url_unresolved",
   ending: string
 ): Promise<FailureError> {
   const pmPath = await adbShell(udid, `pm path ${shellQuote(bundleId)}; true`);
@@ -236,7 +247,7 @@ async function urlNotTaken(
       `(action VIEW, category DEFAULT, and the URL's scheme and host)${ending}`,
     {
       error_code: errorCode,
-      failure_stage: "android_launch_url_unresolved",
+      failure_stage: stage,
       failure_area: "tool_server",
       error_kind: "subprocess",
     }
@@ -261,7 +272,13 @@ export async function startAndroidAppWithUrl(
     { timeoutMs: 30_000 }
   );
   if (/unable to resolve Intent|No Activity found/i.test(out)) {
-    throw await urlNotTaken(udid, bundleId, errorCode, `: ${out.trim()}`);
+    throw await urlNotTaken(
+      udid,
+      bundleId,
+      errorCode,
+      "android_launch_url_unresolved",
+      `: ${out.trim()}`
+    );
   }
   try {
     return assertAmStartOk(out);
