@@ -1,6 +1,12 @@
 import type { DescribeFrame } from "../describe/contract";
 import type { UiTree, UiTreeNode } from "../ui-tree/index";
-import { isSystemDialogWindow } from "../ui-tree/android";
+import {
+  isSystemDialogWindow,
+  TYPE_APPLICATION,
+  TYPE_SYSTEM,
+  type AndroidScreen,
+  type AndroidWindow,
+} from "../ui-tree/android";
 import { FULL_SCREEN, intersect } from "../ui-tree/ios";
 import { InvalidToolInputError } from "../../utils/capability";
 
@@ -36,7 +42,7 @@ const SCROLL_BAR_ROLE = "AXAdjustable";
 
 // An alert or a popover sits a few levels under its window, far above the app's content.
 const DIALOG_MAX_DEPTH = 5;
-const SCREEN_EDGE = 0.03;
+const SCREEN_EDGE = 0.015;
 
 // Keeps a tap outside a popover off the status bar and the home indicator.
 const OUTSIDE_TAP_MIN_Y = 0.12;
@@ -323,9 +329,8 @@ function holdsSystemUiDialog(root: UiTreeNode): boolean {
   return dialogShaped(content?.frame);
 }
 
-function isAndroidSystemDialog(root: UiTreeNode): boolean {
-  if (!root.bundleId) return false;
-  return isSystemDialogWindow(root.bundleId, root.frame) || holdsSystemUiDialog(root);
+function isSystemDialogRoot(bundleId: string, root: UiTreeNode): boolean {
+  return isSystemDialogWindow(bundleId, root.frame) || holdsSystemUiDialog(root);
 }
 
 /** A window that floats in the middle of the screen: it neither starts at the top nor ends at the bottom. */
@@ -334,17 +339,58 @@ function floats(frame: DescribeFrame | undefined): boolean {
 }
 
 /**
- * The dialog on Android: the topmost window that is a system dialog, holds the
- * ids of an AlertDialog or a permission prompt, or floats mid-screen with a button,
- * or a list or progress dialog without buttons. Back dismisses all but the floating
- * windows without dialog ids. Roots are in z-order, topmost first.
+ * A dialog takes input focus; the volume panel, a floating player, or a popup does not.
+ * A system window counts only when the helper reports its focus, as older helpers do not.
  */
-export function findAndroidAlert(tree: UiTree): FoundAlert | undefined {
-  for (const root of tree.roots) {
+function takesFocus(window: AndroidWindow | undefined): boolean {
+  return window?.type === TYPE_SYSTEM ? window.focused === true : window?.focused !== false;
+}
+
+function isSystemDialog(root: UiTreeNode, window: AndroidWindow | undefined): boolean {
+  const bundleId = root.bundleId;
+  if (!bundleId) return false;
+  switch (window?.type) {
+    case undefined:
+    case TYPE_APPLICATION:
+      return isSystemDialogRoot(bundleId, root);
+    case TYPE_SYSTEM:
+      return bundleId === "android" || (takesFocus(window) && isSystemDialogRoot(bundleId, root));
+    default:
+      return false;
+  }
+}
+
+/** An app or system window that the helper does not report unfocused: not a keyboard or an overlay. */
+function mayHoldDialog(window: AndroidWindow | undefined): boolean {
+  switch (window?.type) {
+    case undefined:
+    case TYPE_APPLICATION:
+      return true;
+    case TYPE_SYSTEM:
+      return window.focused !== false;
+    default:
+      return false;
+  }
+}
+
+function floatingDialog(root: UiTreeNode, window: AndroidWindow | undefined): boolean {
+  return floats(root.frame) && takesFocus(window);
+}
+
+/**
+ * The dialog on Android: the topmost window that is a system dialog, holds the
+ * ids of an AlertDialog or a permission prompt, or floats mid-screen with input
+ * focus and a button, or a list or progress dialog without buttons. Back dismisses
+ * all but the floating windows without dialog ids. Roots are in z-order, topmost first.
+ */
+export function findAndroidAlert({ tree, windows }: AndroidScreen): FoundAlert | undefined {
+  for (const [i, root] of tree.roots.entries()) {
     if (root.covered) continue;
-    const system = isAndroidSystemDialog(root);
+    const window = windows[i];
+    const system = isSystemDialog(root, window);
+    if (!system && !mayHoldDialog(window)) continue;
     const dialog = system || holdsId(root, isDialogId) || holdsPanelId(root);
-    if (!dialog && !floats(root.frame)) continue;
+    if (!dialog && !floatingDialog(root, window)) continue;
     const source = system ? "system" : "app";
     const alert = withAndroidTexts(readAlert([root], source), root);
     if (alert.buttons.length > 0) {
@@ -434,7 +480,6 @@ const PREFERRED: Record<AlertAction, { ids: RegExp[]; labels: string[] }> = {
       /:id\/permission_allow_foreground_only_button$/,
       /:id\/permission_allow_button$/,
       /:id\/permission_allow_all_button$/,
-      /^android:id\/button1$/,
     ],
     labels: [
       "allow while using app",
@@ -455,7 +500,6 @@ const PREFERRED: Record<AlertAction, { ids: RegExp[]; labels: string[] }> = {
       /:id\/permission_deny_button$/,
       /:id\/permission_deny_and_dont_ask_again_button$/,
       /^android:id\/aerr_wait$/,
-      /^android:id\/button2$/,
     ],
     labels: [
       "don't allow",
@@ -472,6 +516,19 @@ const PREFERRED: Record<AlertAction, { ids: RegExp[]; labels: string[] }> = {
 };
 
 const ACKNOWLEDGE_LABELS = ["ok", "okay", "got it", "done"];
+
+const ANDROID_POSITIVE_ID = "android:id/button1";
+
+const DECLINE_LABELS = new Set([
+  ...PREFERRED.dismiss.labels,
+  "no thanks",
+  "no, thanks",
+  "decline",
+  "skip",
+  "keep",
+  "keep editing",
+  "stay",
+]);
 
 function buttonList(alert: FoundAlert): string {
   return alert.buttons.length > 0 ? alert.buttons.map((b) => `"${b.label}"`).join(", ") : "none";
@@ -499,6 +556,11 @@ function onlyButton(alert: FoundAlert, action: AlertAction): AlertButton | undef
     : undefined;
 }
 
+function androidPositive(alert: FoundAlert): AlertButton | undefined {
+  const button = alert.buttons.find((b) => b.identifier === ANDROID_POSITIVE_ID);
+  return button && !DECLINE_LABELS.has(normalize(button.label)) ? button : undefined;
+}
+
 export function pickButton(alert: FoundAlert, action: AlertAction): AlertButton {
   const only = onlyButton(alert, action);
   if (only) return assertEnabled(only);
@@ -511,6 +573,8 @@ export function pickButton(alert: FoundAlert, action: AlertAction): AlertButton 
     const match = alert.buttons.find((b) => normalize(b.label) === label);
     if (match) return assertEnabled(match);
   }
+  const positive = action === "accept" ? androidPositive(alert) : undefined;
+  if (positive) return assertEnabled(positive);
   if (action === "dismiss" && alert.cancel) return alert.cancel;
   if (action === "dismiss" && alert.coveredOutside) {
     throw new InvalidToolInputError(
