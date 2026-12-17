@@ -13,7 +13,7 @@ const ALERT_POLL_MS = 100;
 const OPEN_IN_PROMPT = /^Open in /;
 
 const PENDING_ALERT_NOTE =
-  'iOS asks whether to open the app, so the URL has not opened. Answer with `alert`: action "accept" opens it, "dismiss" cancels it.';
+  'iOS asks whether to open the app, so the URL has not opened. Tap a prompt button (for example "Open" or "Cancel") with `gesture-tap` using the attached element tree, or call `describe` first if none was attached.';
 
 type Impl = PlatformImpl<OpenUrlServices, OpenUrlParams, OpenUrlResult>;
 

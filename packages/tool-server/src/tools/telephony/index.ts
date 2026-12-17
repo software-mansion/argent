@@ -16,6 +16,7 @@ export const telephonyTool: ToolDefinition<TelephonyParams, TelephonyResult> = {
 Use when testing how an app handles an interruption by a call, or reads a verification code from an SMS. Ring with \`call\`, then \`accept\` or \`hangup\` with the same number.
 Returns { action, phoneNumber }. \`hangup\` succeeds even when no call from that number exists. Fails on iOS simulators, which have no phone, on physical devices, and on Android TV.`,
   zodSchema: telephonyZodSchema,
+  hideFromMcp: true,
   searchHint:
     "telephony phone call incoming sms text message otp verification code gsm interruption",
   interaction: {
