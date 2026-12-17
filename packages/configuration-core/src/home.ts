@@ -9,6 +9,8 @@ export interface ConfigPathOptions {
   cwd?: string;
   /** Home directory for the global scope (defaults to HOME/USERPROFILE). */
   homeDir?: string;
+  /** The Argent home, in place of `ARGENT_HOME_DIR` and `homeDir`. */
+  argentHome?: string;
 }
 
 function nonEmpty(value: string | undefined): string | null {
@@ -26,10 +28,12 @@ export function resolveHomeDir(options: ConfigPathOptions = {}): string {
 }
 
 /**
- * Argent's global state directory: `ARGENT_HOME_DIR` when set, else
- * `~/.argent`. An explicit `homeDir` option wins over the variable.
+ * Argent's global state directory: `argentHome`, else `ARGENT_HOME_DIR` when
+ * set, else `~/.argent`. An explicit `homeDir` option wins over the variable.
  */
 export function argentHomeDir(options: ConfigPathOptions = {}): string {
+  const explicit = argentHomeFrom(options.argentHome);
+  if (explicit) return explicit;
   const override = options.homeDir ? null : argentHomeFrom(process.env[ARGENT_HOME_DIR_ENV]);
   return override ?? path.join(resolveHomeDir(options), ".argent");
 }

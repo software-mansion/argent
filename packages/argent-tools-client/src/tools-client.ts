@@ -485,12 +485,15 @@ function secretValues(names: ReadonlySet<string>, sources: SecretSource[]): Map<
  * The headers that carry this machine's preferences with a call: the values of
  * the flags that follow the caller, and the telemetry opt-out. Read per call,
  * so a change on this machine holds from the next call, on a linked
- * tool-server too, and only for this caller's calls.
+ * tool-server too, and only for this caller's calls. `argentHome` replaces
+ * `ARGENT_HOME_DIR` as the global scope.
  */
-export function callerPreferenceHeaders(): Record<string, string> {
+export function callerPreferenceHeaders(argentHome?: string): Record<string, string> {
   return {
-    [CLIENT_FLAGS_HEADER]: encodeClientFlags(callerFlagValues()),
-    ...(getConsentState().enabled ? {} : { [CLIENT_TELEMETRY_HEADER]: "off" }),
+    [CLIENT_FLAGS_HEADER]: encodeClientFlags(callerFlagValues({ argentHome })),
+    ...(getConsentState(process.env, process.cwd(), argentHome).enabled
+      ? {}
+      : { [CLIENT_TELEMETRY_HEADER]: "off" }),
   };
 }
 
@@ -514,9 +517,10 @@ export function callerPreferenceHeaders(): Record<string, string> {
 async function callerSecrets(
   scanned: unknown,
   remote: boolean,
-  secretsFile: string | undefined
+  secretsFile: string | undefined,
+  argentHome: string | undefined
 ): Promise<{ values: Map<string, string>; sources?: SecretSourceSummary[] } | undefined> {
-  const forward = !remote || isFeatureEnabled("forward-secrets");
+  const forward = !remote || isFeatureEnabled("forward-secrets", { argentHome });
   if (!forward && secretsFile === undefined) return undefined;
   const names = await placeholderNamesIn(scanned);
   if (remote) {
@@ -525,11 +529,11 @@ async function callerSecrets(
       const values = secretValues(names, [secretsFileSource(secretsFile!)]);
       return values.size === 0 ? undefined : { values };
     }
-    return { values: secretValues(names, secretSources({ secretsFile })) };
+    return { values: secretValues(names, secretSources({ secretsFile, argentHome })) };
   }
   // Most calls name no secret: they send an empty map, and read no file.
   if (names.size === 0) return { values: new Map() };
-  const sources = secretSources({ secretsFile });
+  const sources = secretSources({ secretsFile, argentHome });
   return { values: secretValues(names, sources), sources: summarizeSecretSources(sources) };
 }
 
@@ -911,7 +915,12 @@ export function createToolsClient(options: CreateToolsClientOptions = {}): Tools
       carriesMembers(finalArgs) ||
       canonicalToolId(meta?.name ?? name) === "e2e-execute";
     const sentOnce = carriesUpload(finalArgs);
-    const sent = await callerSecrets(remote ? finalArgs : scanned, remote, options.secretsFile);
+    const sent = await callerSecrets(
+      remote ? finalArgs : scanned,
+      remote,
+      options.secretsFile,
+      options.homeDir
+    );
     // Sent even when empty: an unknown-secret error can then say the client
     // was asked and had no value, and a tool-server on this machine knows to
     // read none of its own sources.
@@ -940,7 +949,7 @@ export function createToolsClient(options: CreateToolsClientOptions = {}): Tools
       // So the tool-server reads a hang-up at this time as a timeout, not a cancel.
       [CALLER_DEADLINE_HEADER]: String(callerDeadlineMs(opts?.signal)),
       ...(encodedSecrets ? { [CLIENT_SECRETS_HEADER]: encodedSecrets } : {}),
-      ...callerPreferenceHeaders(),
+      ...callerPreferenceHeaders(options.homeDir),
       // A proxy that compresses the stream holds each line until its buffer
       // fills. `identity` keeps the stream uncompressed end to end.
       ...(stream ? { "Accept": "application/x-ndjson", "Accept-Encoding": "identity" } : {}),

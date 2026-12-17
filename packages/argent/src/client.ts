@@ -311,6 +311,7 @@ export function createArgentClient(options: ArgentClientOptions = {}): ArgentCli
         authToken: token,
         deviceId: getDeviceIdFromArgs(args),
         signal: options?.signal,
+        argentHome: clientOptions.homeDir,
       });
       // An aborted download reads as a missing file; report the abort instead.
       options?.signal?.throwIfAborted();

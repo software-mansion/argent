@@ -41,12 +41,12 @@ When `argent link` or `ARGENT_TOOLS_URL` names a remote tool-server, the client 
 
 `createArgentClient(options?)` takes these options. Each option replaces an environment variable for this client only:
 
-| Option      | Description                                                                                                                                                                                                                        |
-| ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `homeDir`   | Replaces `ARGENT_HOME_DIR`. The [Argent home](/docs/reference/configuration#argent-home). The client uses the link and the tool-server of this home, also when `ARGENT_TOOLS_URL` is set. It starts the tool-server when none runs |
-| `toolsUrl`  | Replaces `ARGENT_TOOLS_URL` and `argent link`. The URL of the tool-server to call. Takes precedence over `homeDir`                                                                                                                 |
-| `authToken` | Replaces `ARGENT_AUTH_TOKEN`. The token of the tool-server that `toolsUrl` names                                                                                                                                                   |
-| `session`   | Replaces `ARGENT_SESSION`. The session of each call. See [Device claims](/docs/reference/tools#device-claims)                                                                                                                      |
+| Option      | Description                                                                                                                                                                                                                                                      |
+| ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `homeDir`   | Replaces `ARGENT_HOME_DIR`. The [Argent home](/docs/reference/configuration#argent-home). The client uses the link, tool-server, global flags, secrets, and settings of this home, also when `ARGENT_TOOLS_URL` is set. It starts the tool-server when none runs |
+| `toolsUrl`  | Replaces `ARGENT_TOOLS_URL` and `argent link`. The URL of the tool-server to call. Takes precedence over `homeDir`                                                                                                                                               |
+| `authToken` | Replaces `ARGENT_AUTH_TOKEN`. The token of the tool-server that `toolsUrl` names                                                                                                                                                                                 |
+| `session`   | Replaces `ARGENT_SESSION`. The session of each call. See [Device claims](/docs/reference/tools#device-claims)                                                                                                                                                    |
 
 One client can make calls for several sessions. Give the session of each call in `options.session` of `callTool`:
 
