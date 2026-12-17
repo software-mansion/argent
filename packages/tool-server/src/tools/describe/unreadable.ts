@@ -1,15 +1,12 @@
-import { execFile } from "node:child_process";
-import { promisify } from "node:util";
 import { FAILURE_CODES, FailureError } from "@argent/registry";
 import { adbShell } from "../../utils/adb";
-import { findIosSimulator } from "../../utils/ios-devices";
-import { xcodeFirstLaunchPending } from "../../utils/xcode-first-launch";
+import { lookUpIosSimulator } from "../../utils/ios-devices";
+import { simctlArgsForUdid } from "../../utils/ios-device-sets";
+import { execSimctl, SimctlTimeoutError } from "../../utils/simctl-exec";
 import type { DescribeTreeData } from "./contract";
 
-const execFileAsync = promisify(execFile);
-
 // `simctl bootstatus` answers at once on a booted simulator and waits while it boots.
-const BOOTSTATUS_WAIT_MS = 5_000;
+const BOOTSTATUS_WAIT_MS = 3_000;
 
 function screenNotReadyError(stage: string): FailureError {
   return new FailureError(
@@ -38,56 +35,59 @@ function deviceNotBootedError(udid: string, stage: string): FailureError {
 }
 
 // apksim never sets sys.boot_completed.
-async function androidBootCompleted(serial: string): Promise<boolean | undefined> {
+async function androidStillBooting(serial: string): Promise<boolean> {
   try {
     const out = await adbShell(serial, "getprop sys.boot_completed; getprop ro.droidsim", {
       timeoutMs: 5_000,
     });
     const [booted, apksim] = out.split("\n").map((line) => line.trim());
-    return apksim === "1" ? undefined : booted === "1";
+    return apksim !== "1" && booted !== "1";
   } catch {
-    return undefined;
-  }
-}
-
-async function simulatorBootFinished(udid: string): Promise<boolean | undefined> {
-  if (xcodeFirstLaunchPending("simctl")) return undefined;
-  try {
-    await execFileAsync("xcrun", ["simctl", "bootstatus", udid], { timeout: BOOTSTATUS_WAIT_MS });
-    return true;
-  } catch (err) {
-    return (err as { killed?: boolean }).killed ? false : undefined;
+    return false;
   }
 }
 
 /**
- * An empty tree read while the device was still booting is no answer. The
- * boot state is sampled as the read starts: a read can outlast the boot.
+ * True while the simulator boots. A boot that finishes during the wait counts
+ * too: the tree was read before it finished.
  */
+async function simulatorStillBooting(udid: string): Promise<boolean> {
+  try {
+    const args = await simctlArgsForUdid(udid, ["bootstatus", udid]);
+    const out = await execSimctl(args, { timeoutMs: BOOTSTATUS_WAIT_MS });
+    return !out.includes("already booted");
+  } catch (err) {
+    return err instanceof SimctlTimeoutError;
+  }
+}
+
+/** An empty tree read while the device was still booting is no answer. */
 export async function readableOnAndroid(
   serial: string,
   read: () => Promise<DescribeTreeData>
 ): Promise<DescribeTreeData> {
-  const booted = androidBootCompleted(serial);
   const data = await read();
-  if (data.tree.children.length === 0 && (await booted) === false) {
+  if (data.tree.children.length === 0 && (await androidStillBooting(serial))) {
     throw screenNotReadyError("describe_android_booting");
   }
   return data;
 }
 
-/** As {@link readableOnAndroid}, and an empty tree of a shut-down simulator fails too. */
+/** As {@link readableOnAndroid}, and an empty tree of a missing or shut-down simulator fails too. */
 export async function readableOnIosSimulator(
   udid: string,
   read: () => Promise<DescribeTreeData>
 ): Promise<DescribeTreeData> {
-  const booted = simulatorBootFinished(udid);
   const data = await read();
   if (data.tree.children.length > 0) return data;
-  const state = (await findIosSimulator(udid).catch(() => undefined))?.state;
-  if (state === "Shutdown" || state === "Shutting Down") {
+  const lookup = await lookUpIosSimulator(udid).catch(() => undefined);
+  if (!lookup || (!lookup.found && lookup.timedOut)) return data;
+  const state = lookup.found?.state;
+  if (state === undefined || state === "Shutdown" || state === "Shutting Down") {
     throw deviceNotBootedError(udid, "describe_ios_not_booted");
   }
-  if ((await booted) === false) throw screenNotReadyError("describe_ios_booting");
+  if (state === "Booting" || (await simulatorStillBooting(udid))) {
+    throw screenNotReadyError("describe_ios_booting");
+  }
   return data;
 }

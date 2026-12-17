@@ -33,15 +33,26 @@ const APKSIM_INPUT: PhoneInput = {
 
 const NODE_TAG = /<node\b[^>]*>/g;
 
-// Chrome's content view is a FrameLayout labeled "Web View" (English UI only).
-const WEB_CONTENT =
-  / class="android\.webkit\.WebView"| class="android\.widget\.FrameLayout"[^>]* content-desc="Web View"/;
+const WEB_VIEW = / class="android\.webkit\.WebView"/;
+// A Chromium browser's page is a FrameLayout with no resource id; its label is translated.
+const CHROMIUM_BROWSER = / resource-id="[^"]*:id\/compositor_view_holder"/;
+const CHROMIUM_PAGE = / resource-id="" class="android\.widget\.FrameLayout"/;
+
+/** The node tags of windows with input focus, or of every window when the dump does not say. */
+function focusedWindowTags(xml: string): string[] {
+  let inFocusedWindow = true;
+  return (xml.match(NODE_TAG) ?? []).filter((tag) => {
+    if (tag.includes(" window-focused=")) inFocusedWindow = tag.includes(' window-focused="true"');
+    return inFocusedWindow;
+  });
+}
 
 function showsFocusedInputOrPage(xml: string): boolean {
-  return (xml.match(NODE_TAG) ?? []).some(
-    (tag) =>
-      tag.includes(' focused="true"') && (tag.includes(' editable="true"') || WEB_CONTENT.test(tag))
-  );
+  const tags = focusedWindowTags(xml);
+  const browser = tags.some((tag) => CHROMIUM_BROWSER.test(tag));
+  const takesKeys = (tag: string) =>
+    tag.includes(' editable="true"') || WEB_VIEW.test(tag) || (browser && CHROMIUM_PAGE.test(tag));
+  return tags.some((tag) => tag.includes(' focused="true"') && takesKeys(tag));
 }
 
 /**
@@ -55,7 +66,7 @@ async function helperFindsNoFocus(registry: Registry, device: DeviceInfo): Promi
   try {
     const ref = androidDevtoolsRef(device);
     const helper = await registry.resolveService<AndroidDevtoolsApi>(ref.urn, ref.options);
-    const { xml } = await helper.getHierarchy({ waitForIdleMs: 0 });
+    const { xml } = await helper.getHierarchy({ waitForIdleMs: 0, clearCache: true });
     if (showsFocusedInputOrPage(xml)) return false;
     return (await helper.setText("", { check: true })).focused === false;
   } catch {

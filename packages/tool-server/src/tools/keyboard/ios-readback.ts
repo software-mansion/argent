@@ -106,8 +106,9 @@ async function resolveAx(
 /**
  * True only when the ax-service answers that the app has no first responder,
  * so typed keys would go nowhere. A degraded ax-service (a simulator booted
- * without boot-device) answers too, unless its tree is empty: then it cannot
- * reach the app, and its check says "not focused" even over a focused field.
+ * without boot-device) answers too, unless the app shows no children in its
+ * tree: then it cannot reach the app, and its check says "not focused" even
+ * over a focused field.
  * Any node being edited counts: a degraded tree can leave out the element type
  * of a web input.
  * An ax-service that is missing or slow, or a tree read that gives up, answers
@@ -121,7 +122,7 @@ export async function nothingHasTextFocus(
   if (!ax) return false;
   const nodes = (await within(READBACK_TIMING.treeMs, () => ax.tree()))?.nodes;
   if (!nodes || nodes.some(isEditing)) return false;
-  if (ax.degraded && nodes.length === 0) return false;
+  if (ax.degraded && !nodes.some((node) => node.parentIndex === 0)) return false;
   const answer = await within(READBACK_TIMING.checkMs, () => ax.fill("", { check: true }));
   return answer?.focused === false;
 }

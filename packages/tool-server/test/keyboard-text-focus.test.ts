@@ -84,10 +84,16 @@ describe("keyboard text with nothing focused", () => {
     expect(screen.keys).toEqual([]);
   });
 
-  const UNFOCUSED_BUTTON: AXTreeNode = { index: 0, elementType: 9, label: "General" };
+  const APP: AXTreeNode = { index: 0, elementType: 2, label: "Settings" };
+  const UNFOCUSED_BUTTON: AXTreeNode = {
+    index: 1,
+    parentIndex: 0,
+    elementType: 9,
+    label: "General",
+  };
 
   it("iOS simulator: fails also on a simulator booted without boot-device", async () => {
-    const screen = iosScreen([UNFOCUSED_BUTTON], false);
+    const screen = iosScreen([APP, UNFOCUSED_BUTTON], false);
     const run = makeIosImpl(registryWith({ ...screen.api, degraded: true })).handler(
       {},
       { udid: IOS_SIM.id, text: "hi", delayMs: 0 },
@@ -114,8 +120,23 @@ describe("keyboard text with nothing focused", () => {
     expect(screen.keys.length).toBeGreaterThan(0);
   });
 
-  it("iOS simulator: types when a simulator booted without boot-device reads an empty tree", async () => {
-    const screen = iosScreen([], false);
+  it("iOS simulator: types when a simulator booted without boot-device reads a banner but not the app", async () => {
+    const screen = iosScreen(
+      [APP, { index: 1, label: "SpringBoard" }, { index: 2, parentIndex: 1, label: "New message" }],
+      false
+    );
+    await makeIosImpl(registryWith({ ...screen.api, degraded: true })).handler(
+      {},
+      { udid: IOS_SIM.id, text: "hi", delayMs: 0 },
+      IOS_SIM
+    );
+
+    expect(screen.keys.length).toBeGreaterThan(0);
+    expect(screen.api.fill).not.toHaveBeenCalled();
+  });
+
+  it("iOS simulator: types when a simulator booted without boot-device reads only the app", async () => {
+    const screen = iosScreen([APP], false);
     await makeIosImpl(registryWith({ ...screen.api, degraded: true })).handler(
       {},
       { udid: IOS_SIM.id, text: "hi", delayMs: 0 },
@@ -205,19 +226,43 @@ describe("keyboard text with nothing focused", () => {
     expect(helper.setText).not.toHaveBeenCalled();
   });
 
-  it("Android: types when a Chrome tab has focus, whatever the helper finds inside it", async () => {
+  const chromeWindow = (pageLabel: string) =>
+    '<node index="0" text="" resource-id="" class="android.widget.FrameLayout" package="com.android.chrome" content-desc="" focused="false" window-type="1" window-focused="true">' +
+    '<node index="0" text="" resource-id="com.android.chrome:id/compositor_view_holder" class="android.widget.FrameLayout" package="com.android.chrome" content-desc="" focusable="false" focused="false">' +
+    `<node index="1" text="" resource-id="" class="android.widget.FrameLayout" package="com.android.chrome" content-desc="${pageLabel}" focusable="true" focused="true" />` +
+    "</node></node>";
+
+  it("Android: types when a Chrome page has focus, in any UI language", async () => {
+    for (const label of ["Web View", "Webansicht"]) {
+      adbShell.mockClear();
+      const helper = androidHelper(chromeWindow(label), false);
+      await makeAndroidImpl(registryWith(helper)).handler(
+        {},
+        { udid: ANDROID.id, text: "hi" },
+        ANDROID
+      );
+
+      expect(typedOverAdb()).toBe(true);
+      expect(helper.setText).not.toHaveBeenCalled();
+    }
+  });
+
+  it("Android: fails when the focused input is in a window behind the focused one", async () => {
     const helper = androidHelper(
-      '<node class="android.widget.FrameLayout" package="com.android.chrome" content-desc="Web View" focused="true"></node>',
+      '<node class="android.widget.FrameLayout" package="com.acme" window-type="1" window-focused="true">' +
+        '<node class="android.widget.Button" focused="false" /></node>' +
+        '<node class="android.widget.FrameLayout" package="com.acme" window-type="1" window-focused="false">' +
+        '<node class="android.widget.EditText" focused="true" editable="true" /></node>',
       false
     );
-    await makeAndroidImpl(registryWith(helper)).handler(
+    const run = makeAndroidImpl(registryWith(helper)).handler(
       {},
       { udid: ANDROID.id, text: "hi" },
       ANDROID
     );
 
-    expect(typedOverAdb()).toBe(true);
-    expect(helper.setText).not.toHaveBeenCalled();
+    expect(await failureCode(run)).toBe(FAILURE_CODES.KEYBOARD_INPUT_NOT_FOCUSED);
+    expect(typedOverAdb()).toBe(false);
   });
 
   it("Android: types when an app's WebView has focus", async () => {
