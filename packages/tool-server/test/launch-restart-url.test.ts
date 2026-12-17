@@ -237,6 +237,34 @@ describe("url on an iOS simulator", () => {
     expect(getFailureSignal(err)?.error_code).toBe("IOS_LAUNCH_URL_NOT_IN_FRONT");
   });
 
+  it.each([
+    ["restart-app, the app not running", "restart", "-", true],
+    ["restart-app, the app running behind", "restart", "4242", false],
+    ["launch-app, which does not stop the app", "launch", "-", false],
+  ] as const)(
+    "says the app was stopped and does not run only when it is so: %s",
+    async (_label, which, pid, says) => {
+      front.verdict = { other: { bundleId: "com.apple.mobilesafari", alertVisible: false } };
+      const reply = exec.reply;
+      exec.reply = (cmd, args) =>
+        args.includes("launchctl")
+          ? { stdout: `${pid}\t0\tUIKitApplication:${BUNDLE_ID}[a1b2][rb-legacy]\n` }
+          : reply(cmd, args);
+      const tool = (which === "restart" ? createRestartAppTool : createLaunchAppTool)(
+        makeRegistry()
+      );
+
+      const err = await failure(
+        tool.execute!({}, { udid: SIM, bundleId: BUNDLE_ID, url: "https://example.com" })
+      );
+
+      expect(err.message).toContain("com.apple.mobilesafari is in front");
+      expect(err.message.includes(`${BUNDLE_ID} was stopped first and is not running now.`)).toBe(
+        says
+      );
+    }
+  );
+
   it("fails when the front app is unknown and the app has no process", async () => {
     declares("myapp");
     front.verdict = "unknown";

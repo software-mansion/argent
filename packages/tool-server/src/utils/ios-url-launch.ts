@@ -165,13 +165,18 @@ async function assertAppDeclaresScheme(
  * `simctl openurl` reports success. When the accessibility service gives no
  * answer (an Apple TV runs none, and a busy one can miss the wait), the app's
  * process decides: an app that does not run did not open the link.
+ *
+ * `stopped`: the app was stopped before the URL was opened, as restart-app
+ * does. The error then says when the app is not running, since an agent would
+ * otherwise take it to be still up behind the app in front.
  */
 export async function assertIosUrlLaunchInFront(
   registry: Registry,
   device: DeviceInfo,
   bundleId: string,
   url: string,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  stopped = false
 ): Promise<void> {
   const verdict = await awaitIosAppInFront(
     registry,
@@ -181,7 +186,10 @@ export async function assertIosUrlLaunchInFront(
     URL_IN_FRONT_TIMEOUT_MS
   );
   if (verdict === "in-front" || signal?.aborted) return;
-  if (verdict !== "unknown") throw notInFront(bundleId, url, verdict.other);
+  if (verdict !== "unknown") {
+    const gone = stopped && (await iosAppRunning(device.id, bundleId)) === false;
+    throw notInFront(bundleId, url, verdict.other, gone);
+  }
   if ((await iosAppRunning(device.id, bundleId)) !== false) return;
   throw new FailureError(
     `${bundleId} was not running after opening the URL, and Argent could not read which app ` +
@@ -215,11 +223,17 @@ function whyNotOpened(url: string): string {
     : `If another installed app declares the scheme '${scheme}', the system may have opened that one.`;
 }
 
-function notInFront(bundleId: string, url: string, front: AXForegroundAppResponse): FailureError {
+function notInFront(
+  bundleId: string,
+  url: string,
+  front: AXForegroundAppResponse,
+  stoppedAndGone: boolean
+): FailureError {
   const inFront = front.bundleId ? `${front.bundleId} is in front` : "no app is named in front";
   const alert = front.alertVisible ? ", and a system alert is showing" : "";
+  const gone = stoppedAndGone ? ` ${bundleId} was stopped first and is not running now.` : "";
   return new FailureError(
-    `${bundleId} was not in front after opening the URL: ${inFront}${alert}. ${whyNotOpened(url)}`,
+    `${bundleId} was not in front after opening the URL: ${inFront}${alert}. ${whyNotOpened(url)}${gone}`,
     {
       error_code: FAILURE_CODES.IOS_LAUNCH_URL_NOT_IN_FRONT,
       failure_stage: "ios_launch_url_not_in_front",

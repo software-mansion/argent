@@ -101,7 +101,7 @@ On iOS and tvOS simulators, these rules apply:
 - For `http` and `https` links, Argent writes no approval. The system opens the link in the app only if the app is associated with the domain.
 - The approval stays on the simulator. Later `simctl openurl` calls for that scheme also show no prompt.
 - `launchArgs` and `url` cannot be used together.
-- On iOS, the tool waits up to 15 seconds for the app in front. If another app is in front, the tool fails. The error names the app in front and says whether a system alert shows. This can occur when another app declares the same scheme.
+- On iOS, the tool waits up to 15 seconds for the app in front. If another app is in front, the tool fails. The error names the app in front and says whether a system alert shows. This can occur when another app declares the same scheme. With `restart-app`, the error also says when the app was stopped and does not run, as when Safari opens an `https` link.
 - If Argent cannot read which app is in front, as on tvOS, the tool fails only when the app does not run.
 - Argent Cloud simulators do not support `url`.
 

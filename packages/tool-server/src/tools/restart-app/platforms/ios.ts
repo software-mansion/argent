@@ -92,7 +92,14 @@ export function makeIosImpl(
           ready: accessibility,
           errorCode: FAILURE_CODES.IOS_RESTART_LAUNCH_FAILED,
         });
-        await assertIosUrlLaunchInFront(registry, device, bundleId, params.url, options?.signal);
+        await assertIosUrlLaunchInFront(
+          registry,
+          device,
+          bundleId,
+          params.url,
+          options?.signal,
+          true
+        );
       } else {
         await terminate();
         await accessibility;
