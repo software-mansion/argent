@@ -32,12 +32,14 @@ To test a deep link at startup, set `url` in `ios`, `android`, or `native`. Foll
 - Supply vars for the selected entry even if `argent e2e check` passes. It flags a missing URL var only when every entry needs it.
 - Use a local iOS/tvOS simulator, a physical iPhone, or Android except apksim. On Apple simulators, combine `args` and `url` only with a custom scheme and the Argent launch helper. Android targets the package directly, so the launch cannot verify App Links.
 
-To test a link while the app runs, wait for the initial screen, add `tool: open-url` with `args: { url: "notes://note/42" }`, then `await` the destination.
+To test a running app, `await` its initial screen, send the link with `tool: open-url` and `args: { url: "notes://note/42" }`, then `await` the destination.
 
-- On Android and local Apple simulators, omit `bundleId` to try the last app started by `launch`, `tool: launch-app`, or `tool: restart-app`. On simulators this requires a version 3 test. Record fragments after launch. They inherit the calling test's app and version.
-- Without `bundleId`, the system handles web links, links the app cannot accept, and links for uninstalled apps. Apple simulators also leave `sms` and `maps` to the system.
 - Set `bundleId` to target an app for this link only. Physical iPhones require it for custom schemes.
-- If an iOS step passes with a pending "Open in …?" prompt, check the app name and answer with `tool: alert` before continuing.
+- For custom schemes without `bundleId`, Android and local Apple simulators try the app from the last `launch`, `tool: launch-app`, or `tool: restart-app`. Record fragments after launch.
+- The system chooses if no app was launched, the app was uninstalled, or it rejects the link. It also handles web links and, on Apple simulators, `sms` and `maps`.
+- On Apple simulators, the calling test's version governs routing, even in fragments. Versions 1 and 2 leave app selection to the system when you omit `bundleId`.
+
+On a local iOS simulator, a step can pass while an "Open in …?" prompt blocks the link. Version 3 reports a warning. Check the app name, then use `tool: alert` with `args: { action: accept }` to open the link or `args: { action: dismiss }` to cancel.
 
 Chromium and Electron recordings attach to the booted window. Save its path and arguments for replay. Relative paths resolve from the YAML directory. On replay, a leading launch attaches to an explicit device or boots from the saved path. Later launches can start a fresh window. Keep app window dimensions consistent for snapshots.
 
