@@ -103,15 +103,15 @@ argent cloud simctl io <UDID> screenshot shot.png
 
 To watch and control the simulator live, open [Viewer](https://dashboard.argent.swmansion.com/viewer) in the dashboard. See [Watch and control simulators in the browser](/docs/cloud/guides/watch-simulators).
 
-### Step 5: Log out
+### Step 5: Release the session
 
-Log out when you are done, so other users on your team can use the session:
+Release the session when you are done so other team members can use it.
 
 ```bash
-argent cloud logout
+argent cloud release
 ```
 
-The daemon releases the session after 15 minutes without a CLI command.
+The CLI keeps your saved sign-in. If you do not release the session, the daemon releases it after 15 minutes without a CLI command.
 
 ## Next steps
 
