@@ -18,6 +18,10 @@ import { unknownOrientationNote } from "../src/utils/ios-ui-orientation";
 vi.mock("../src/utils/ios-devices", () => ({
   isTvOsSimulator: vi.fn(async () => false),
 }));
+vi.mock("../src/tools/describe/unreadable", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../src/tools/describe/unreadable")>()),
+  readableOnIosSimulator: (_udid: string, read: () => Promise<unknown>) => read(),
+}));
 const mockIsTvOsSimulator = vi.mocked(isTvOsSimulator);
 
 // The describe tool no longer surfaces the JSON tree — `result.description`
