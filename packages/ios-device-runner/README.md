@@ -87,10 +87,12 @@ If the keychain lookup fails or finds no team, the next selection reads the
 keychain again. You can retry without restarting the tool-server. Once it has
 found teams, it sees a certificate added later only after a restart.
 
-Xcode's accounts and provisioning profiles are read only when the keychain
-holds more than one team, and then each time the tool-server selects a team.
-The selection can change after a build registers the phone, or after you sign
-in to Xcode with an Apple ID whose certificate the keychain already holds.
+Xcode’s accounts are read only when the keychain holds more than one team.
+Provisioning profiles are read only for a given phone, and only when more than
+one team remains after the Xcode account check. Both are read again each time
+the tool-server selects a team, so the selection can change after a build
+registers the phone, or after you sign in to Xcode with an Apple ID whose
+certificate the keychain already holds.
 
 **Signing and device setup.** Sign in to Xcode so automatic signing can create
 a provisioning profile. The project has placeholder bundle IDs and no fixed

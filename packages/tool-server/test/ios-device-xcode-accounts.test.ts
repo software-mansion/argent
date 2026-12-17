@@ -31,13 +31,34 @@ const TEAMS = {
   [COMPANY]: [team("COMPANY001", "Example Corp"), team("0COMPANY02", "Example Corp QA")],
 };
 
-// Each key's plist, by "<domain> <key>". `defaults` prints it and plutil, here an
-// echo, converts it to JSON, so the fixtures are the JSON plutil would print.
-const prefs = new Map<string, unknown>();
+/** A value as `defaults read` prints it: an old-style plist, which only plutil turns into JSON. */
+function oldStylePlist(value: unknown, indent = ""): string {
+  const inner = `${indent}    `;
+  const quote = (text: string) =>
+    /^[A-Za-z0-9_]+$/.test(text) ? text : `"${text.replace(/["\\]/g, "\\$&")}"`;
+
+  if (Array.isArray(value)) {
+    return `(\n${value.map((item) => inner + oldStylePlist(item, inner)).join(",\n")}\n${indent})`;
+  }
+  if (typeof value === "object" && value !== null) {
+    const entries = Object.entries(value).map(
+      ([key, item]) => `${inner}${quote(key)} = ${oldStylePlist(item, inner)};`
+    );
+    return `{\n${entries.join("\n")}\n${indent}}`;
+  }
+  return quote(String(value));
+}
+
+// What `defaults read` prints for each "<domain> <key>", and the JSON plutil
+// converts each such printout to.
+const prefs = new Map<string, string>();
+const plutilJson = new Map<string, string>();
 const defaultsOptions: unknown[] = [];
 
 function setDefault(domain: string, key: string, value: unknown): void {
-  prefs.set(`${domain} ${key}`, value);
+  const printed = oldStylePlist(value);
+  prefs.set(`${domain} ${key}`, printed);
+  plutilJson.set(printed, JSON.stringify(value));
 }
 
 function runCommand(cmd: string, args: readonly string[], opts: unknown) {
@@ -48,15 +69,22 @@ function runCommand(cmd: string, args: readonly string[], opts: unknown) {
     },
   });
   const result = Promise.resolve().then(() => {
-    if (cmd === "plutil") return { stdout: input, stderr: "" };
+    if (cmd === "plutil") {
+      const json = plutilJson.get(input);
+      if (args.join(" ") !== "-convert json -o - -- -" || json === undefined) {
+        throw new Error("plutil: <stdin>: Property List error");
+      }
+      return { stdout: json, stderr: "" };
+    }
 
     const [verb, domain, key] = args;
-    const value = cmd === "defaults" && verb === "read" ? prefs.get(`${domain} ${key}`) : undefined;
+    const printed =
+      cmd === "defaults" && verb === "read" ? prefs.get(`${domain} ${key}`) : undefined;
     if (cmd === "defaults") defaultsOptions.push(opts);
-    if (value === undefined) {
+    if (printed === undefined) {
       throw new Error(`The domain/default pair of (${domain}, ${key}) does not exist`);
     }
-    return { stdout: JSON.stringify(value), stderr: "" };
+    return { stdout: printed, stderr: "" };
   });
   return Object.assign(result, { child: { stdin } });
 }
@@ -74,6 +102,7 @@ vi.mock("node:child_process", async () => {
 
 afterEach(() => {
   prefs.clear();
+  plutilJson.clear();
   defaultsOptions.length = 0;
 });
 
