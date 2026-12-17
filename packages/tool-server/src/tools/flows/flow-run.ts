@@ -127,6 +127,7 @@ import { isNestedOrchestratorTool } from "./flow-nested-outcome";
 import { uprightLegacyPoints } from "./flow-legacy-points";
 import { inCoordinateSpace } from "../../utils/ios-ui-orientation";
 import { toolResultVerdict } from "../../utils/tool-result-verdict";
+import { findInCauseChain } from "../../utils/format-error";
 import {
   runDirective,
   invokeOnDevice,
@@ -654,18 +655,15 @@ const URL_LAUNCH_REFUSAL: Partial<Record<string, { name: string; fix: string }>>
  * the refusal of a `url` on apksim, anywhere in the cause chain.
  */
 function refusedInput(err: unknown): boolean {
-  let e: unknown = err;
-  // Bounded against a cyclic chain.
-  for (let depth = 0; depth < 8 && e instanceof Error; depth++, e = e.cause) {
-    if (e instanceof InvalidToolInputError) return true;
-    if (
-      e instanceof FailureError &&
-      getFailureSignal(e)?.error_code === FAILURE_CODES.APKSIM_TOOL_UNSUPPORTED
-    ) {
-      return true;
-    }
-  }
-  return false;
+  return (
+    findInCauseChain(
+      err,
+      (e) =>
+        e instanceof InvalidToolInputError ||
+        (e instanceof FailureError &&
+          getFailureSignal(e)?.error_code === FAILURE_CODES.APKSIM_TOOL_UNSUPPORTED)
+    ) !== undefined
+  );
 }
 
 /**
