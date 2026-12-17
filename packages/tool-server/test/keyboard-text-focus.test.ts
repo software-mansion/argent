@@ -84,6 +84,32 @@ describe("keyboard text with nothing focused", () => {
     expect(screen.keys).toEqual([]);
   });
 
+  const UNFOCUSED_BUTTON: AXTreeNode = { index: 0, elementType: 9, label: "General" };
+
+  it("iOS simulator: fails also on a simulator booted without boot-device", async () => {
+    const screen = iosScreen([UNFOCUSED_BUTTON], false);
+    const run = makeIosImpl(registryWith({ ...screen.api, degraded: true })).handler(
+      {},
+      { udid: IOS_SIM.id, text: "hi", delayMs: 0 },
+      IOS_SIM
+    );
+
+    expect(await failureCode(run)).toBe(FAILURE_CODES.KEYBOARD_INPUT_NOT_FOCUSED);
+    expect(screen.keys).toEqual([]);
+  });
+
+  it("iOS simulator: types when a simulator booted without boot-device reads an empty tree", async () => {
+    const screen = iosScreen([], false);
+    await makeIosImpl(registryWith({ ...screen.api, degraded: true })).handler(
+      {},
+      { udid: IOS_SIM.id, text: "hi", delayMs: 0 },
+      IOS_SIM
+    );
+
+    expect(screen.keys.length).toBeGreaterThan(0);
+    expect(screen.api.fill).not.toHaveBeenCalled();
+  });
+
   it("iOS simulator: types into a field the tree shows focused, without the slower check", async () => {
     const screen = iosScreen([FOCUSED_FIELD], false);
     await makeIosImpl(registryWith(screen.api)).handler(
