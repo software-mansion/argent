@@ -288,10 +288,11 @@ Physical iOS: an edge gesture (back-swipe) needs \`fromX: 0\` exactly; \`duratio
       // away, leaving the fast pre-hold velocity to fling, and a beyond-the-end
       // hold would run off-screen for a swipe that already finishes at an edge.
       const progress = momentumFree ? 1 - Math.pow(1 - t, MOMENTUM_FREE_EASE_EXPONENT) : t;
-      // The ramp covers what the start step left of the travel.
-      const along = i === 0 ? 0 : rampFrom + (1 - rampFrom) * progress;
-      const x = i === steps ? params.toX : params.fromX + vecX * along;
-      const y = i === steps ? params.toY : params.fromY + vecY * along;
+      // The ramp covers what the start step left of the travel. The last sample is at 1
+      // exactly: `rampFrom + (1 - rampFrom)` can round to just under it.
+      const along = i === 0 ? 0 : i === steps ? 1 : rampFrom + (1 - rampFrom) * progress;
+      const x = params.fromX + vecX * along;
+      const y = params.fromY + vecY * along;
       const type = i === 0 ? "Down" : i === steps ? "Up" : "Move";
       // In the Up's own frame, with no added sleep, so the cadence is unchanged.
       if (type === "Up") {

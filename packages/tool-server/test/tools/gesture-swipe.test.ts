@@ -501,6 +501,18 @@ describe("gesture-swipe start step", () => {
     expect(sent[1].y).toBeCloseTo(0.776, 12);
   });
 
+  it("ends on the start point plus the travel", async () => {
+    // 0.5 + (0.1 - 0.5) is one bit under 0.1, and an Android screen puts the two on
+    // different pixels. A list reads its last position from the last sample.
+    const up = { udid: ANDROID_SERIAL, fromX: 0.5, fromY: 0.5, toX: 0.5, toY: 0.1 };
+    await gestureSwipeTool.execute(services, { ...up, momentum: false });
+
+    const end = 0.5 + (0.1 - 0.5);
+    expect(end).not.toBe(0.1);
+    expect(sent.at(-2)).toMatchObject({ type: "Move", y: end });
+    expect(sent.at(-1)).toMatchObject({ type: "Up", y: end });
+  });
+
   it("keeps the plain ramp for a swipe too short to hold it", async () => {
     // Travel 0.02 is shorter than the step.
     const short = { udid: IOS_UDID, fromX: 0.5, fromY: 0.5, toX: 0.5, toY: 0.48, durationMs: 32 };
