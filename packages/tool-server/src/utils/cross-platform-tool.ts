@@ -49,6 +49,8 @@ export function dispatchByPlatform<
 >(opts: {
   toolId: string;
   capability: ToolCapability;
+  /** `false` keeps a local iOS simulator unarmed, for a tool that shuts it down. */
+  armsSimulator?: boolean;
   ios: PlatformImpl<IosServices, Params, Result>;
   android: PlatformImpl<AndroidServices, Params, Result>;
   iosRemote?: PlatformImpl<IosRemoteServices, Params, Result>;
@@ -103,7 +105,7 @@ export function dispatchByPlatform<
       if (opts.ios.requires?.length) {
         await ensureDeps(opts.ios.requires);
       }
-      void armSimulator(device.id);
+      if (opts.armsSimulator !== false) void armSimulator(device.id);
       return opts.ios.handler(services as unknown as IosServices, params, device, invokeOptions);
     }
     if (device.platform === "ios-remote") {

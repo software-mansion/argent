@@ -279,7 +279,8 @@ Flags:
   --port, -p <n>          Bind to port <n> (0 = pick a free port). Default: 3001
   --host <h>              Bind address. Default: 127.0.0.1
                           Use 0.0.0.0 to expose on every interface.
-  --idle-timeout <m>      Auto-shutdown after <m> idle minutes (0 disables).
+  --idle-timeout <m>      Auto-shutdown after <m> idle minutes (0 disables),
+                          once no device claim is held until release.
                           Default: 0 (never auto-shutdown).
   --detach, -d            Run as a detached background process and return.
   --force                 If a tool-server is already running, kill it first.
