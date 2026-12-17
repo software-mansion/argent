@@ -621,7 +621,7 @@ Argent resolves references only in the URL for the current platform. It checks t
 
 - For Mac apps or Vega, override `native` with a platform entry that omits `url`. For HarmonyOS, omit `url` from `native`.
 - For Argent Cloud simulators, switch to a local simulator. For apksim, switch to an Android emulator.
-- On Apple simulators, omit `args` when you use `url`.
+- On Apple simulators, combining `args` and `url` requires a custom scheme and the Argent launch helper. Otherwise, the step fails before it stops the app.
 - On Android, the link goes directly to the package. A successful launch does not confirm App Links verification.
 
 See [Deep links](/docs/reference/tools#deep-links) for scheme registration and troubleshooting.

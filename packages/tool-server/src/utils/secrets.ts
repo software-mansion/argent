@@ -410,11 +410,19 @@ export function redactSecretsFromError(
   err: unknown,
   secrets: ReadonlyArray<{ name: string; value: string }>
 ): unknown {
-  // A shell-quoted command line carries each `'` of a value as `'\''`. A value
-  // that ends up in a URL's scheme or host can come back lowercased, since both
-  // are case-insensitive and are compared, written and printed that way.
+  // Each value is looked for as written and lowercased, since a URL's scheme
+  // and host are case-insensitive and come back lowercased; each of those with
+  // only its spaces and non-ASCII text escaped, as a device prints a URL; and
+  // every one of these shell-quoted, as a command line carries each `'` as `'\''`.
   const forms = secrets.flatMap(({ name, value }) => {
     const values = new Set([value, value.toLowerCase()]);
+    for (const v of [...values]) {
+      try {
+        values.add(encodeURI(v));
+      } catch {
+        // A lone surrogate has no URL encoding, so nothing can print one.
+      }
+    }
     for (const v of [...values]) values.add(v.replaceAll("'", "'\\''"));
     return [...values].map((v) => ({ name, value: v }));
   });

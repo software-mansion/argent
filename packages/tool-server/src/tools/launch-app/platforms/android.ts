@@ -28,7 +28,8 @@ export function assertAmStartOk(out: string): string | undefined {
     });
   }
   // "Warning: Activity not started, its current task has been brought to the
-  // front" also comes with Status: ok, and foregrounding is what callers want.
+  // front" also comes with Status: ok. A singleTask or singleTop activity then
+  // still gets the intent in onNewIntent; a standard one does not.
   return undefined;
 }
 
@@ -279,6 +280,20 @@ export async function startAndroidAppWithUrl(
       errorCode,
       "android_launch_url_unresolved",
       `: ${out.trim()}`
+    );
+  }
+  // More than one of the app's activities accepts the intent: the system's chooser is up.
+  if (/^Activity:\s*android\/\S*(Resolver|Chooser)Activity\s*$/m.test(out)) {
+    throw new FailureError(
+      `Android shows a chooser, because more than one activity of ${bundleId} accepts the URL, ` +
+        "so the link did not reach the app. Close it with the back button. To give the link to one " +
+        "of them, call launch-app or restart-app with `activity`.",
+      {
+        error_code: errorCode,
+        failure_stage: "android_launch_url_chooser",
+        failure_area: "tool_server",
+        error_kind: "validation",
+      }
     );
   }
   try {

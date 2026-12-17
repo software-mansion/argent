@@ -16,6 +16,8 @@ import { settleWithin, sleepOrAbort } from "./timing";
  */
 const IN_FRONT_TIMEOUT_MS = 5_000;
 const IN_FRONT_POLL_MS = 100;
+/** The system app: named in front for the home screen, and under a system alert there. */
+export const SYSTEM_APP = "com.apple.springboard";
 
 /**
  * Start the accessibility service {@link awaitIosAppInFront} reads, so it comes
@@ -32,7 +34,24 @@ export function startIosFrontAppReader(registry: Registry, device: DeviceInfo): 
 }
 
 /** See {@link awaitIosAppInFront}. */
-export type IosFrontVerdict = "in-front" | "unknown" | { other: AXForegroundAppResponse };
+export type IosFrontVerdict =
+  | "in-front"
+  | "unknown"
+  | { other: AXForegroundAppResponse }
+  | { covered: AXForegroundAppResponse };
+
+/**
+ * For a link the system routes to an app that may already be in front: the app
+ * named in front then proves nothing until the system had time to bring
+ * another app forward. Once the app is named, no other app may be named for
+ * `ms`, or for `newAppMs` when `otherAppStarting` says another app started
+ * since the link.
+ */
+export interface IosFrontHold {
+  ms: number;
+  newAppMs: number;
+  otherAppStarting: () => Promise<boolean>;
+}
 
 /**
  * Wait until the accessibility service names `bundleId` as the app in front of
@@ -48,16 +67,23 @@ export type IosFrontVerdict = "in-front" | "unknown" | { other: AXForegroundAppR
  *
  * Never throws: a service that cannot be asked ends the wait, and the reads
  * after it report that failure themselves. The verdict: the app came to the
- * front, the service named another app (or none) in front until the wait ran
- * out, or no answer (an Apple TV, a service that could not answer in time, a
- * cancelled call).
+ * front; `covered`, the service names the app, or no app, under a system
+ * alert; `other`, another app (the system app for the home screen), or no app,
+ * is in front when the wait runs out; or no answer (an Apple TV, a service
+ * that could not answer in time, a cancelled call). A system alert can be the
+ * app's own prompt or one that asks to open a link in another app, so
+ * `covered` does not say whether the app is up. The home screen and an app
+ * switch are read as the system app or no app without an alert: they neither
+ * end the wait nor count as the app. With `hold`, see {@link IosFrontHold}:
+ * another app named during it ends the wait.
  */
 export async function awaitIosAppInFront(
   registry: Registry,
   device: DeviceInfo,
   bundleId: string,
   signal?: AbortSignal,
-  timeoutMs = IN_FRONT_TIMEOUT_MS
+  timeoutMs = IN_FRONT_TIMEOUT_MS,
+  hold?: IosFrontHold
 ): Promise<IosFrontVerdict> {
   const deadline = Date.now() + timeoutMs;
   const remaining = () => deadline - Date.now();
@@ -77,16 +103,42 @@ export async function awaitIosAppInFront(
   );
   if (service.type !== "value") return "unknown";
   const readFront = async () => service.value.foregroundApp();
+  // "app": the app is named, with or without an alert over it. "between": the
+  // system app or no app, with no alert, as while the screen changes.
+  const kind = (front: AXForegroundAppResponse): "app" | "between" | "other" =>
+    front.bundleId === bundleId || (front.bundleId === undefined && front.alertVisible)
+      ? "app"
+      : front.alertVisible || (front.bundleId !== undefined && front.bundleId !== SYSTEM_APP)
+        ? "other"
+        : "between";
+  const verdictOf = (front: AXForegroundAppResponse): IosFrontVerdict =>
+    kind(front) !== "app" ? { other: front } : front.alertVisible ? { covered: front } : "in-front";
   let last: AXForegroundAppResponse | undefined;
+  let heldSince: number | undefined;
+  let holdMs = hold?.ms ?? 0;
   while (remaining() > 0) {
     const front = await settleWithin(readFront(), remaining(), signal);
     if (front.type === "error" || front.type === "aborted") return "unknown";
     if (front.type === "timeout") break;
-    if (front.value.bundleId === bundleId) return "in-front";
+    // Until the app is named, the system app or no app is in front while it starts.
     last = front.value;
+    const read = kind(front.value);
+    const named = front.value.bundleId === bundleId;
+    if (named && !hold) return verdictOf(front.value);
+    if (hold && read === "other" && heldSince !== undefined) return verdictOf(front.value);
+    if (hold && read === "app" && (named || heldSince !== undefined)) {
+      heldSince ??= Date.now();
+      if (Date.now() - heldSince >= holdMs) {
+        if (holdMs >= hold.newAppMs) return verdictOf(front.value);
+        const starting = await settleWithin(hold.otherAppStarting(), remaining(), signal);
+        if (starting.type === "aborted") return "unknown";
+        if (starting.type !== "value" || !starting.value) return verdictOf(front.value);
+        holdMs = hold.newAppMs;
+      }
+    }
     const delay = Math.min(IN_FRONT_POLL_MS, remaining());
     if (delay <= 0) break;
     if (!(await sleepOrAbort(delay, signal))) return "unknown";
   }
-  return last ? { other: last } : "unknown";
+  return last ? verdictOf(last) : "unknown";
 }

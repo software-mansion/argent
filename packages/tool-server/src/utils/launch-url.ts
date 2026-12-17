@@ -4,7 +4,7 @@ import { InvalidToolInputError } from "./capability";
 import { isIosPhysicalDevice, resolveDevice } from "./device-info";
 import { redactSecretsFromErrorChain, resolveSecretPlaceholders } from "./secrets";
 import { noteTypedSecrets } from "./typed-secrets";
-import { urlScheme } from "./url-schemes";
+import { isWebScheme, urlScheme } from "./url-schemes";
 
 /**
  * The `url` parameter of `restart-app` and `launch-app`: the app starts with a
@@ -70,8 +70,8 @@ function assertHasScheme(url: string, shown: string): void {
  * device command. An error that quotes the value names the placeholder instead,
  * along its whole cause chain, since the agent sees the causes too.
  *
- * Simulators take launch arguments only through `simctl launch`, which has no
- * URL, so the two are refused together there.
+ * A simulator gets launch arguments with a URL only through the launch helper,
+ * which never opens an http(s) URL, so those two are refused together there.
  */
 export function withLaunchUrl<
   Params extends { udid: string; url?: string; launchArgs?: string[] },
@@ -95,16 +95,23 @@ export function withLaunchUrl<
     if (device.platform === "android" && (await isApksim(params.udid))) {
       throw unsupportedOnApksim("launching with `url`");
     }
-    if (device.platform === "ios" && !isIosPhysicalDevice(device) && params.launchArgs?.length) {
-      throw new InvalidToolInputError(
-        "`launchArgs` and `url` cannot be combined on a simulator yet. Pass one of them.",
-        { failure_stage: "launch_url_with_args" }
-      );
-    }
     const { text: url, secrets } = resolveSecretPlaceholders(params.url, {
       clientSecrets: options?.clientSecrets,
     });
     assertHasScheme(url, params.url);
+    if (
+      device.platform === "ios" &&
+      !isIosPhysicalDevice(device) &&
+      params.launchArgs?.length &&
+      isWebScheme(urlScheme(url) ?? "")
+    ) {
+      throw new InvalidToolInputError(
+        "Launch arguments cannot be combined with an http(s) `url` on a simulator: such a link " +
+          "opens through the system, which passes no arguments. Nothing was stopped. Drop the " +
+          "launch arguments or the `url`.",
+        { failure_stage: "launch_url_with_args" }
+      );
+    }
     if (secrets.length === 0) return execute(services, params, options);
     // Before the device sees it: the app can show the value on screen.
     noteTypedSecrets(params.udid, secrets);

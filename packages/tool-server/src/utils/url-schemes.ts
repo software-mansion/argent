@@ -18,20 +18,27 @@ export function isWebScheme(scheme: string): boolean {
   return scheme === "http" || scheme === "https";
 }
 
-/** The URL schemes an app bundle's Info.plist declares in CFBundleURLTypes, lowercased. */
+/**
+ * The URL schemes an app bundle's Info.plist declares in CFBundleURLTypes,
+ * lowercased. Throws when the file cannot be read, so a read failure is not
+ * reported as a missing scheme.
+ */
 export async function declaredUrlSchemes(infoPlistPath: string): Promise<string[]> {
+  let stdout: string;
   try {
-    const { stdout } = await execFileAsync(
+    ({ stdout } = await execFileAsync(
       "plutil",
       ["-extract", "CFBundleURLTypes", "json", "-o", "-", infoPlistPath],
       { timeout: 10_000 }
-    );
-    const types = JSON.parse(stdout) as Array<{ CFBundleURLSchemes?: unknown }>;
-    return types
-      .flatMap((t) => (Array.isArray(t?.CFBundleURLSchemes) ? t.CFBundleURLSchemes : []))
-      .filter((scheme): scheme is string => typeof scheme === "string")
-      .map((scheme) => scheme.toLowerCase());
-  } catch {
-    return [];
+    ));
+  } catch (err) {
+    // A plist without the key: plutil names the key path it could not find.
+    if (/No value at that key path/i.test((err as { stderr?: string }).stderr ?? "")) return [];
+    throw err;
   }
+  const types: unknown = JSON.parse(stdout);
+  return (Array.isArray(types) ? (types as Array<{ CFBundleURLSchemes?: unknown }>) : [])
+    .flatMap((t) => (Array.isArray(t?.CFBundleURLSchemes) ? t.CFBundleURLSchemes : []))
+    .filter((scheme): scheme is string => typeof scheme === "string")
+    .map((scheme) => scheme.toLowerCase());
 }

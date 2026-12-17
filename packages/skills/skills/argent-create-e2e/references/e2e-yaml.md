@@ -30,7 +30,7 @@ To test a deep link at startup, set `url` in `ios`, `android`, or `native`. Foll
 
 - Include a scheme. Use vars, script outputs, or `{{secret:NAME}}` only in `url`. Keep `app` and `args` literal.
 - Supply vars for the selected entry even if `argent e2e check` passes. It flags a missing URL var only when every entry needs it.
-- Use a local iOS/tvOS simulator, a physical iPhone, or Android except apksim. Omit `args` on Apple simulators. Android targets the package directly, so the launch cannot verify App Links.
+- Use a local iOS/tvOS simulator, a physical iPhone, or Android except apksim. On Apple simulators, combine `args` and `url` only with a custom scheme and the Argent launch helper. Android targets the package directly, so the launch cannot verify App Links.
 
 Chromium and Electron recordings attach to the booted window. Save its path and arguments for replay. Relative paths resolve from the YAML directory. On replay, a leading launch attaches to an explicit device or boots from the saved path. Later launches can start a fresh window. Keep app window dimensions consistent for snapshots.
 

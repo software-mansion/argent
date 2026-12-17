@@ -9,7 +9,7 @@ export interface LaunchAppParams {
   bundleId: string;
   /** Android-only. */
   activity?: string;
-  /** Apple-only: appended to the simctl / devicectl launch argv after the bundle id. */
+  /** Apple launch arguments. With a simulator URL, these require a custom scheme and the launch helper. */
   launchArgs?: string[];
   /** Deep link to open in the app, placeholders resolved. */
   url?: string;

@@ -83,21 +83,25 @@ export function makeIosImpl(
           }
         }
       };
+      let note: string | undefined;
       if (params.url !== undefined) {
-        await launchIosSimulatorAppWithUrl({
+        const opened = await launchIosSimulatorAppWithUrl({
           udid,
           bundleId,
           url: params.url,
           stop: terminate,
           ready: accessibility,
+          launchArgs: params.launchArgs,
+          launchEnv: nativeDevtoolsLaunchEnv(nativeDevtools),
           errorCode: FAILURE_CODES.IOS_RESTART_LAUNCH_FAILED,
         });
-        await assertIosUrlLaunchInFront(
+        note = await assertIosUrlLaunchInFront(
           registry,
           device,
           bundleId,
           params.url,
           options?.signal,
+          opened,
           true
         );
       } else {
@@ -143,7 +147,12 @@ export function makeIosImpl(
         : undefined;
       if (capture?.type === "error") throw capture.cause;
       const networkCapture = capture?.type === "value" ? capture.value : undefined;
-      return { restarted: true, bundleId, ...(networkCapture ? { networkCapture } : {}) };
+      return {
+        restarted: true,
+        bundleId,
+        ...(note ? { note } : {}),
+        ...(networkCapture ? { networkCapture } : {}),
+      };
     },
   };
 }

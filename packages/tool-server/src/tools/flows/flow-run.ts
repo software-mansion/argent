@@ -652,13 +652,21 @@ const URL_LAUNCH_REFUSAL: Partial<Record<string, { name: string; fix: string }>>
 
 /**
  * Stages of the `FailureError`s that restart-app with `url` raises before it
- * stops the app (utils/ios-url-launch.ts, tools/launch-app/platforms/android.ts).
- * Its pre-stop `InvalidToolInputError`s and the apksim refusal need no entry.
- * An app that is not installed had nothing to stop, before or after the stop.
+ * stops the app (utils/ios-url-launch.ts, utils/ios-launch-helper.ts,
+ * tools/launch-app/platforms/android.ts). Its pre-stop `InvalidToolInputError`s
+ * and the apksim refusal need no entry. An app that is not installed had
+ * nothing to stop, before or after the stop. The launch helper's own stages
+ * listed here are the exits it reports before it acts on the app; a failed
+ * launch or a timeout may come after it stopped the app.
  */
 const RESTART_STAGES_BEFORE_STOP: ReadonlySet<string> = new Set([
   "ios_launch_url_app_container",
+  "ios_launch_url_info_plist",
   "ios_launch_url_scheme_approval",
+  "ios_launch_url_helper_arguments",
+  "ios_launch_url_helper_device_not_found",
+  "ios_launch_url_helper_device_not_booted",
+  "ios_launch_url_helper_device_set_not_found",
   "android_restart_url_not_taken",
   "android_launch_url_not_installed",
 ]);

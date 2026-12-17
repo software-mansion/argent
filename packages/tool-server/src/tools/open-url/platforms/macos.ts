@@ -24,6 +24,26 @@ const WEB_URL_NOTE =
  * `open -a` skips the scheme routing, so a scheme the app does not declare is
  * refused here, as a deep link to it fails on iOS.
  */
+async function appDeclaresScheme(
+  bundleId: string,
+  appPath: string,
+  scheme: string
+): Promise<boolean> {
+  try {
+    return (await declaredUrlSchemes(path.join(appPath, "Contents", "Info.plist"))).includes(
+      scheme
+    );
+  } catch (err) {
+    throw macosFailure(
+      `Could not read the URL schemes of ${bundleId} from its Info.plist, so the URL was not opened.`,
+      FAILURE_CODES.MACOS_APP_OPEN_URL_FAILED,
+      "macos_open_url",
+      "subprocess",
+      err
+    );
+  }
+}
+
 export const macosImpl: PlatformImpl<{ macosApp: MacosAppApi }, OpenUrlParams, OpenUrlResult> = {
   handler: async (services, params, device) => {
     // A scheme first, so the value can never read as an `open` option.
@@ -44,11 +64,7 @@ export const macosImpl: PlatformImpl<{ macosApp: MacosAppApi }, OpenUrlParams, O
       );
     }
     const web = scheme === "http" || scheme === "https";
-    if (
-      !web &&
-      scheme !== "file" &&
-      !(await declaredUrlSchemes(path.join(app.appPath, "Contents", "Info.plist"))).includes(scheme)
-    ) {
+    if (!web && scheme !== "file" && !(await appDeclaresScheme(bundleId, app.appPath, scheme))) {
       throw macosFailure(
         `${bundleId} does not declare the URL scheme '${scheme}' (CFBundleURLTypes in its ` +
           `Info.plist), so macOS does not give it this URL.`,

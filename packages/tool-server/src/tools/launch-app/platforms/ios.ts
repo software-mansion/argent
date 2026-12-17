@@ -61,7 +61,7 @@ export function makeIosImpl(
       }
       // A plain launch only foregrounds an app that is already running, so the
       // arguments would be dropped. Terminate first to apply them.
-      if (params.launchArgs?.length) {
+      const terminate = async () => {
         try {
           await execFileAsync(
             "xcrun",
@@ -84,23 +84,33 @@ export function makeIosImpl(
             );
           }
         }
-      }
-      await accessibility;
+      };
+      const withArgs = Boolean(params.launchArgs?.length);
+      let note: string | undefined;
       if (params.url !== undefined) {
-        await launchIosSimulatorAppWithUrl({
+        // The URL launch stops the app itself, after its checks pass. With launch
+        // arguments only the launch helper runs, and `stop` makes it stop the app.
+        const opened = await launchIosSimulatorAppWithUrl({
           udid: params.udid,
           bundleId: params.bundleId,
           url: params.url,
+          ...(withArgs ? { stop: terminate } : {}),
+          ready: accessibility,
+          launchArgs: params.launchArgs,
+          launchEnv: nativeDevtoolsLaunchEnv(nativeDevtools),
           errorCode: FAILURE_CODES.IOS_LAUNCH_SIMCTL_FAILED,
         });
-        await assertIosUrlLaunchInFront(
+        note = await assertIosUrlLaunchInFront(
           registry,
           device,
           params.bundleId,
           params.url,
-          options?.signal
+          options?.signal,
+          opened
         );
       } else {
+        if (withArgs) await terminate();
+        await accessibility;
         try {
           await execFileAsync(
             "xcrun",
@@ -149,6 +159,7 @@ export function makeIosImpl(
       return {
         launched: true,
         bundleId: params.bundleId,
+        ...(note ? { note } : {}),
         ...(networkCapture ? { networkCapture } : {}),
       };
     },
