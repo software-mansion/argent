@@ -244,6 +244,7 @@ const ANDROID_DIALOG_IDS = new Set([
 ]);
 
 const ANDROID_DIALOG_PANEL_ID = /:id\/(alertTitle|select_dialog_listview)$/;
+const ANDROID_LIST_ID = /:id\/select_dialog_listview$/;
 const ANDROID_PROGRESS_ID = "android:id/progress";
 
 const ANDROID_BACK_KEY: AlertButton = {
@@ -290,7 +291,10 @@ export function findAndroidAlert(tree: UiTree): FoundAlert | undefined {
     if (!dialog && !floats(root.frame)) continue;
     const source = system ? "system" : "app";
     const alert = withAndroidTexts(readAlert([root], source), root);
-    if (alert.buttons.length > 0) return dialog ? { ...alert, cancel: ANDROID_BACK_KEY } : alert;
+    if (alert.buttons.length > 0) {
+      const buttons = [...listChoices(root, { checkable: false }), ...alert.buttons];
+      return dialog ? { ...alert, buttons, cancel: ANDROID_BACK_KEY } : { ...alert, buttons };
+    }
     if (holdsId(root, isButtonlessDialogId)) return buttonlessDialog(root, source);
   }
   return undefined;
@@ -304,6 +308,32 @@ function labelOf(root: UiTreeNode, test: (id: string) => boolean): string | unde
   return node && readable(node.label);
 }
 
+/** A row of a single-choice or multi-choice list: it holds a radio button or a check box. */
+function isCheckable(row: UiTreeNode): boolean {
+  return Boolean(findNode([row], (n) => n.checked !== undefined));
+}
+
+/**
+ * The rows of a list dialog. Tapping a row of a setItems list answers the
+ * dialog, as an iOS action sheet's buttons do, so the rows count as its buttons.
+ * With `checkable: false`, the rows of a single-choice or multi-choice list are
+ * left out: in a dialog with buttons they are form state, and a button answers.
+ */
+function listChoices(root: UiTreeNode, { checkable }: { checkable: boolean }): AlertButton[] {
+  const list = findNode(
+    [root],
+    (n) => n.identifier !== undefined && ANDROID_LIST_ID.test(n.identifier)
+  );
+  return (list?.children ?? []).flatMap((row) => {
+    // A row that is already a Button was collected into `alert.buttons`.
+    if (row.covered || isButton(row)) return [];
+    const frame = visibleFrame(row);
+    const label = readable(row.label) ?? collect([row]).texts[0];
+    if (!frame || !label || (!checkable && isCheckable(row))) return [];
+    return [{ label, frame, ...(row.disabled ? { disabled: true } : {}) }];
+  });
+}
+
 /** Only the texts with dialog ids: the other texts are list choices or a changing percentage. */
 function buttonlessDialog(root: UiTreeNode, source: FoundAlert["source"]): FoundAlert {
   const texts = [
@@ -314,7 +344,7 @@ function buttonlessDialog(root: UiTreeNode, source: FoundAlert["source"]): Found
   return {
     ...(title !== undefined ? { title } : {}),
     ...(message !== undefined ? { message } : {}),
-    buttons: [],
+    buttons: listChoices(root, { checkable: true }),
     source,
     cancel: ANDROID_BACK_KEY,
   };
