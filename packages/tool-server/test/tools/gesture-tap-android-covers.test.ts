@@ -193,4 +193,15 @@ describe("gesture-tap on Android, by what takes the tap", () => {
       await errorCode(tool.execute(services, { udid: UDID, selector: { text: "Pay now" } }))
     ).toBe(FAILURE_CODES.ELEMENT_UNDER_KEYBOARD);
   });
+
+  it("taps a key of the keyboard", async () => {
+    show(
+      win("2", "[0,1200][1000,2000]", button("Done", "[800,1800][1000,1900]", "1")),
+      win("1", "[0,0][1000,2000]", button("Pay now", "[0,1700][1000,1850]", "1"))
+    );
+
+    await tool.execute(services, { udid: UDID, selector: { text: "Done" } });
+
+    expect(downAt()).toEqual([0.9, 0.925]);
+  });
 });
