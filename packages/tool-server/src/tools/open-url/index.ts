@@ -28,7 +28,7 @@ function safeDestination(value: string): string {
   }
 }
 
-function isOpenableUrl(value: string): boolean {
+export function isOpenableUrl(value: string): boolean {
   return !/^https?:/i.test(value) || URL.canParse(value);
 }
 

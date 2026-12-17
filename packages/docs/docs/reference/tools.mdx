@@ -85,7 +85,7 @@ The SDK and `argent run` return the full JSON object.
 - `restart-app` stops the app, then starts it with the link. The app gets the link at launch (for example, from `Linking.getInitialURL()` in React Native).
 - `launch-app` does not stop the app. A stopped app gets the link at launch. A running app gets the link while it runs.
 
-`url` must have a scheme (for example, `myapp://screen` or `https://example.com`). `url` can contain `{{secret:NAME}}` placeholders. Argent puts the value into the device command only. The result does not contain the value, and an error shows the placeholder.
+`url` must have a scheme (for example, `myapp://screen` or `https://example.com`), and an `http` or `https` URL must be valid. Argent removes spaces around `url`. `url` can contain `{{secret:NAME}}` placeholders. Argent puts the value into the device command only. The result does not contain the value, and an error shows the placeholder.
 
 | Target                  | How Argent opens the link                                                                                                  |
 | ----------------------- | -------------------------------------------------------------------------------------------------------------------------- |

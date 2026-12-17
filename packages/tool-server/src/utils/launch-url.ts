@@ -1,4 +1,5 @@
 import type { DeviceInfo, InvokeToolOptions } from "@argent/registry";
+import { isOpenableUrl } from "../tools/open-url";
 import { isApksim, unsupportedOnApksim } from "./apksim";
 import { InvalidToolInputError } from "./capability";
 import { isIosPhysicalDevice, resolveDevice } from "./device-info";
@@ -30,13 +31,23 @@ function assertUrlSupported(device: DeviceInfo): void {
   );
 }
 
-/** `url` with no scheme. `shown` is the value as the caller wrote it, placeholders unresolved. */
+/**
+ * `url` with no scheme, or an http(s) URL that does not parse, as open-url
+ * refuses it. Checked once placeholders are resolved, since one can stand for
+ * the host. `shown` is the value as the caller wrote it, placeholders unresolved.
+ */
 function assertHasScheme(url: string, shown: string): void {
-  if (urlScheme(url)) return;
-  throw new InvalidToolInputError(
-    `\`url\` '${shown}' has no scheme. A URL needs one, such as myapp://path or https://.`,
-    { failure_stage: "launch_url_scheme" }
-  );
+  if (!urlScheme(url)) {
+    throw new InvalidToolInputError(
+      `\`url\` '${shown}' has no scheme. A URL needs one, such as myapp://path or https://.`,
+      { failure_stage: "launch_url_scheme" }
+    );
+  }
+  if (!isOpenableUrl(url)) {
+    throw new InvalidToolInputError(`\`url\` '${shown}' is not a valid http(s) URL.`, {
+      failure_stage: "launch_url_invalid",
+    });
+  }
 }
 
 /**
