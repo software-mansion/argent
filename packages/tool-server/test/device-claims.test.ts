@@ -4,6 +4,7 @@ import {
   claimPickedDevice,
   claimTargets,
   deviceClaims,
+  deviceInUseMessage,
   parseSession,
 } from "../src/utils/device-claims";
 
@@ -485,7 +486,7 @@ describe("DeviceClaims wait", () => {
     claims.release("a");
 
     expect(await claims.claim("intruder", [SIM])).toEqual({ ok: false, device: SIM });
-    expect(claims.refusal(SIM)).toBe("waited-for");
+    expect(claims.waiterFor(SIM)).toBe("w1");
     await vi.advanceTimersByTimeAsync(200);
     expect(await claims.ownerOf(SIM, "w2")).toBe("another session");
     await vi.advanceTimersByTimeAsync(200);
@@ -520,6 +521,45 @@ describe("DeviceClaims wait", () => {
     expect((await second).ok).toBe(true);
   });
 
+  it("names the session that holds a device, since when, and whether it holds it until release", async () => {
+    let now = 1_000_000;
+    const claims = new DeviceClaims(60_000, () => now, noBoot);
+    const held = await claims.claim("a", [SIM]);
+    if (held.ok) held.done(true);
+    now += 5_000;
+
+    expect(claims.holderOf(SIM, "a")).toBeUndefined();
+    expect(claims.holderOf(SIM, "b")).toEqual({
+      session: "a",
+      since: 1_000_000,
+      hold: { until: "idle", inMs: 55_000 },
+    });
+    claims.holdUntilRelease("a", SIM);
+    expect(claims.holderOf(SIM, "b")).toEqual({
+      session: "a",
+      since: 1_000_000,
+      hold: { until: "idle", inMs: 3_595_000, untilRelease: true },
+    });
+  });
+
+  it("reports a claim released during a call as ending with that call, also while recording", async () => {
+    let now = 1_000_000;
+    const claims = new DeviceClaims(60_000, () => now, noBoot);
+    const call = await claims.claim("a", [SIM]);
+    claims.holdUntilRelease("a", SIM);
+    claims.holdForRecording("a", SIM, now + 600_000);
+    expect(claims.release("a", SIM)).toEqual([SIM]);
+    now += 5_000;
+
+    expect(claims.holderOf(SIM, "b")).toEqual({
+      session: "a",
+      since: 1_000_000,
+      hold: { until: "call" },
+    });
+    if (call.ok) call.done(true);
+    expect(claims.holderOf(SIM, "b")).toBeUndefined();
+  });
+
   it("names no owner of a free device for a call without a session", async () => {
     const claims = new DeviceClaims(1_000, Date.now, noBoot);
     expect(await claims.ownerOf(SIM, undefined)).toBeUndefined();
@@ -533,8 +573,8 @@ describe("DeviceClaims wait", () => {
 
     const waiting = claims.claimWithin("w1", [SIM], 10_000);
     await vi.advanceTimersByTimeAsync(100);
-    expect(claims.refusal(SIM)).toBe("waited-for");
-    expect(claims.refusal(SIM, "w1")).toBe("busy");
+    expect(claims.waiterFor(SIM)).toBe("w1");
+    expect(claims.waiterFor(SIM, "w1")).toBeUndefined();
     claims.release("a");
     expect(await claims.ownerOf(SIM, "c")).toBe("another session");
 
@@ -620,6 +660,28 @@ describe("claimTargets", () => {
   });
 });
 
+describe("deviceInUseMessage", () => {
+  it("names the waiter next in line, not a retry, while another session still claims the device", async () => {
+    vi.useFakeTimers();
+    const held = await deviceClaims.claim("a", [SIM]);
+    if (held.ok) held.done(true);
+    const waiting = deviceClaims.claimWithin("w1", [SIM], 10_000);
+    await vi.advanceTimersByTimeAsync(100);
+    try {
+      const message = deviceInUseMessage(SIM, "c");
+      expect(message).toContain("claimed by Argent session a since");
+      expect(message).toContain("Argent session w1 is waiting for it and gets it next.");
+    } finally {
+      deviceClaims.release("a");
+      await vi.advanceTimersByTimeAsync(600);
+      const taken = await waiting;
+      if (taken.ok) taken.done(true);
+      deviceClaims.release("w1");
+      vi.useRealTimers();
+    }
+  });
+});
+
 describe("claimPickedDevice", () => {
   it("counts a call without a session on the device it picked until the call ends", async () => {
     const done = await claimPickedDevice(undefined, SIM);
@@ -631,7 +693,9 @@ describe("claimPickedDevice", () => {
   it("claims a device a tool picked, refuses another session's, and skips a caller without one", async () => {
     const done = await claimPickedDevice("a", SIM);
     try {
-      await expect(claimPickedDevice("b", SIM)).rejects.toThrow(/in use by another Argent session/);
+      await expect(claimPickedDevice("b", SIM)).rejects.toThrow(
+        /claimed by Argent session a since .+ through its tool calls/
+      );
       (await claimPickedDevice(undefined, SIM))();
     } finally {
       done();

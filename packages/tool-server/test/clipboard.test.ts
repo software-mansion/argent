@@ -196,4 +196,8 @@ describe("clipboard tool on an iPhone", () => {
       FAILURE_CODES.TOOL_CAPABILITY_UNSUPPORTED_OPERATION
     );
   });
+
+  it("is hidden from MCP", () => {
+    expect(toolFor({}).hideFromMcp).toBe(true);
+  });
 });

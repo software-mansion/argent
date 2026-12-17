@@ -33,6 +33,7 @@ Use to check what the app copied (copy buttons, share links, OTP copy), or to fi
 With \`text\`, sets the clipboard (iOS simulator, iPhone, Android emulator). Without \`text\`, reads it (iOS only).
 Returns \`{ text }\`, the clipboard content. Secret values exposed to Argent show as {{secret:NAME}} placeholders. Fails on physical Android devices, Apple TV, and when reading on Android.`,
     zodSchema: clipboardZodSchema,
+    hideFromMcp: true,
     searchHint: "clipboard pasteboard copy read get set text",
     interaction: {
       startedMsg: ({ params }) =>
