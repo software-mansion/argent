@@ -1,6 +1,8 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import * as readline from "node:readline";
+import { EventEmitter } from "node:events";
+import type { Readable } from "node:stream";
+import { StringDecoder } from "node:string_decoder";
 import {
   TypedEventEmitter,
   type DeviceInfo,
@@ -9,6 +11,7 @@ import {
 } from "@argent/registry";
 import { adbArgv, adbShell } from "../utils/adb";
 import { createCachedAppSecretRedactor } from "../utils/app-secrets";
+import { signalGroup } from "../utils/process-kill";
 import type { SecretRedactor } from "../utils/secrets";
 import { resolveAndroidBinary } from "../utils/android-binary";
 import { simctlArgsForUdid } from "../utils/ios-device-sets";
@@ -16,8 +19,11 @@ import { simctlArgsForUdid } from "../utils/ios-device-sets";
 export const DEVICE_LOG_CAPTURE_NAMESPACE = "DeviceLogCapture";
 
 const MAX_BUFFERED_LINES = 20_000;
+const MAX_BUFFERED_CHARS = 8_000_000;
+const MAX_LINE_CHARS = 16_384;
 
 const START_TIMEOUT_MS = 30_000;
+const STOP_GRACE_MS = 2_000;
 
 /** How long an Android start waits for its anchor line before it starts without it. */
 const ANCHOR_TIMEOUT_MS = 3_000;
@@ -36,6 +42,11 @@ const CUT_MARKER = "<…>";
 /** Where the next capture on a device continues counting, so an older cursor never skips lines. */
 const nextCursorByDevice = new Map<string, number>();
 
+/** A UDID can arrive in either case; normalize so lookups and cursors never split by case. */
+function deviceKey(deviceId: string): string {
+  return deviceId.toLowerCase();
+}
+
 export function deviceLogCaptureRef(
   device: DeviceInfo,
   filter?: string
@@ -43,7 +54,98 @@ export function deviceLogCaptureRef(
   urn: string;
   options: { device: DeviceInfo; filter?: string };
 } {
-  return { urn: `${DEVICE_LOG_CAPTURE_NAMESPACE}:${device.id}`, options: { device, filter } };
+  return {
+    urn: `${DEVICE_LOG_CAPTURE_NAMESPACE}:${deviceKey(device.id)}`,
+    options: { device, filter },
+  };
+}
+
+/**
+ * Splits a readable stream into lines while bounding buffered bytes even when a
+ * process emits megabytes without a newline.
+ */
+class BoundedLineReader extends EventEmitter {
+  private readonly decoder = new StringDecoder("utf8");
+  private pending = "";
+  private discarding = false;
+  private closed = false;
+
+  constructor(
+    private readonly stream: Readable,
+    private readonly maxLineChars = MAX_LINE_CHARS
+  ) {
+    super();
+    this.stream.on("data", this.onData);
+    this.stream.on("end", this.onEnd);
+  }
+
+  close(): void {
+    if (this.closed) return;
+    this.closed = true;
+    this.stream.off("data", this.onData);
+    this.stream.off("end", this.onEnd);
+    this.pending = "";
+  }
+
+  private readonly onData = (chunk: Buffer | string): void => {
+    if (this.closed) return;
+    const text = typeof chunk === "string" ? chunk : this.decoder.write(chunk);
+    this.consume(text);
+  };
+
+  private readonly onEnd = (): void => {
+    if (this.closed) return;
+    const tail = this.decoder.end();
+    if (tail) this.consume(tail);
+    if (!this.discarding && this.pending.length > 0) {
+      const line = this.pending.endsWith("\r") ? this.pending.slice(0, -1) : this.pending;
+      this.pending = "";
+      this.emit("line", line);
+    }
+    this.close();
+  };
+
+  private consume(text: string): void {
+    let offset = 0;
+    while (offset < text.length && !this.closed) {
+      const nl = text.indexOf("\n", offset);
+      if (this.discarding) {
+        if (nl === -1) return;
+        this.discarding = false;
+        offset = nl + 1;
+        continue;
+      }
+      if (nl !== -1) {
+        const segment = text.slice(offset, nl);
+        const raw = this.pending + segment;
+        this.pending = "";
+        offset = nl + 1;
+        const line = raw.endsWith("\r") ? raw.slice(0, -1) : raw;
+        this.emit("line", clampLine(line, this.maxLineChars));
+      } else {
+        this.pending += text.slice(offset);
+        offset = text.length;
+        if (this.pending.length > this.maxLineChars) {
+          const line = clampLine(this.pending, this.maxLineChars);
+          this.pending = "";
+          this.discarding = true;
+          this.emit("line", line);
+        }
+      }
+    }
+  }
+}
+
+function clampLine(text: string, maxChars = MAX_LINE_CHARS): string {
+  if (text.length <= maxChars) return text;
+  return text.slice(0, maxChars - CUT_MARKER.length) + CUT_MARKER;
+}
+
+function childEnv(platform: DeviceInfo["platform"]): NodeJS.ProcessEnv {
+  if (platform !== "android") return process.env;
+  const env = { ...process.env };
+  delete env.ADB_TRACE;
+  return env;
 }
 
 function redactMessage(redact: SecretRedactor, message: string): string {
@@ -76,34 +178,52 @@ export interface DeviceLogCaptureApi {
 }
 
 /**
- * Keeps at least the last `capacity` lines. Trimming waits until twice that, so a
- * busy log does not copy the whole buffer on every line.
+ * Keeps up to `capacity` lines and `maxChars` total characters with O(1)
+ * amortized trimming via a head index, compacting only periodically.
  */
 export class LogBuffer {
   private lines: string[] = [];
+  private head = 0;
   private firstCursor: number;
+  private totalChars = 0;
 
   constructor(
     startCursor = 0,
-    private readonly capacity = MAX_BUFFERED_LINES
+    private readonly capacity = MAX_BUFFERED_LINES,
+    private readonly maxChars = MAX_BUFFERED_CHARS
   ) {
     this.firstCursor = startCursor;
   }
 
+  private count(): number {
+    return this.lines.length - this.head;
+  }
+
   append(text: string): void {
     this.lines.push(text);
-    if (this.lines.length < 2 * this.capacity) return;
-    this.dropFirst(this.lines.length - this.capacity);
+    this.totalChars += text.length;
+    if (this.count() > this.capacity) {
+      this.dropFirst(this.count() - this.capacity);
+    }
+    if (this.totalChars > this.maxChars && this.count() > 1) {
+      let drop = 0;
+      let droppedChars = 0;
+      while (this.count() - drop > 1 && this.totalChars - droppedChars > this.maxChars) {
+        droppedChars += this.lines[this.head + drop]!.length;
+        drop++;
+      }
+      this.dropFirst(drop);
+    }
   }
 
   cursor(): number {
-    return this.firstCursor + this.lines.length;
+    return this.firstCursor + this.count();
   }
 
   linesSince(since: number): { lines: LogLine[]; dropped: number } {
     const start = Math.max(since, this.firstCursor);
     const lines = this.lines
-      .slice(start - this.firstCursor)
+      .slice(this.head + (start - this.firstCursor))
       .map((text, i) => ({ cursor: start + i, text }));
     return { lines, dropped: Math.max(0, this.firstCursor - since) };
   }
@@ -114,8 +234,14 @@ export class LogBuffer {
 
   private dropFirst(count: number): void {
     if (count <= 0) return;
-    this.lines.splice(0, count);
-    this.firstCursor += count;
+    const actual = Math.min(count, this.count());
+    for (let i = 0; i < actual; i++) this.totalChars -= this.lines[this.head + i]!.length;
+    this.head += actual;
+    this.firstCursor += actual;
+    if (this.head >= this.capacity || (this.head >= 1_024 && this.head * 2 >= this.lines.length)) {
+      this.lines = this.lines.slice(this.head);
+      this.head = 0;
+    }
   }
 }
 
@@ -187,17 +313,22 @@ async function logCommand(device: DeviceInfo): Promise<LogCommand> {
  */
 function waitForStart(
   child: ChildProcess,
-  lines: readline.Interface,
-  { isStartLine, startTimeoutMs, requiresStartLine }: LogCommand
+  lines: BoundedLineReader,
+  { isStartLine, startTimeoutMs, requiresStartLine }: LogCommand,
+  signal?: AbortSignal
 ): Promise<void> {
+  if (signal?.aborted) {
+    return Promise.reject(new Error("The log capture was stopped while it started."));
+  }
   return new Promise((resolve, reject) => {
     const onLine = (text: string) => {
       if (isStartLine(text)) finish();
     };
-    const onClose = (code: number | null, signal: NodeJS.Signals | null) =>
-      finish(new Error(`the log process exited (${signal ?? `code ${code}`})`));
+    const onClose = (code: number | null, exitSignal: NodeJS.Signals | null) =>
+      finish(new Error(`the log process exited (${exitSignal ?? `code ${code}`})`));
     const onError = (err: Error) =>
       finish(new Error(`the log process failed to start: ${err.message}`));
+    const onAbort = () => finish(new Error("The log capture was stopped while it started."));
     const timer = setTimeout(
       () =>
         finish(
@@ -212,71 +343,160 @@ function waitForStart(
       child.off("close", onClose);
       child.off("error", onError);
       lines.off("line", onLine);
+      signal?.removeEventListener("abort", onAbort);
       if (err) reject(err);
       else resolve();
     };
     child.on("close", onClose);
     child.on("error", onError);
     lines.on("line", onLine);
+    signal?.addEventListener("abort", onAbort, { once: true });
   });
+}
+
+function safeTest(pattern: RegExp, text: string): boolean {
+  try {
+    return pattern.test(text);
+  } catch {
+    return false;
+  }
 }
 
 export const deviceLogCaptureBlueprint: ServiceBlueprint<DeviceLogCaptureApi, string> = {
   namespace: DEVICE_LOG_CAPTURE_NAMESPACE,
 
   getURN(deviceId: string) {
-    return `${DEVICE_LOG_CAPTURE_NAMESPACE}:${deviceId}`;
+    return `${DEVICE_LOG_CAPTURE_NAMESPACE}:${deviceKey(deviceId)}`;
   },
 
   async factory(_deps, _deviceId, options, signal) {
     const device = options?.device as DeviceInfo;
+    const key = deviceKey(device.id);
     const filter = options?.filter as string | undefined;
     const pattern = filter === undefined ? undefined : new RegExp(filter, "i");
-    const redactor = createCachedAppSecretRedactor();
-    const keeps = (text: string) => {
-      if (pattern === undefined) return true;
-      try {
-        return pattern.test(redactLogLine(redactor(), text));
-      } catch {
-        return false;
-      }
-    };
+    const redactor = createCachedAppSecretRedactor(undefined, { splitMultiline: true });
     const log = await logCommand(device);
     if (signal?.aborted) throw new Error("The log capture was stopped while it started.");
 
+    const detached = process.platform !== "win32";
     const child: ChildProcess = spawn(log.command, log.args, {
+      detached,
       stdio: ["ignore", "pipe", "pipe"],
+      env: childEnv(device.platform),
       windowsHide: true,
     });
-    const buffer = new LogBuffer(nextCursorByDevice.get(device.id) ?? 0);
+    const buffer = new LogBuffer(nextCursorByDevice.get(key) ?? 0);
     let exitReason: string | undefined;
     let stopping = false;
+    let closed = false;
+    let exited = false;
+    let escalated = false;
+    let killTimer: ReturnType<typeof setTimeout> | undefined;
     let stderr = "";
-    const lines = readline.createInterface({ input: child.stdout! });
+    const lines = new BoundedLineReader(child.stdout!);
+
+    const cleanupStreams = () => {
+      lines.close();
+      child.stdout?.destroy();
+      child.stderr?.destroy();
+    };
+
+    const hasGroup = () => detached && typeof child.pid === "number" && child.pid > 0;
+
+    const clearKillTimerIfReaped = () => {
+      if (!killTimer) return;
+      if (hasGroup() && signalGroup(child.pid!, 0)) return;
+      clearTimeout(killTimer);
+      killTimer = undefined;
+    };
+
+    const deliverSignal = (sig: NodeJS.Signals) => {
+      if (hasGroup()) {
+        signalGroup(child.pid!, sig);
+        return;
+      }
+      child.kill(sig);
+    };
+
+    const escalateKill = () => {
+      if (escalated) return;
+      escalated = true;
+      if (killTimer) {
+        clearTimeout(killTimer);
+        killTimer = undefined;
+      }
+      if (hasGroup()) {
+        if (!exited || signalGroup(child.pid!, 0)) signalGroup(child.pid!, "SIGKILL");
+      } else if (!closed) {
+        child.kill("SIGKILL");
+      }
+    };
+
     lines.on("line", (text: string) => {
-      if (!text || LOGCAT_DIVIDER.test(text) || log.isStartLine(text)) return;
-      if (keeps(text)) buffer.append(text);
+      if (stopping || !text || LOGCAT_DIVIDER.test(text) || log.isStartLine(text)) return;
+      const redacted = redactLogLine(redactor(), text);
+      if (pattern === undefined || safeTest(pattern, redacted)) buffer.append(redacted);
     });
     child.stderr!.on("data", (chunk: Buffer) => {
       stderr = (stderr + chunk.toString()).slice(-2_000);
     });
+    child.on("exit", () => {
+      exited = true;
+      clearKillTimerIfReaped();
+    });
     child.on("close", (code, exitSignal) => {
+      closed = true;
+      exited = true;
+      clearKillTimerIfReaped();
+      cleanupStreams();
       if (stopping || exitReason) return;
       exitReason = `the log process exited (${exitSignal ?? `code ${code}`}): ${stderr.trim() || "no output"}`;
     });
     child.on("error", (err) => {
+      closed = true;
+      exited = true;
+      if (killTimer) {
+        clearTimeout(killTimer);
+        killTimer = undefined;
+      }
+      cleanupStreams();
       if (!stopping) exitReason = `the log process failed to start: ${err.message}`;
     });
 
     const stop = () => {
+      if (stopping) return;
       stopping = true;
-      child.kill("SIGTERM");
+      cleanupStreams();
+      if (closed && !(hasGroup() && signalGroup(child.pid!, 0))) return;
+      deliverSignal("SIGTERM");
+      if (!closed || (hasGroup() && signalGroup(child.pid!, 0))) {
+        killTimer = setTimeout(escalateKill, STOP_GRACE_MS);
+        killTimer.unref();
+      }
     };
-    const onAbort = () => stop();
-    signal?.addEventListener("abort", onAbort, { once: true });
+
+    const stopAndWait = (): Promise<void> => {
+      stop();
+      if (closed) return Promise.resolve();
+      return new Promise((resolve) => {
+        const done = () => {
+          clearTimeout(waitTimer);
+          child.off("close", done);
+          child.off("exit", done);
+          resolve();
+        };
+        const waitTimer = setTimeout(() => {
+          escalateKill();
+          done();
+        }, STOP_GRACE_MS);
+        waitTimer.unref();
+        child.once("close", done);
+        child.once("exit", done);
+      });
+    };
 
     try {
-      await waitForStart(child, lines, log);
+      await waitForStart(child, lines, log, signal);
     } catch (err) {
       stop();
       const output = stderr.trim();
@@ -284,8 +504,6 @@ export const deviceLogCaptureBlueprint: ServiceBlueprint<DeviceLogCaptureApi, st
         `Could not start the log capture on ${device.id}: ${(err as Error).message}${output ? `. ${output}` : ""}`,
         { cause: err }
       );
-    } finally {
-      signal?.removeEventListener("abort", onAbort);
     }
 
     const api: DeviceLogCaptureApi = {
@@ -297,8 +515,8 @@ export const deviceLogCaptureBlueprint: ServiceBlueprint<DeviceLogCaptureApi, st
     };
 
     const dispose = async () => {
-      nextCursorByDevice.set(device.id, buffer.cursor());
-      stop();
+      nextCursorByDevice.set(key, buffer.cursor());
+      await stopAndWait();
     };
 
     return { api, dispose, events: new TypedEventEmitter<ServiceEvents>() };

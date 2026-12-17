@@ -1,6 +1,6 @@
 import { secretSources } from "@argent/configuration-core";
 import type { ToolContext } from "@argent/registry";
-import { secretRedactor, type SecretRedactor } from "./secrets";
+import { MIN_FRAGMENT, secretRedactor, type SecretRedactor } from "./secrets";
 import { receivedSecrets, receivedSecretsVersion } from "./received-secrets";
 import { typedSecrets, typedSecretsVersion } from "./typed-secrets";
 
@@ -33,14 +33,43 @@ export function appSecrets(ctx?: Pick<ToolContext, "clientSecrets">): AppSecret[
   return [...secrets, ...receivedSecrets(), ...typedSecrets()];
 }
 
+export interface AppRedactorOptions {
+  /**
+   * Also redact individual lines of multi-line secrets (such as PEM keys) when
+   * redacting line-oriented output like native device logs. Only lines with at
+   * least `MIN_FRAGMENT` non-whitespace characters are added, avoiding false
+   * positives on short punctuation or digits.
+   */
+  splitMultiline?: boolean;
+}
+
+function expandMultilineSecrets(secrets: readonly AppSecret[]): AppSecret[] {
+  const expanded: AppSecret[] = [];
+  for (const secret of secrets) {
+    expanded.push(secret);
+    if (!/[\r\n]/.test(secret.value)) continue;
+    for (const part of secret.value.split(/\r?\n/)) {
+      const trimmed = part.trim();
+      if (trimmed.length < MIN_FRAGMENT) continue;
+      expanded.push({ name: secret.name, value: part });
+      if (trimmed !== part) expanded.push({ name: secret.name, value: trimmed });
+    }
+  }
+  return expanded;
+}
+
 /**
  * One whole-value redactor over `secrets`, so the longest value wins where two
  * overlap. A value under 2 names is named by the first: for `appSecrets`,
  * the client, then the sources in the order a placeholder resolves, then typing.
  */
-export function appRedactorOf(secrets: readonly AppSecret[]): SecretRedactor {
+export function appRedactorOf(
+  secrets: readonly AppSecret[],
+  options: AppRedactorOptions = {}
+): SecretRedactor {
+  const source = options.splitMultiline ? expandMultilineSecrets(secrets) : secrets;
   const byValue = new Map<string, string>();
-  for (const { name, value } of secrets) {
+  for (const { name, value } of source) {
     if (value.length > 0 && !byValue.has(value)) byValue.set(value, name);
   }
   return secretRedactor(
@@ -50,8 +79,11 @@ export function appRedactorOf(secrets: readonly AppSecret[]): SecretRedactor {
 }
 
 /** A fresh redactor for `appSecrets(ctx)`. */
-export function appSecretRedactor(ctx?: Pick<ToolContext, "clientSecrets">): SecretRedactor {
-  return appRedactorOf(appSecrets(ctx));
+export function appSecretRedactor(
+  ctx?: Pick<ToolContext, "clientSecrets">,
+  options?: AppRedactorOptions
+): SecretRedactor {
+  return appRedactorOf(appSecrets(ctx), options);
 }
 
 const DEFAULT_CACHE_TTL_MS = 1_000;
@@ -62,7 +94,10 @@ const DEFAULT_CACHE_TTL_MS = 1_000;
  * immediately whenever `receivedSecrets` or `typedSecrets` changes, and
  * refreshes file/env sources after `ttlMs`.
  */
-export function createCachedAppSecretRedactor(ttlMs = DEFAULT_CACHE_TTL_MS): () => SecretRedactor {
+export function createCachedAppSecretRedactor(
+  ttlMs = DEFAULT_CACHE_TTL_MS,
+  options?: AppRedactorOptions
+): () => SecretRedactor {
   let cached: SecretRedactor | undefined;
   let cachedAt = 0;
   let cachedReceivedVersion = -1;
@@ -79,7 +114,7 @@ export function createCachedAppSecretRedactor(ttlMs = DEFAULT_CACHE_TTL_MS): () 
     ) {
       return cached;
     }
-    cached = appSecretRedactor();
+    cached = appSecretRedactor(undefined, options);
     cachedAt = now;
     cachedReceivedVersion = recVer;
     cachedTypedVersion = typVer;

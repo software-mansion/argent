@@ -87,7 +87,7 @@ export function createDeviceLogsTool(registry: Registry): ToolDefinition<Params,
       const capture = await runningCapture(registry, device);
       const end = capture.cursor();
       const { lines, dropped } = capture.linesSince(params.since ?? 0);
-      const redact = appSecretRedactor(options);
+      const redact = appSecretRedactor(options, { splitMultiline: true });
       const redacted = (line: LogLine) => ({ ...line, text: redactLogLine(redact, line.text) });
       let matching = lines;
       let show = redacted;
