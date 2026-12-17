@@ -257,10 +257,10 @@ function middleItems(
 }
 
 /**
- * The texts between each two rows of `sorted` that reach under the rows, or
- * undefined when the rows do not stack in one column or a text reaches into a
- * row past its edge. Texts beside the list, such as a sidebar's, stay put
- * while the list moves, so they do not count.
+ * The texts between each two rows of `sorted`, or undefined when the rows do
+ * not stack in one column, a text reaches into a row past its edge, or a text
+ * between them lies beside the rows, such as a sidebar's, which stays put
+ * while the list moves.
  */
 function gapTexts(
   sorted: readonly DescribeNode[],
@@ -268,15 +268,15 @@ function gapTexts(
 ): string[][] | undefined {
   const offRows = nodes.filter((o) => !sorted.some((n) => isOnRowOf(o.frame, n.frame)));
   if (offRows.some((o) => sorted.some((n) => straddles(o, n.frame)))) return undefined;
+  const column = sorted.map((n) => spanOf(n.frame, nodes)).reduce(narrowest);
   const gaps: string[][] = [];
   for (const [i, n] of sorted.slice(1).entries()) {
     const above = sorted[i]!.frame;
     const top = bottomOf(above);
     if (n.frame.y < top || !stacks(above, n.frame)) return undefined;
-    const column = widest(spanOf(above, nodes), spanOf(n.frame, nodes));
-    const inGap = (o: DescribeNode) =>
-      liesBetween(o.frame, top, n.frame.y) && overlaps(o.frame, column);
-    gaps.push(textsOf(offRows.filter(inGap)));
+    const between = offRows.filter((o) => liesBetween(o.frame, top, n.frame.y) && showsText(o));
+    if (between.some((o) => !overlaps(o.frame, column))) return undefined;
+    gaps.push(textsOf(between));
   }
   return gaps;
 }
@@ -286,19 +286,27 @@ interface Span {
   right: number;
 }
 
-/** How far across the screen `row` and the elements on it reach. */
+/** How far across the screen `row` and the texts on it reach. */
 function spanOf(row: DescribeFrame, nodes: readonly DescribeNode[]): Span {
-  const onRow = nodes
+  return nodes
+    .filter((o) => showsText(o) && isOnRowOf(o.frame, row) && o.frame.height <= 3 * row.height)
     .map((o) => o.frame)
-    .filter((f) => hasArea(f) && isOnRowOf(f, row) && f.height <= 3 * row.height);
-  return [row, ...onRow].reduce((span, f) => widest(span, { left: f.x, right: f.x + f.width }), {
-    left: row.x,
-    right: row.x + row.width,
-  });
+    .reduce((span, f) => widest(span, { left: f.x, right: f.x + f.width }), {
+      left: row.x,
+      right: row.x + row.width,
+    });
+}
+
+function showsText(n: DescribeNode): boolean {
+  return hasArea(n.frame) && textsOf([n]).length > 0;
 }
 
 function widest(a: Span, b: Span): Span {
   return { left: Math.min(a.left, b.left), right: Math.max(a.right, b.right) };
+}
+
+function narrowest(a: Span, b: Span): Span {
+  return { left: Math.max(a.left, b.left), right: Math.min(a.right, b.right) };
 }
 
 function overlaps(frame: DescribeFrame, span: Span): boolean {
@@ -318,7 +326,7 @@ function holdsCenterOf(frame: DescribeFrame, other: DescribeFrame): boolean {
 function straddles(n: DescribeNode, row: DescribeFrame): boolean {
   const overlap = Math.min(bottomOf(n.frame), bottomOf(row)) - Math.max(n.frame.y, row.y);
   const rowSized = n.frame.height <= 3 * row.height;
-  return overlap > EDGE_SLACK && rowSized && textsOf([n]).length > 0;
+  return overlap > EDGE_SLACK && rowSized && showsText(n);
 }
 
 function isOnRowOf(frame: DescribeFrame, row: DescribeFrame): boolean {

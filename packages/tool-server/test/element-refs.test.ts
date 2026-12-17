@@ -930,6 +930,46 @@ describe("element refs", () => {
       ).toBeUndefined();
     });
 
+    it("gives no ref of a deleted item to an identical item beside a sidebar with an icon on a row", () => {
+      const sidebar = [
+        node("AXStaticText", "Inbox", { x: 0.7, y: 0.38, width: 0.2, height: 0.05 }),
+        node("AXImage", "", { x: 0.7, y: 0.465, width: 0.05, height: 0.03 }),
+        node("AXStaticText", "Archive", { x: 0.7, y: 0.53, width: 0.2, height: 0.05 }),
+      ];
+      const list = (...names: string[]) =>
+        [...names.flatMap((name, i) => listItem(name, 0.1 + 0.15 * i)), ...sidebar].sort(
+          (a, b) => a.frame.y - b.frame.y
+        );
+      const text = describeText(
+        screen(...list("Order X", "Coffee", "Coffee", "Coffee", "Order B"))
+      );
+      const firstCoffee = [...text.matchAll(/\[(e\d+)\] AXButton "Delete"/g)][1]![1]!;
+      expect(
+        locatedOrNone(firstCoffee, list("Order X", "Coffee", "Coffee", "Order B"))
+      ).toBeUndefined();
+    });
+
+    it("gives no ref to a mail whose subject beside its narrow button row changed", () => {
+      const mail = (sender: string, subject: string, y: number) => [
+        node("AXStaticText", sender, { x: 0.05, y, width: 0.2, height: 0.05 }),
+        node("AXStaticText", subject, { x: 0.35, y, width: 0.6, height: 0.05 }),
+        node("AXButton", "Delete", { x: 0.05, y: y + 0.07, width: 0.2, height: 0.05 }),
+      ];
+      const inbox = (...mails: [string, string][]) =>
+        mails.flatMap(([sender, subject], i) => mail(sender, subject, 0.1 + 0.15 * i));
+      const text = describeText(
+        screen(...inbox(["Q", "s0"], ["Ann", "Lunch?"], ["Bob", "Re: Lunch?"], ["Dan", "s3"]))
+      );
+      const annDelete = [...text.matchAll(/\[(e\d+)\] AXButton "Delete"/g)][1]![1]!;
+      const later = inbox(
+        ["Eve", "s4"],
+        ["Ann", "Invoice overdue"],
+        ["Bob", "Payroll"],
+        ["Fay", "s5"]
+      );
+      expect(locatedOrNone(annDelete, later)).toBeUndefined();
+    });
+
     it("gives no ref of a top item whose text scrolled off to the item that took its place", () => {
       const topDelete = (y: number) =>
         node("AXButton", "Delete", { x: 0.05, y, width: 0.2, height: 0.05 });
