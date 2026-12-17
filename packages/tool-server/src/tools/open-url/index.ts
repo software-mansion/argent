@@ -3,6 +3,7 @@ import type { Registry, ServiceRef, ToolCapability, ToolDefinition } from "@arge
 import { dispatchByPlatform } from "../../utils/cross-platform-tool";
 import { forgettingUiOrientation } from "../../utils/ios-ui-orientation";
 import { resolveDevice } from "../../utils/device-info";
+import { isOpenableUrl } from "../../utils/launch-url";
 import { chromiumCdpRef } from "../../blueprints/chromium-cdp";
 import { macosAppRef } from "../../blueprints/macos-app";
 import { BUNDLE_ID_MESSAGE, BUNDLE_ID_PATTERN } from "../../utils/bundle-id";
@@ -26,10 +27,6 @@ function safeDestination(value: string): string {
   } catch {
     return "URL";
   }
-}
-
-function isOpenableUrl(value: string): boolean {
-  return !/^https?:/i.test(value) || URL.canParse(value);
 }
 
 const capability: ToolCapability = {
