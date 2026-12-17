@@ -48,10 +48,7 @@ import { formatErrorForAgent } from "./utils/format-error";
 import { getUpdateState, isUpdateNoteSuppressed, suppressUpdateNote } from "./utils/update-checker";
 import { isUpdatingAutomatically } from "./tools/system/update-argent";
 import { buildUpdateNote } from "./update-utils";
-import {
-  buildScreenRecordingNote,
-  getActiveScreenRecordings,
-} from "./utils/screen-recording-reminder";
+import { buildScreenRecordingNote, getScreenRecordingsOf } from "./utils/screen-recording-reminder";
 import { consumePendingSigningDetectionNote } from "./utils/ios-device/team-detect";
 import { createPreviewRouter } from "./preview";
 import { makeArtifactListRoute, makeArtifactRoute } from "./artifacts";
@@ -1450,9 +1447,9 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
           : [];
         // Per-call and never suppressed, unlike the update note: an in-flight (or
         // ended-but-unretrieved) recording still owes a `screen-recording-stop`.
-        const activeRecordings = getActiveScreenRecordings();
+        const activeRecordings = getScreenRecordingsOf(session);
         if (activeRecordings.length > 0) {
-          notes.push(buildScreenRecordingNote(activeRecordings, Date.now()));
+          notes.push(buildScreenRecordingNote(activeRecordings, Date.now(), session));
         }
         // Staged once per phone and team when keychain team detection signs the
         // on-device runner (utils/ios-device/team-detect); drained here into the
