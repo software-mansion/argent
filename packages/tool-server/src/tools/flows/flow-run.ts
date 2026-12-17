@@ -36,6 +36,7 @@ import type {
 import {
   appIdForPlatform,
   appLaunchArgs,
+  appLaunchUrl,
   authoringPlatform,
   assertSafeFlowName,
   assertValidProjectRoot,
@@ -126,6 +127,7 @@ import { isNestedOrchestratorTool } from "./flow-nested-outcome";
 import { uprightLegacyPoints } from "./flow-legacy-points";
 import { inCoordinateSpace } from "../../utils/ios-ui-orientation";
 import { toolResultVerdict } from "../../utils/tool-result-verdict";
+import { findInCauseChain } from "../../utils/format-error";
 import {
   runDirective,
   invokeOnDevice,
@@ -159,7 +161,7 @@ import {
   parseChromiumCdpPort,
   resolveDevice,
 } from "../../utils/device-info";
-import { assertSupported, MACOS_APPS_FLAG } from "../../utils/capability";
+import { assertSupported, InvalidToolInputError, MACOS_APPS_FLAG } from "../../utils/capability";
 import { FLAG_ENUM_META_KEY } from "../../utils/flag-gated-text";
 import { getTrackedMacosApp, otherWorktreeOfBuild } from "../../utils/macos-apps";
 import { createRunFlowTool as createVersion2RunFlowTool } from "./version-2/flow-run";
@@ -171,6 +173,7 @@ import {
 } from "./flow-visual";
 import type { ArtifactHandle } from "../../artifacts";
 import { SECRET_PLACEHOLDER_MARKER } from "../../utils/secrets";
+import { URL_LAUNCH_SUPPORTED, urlLaunchUnsupported } from "../../utils/launch-url";
 import { describeVega } from "../describe/platforms/vega";
 import { holdStatusBar, reassertStatusBar } from "../../utils/status-bar-pins";
 import { claimKey, claimPickedDevice, deviceClaims } from "../../utils/device-claims";
@@ -631,6 +634,55 @@ function refreshMacosDeviceKind(state: ExecState): void {
 }
 
 /**
+ * How a launch step names a platform that refuses a `url` (see
+ * urlLaunchUnsupported), and the edit of the launch map that runs the test
+ * there. A refused platform with no entry is left to restart-app's refusal.
+ */
+const URL_LAUNCH_REFUSAL: Partial<Record<string, { name: string; fix: string }>> = {
+  "macos": { name: "a Mac app", fix: "Give `macos` its own launch entry without url" },
+  "vega": { name: "Vega", fix: "Give `vega` its own launch entry without url" },
+  // The launch map has no `harmony` key: a HarmonyOS run reads `native`.
+  "harmony": { name: "HarmonyOS", fix: "A HarmonyOS run reads the `native` entry: remove its url" },
+  // An Argent Cloud simulator reads the `ios` entry, which a local simulator shares.
+  "ios-remote": {
+    name: "an Argent Cloud simulator",
+    fix: "Run this e2e test on a local simulator",
+  },
+};
+
+/**
+ * Stages of the `FailureError`s that restart-app with `url` raises before it
+ * stops the app (utils/ios-url-launch.ts, tools/launch-app/platforms/android.ts).
+ * Its pre-stop `InvalidToolInputError`s and the apksim refusal need no entry.
+ * An app that is not installed had nothing to stop, before or after the stop.
+ */
+const RESTART_STAGES_BEFORE_STOP: ReadonlySet<string> = new Set([
+  "ios_launch_url_app_container",
+  "ios_launch_url_scheme_approval",
+  "android_restart_url_not_taken",
+  "android_launch_url_not_installed",
+]);
+
+/**
+ * A sub-tool failed before it acted, anywhere in the cause chain: it refused
+ * its input (`InvalidToolInputError`), refused a `url` on apksim, or failed at
+ * one of {@link RESTART_STAGES_BEFORE_STOP}.
+ */
+export function failedBeforeActing(err: unknown): boolean {
+  return (
+    findInCauseChain(err, (e) => {
+      if (e instanceof InvalidToolInputError) return true;
+      if (!(e instanceof FailureError)) return false;
+      const signal = getFailureSignal(e);
+      return (
+        signal?.error_code === FAILURE_CODES.APKSIM_TOOL_UNSUPPORTED ||
+        RESTART_STAGES_BEFORE_STOP.has(signal?.failure_stage ?? "")
+      );
+    }) !== undefined
+  );
+}
+
+/**
  * Execute a `launch` step: start the app from a clean state — terminate and
  * relaunch via `restart-app`, so a copy left running by a prior run can't leak
  * state in — then settle and wait for the platform's flow tree source to serve
@@ -661,6 +713,24 @@ async function runLaunch(state: ExecState, app: Launch): Promise<DirectiveOutcom
       reason: `no app id declared for platform "${authoringPlatform(device.platform)}" — add a launch entry for it`,
     };
   }
+  const key = authoringPlatform(device.platform);
+  // A `native` entry can carry a URL to a platform that cannot start an app
+  // with one, and an Argent Cloud simulator reads the `ios` entry. restart-app
+  // refuses these too; this names the launch entry to change instead of the
+  // tool's parameter. Nothing is stopped yet.
+  const url = appLaunchUrl(app, device.platform);
+  const noUrlOn =
+    url !== undefined && urlLaunchUnsupported(device.platform)
+      ? URL_LAUNCH_REFUSAL[device.platform]
+      : undefined;
+  if (noUrlOn !== undefined) {
+    return {
+      ok: false,
+      reason:
+        `launch with a url is not supported on ${noUrlOn.name}. ${URL_LAUNCH_SUPPORTED} ` +
+        noUrlOn.fix,
+    };
+  }
   // The previous app is terminating and the new one has not started, so a
   // failed or aborted launch must not leave the old target behind.
   const before = { treeTarget: state.treeTarget, appStarted: state.appStarted };
@@ -668,7 +738,6 @@ async function runLaunch(state: ExecState, app: Launch): Promise<DirectiveOutcom
   state.appStarted = true;
   // An `{ app, args }` entry's args reach only its own platform. A Mac app
   // declared without args gets none, not the arguments of its last start.
-  const key = authoringPlatform(device.platform);
   const launchArgs =
     key === "ios"
       ? appLaunchArgs(app, "ios")
@@ -680,11 +749,19 @@ async function runLaunch(state: ExecState, app: Launch): Promise<DirectiveOutcom
     restart = await invokeOnDevice(env, "restart-app", {
       bundleId,
       ...(launchArgs ? { launchArgs } : {}),
+      ...(url !== undefined ? { url } : {}),
     });
   } catch (err) {
     // A cancellation makes the sub-tool reject; that rejection is the abort,
     // not an app failure, so it must not be attributed to restart-app.
     if (signal?.aborted) return ABORTED_OUTCOME;
+    // restart-app failed before it stopped anything, so the app in front is
+    // the one before.
+    if (failedBeforeActing(err)) {
+      state.treeTarget = before.treeTarget;
+      state.appStarted = before.appStarted;
+      return { ok: false, reason: `restart-app failed: ${errMsg(err)}` };
+    }
     // It may have stopped the app before it failed.
     return {
       ok: false,
@@ -1835,7 +1912,8 @@ Fails before the first step if a recording of the test is still open (call \`e2e
       resolveScriptEnv(runVars, params.project_root, ctx?.clientSecrets);
       // Every var is known now, so a reference to one nobody sets is an
       // authoring mistake, refused before step 1 rather than halfway through.
-      const unsetVar = unsetVarRefusal(flow, flowName, mergeScriptEnv(flow.vars, runVars));
+      const runFileVars = mergeScriptEnv(flow.vars, runVars);
+      const unsetVar = unsetVarRefusal(flow, flowName, runFileVars);
       if (unsetVar) throw preflightFailure(unsetVar);
       // A nested run continues the run stack of the flows that run it
       // (`ctx.flowStack`, from the `tool:` step that started it), so the cycle
@@ -1924,6 +2002,14 @@ Fails before the first step if a recording of the test is still open (call \`e2e
       // The device the run STARTS on — `state.device` moves when a chromium
       // launch boots one, so the status-bar restore below must not follow it.
       const device = resolved.device;
+      // The device decides which launch entry runs, and so which launch url
+      // vars the run needs: the check above counted only those every entry needs.
+      const unsetLaunchVar =
+        device && unsetVarRefusal(flow, flowName, runFileVars, device.platform);
+      if (unsetLaunchVar) {
+        if (resolved.booted) await teardownBootedChromium(registry, resolved.booted);
+        throw preflightFailure(unsetLaunchVar);
+      }
       let endClaim: (() => void) | undefined;
       try {
         endClaim =
@@ -2766,7 +2852,12 @@ async function execSteps(state: ExecState, steps: FlowStep[], scope: StepScope):
     if (typesSecret(step)) state.secret.typed = true;
     let leaf: typeof step;
     try {
-      leaf = resolveStepReferences(step, state.output.doc, scopeVars(state, scope));
+      leaf = resolveStepReferences(
+        step,
+        state.output.doc,
+        scopeVars(state, scope),
+        state.device?.platform
+      );
       if (typesSecret(leaf)) state.secret.typed = true;
     } catch (err) {
       if (!(err instanceof StepReferenceError)) throw err;
@@ -3017,7 +3108,12 @@ async function execWhenStep(
   const inner = childScope(scope);
   let step: typeof authored;
   try {
-    step = resolveStepReferences(authored, state.output.doc, scopeVars(state, scope));
+    step = resolveStepReferences(
+      authored,
+      state.output.doc,
+      scopeVars(state, scope),
+      state.device?.platform
+    );
   } catch (err) {
     if (!(err instanceof StepReferenceError)) throw err;
     pushReport(state, { ...unresolved, status: "error", reason: escapeInline(err.message) });
@@ -3151,7 +3247,8 @@ async function execRunStep(
   const unsetVar = fragmentUnsetVarProblem(
     fragment,
     target,
-    mergeScriptEnv(fileVars, state.runVars)
+    mergeScriptEnv(fileVars, state.runVars),
+    state.device?.platform
   );
   if (unsetVar) return fail(unsetVar);
 

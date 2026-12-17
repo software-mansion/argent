@@ -20,12 +20,21 @@ const UNSUPPORTED: Partial<Record<DeviceInfo["platform"], string>> = {
   "ios-remote": "Argent Cloud simulators",
 };
 
+/** Where an app can start with `url`, as a refusal says it. */
+export const URL_LAUNCH_SUPPORTED =
+  "It works on iOS and tvOS simulators, physical iPhones, and Android.";
+
+/** Whether `url` is refused on the platform. */
+export function urlLaunchUnsupported(platform: string): boolean {
+  return Object.hasOwn(UNSUPPORTED, platform);
+}
+
 function assertUrlSupported(device: DeviceInfo): void {
   const name = UNSUPPORTED[device.platform];
   if (!name) return;
   throw new InvalidToolInputError(
-    `Launching with \`url\` is not supported on ${name}. It works on iOS and tvOS simulators, ` +
-      "physical iPhones, and Android. Launch without `url`.",
+    `Launching with \`url\` is not supported on ${name}. ${URL_LAUNCH_SUPPORTED} ` +
+      "Launch without `url`.",
     { failure_stage: "launch_url_platform", error_kind: "unsupported" }
   );
 }
