@@ -63,7 +63,7 @@ const zodSchema = z.object({
     .min(1)
     .optional()
     .describe(
-      "Deep link such as acme://orders/42. Opens in the running app or starts it. Supports {{secret:NAME}}. Use on local iOS/tvOS simulators, physical iPhones, or Android except apksim. On simulators, launchArgs requires a custom scheme and the Argent launch helper."
+      "Deep link such as acme://orders/42. Use instead of `open-url` with `bundleId` when you need `launchArgs` or Android `activity`. Supports {{secret:NAME}}. Use on local iOS/tvOS simulators, physical iPhones, or Android except apksim. On simulators, launchArgs requires a custom scheme and the Argent launch helper."
     ),
 });
 

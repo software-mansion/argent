@@ -603,6 +603,8 @@ An Android app that starts from a non-launcher activity has no `launch:` form. R
 
 On Android, a slow cold start can take longer than Android waits for the first screen of the app (10 seconds on most devices). Then the `launch` step passes with a warning, and the app can still be starting. Put an `await` for an element of the first screen after the `launch` step. For details, see [`launch-app` and `restart-app` on Android](/docs/reference/tools#devices-and-apps).
 
+A step can pass with a warning. `launch` and `tool: restart-app` show the tool’s `note` as a warning. On local Apple simulators and Android, `tool: launch-app` and `tool: open-url` with a target app do the same. On Mac apps and physical iPhones, these two tools keep the note in the step result.
+
 #### Launch with a deep link
 
 In any file version, add `url` to `ios`, `android`, or `native` to restart the app with a deep link. Use `await` to check that the destination screen appears.
@@ -625,6 +627,30 @@ Argent resolves references only in the URL for the current platform. It checks t
 - On Android, the link goes directly to the package. A successful launch does not confirm App Links verification.
 
 See [Deep links](/docs/reference/tools#deep-links) for scheme registration and troubleshooting.
+
+#### Send a link to the running app
+
+Wait for the app to start, then use `tool: open-url` to send a link without restarting it. For example, a running React Native app receives a `url` event. At startup, the app can read the link with `Linking.getInitialURL()`.
+
+```yaml
+- launch: com.acme.app
+- await: { visible: { id: home } }
+- tool: open-url
+  args: { url: "acme://orders/42" }
+- await: { visible: { id: order-42 } }
+```
+
+Set `bundleId` in `args` to target an app for this link only. Later steps still check the app that the test launched. Physical iPhones require `bundleId` for custom schemes.
+
+If you omit `bundleId` on Android or a local Apple simulator, Argent uses these rules.
+
+- For a custom scheme, Argent first tries the app from the last `launch`, `tool: launch-app`, or `tool: restart-app` step.
+- The system chooses the app if the test has not launched one. It also chooses if the app no longer exists or does not accept the link.
+- The system always handles HTTP and HTTPS links. On Apple simulators, it also handles `sms` and `maps` links.
+
+On Apple simulators, only version 3 tests select the last app automatically. Versions 1 and 2 pass the step to [`open-url`](/docs/reference/tools#open-a-url) as written. A fragment uses the calling test’s version and last launched app. Record the fragment after launching that app.
+
+On a local iOS simulator, an “Open in …?” prompt can leave the link unopened even when the step passes. Version 3 reports a warning. Check the app name, then add a `tap` step on a button of the prompt: `tap: { text: Open }` opens the link, and `tap: { text: Cancel }` cancels it. If the link opens another app, switch to that app with a `tool: launch-app` step before you check it. In versions 1 and 2, the runner does not see the prompt, so answer it with a `tool: alert` step.
 
 ### Launch a Mac app
 

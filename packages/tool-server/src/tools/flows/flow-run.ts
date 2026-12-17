@@ -175,6 +175,7 @@ import type { ArtifactHandle } from "../../artifacts";
 import { SECRET_PLACEHOLDER_MARKER } from "../../utils/secrets";
 import { URL_LAUNCH_SUPPORTED, urlLaunchUnsupported } from "../../utils/launch-url";
 import { describeVega } from "../describe/platforms/vega";
+import { isIosSimulatorAppleAppScheme, isWebScheme, urlScheme } from "../../utils/url-schemes";
 import { holdStatusBar, reassertStatusBar } from "../../utils/status-bar-pins";
 import { claimKey, claimPickedDevice, deviceClaims } from "../../utils/device-claims";
 
@@ -479,6 +480,100 @@ const FOREGROUND_CHANGING_TOOLS = new Set([
   "open-url",
   "button",
 ]);
+
+/**
+ * Failure stages of a URL launch refused before anything reached the app,
+ * because the named app does not take the link as written: the app does not
+ * declare the scheme, the launch helper does not take the URL, or no activity
+ * of the app accepts the intent. A routed `tool: open-url` step that fails
+ * with one runs again as written. Exported for tests.
+ */
+export const URL_NOT_ACCEPTED_STAGES: ReadonlySet<string> = new Set([
+  "ios_launch_url_scheme_undeclared",
+  "ios_launch_url_helper_invalid_url",
+  "android_launch_url_unresolved",
+]);
+
+/**
+ * Stages that, with the error kind `not_found`, say the pinned app is not
+ * installed, such as after a `tool: uninstall-app` step. The link then goes to
+ * the system, as before the app was launched. The iOS stage is also a failed
+ * read of an installed app, which is not this case.
+ */
+const APP_NOT_INSTALLED_STAGES: ReadonlySet<string> = new Set([
+  "ios_launch_url_app_container",
+  "android_launch_url_not_installed",
+]);
+
+/**
+ * A routed `open-url` call failed before the link reached the app, so the step
+ * runs as written. Exported for tests.
+ */
+export function sendAsWritten(err: unknown): boolean {
+  const signal = getFailureSignal(err);
+  const stage = signal?.failure_stage ?? "";
+  return (
+    URL_NOT_ACCEPTED_STAGES.has(stage) ||
+    (signal?.error_kind === "not_found" && APP_NOT_INSTALLED_STAGES.has(stage))
+  );
+}
+
+/**
+ * The app a `tool: open-url` step that names no `bundleId` sends its link to:
+ * the launch pin, for a custom scheme, on an iOS or tvOS simulator or Android,
+ * where `open-url` checks that the app takes the link (see
+ * {@link URL_NOT_ACCEPTED_STAGES}). There the app gets no system prompt and
+ * keeps running. An `http(s)` link is left to the system's routing, as a link
+ * a user opens. So is an `sms` or `maps` link on an iOS simulator: Messages or
+ * Maps takes it there, also from an app that declares the scheme, while a
+ * launch would hand it to that app. A physical iPhone cannot check the scheme,
+ * and would start the pinned app with any link, so the step runs there as
+ * written. Exported for tests.
+ */
+export function pinnedUrlReceiver(
+  toolName: string,
+  args: Record<string, unknown>,
+  device: DeviceInfo | null | undefined,
+  pinned: string | undefined
+): string | undefined {
+  if (!pinned || toolName !== "open-url" || args.bundleId !== undefined) return undefined;
+  const iosSimulator = device?.platform === "ios" && device.kind === "simulator";
+  if (!iosSimulator && device?.platform !== "android") return undefined;
+  const scheme = typeof args.url === "string" ? urlScheme(args.url) : undefined;
+  if (!scheme || isWebScheme(scheme)) return undefined;
+  if (iosSimulator && isIosSimulatorAppleAppScheme(scheme)) return undefined;
+  return pinned;
+}
+
+/**
+ * The note of an app start or link that a step shows as its warning, for the
+ * `launch` directive and for `tool:` steps alike: news about this start, not
+ * advice. A `restart-app` note always tells how the start went: a system alert
+ * shows over the app, Android stopped waiting before the first frame, argent
+ * quit its own copy of a Mac app, or the new process showed no window.
+ * `launch-app` and `open-url` with `bundleId` bring the same news on an iOS or
+ * tvOS simulator and on Android. Their notes on a Mac app and a physical
+ * iPhone are advice: the app already ran, the iPhone's signing, a link that
+ * opens in Safari. An `open-url` result with `pendingAlert` is news on every
+ * path, also a step run as written: a system prompt holds the link, so it has
+ * not opened. Exported for tests.
+ */
+export function launchNoteWarning(
+  toolName: string,
+  args: unknown,
+  result: unknown,
+  device: DeviceInfo | null | undefined
+): string | undefined {
+  const note = (result as { note?: unknown } | null)?.note;
+  if (typeof note !== "string" || !note) return undefined;
+  if (toolName === "restart-app") return note;
+  if (toolName !== "launch-app" && toolName !== "open-url") return undefined;
+  if (toolName === "open-url" && (result as { pendingAlert?: unknown }).pendingAlert) return note;
+  const { bundleId } = (args ?? {}) as { bundleId?: unknown };
+  if (typeof bundleId !== "string" || !device) return undefined;
+  if (isIosPhysicalDevice(device)) return undefined;
+  return device.platform === "ios" || device.platform === "android" ? note : undefined;
+}
 
 /**
  * Poll until the Vega automation toolkit — the only tree source on Vega —
@@ -794,11 +889,9 @@ async function runLaunch(state: ExecState, app: Launch): Promise<DirectiveOutcom
   if (signal?.aborted) return ABORTED_OUTCOME;
   if (gate) return { ok: false, reason: gate, acted: `restarted ${bundleId}` };
   state.treeTarget = { bundleId };
-  // A Mac app's note: argent force-quit its own copy, or the new process
-  // showed no window in time. An Android app's note: Android stopped waiting
-  // before the app drew its first frame. The launch worked either way.
+  // The launch worked; its note says how (see launchNoteWarning).
   const warnings = [
-    (restart as { note?: string } | null)?.note,
+    launchNoteWarning("restart-app", { bundleId, url }, restart, device),
     networkCaptureWarning(state, bundleId, restart),
   ];
   // Host mode only: in client mode `projectRoot` is a path on the client, which
@@ -3354,6 +3447,36 @@ async function runScriptStep(
   };
 }
 
+/**
+ * Runs a `tool:` step's tool. With a `receiver` (see {@link pinnedUrlReceiver})
+ * the call goes to that app first; when the app does not take the link or is
+ * not installed, the step runs again as the file wrote it, unless the run was
+ * cancelled. `routedTo` names the app only when the routed call returned.
+ */
+async function invokeToolStep(
+  state: ExecState,
+  toolName: string,
+  args: Record<string, unknown>,
+  extra: Parameters<typeof invokeSubTool>[4],
+  receiver: string | undefined
+): Promise<{ result: unknown; routedTo?: string }> {
+  const { registry, ctx, signal } = state;
+  if (!receiver) return { result: await invokeSubTool(registry, ctx, toolName, args, extra) };
+  try {
+    const result = await invokeSubTool(
+      registry,
+      ctx,
+      toolName,
+      { ...args, bundleId: receiver },
+      extra
+    );
+    return { result, routedTo: receiver };
+  } catch (err) {
+    if (signal?.aborted || !sendAsWritten(err)) throw err;
+    return { result: await invokeSubTool(registry, ctx, toolName, args, extra) };
+  }
+}
+
 type LeafStep = Exclude<FlowStep, BlockStep | { kind: "run" }>;
 
 /**
@@ -3476,7 +3599,7 @@ async function execLeafStep(
     target: stepTarget(step),
     ...depthOf(scope),
   } as const;
-  const { registry, ctx, device, signal } = state;
+  const { registry, device, signal } = state;
 
   switch (step.kind) {
     case "echo":
@@ -3636,7 +3759,7 @@ async function execLeafStep(
       // the cleanup-flow case `bindDeviceArgs` guards by keeping whatever the
       // recording scoped — as it does with a device resolved, unless the caller
       // named it.
-      const args = bindDeviceArgs(
+      let args = bindDeviceArgs(
         registry,
         step.name,
         device?.id ?? "",
@@ -3697,14 +3820,28 @@ async function execLeafStep(
           nestedRunArgs(state, step.name, args)
         );
         invoked = true;
-        const result = await invokeSubTool(registry, ctx, step.name, prepared.args, {
+        const invokeExtra = {
           ...(prepared.fileInputs ? { fileInputs: prepared.fileInputs } : {}),
           // The two tools that can start a nested run continue this run's
           // stack, so a flow that runs itself stops at the cycle guard.
           ...(FLOW_STARTING_TOOLS.has(canonicalToolId(step.name))
             ? { flowStack: scope.runStack, flowSecret: state.secret }
             : {}),
-        });
+        };
+        const { result, routedTo } = await invokeToolStep(
+          state,
+          step.name,
+          prepared.args,
+          invokeExtra,
+          pinnedUrlReceiver(step.name, prepared.args, device, state.treeTarget?.bundleId)
+        );
+        if (routedTo) args = { ...args, bundleId: routedTo };
+        // A tool may resolve once the run is cancelled, with its check cut
+        // short: the in-front wait of a link returns without a verdict. That
+        // is the abort, as the catch below reports it, not a pass.
+        if (signal?.aborted) {
+          return { ...base, status: "skip", tool: step.name, reason: ABORTED_OUTCOME.reason };
+        }
         // A tool that reports its failure in a result it returns instead of
         // throwing would otherwise count as a passing step (#606).
         const verdict = toolResultVerdict(step.name, result);
@@ -3740,6 +3877,9 @@ async function execLeafStep(
           // A launch in the nested run updates the record, not this run's device.
           refreshMacosDeviceKind(state);
         }
+        // The app's news, by the rule `launch` uses.
+        const note = launchNoteWarning(step.name, args, result, device);
+        if (note) warning = warning ? `${note} ${warning}` : note;
         return {
           ...base,
           status: "pass",

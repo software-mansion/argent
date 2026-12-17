@@ -131,7 +131,7 @@ On Android, `launch-app` and `restart-app` start the app with `am start -W`. And
 
 On a local iOS simulator, `boot-device` fails if `simctl list` does not answer within 10 seconds, because Argent cannot read the state of the simulator. In that case, `list-devices` returns a note that says that the list can be incomplete.
 
-On a local iOS simulator, the first time a custom URL scheme opens an app, iOS can show an “Open in …?” prompt before it opens the URL. In that case, `open-url` returns `opened: false` and a `pendingAlert` with the title and buttons of the prompt. Answer it with `gesture-tap` using the attached element tree (or call `describe` first if none is attached; CLI and SDK callers can also use `alert`). On Android, when more than one app handles a URL, Android shows a list of apps to choose from, and `open-url` still returns `opened: true`.
+For app selection and system prompts, see [Open a URL](#open-a-url).
 
 On Chromium, `open-url` fails when the URL does not load a page, start a download, or run as a `javascript:` URL. Examples are a URL with no scheme, an unknown scheme, `tel:`, `mailto:`, a host that does not resolve, a response with no content, and a navigation that a `beforeunload` handler on the current page cancels. An HTTP error status such as 404 does not make the tool fail, even when Chromium shows its own error page for it. In headless Chrome, a 401 that asks for credentials makes the tool fail.
 
@@ -294,6 +294,19 @@ Argent sends a `VIEW` intent to the specified package. If the link fails, check 
 If several activities match, Android can show a chooser and the tool fails. Press Back to close the chooser and retry with `activity`. If the link started a task with a standard-mode activity, Android can bring that task forward without sending the link again.
 
 Android can deliver HTTPS links to the package even if the domain is unverified. Use `open-url` without an app ID to check which app Android selects.
+
+#### Open a URL
+
+Use `open-url` to open a link without restarting the app. On local Apple simulators and Android, omit `bundleId` to let the system choose the app. An [E2E test](/docs/reference/e2e-yaml#send-a-link-to-the-running-app) can choose the app automatically.
+
+To target an app, set `bundleId` to its bundle ID or Android package name. On local Apple simulators and Android, the same [deep link rules](#deep-links) apply as for `launch-app` with `url`. Argent starts the app if necessary.
+
+- On local Apple simulators, the app must declare the custom scheme. For HTTP and HTTPS, the system still selects the app. On iOS, Argent checks that the specified app comes to the foreground.
+- On Android, `bundleId` bypasses App Links verification. Without `bundleId`, `opened: true` can mean Android is waiting for you to choose an app.
+- On a physical iPhone, specify `bundleId` for custom schemes. HTTP and HTTPS links default to Safari. The receiving app becomes the active app for automation.
+- On Argent Cloud simulators, omit `bundleId`. Otherwise, the tool fails before it opens the link.
+
+On a local iOS simulator, the system can ask “Open in …?” before opening a custom link. If `open-url` detects this prompt, it returns `opened: false` even with `bundleId`. `pendingAlert` lists the title and buttons. Check the app name, then answer the prompt with `gesture-tap` using the attached element tree, or call `describe` first if none is attached. CLI and SDK callers can also use `alert`.
 
 ### Accessibility on a pre-booted iOS simulator
 

@@ -49,7 +49,7 @@ export function isOpenableUrl(value: string): boolean {
  * refuses it. Checked once placeholders are resolved, since one can stand for
  * the host. `shown` is the value as the caller wrote it, placeholders unresolved.
  */
-function assertHasScheme(url: string, shown: string): void {
+export function assertHasScheme(url: string, shown: string): void {
   if (!urlScheme(url)) {
     throw new InvalidToolInputError(
       `\`url\` '${shown}' has no scheme. A URL needs one, such as myapp://path or https://.`,

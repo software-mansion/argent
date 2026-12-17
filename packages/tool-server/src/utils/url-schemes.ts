@@ -18,6 +18,17 @@ export function isWebScheme(scheme: string): boolean {
   return scheme === "http" || scheme === "https";
 }
 
+const IOS_SIMULATOR_APPLE_APP_SCHEMES = new Set(["sms", "maps"]);
+
+/**
+ * A scheme that Messages or Maps takes on an iOS simulator, also when another
+ * app declares it. The simulator has no Mail, Phone, or FaceTime, so it offers
+ * a `mailto`, `tel`, or `facetime` link to the app that declares the scheme.
+ */
+export function isIosSimulatorAppleAppScheme(scheme: string): boolean {
+  return IOS_SIMULATOR_APPLE_APP_SCHEMES.has(scheme);
+}
+
 /**
  * The URL schemes an app bundle's Info.plist declares in CFBundleURLTypes,
  * lowercased. Throws when the file cannot be read, so a read failure is not
