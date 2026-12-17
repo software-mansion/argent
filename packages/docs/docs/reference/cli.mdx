@@ -145,7 +145,9 @@ The value is a device ID from `list-devices` (for example, an iOS simulator UDID
 A flag or a field in `--args` takes precedence over the variable.
 If the call passes a common misspelling of the device flag, `argent run` exits with code 2 and does not use the variable.
 It catches `--udid` and `--device_id` in another case or with other separators (for example, `--device-id` or `--UDID`), the flags `--device`, `--serial`, `--id`, and `--uuid`, and any of these typed with one dash, an en dash, or an em dash.
-`argent run` does not use the variable for an optional device field (such as `--udid` of `boot-device`) or for a tool without a device field.
+`boot-device` also uses the variable as `--udid` when the call passes no target (such as `--avdName`), no Android emulator or Electron option (such as `--port`), and no stray argument.
+An Android emulator still boots through `--avdName`.
+`argent run` does not use the variable for another optional device field or for a tool without a device field.
 `argent e2e` does not read `ARGENT_UDID`.
 
 ```bash
@@ -344,5 +346,5 @@ The client is part of the Argent install:
   - `status` fails for a different reason.
   - `ARGENT_CLOUD_SESSION` is not a valid session name.
   - The path of the daemon socket is longer than 103 bytes, because `HOME` or the session name is too long.
-- `argent doctor --verbose` also shows the client and its version, and whether you are logged in when the client daemon is running. `argent doctor` does not start the client daemon. But the login check is a client command: it hands a daemon from an older client to Argent’s client, and it starts a new daemon if the daemon stops during the check.
+- `argent doctor --verbose` shows the client version. If the daemon answers, the report also shows the login state, including pending sign-in. The client can take over an older daemon during this check. If the daemon stops during the check, `status` can renew the saved sign-in.
 - `argent uninstall` removes the client with Argent. It leaves a standalone `argent-cloud` install alone.

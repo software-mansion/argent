@@ -29,7 +29,7 @@ Argent includes the Argent Cloud CLI. Run it as `argent cloud`. Without Argent, 
 | Command                            | Description                                                                                                                                                                                                                                   |
 | ---------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `argent cloud login`               | Log in without reserving a session. See the options below. The CLI prints `Logged in.` or `Logged in as <PRINCIPAL>.`                                                                                                                         |
-| `argent cloud logout`              | Release every session that the login holds and log out. The command also ends and deletes a saved sign-in. It prints `Logged out.` and never fails                                                                                            |
+| `argent cloud logout`              | Release every session that the login holds and log out. The command deletes the saved sign-in for all daemon names on this server, even after an API-key login                                                                                |
 | `argent cloud acquire`             | Reserve a session. The command accepts `--platform <ios\|android>` (default `ios`), Android configuration options, `--timeout <SECS>`, `--no-wait`, and `--json`                                                                              |
 | `argent cloud configs`             | Print available Android emulator presets and API levels. The command accepts `--platform android` and `--json`                                                                                                                                |
 | `argent cloud release`             | Release a session and stay logged in. The command accepts `--lease <LEASE>`, `--all`, and `--json`. When you hold more than one session, use `--lease <LEASE>` to select the session                                                          |
@@ -38,15 +38,21 @@ Argent includes the Argent Cloud CLI. Run it as `argent cloud`. Without Argent, 
 | `argent cloud status`              | Print the server URL, the account, the expiration time of a saved sign-in, and the sessions of the current daemon. With `--json`, the output also lists the platforms that your account can use                                               |
 | `argent cloud stream-info [UDID]`  | Print the screen-stream endpoint, certificate fingerprint, token, and WebSocket URL when available. Pass `<UDID>` for an iOS simulator. The command accepts `--lease <LEASE>` and `--json`                                                    |
 | `argent cloud keepalive [TIME]`    | Reset the idle timeout of the daemon. Without `TIME`, the CLI sends one ping and exits. With `TIME` (`90s`, `30m`, `2h`, or a number of seconds), the CLI sends a ping every 5 seconds for that duration. The CLI rejects `0` and other units |
-| `argent cloud daemon stop`         | Stop the background daemon. The command releases every session of the daemon and logs you out. It keeps a saved sign-in and prints `Daemon stopped.`                                                                                          |
+| `argent cloud daemon stop`         | Stop the background daemon. The command releases every session of the daemon. It ends an API-key login but keeps a saved account sign-in                                                                                                      |
 
-`login` accepts these options:
+The table lists the options for `login`. The `--wait`, `--background`, and `--no-browser` options require CLI 1.8.0 or later. The `--name` option and automatic sign-in after a restart require 1.9.0 or later.
 
 | Option            | Description                                                                                                                                                                             |
 | ----------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `--api-key <KEY>` | The API key. Without the option, `login` reads `ARGENT_CLOUD_API_KEY`. The shell history keeps the key, so prefer the variable. A bare `--api-key` asks for the key and hides the input |
+| `--name <NAME>`   | Set the computer name for a new browser sign-in. Otherwise, the CLI asks for a name in a terminal and uses the default in the background                                                |
+| `--wait`          | Wait for browser approval even without a terminal. You cannot combine this option with `--background`                                                                                   |
+| `--background`    | Print the link and confirmation code and let the daemon wait for approval. The CLI uses this option by default without a terminal                                                       |
+| `--no-browser`    | Print the link without opening a browser                                                                                                                                                |
 
-Without `--api-key` and without `ARGENT_CLOUD_API_KEY`, `login` in a terminal signs you in with your dashboard account through the browser, or uses the saved sign-in from an earlier `login`. See [Sign in with your account](/docs/cloud/fundamentals/installation#sign-in-with-your-account). In CI (`CI` set) or without a terminal—for example, in a script or an agent—`login` never opens the browser. With no other credential, it exits with a usage error.
+Without an API key or another credential, `login` uses your saved account sign-in. If necessary, the CLI asks you to [sign in with your account](/docs/cloud/fundamentals/installation#sign-in-with-your-account). A nonempty `CI` variable disables browser sign-in and automatic restoration, even with `CI=false`. Supply a separate credential in CI.
+
+In a terminal, `login` waits for approval by default. For a [background sign-in](/docs/cloud/fundamentals/installation#sign-in-through-an-agent-without-a-terminal), check `argent cloud status --json`. The `pending_login` field indicates that the daemon still waits for approval.
 
 `acquire` accepts these options:
 
@@ -196,12 +202,14 @@ Every `ARGENT_CLOUD_*` environment variable also accepts its older name when the
 
 ## Exit codes
 
-| Code              | Meaning                                                                                             |
-| ----------------- | --------------------------------------------------------------------------------------------------- |
-| `0`               | Success                                                                                             |
-| `1`               | A client error. The CLI prints `error: <message>` and, when available, `  hint: <advice>` on stderr |
-| `2`               | Invalid arguments, or `login` has no server URL. Pass `--server <URL>` or set `ARGENT_CLOUD_URL`    |
-| The `simctl` code | Under `argent cloud simctl`, the exit code of `simctl` on the simulator host                        |
+| Code              | Meaning                                                                                                  |
+| ----------------- | -------------------------------------------------------------------------------------------------------- |
+| `0`               | Success. With an active login, `status` can also report a pending sign-in                                |
+| `1`               | A client error. The CLI prints `error: <message>` and, when available, `  hint: <advice>` on stderr      |
+| `2`               | Invalid arguments, a missing server URL, or a missing credential when the CLI cannot use browser sign-in |
+| `3`               | `login` started a background sign-in, or `status` reports pending approval without an active login       |
+| `130`             | You pressed Ctrl-C while `login` waited for browser approval                                             |
+| The `simctl` code | Under `argent cloud simctl`, the exit code of `simctl` on the simulator host                             |
 
 When the receiving program closes the pipe (for example, `head`), the CLI also stops the remote command.
 

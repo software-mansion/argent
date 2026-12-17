@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import type { DescribeFrame } from "../src/tools/describe/contract";
-import { adaptAndroidTree } from "../src/tools/ui-tree/android";
+import { adaptAndroidScreen } from "../src/tools/ui-tree/android";
 import type { UiTree, UiTreeNode } from "../src/tools/ui-tree/index";
 import {
   findAndroidAlert,
@@ -22,7 +22,7 @@ function node(attrs: Record<string, string>, children = ""): string {
 
 function android(...windows: string[]) {
   const xml = `<?xml version="1.0" encoding="UTF-8"?><hierarchy rotation="0">${windows.join("")}</hierarchy>`;
-  return adaptAndroidTree({ xml, truncated: false, ...V2 }, SCREEN);
+  return adaptAndroidScreen({ xml, truncated: false, ...V2 }, SCREEN);
 }
 
 const button = (id: string, text: string, bounds: string) =>
@@ -134,7 +134,7 @@ describe("findAndroidAlert", () => {
     expect(pickButton(alert, "dismiss").label).toBe("Don’t allow");
   });
 
-  it("reads an app AlertDialog by its ids and maps button1 and button2", () => {
+  it("reads an app AlertDialog by its ids, accepts with button1 and dismisses with back", () => {
     const alert = findAndroidAlert(android(appDialog, appWindow))!;
     expect(alert).toMatchObject({
       title: "Delete note?",
@@ -143,7 +143,132 @@ describe("findAndroidAlert", () => {
       source: "app",
     });
     expect(pickButton(alert, "accept").label).toBe("DELETE");
-    expect(pickButton(alert, "dismiss").label).toBe("KEEP");
+    expect(pickButton(alert, "dismiss")).toMatchObject({ label: "back", key: "back" });
+  });
+
+  it("never dismisses with button2 or accepts with button1 when its label reads the other way", () => {
+    const dialog = (negative: string, positive: string) =>
+      node(
+        {
+          "class": "android.widget.FrameLayout",
+          "window-type": "1",
+          "package": "com.example",
+          "bounds": "[72,900][1008,1500]",
+        },
+        text("android:id/alertTitle", "Your changes have not been saved", "[130,950][950,1020]") +
+          button("android:id/button2", negative, "[560,1380][760,1480]") +
+          button("android:id/button1", positive, "[780,1380][980,1480]")
+      );
+    const discard = findAndroidAlert(android(dialog("Discard", "Save"), appWindow))!;
+    expect(pickButton(discard, "dismiss").label).toBe("back");
+    expect(pickButton(discard, "accept").label).toBe("Save");
+
+    const localized = findAndroidAlert(android(dialog("Abbrechen", "OK"), appWindow))!;
+    expect(pickButton(localized, "dismiss").label).toBe("back");
+
+    const reversed = findAndroidAlert(android(dialog("Delete", "Cancel"), appWindow))!;
+    expect(pickButton(reversed, "dismiss").label).toBe("Cancel");
+    expect(() => pickButton(reversed, "accept")).toThrow('Buttons: "Delete", "Cancel".');
+
+    const keepEditing = findAndroidAlert(android(dialog("Discard", "Keep editing"), appWindow))!;
+    expect(() => pickButton(keepEditing, "accept")).toThrow('Buttons: "Discard", "Keep editing".');
+  });
+
+  it("does not report the volume panel or another system overlay", () => {
+    const volumePanel = node(
+      {
+        "class": "android.widget.FrameLayout",
+        "window-type": "3",
+        "window-focused": "false",
+        "package": "com.android.systemui",
+        "bounds": "[900,700][1060,1700]",
+      },
+      text("com.android.systemui:id/volume_title", "Media", "[910,720][1050,780]") +
+        button("com.android.systemui:id/settings", "Sound settings", "[920,1580][1040,1680]")
+    );
+    expect(findAndroidAlert(android(volumePanel, appWindow))).toBeUndefined();
+    const olderHelper = volumePanel.replace('window-focused="false" ', "");
+    expect(findAndroidAlert(android(olderHelper, appWindow))).toBeUndefined();
+  });
+
+  it("reads a crash dialog of the system server with back as its cancel", () => {
+    const crash = node(
+      {
+        "class": "android.widget.FrameLayout",
+        "window-type": "3",
+        "package": "android",
+        "bounds": "[72,900][1008,1500]",
+      },
+      text("android:id/alertTitle", "Example keeps stopping", "[130,950][950,1020]") +
+        button("android:id/aerr_close", "Close app", "[130,1300][950,1400]")
+    );
+    const alert = findAndroidAlert(android(crash, appWindow))!;
+    expect(alert).toMatchObject({ source: "system", cancel: { key: "back" } });
+    expect(pickButton(alert, "accept").label).toBe("Close app");
+  });
+
+  it("reads a SystemUI dialog in a focused system window as a system dialog", () => {
+    const recordPrompt = node(
+      {
+        "class": "android.widget.FrameLayout",
+        "window-type": "3",
+        "window-focused": "true",
+        "package": "com.android.systemui",
+        "bounds": "[72,800][1008,1600]",
+      },
+      text(
+        "com.android.systemui:id/screen_share_dialog_title",
+        "Start recording?",
+        "[130,850][950,920]"
+      ) + button("com.android.systemui:id/button_start", "Start", "[600,1480][980,1580]")
+    );
+    const alert = findAndroidAlert(android(recordPrompt, appWindow))!;
+    expect(alert).toMatchObject({ source: "system", cancel: { key: "back" } });
+    expect(pickButton(alert, "dismiss").label).toBe("back");
+  });
+
+  it("does not report a floating window without input focus, such as a player", () => {
+    const player = node(
+      {
+        "class": "android.widget.FrameLayout",
+        "window-type": "1",
+        "window-focused": "false",
+        "package": "com.example",
+        "bounds": "[72,900][1008,1500]",
+      },
+      text("com.example:id/album", "Now playing", "[130,950][950,1020]") +
+        button("com.example:id/buy", "Purchase album", "[130,1380][950,1480]")
+    );
+    expect(findAndroidAlert(android(player, appWindow))).toBeUndefined();
+  });
+
+  it("skips keyboards, overlays, and unfocused system windows; keeps a system window without focus info", () => {
+    const window = (type: string, focused?: string) =>
+      node(
+        {
+          "class": "android.widget.FrameLayout",
+          "window-type": type,
+          ...(focused ? { "window-focused": focused } : {}),
+          "package": "com.example.overlay",
+          "bounds": "[72,900][1008,1500]",
+        },
+        button("android:id/button1", "OK", "[780,1380][980,1480]")
+      );
+    expect(findAndroidAlert(android(window("2"), appWindow))).toBeUndefined();
+    expect(findAndroidAlert(android(window("4"), appWindow))).toBeUndefined();
+    expect(findAndroidAlert(android(window("3", "false"), appWindow))).toBeUndefined();
+    expect(findAndroidAlert(android(window("3"), appWindow))).toMatchObject({ source: "app" });
+
+    const floatingKeyboard = node(
+      {
+        "class": "android.widget.FrameLayout",
+        "window-type": "2",
+        "package": "com.example.keyboard",
+        "bounds": "[72,900][1008,1500]",
+      },
+      button("com.example.keyboard:id/key_q", "q", "[100,1000][200,1100]")
+    );
+    expect(findAndroidAlert(android(floatingKeyboard, appWindow))).toBeUndefined();
   });
 
   it("finds nothing on a plain app screen", () => {
@@ -581,6 +706,22 @@ describe("findIosAlert", () => {
       ax("Button", { label: "Close", identifier: "xmark.circle.fill" }),
     ]);
     expect(findIosAlert(app(tip))).toBeUndefined();
+  });
+
+  it("finds an iPhone action sheet a few points from the screen edges", () => {
+    const frame = { x: 0.02, y: 0.765, width: 0.959, height: 0.195 };
+    const sheet = ax("Group", { frame }, [
+      ax("Button", { label: "Delete Contact" }),
+      ax("Button", { label: "Cancel" }),
+    ]);
+    const tree = iosTree([
+      ax("Other", { bundleId: "com.apple.MobileAddressBook" }, [
+        ax("Application", {}, [ax("Other", {}, [sheet])]),
+      ]),
+    ]);
+    const alert = findIosAlert(tree)!;
+    expect(alert.buttons.map((b) => b.label)).toEqual(["Delete Contact", "Cancel"]);
+    expect(pickButton(alert, "dismiss").label).toBe("Cancel");
   });
 
   it("finds an action sheet in a popover that reaches the screen edge", () => {
