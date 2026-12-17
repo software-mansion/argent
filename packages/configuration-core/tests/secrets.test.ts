@@ -181,6 +181,17 @@ describe("degradation", () => {
     expect(get("APP_PASSWORD")).toBe("from-home");
   });
 
+  it.skipIf(process.getuid?.() === 0)("survives a secrets folder it may not search", () => {
+    write(globalSecrets(), "APP_PASSWORD=from-home\n");
+    fs.mkdirSync(path.dirname(projectSecrets()));
+    fs.chmodSync(path.dirname(projectSecrets()), 0o000);
+    try {
+      expect(get("APP_PASSWORD")).toBe("from-home");
+    } finally {
+      fs.chmodSync(path.dirname(projectSecrets()), 0o755);
+    }
+  });
+
   it("skips project sources when the cwd is not inside a project", () => {
     const detached = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "argent-detached-")));
     try {
