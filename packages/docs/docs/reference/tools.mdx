@@ -34,7 +34,6 @@ Run `argent tools` to list them from the terminal, `argent tools describe <name>
 | `fold`                       | Fold or unfold a foldable iOS simulator or Android emulator to a posture or a hinge angle                                                                                                                                               |
 | `shake`                      | Shake the device                                                                                                                                                                                                                        |
 | `biometrics`                 | Simulate Face ID, Touch ID, or a fingerprint: enroll, then present a matching or a different face or finger                                                                                                                             |
-| `telephony`                  | Ring an Android emulator with an incoming phone call, or send it an SMS                                                                                                                                                                 |
 | `network-conditions`         | Add latency, limit the download and upload speed, or set the network offline                                                                                                                                                            |
 | `button`                     | Press a hardware button: home, back, power, volume, app switch, action button                                                                                                                                                           |
 | `tv-remote`                  | Press a TV remote or D-pad button on Apple TV, Android TV, or Vega                                                                                                                                                                      |
@@ -385,7 +384,7 @@ A second `device-logs-start` with the same `grep` keeps the capture and its line
 
 ### Telephony
 
-`telephony` simulates an incoming phone call or SMS on an Android emulator. iOS simulators, physical devices, and Android TV emulators are unsupported. Pass the `udid`, an `action`, and the `phoneNumber` of the caller or sender. A `phoneNumber` has digits and an optional leading `+`.
+`telephony` simulates an incoming phone call or SMS on an Android emulator. iOS simulators, physical devices, and Android TV emulators are unsupported. MCP does not list `telephony`; call it with the SDK, `argent run telephony`, or an E2E `tool:` step. Pass the `udid`, an `action`, and the `phoneNumber` of the caller or sender. A `phoneNumber` has digits and an optional leading `+`.
 
 | `action` | Effect                                                    |
 | -------- | --------------------------------------------------------- |
@@ -572,9 +571,7 @@ The summary lists the overall status, the percentage of changed pixels, up to 10
 | `gesture-custom`         | Send an arbitrary sequence of touch events for complex gestures                              |
 | `keyboard`               | Type text, clear the focused field, or press special keys (with optional `repeat` for `key`) |
 | `paste`                  | Put text on the device clipboard and paste it (sim/emu), or insert it in a Mac app           |
-| `clipboard`              | Read the clipboard (iOS simulator, iPhone) or set it (sim/iPhone/emu) without a paste        |
 | `run-sequence`           | Execute several interaction steps in a single call                                           |
-| `alert`                  | [Read or answer the dialog on the screen](#alerts-and-permission-prompts)                    |
 | `screen-recording-start` | Start recording the screen to an h264 mp4                                                    |
 | `screen-recording-stop`  | Stop the recording and retrieve the video                                                    |
 
@@ -613,7 +610,7 @@ On Chromium, `keyboard` inserts a character outside ASCII, such as `Ż` or an em
 
 ### Alerts and permission prompts
 
-`alert` reads the dialog on the screen of an iOS simulator or an Android emulator or device. The dialog can be a permission prompt, a system alert, or an alert of the app. With `action: "get"` (the default), the result has `present`, `title`, `message`, `buttons`, and `source` (`system` or `app`). A dialog with one text reports it as `title`.
+`alert` reads the dialog on the screen of an iOS simulator or an Android emulator or device. MCP does not list `alert`; call it with the SDK, `argent run alert`, or an E2E `tool:` step. The dialog can be a permission prompt, a system alert, or an alert of the app. With `action: "get"` (the default), the result has `present`, `title`, `message`, `buttons`, and `source` (`system` or `app`). A dialog with one text reports it as `title`.
 
 - `accept` taps the button that grants or confirms, for example Allow While Using App, Allow, or OK.
 - `dismiss` taps the button that denies or cancels, for example Don’t Allow, Deny, or Cancel.
@@ -1616,23 +1613,26 @@ Argent hides `update-argent`, `dismiss-update`, and the update reminder when `AR
 
 Argent hides these tools from MCP, so the agent does not see them. Call them with the [Argent SDK](./node-client.mdx), `argent run <name>`, or a `tool:` step in an E2E test. The SDK exports the `UiTree`, `ForegroundApp`, and `FillResult` result types.
 
-| Tool                                     | Description                                                              | Tool for the agent                               |
-| ---------------------------------------- | ------------------------------------------------------------------------ | ------------------------------------------------ |
-| `terminate-app`                          | Stop an app without relaunching it                                       | `restart-app`                                    |
-| `ui-tree`                                | Get the raw accessibility tree as nested JSON, iOS simulator and Android | `describe`                                       |
-| `foreground-app`                         | Get the app in front, iOS simulator and Android                          | None                                             |
-| `fill`                                   | Set the text of the focused text field                                   | `keyboard`                                       |
-| `e2e-check`                              | Check an E2E test without a device. Use `argent e2e check` instead       | `e2e-execute`                                    |
-| `native-devtools-status`                 | Check whether native devtools are connected and injection is prepared    | Any other `native-*` tool                        |
-| `native-describe-screen`                 | Read the app’s native accessibility screen description                   | `describe`                                       |
-| `native-user-interactable-view-at-point` | Inspect the deepest view at a point that would receive touch input       | `native-view-at-point` with `hitTest: true`      |
-| `chromium-storage`                       | Read and write `localStorage` and `sessionStorage` of the active page    | `debugger-evaluate`                              |
-| `react-profiler-cpu-summary`             | Return the top Hermes CPU hotspots by self-time                          | `profiler-cpu-query`, mode `top_functions`       |
-| `react-profiler-component-source`        | Find a component’s source file, line, and memoization status             | `react-profiler-analyze`                         |
-| `react-profiler-renders`                 | Count mounted instances of each component in the live fiber tree         | `profiler-commit-query`, mode `render_counts`    |
-| `e2e-read-prerequisite`                  | Read the execution prerequisite of an E2E test without running it        | `e2e-execute` without `prerequisiteAcknowledged` |
-| `gather-workspace-data`                  | Fetch a structured snapshot of the app project’s workspace               | None                                             |
-| `claim-device`                           | Claim a device, optionally until `release-device`, or wait for it        | None                                             |
+| Tool                                     | Description                                                                           | Tool for the agent                               |
+| ---------------------------------------- | ------------------------------------------------------------------------------------- | ------------------------------------------------ |
+| `terminate-app`                          | Stop an app without relaunching it                                                    | `restart-app`                                    |
+| `ui-tree`                                | Get the raw accessibility tree as nested JSON, iOS simulator and Android              | `describe`                                       |
+| `foreground-app`                         | Get the app in front, iOS simulator and Android                                       | None                                             |
+| `fill`                                   | Set the text of the focused text field                                                | `keyboard`                                       |
+| `e2e-check`                              | Check an E2E test without a device. Use `argent e2e check` instead                    | `e2e-execute`                                    |
+| `native-devtools-status`                 | Check whether native devtools are connected and injection is prepared                 | Any other `native-*` tool                        |
+| `native-describe-screen`                 | Read the app’s native accessibility screen description                                | `describe`                                       |
+| `native-user-interactable-view-at-point` | Inspect the deepest view at a point that would receive touch input                    | `native-view-at-point` with `hitTest: true`      |
+| `chromium-storage`                       | Read and write `localStorage` and `sessionStorage` of the active page                 | `debugger-evaluate`                              |
+| `react-profiler-cpu-summary`             | Return the top Hermes CPU hotspots by self-time                                       | `profiler-cpu-query`, mode `top_functions`       |
+| `react-profiler-component-source`        | Find a component’s source file, line, and memoization status                          | `react-profiler-analyze`                         |
+| `react-profiler-renders`                 | Count mounted instances of each component in the live fiber tree                      | `profiler-commit-query`, mode `render_counts`    |
+| `e2e-read-prerequisite`                  | Read the execution prerequisite of an E2E test without running it                     | `e2e-execute` without `prerequisiteAcknowledged` |
+| `gather-workspace-data`                  | Fetch a structured snapshot of the app project’s workspace                            | None                                             |
+| `claim-device`                           | Claim a device, optionally until `release-device`, or wait for it                     | None                                             |
+| `telephony`                              | [Ring an Android emulator with a call or send it an SMS](#telephony)                  | None                                             |
+| `clipboard`                              | Read the clipboard (iOS simulator, iPhone) or set it (sim/iPhone/emu) without a paste | `paste`                                          |
+| `alert`                                  | [Read or answer the dialog on the screen](#alerts-and-permission-prompts)             | `describe` and `gesture-tap`                     |
 
 Some agent tools do not always give the same result as the hidden tool:
 
@@ -1647,6 +1647,8 @@ Some agent tools do not always give the same result as the hidden tool:
 - `react-profiler-component-source` fails when `project_root` is not on the computer of the tool-server. `react-profiler-analyze` returns the report with a `warning`. When no component in the report table is in `project_root`, the `warning` says so. This can mean that all components in the table are library components, or that `project_root` is wrong. When `project_root` holds no components, `react-profiler-analyze` uses the project root that Metro reports, and the `warning` says so.
 - `react-profiler-renders` reads only the top 30 levels of the React fiber tree and counts the mounted components, not the re-renders. For render counts, use `profiler-commit-query` with `mode: "render_counts"` after a profiling session.
 - `e2e-execute` without `prerequisiteAcknowledged` returns the execution prerequisite and runs no step only when the E2E test has a prerequisite. When the E2E test has no prerequisite, `e2e-execute` runs the E2E test.
+- `paste` sets the clipboard and immediately pastes into the focused field on simulators and emulators (and types directly on Mac apps); it does not read the clipboard and does not run on physical iPhones.
+- `describe` and `gesture-tap` show visible dialog text and buttons so the agent can tap them directly, without `alert`’s `source`, `closed`, or automatic `accept`/`dismiss` button matching.
 
 On Chromium, `fill` fails with `FILL_UNSUPPORTED_FIELD` and changes nothing for:
 
