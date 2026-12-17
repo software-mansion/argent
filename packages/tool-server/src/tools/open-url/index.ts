@@ -14,6 +14,7 @@ import { harmonyImpl } from "./platforms/harmony";
 import { iosRemoteImpl } from "./platforms/ios-remote";
 import { chromiumImpl, type OpenUrlChromiumServices } from "./platforms/chromium";
 import { macosImpl } from "./platforms/macos";
+import { reportingPendingAlert } from "./pending-alert";
 
 // Keep credentials, paths, query parameters, and fragments out of the event log.
 function safeDestination(value: string): string {
@@ -25,6 +26,10 @@ function safeDestination(value: string): string {
   } catch {
     return "URL";
   }
+}
+
+function isOpenableUrl(value: string): boolean {
+  return !/^https?:/i.test(value) || URL.canParse(value);
 }
 
 const capability: ToolCapability = {
@@ -43,7 +48,12 @@ const zodSchema = z.object({
     .describe(
       "Device id from `list-devices` (iOS UDID, Android serial, <flag:harmonyos>HarmonyOS id, </flag:harmonyos>or Chromium id)."
     ),
-  url: z.string().describe("URL or custom scheme (e.g. https://example.com, myapp://path)."),
+  url: z
+    .string()
+    .trim()
+    .min(1)
+    .refine(isOpenableUrl, { message: "Not a valid http(s) URL." })
+    .describe("URL or custom scheme (e.g. https://example.com, myapp://path)."),
   bundleId: z
     .string()
     .regex(BUNDLE_ID_PATTERN, BUNDLE_ID_MESSAGE)
@@ -55,8 +65,9 @@ const zodSchema = z.object({
 
 type Params = z.infer<typeof zodSchema>;
 
-// The simulator branch with `bundleId` resolves the accessibility service
-// through `registry` to check the app came to the front.
+// On a simulator, `registry` resolves the accessibility service: with
+// `bundleId` to check the app came to the front, without it to report a
+// prompt that holds the URL.
 export function createOpenUrlTool(registry: Registry): ToolDefinition<Params, OpenUrlToolResult> {
   return {
     id: "open-url",
@@ -65,12 +76,15 @@ export function createOpenUrlTool(registry: Registry): ToolDefinition<Params, Op
     longRunning: true,
     description: `Open a URL or deep-link scheme on the device.
 Use when navigating to a web page or deep-linking into an app (prefer custom schemes or \`launch-app\` over \`https://\` Universal/App Links). On Chromium, navigates the primary page (non-page schemes like \`tel:\`/\`mailto:\` fail). On physical iOS, the receiving app becomes active for automation.<flag:harmonyos> HarmonyOS opens URIs via \`aa start -U\`.</flag:harmonyos>
-Returns \`{ opened, url, note?, networkCapture? }\`. Fails if no handler is registered<flag:harmonyos> (iOS/Android/HarmonyOS)</flag:harmonyos> or Chromium rejects navigation.`,
+Returns \`{ opened, url, note?, networkCapture?, pendingAlert? }\`. On an iOS simulator, when an "Open in ...?" prompt holds the URL, \`opened\` is false and \`pendingAlert\` lists its buttons; answer it with \`alert\`. Fails if no handler is registered<flag:harmonyos> (iOS/Android/HarmonyOS)</flag:harmonyos> or Chromium rejects navigation.`,
     zodSchema,
     openWorld: true,
     interaction: {
       startedMsg: ({ params }) => `Opening ${safeDestination(params.url)}`,
-      completedMsg: ({ params }) => `Opened ${safeDestination(params.url)}`,
+      completedMsg: ({ params, result }) =>
+        "pendingAlert" in result && result.pendingAlert
+          ? `${safeDestination(params.url)} waits for a system prompt`
+          : `Opened ${safeDestination(params.url)}`,
       failedMsg: ({ params, failureSignal }) =>
         `Failed to open ${safeDestination(params.url)}: ${failureSignal.error_code}`,
     },
@@ -96,7 +110,7 @@ Returns \`{ opened, url, note?, networkCapture? }\`. Fails if no handler is regi
     >({
       toolId: "open-url",
       capability,
-      ios: forgettingUiOrientation(makeIosImpl(registry)),
+      ios: forgettingUiOrientation(reportingPendingAlert(registry, makeIosImpl(registry))),
       iosDevice: iosDeviceImpl,
       android: androidImpl,
       harmony: harmonyImpl,

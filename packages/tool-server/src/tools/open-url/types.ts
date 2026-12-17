@@ -7,6 +7,12 @@ export interface OpenUrlParams {
   bundleId?: string;
 }
 
+export interface PendingAlert {
+  title?: string;
+  message?: string;
+  buttons: string[];
+}
+
 export interface OpenUrlResult {
   opened: boolean;
   url: string;
@@ -18,6 +24,8 @@ export interface OpenUrlResult {
   note?: string;
   /** iOS/tvOS simulator with `bundleId`, as launch-app's `networkCapture`. */
   networkCapture?: string;
+  /** iOS simulator: the system prompt that holds the URL until it is answered. */
+  pendingAlert?: PendingAlert;
 }
 
 /** On an iOS/tvOS simulator with `bundleId`, the native-devtools precheck can stop the tool, as it stops launch-app. */
