@@ -271,6 +271,21 @@ function holdsPanelId(root: UiTreeNode): boolean {
   return inset && holdsId(root, (id) => ANDROID_DIALOG_PANEL_ID.test(id));
 }
 
+const ANDROID_SYSTEM_UI = "com.android.systemui";
+const ANDROID_CONTENT_ID = "android:id/content";
+
+/** SystemUI opens a dialog from a Quick Settings tile in a full-screen window, with the dialog inset inside it. */
+function holdsSystemUiDialog(root: UiTreeNode): boolean {
+  if (root.bundleId !== ANDROID_SYSTEM_UI) return false;
+  const content = findNode([root], (n) => n.identifier === ANDROID_CONTENT_ID);
+  return dialogShaped(content?.frame);
+}
+
+function isAndroidSystemDialog(root: UiTreeNode): boolean {
+  if (!root.bundleId) return false;
+  return isSystemDialogWindow(root.bundleId, root.frame) || holdsSystemUiDialog(root);
+}
+
 /** A window that floats in the middle of the screen: it neither starts at the top nor ends at the bottom. */
 function floats(frame: DescribeFrame | undefined): boolean {
   return !!frame && frame.y > 0.1 && frame.y + frame.height < 0.9;
@@ -285,7 +300,7 @@ function floats(frame: DescribeFrame | undefined): boolean {
 export function findAndroidAlert(tree: UiTree): FoundAlert | undefined {
   for (const root of tree.roots) {
     if (root.covered) continue;
-    const system = !!root.bundleId && isSystemDialogWindow(root.bundleId, root.frame);
+    const system = isAndroidSystemDialog(root);
     const dialog = system || holdsId(root, isDialogId) || holdsPanelId(root);
     if (!dialog && !floats(root.frame)) continue;
     const source = system ? "system" : "app";
@@ -368,6 +383,7 @@ const PREFERRED: Record<AlertAction, { ids: RegExp[]; labels: string[] }> = {
     ids: [
       /:id\/permission_deny_button$/,
       /:id\/permission_deny_and_dont_ask_again_button$/,
+      /^android:id\/aerr_wait$/,
       /^android:id\/button2$/,
     ],
     labels: [
