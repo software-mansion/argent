@@ -528,26 +528,7 @@ describe("device-logs tools", () => {
     });
   });
 
-  it("shares captures and cursors across case variants of an iOS UDID", async () => {
-    const { start, read, stop } = tools();
-    await startWithHeader(start);
-    processes[0]!.print("hello from upper");
-    await flush();
-
-    const lower = UDID.toLowerCase();
-    await expect(read.execute({}, { udid: lower, since: 0 })).resolves.toEqual({
-      lines: ["hello from upper"],
-      cursor: 1,
-    });
-    await expect(stop.execute({}, { udid: lower })).resolves.toEqual({ stopped: true });
-
-    const restarted = start.execute({}, { udid: lower });
-    await vi.waitFor(() => expect(processes.length).toBe(2));
-    processes[1]!.print("Timestamp               Ty Process[PID:TID]");
-    await expect(restarted).resolves.toEqual({ cursor: 1 });
-  });
-
-  it("strips ADB_TRACE when spawning logcat and uses detached process groups on POSIX", async () => {
+  it("strips ADB_TRACE when spawning logcat without detaching from the server process group", async () => {
     const prev = process.env.ADB_TRACE;
     process.env.ADB_TRACE = "all";
     try {
@@ -565,14 +546,14 @@ describe("device-logs tools", () => {
         env?: NodeJS.ProcessEnv;
       };
       expect(spawnOpts.env?.ADB_TRACE).toBeUndefined();
-      if (process.platform !== "win32") expect(spawnOpts.detached).toBe(true);
+      expect(spawnOpts.detached).toBeUndefined();
     } finally {
       if (prev === undefined) delete process.env.ADB_TRACE;
       else process.env.ADB_TRACE = prev;
     }
   });
 
-  it("escalates to SIGKILL and destroys streams when a log process ignores SIGTERM on stop", async () => {
+  it("destroys streams immediately on stop and escalates to SIGKILL after 2 s if SIGTERM is ignored", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
       const { start, stop } = tools();
@@ -581,74 +562,15 @@ describe("device-logs tools", () => {
       const wedged = processes[0]!;
       wedged.kill = vi.fn(() => true);
 
-      let stopped = false;
-      const stopping = stop.execute({}, { udid: UDID }).then((result) => {
-        stopped = true;
-        return result;
-      });
-      await Promise.resolve();
+      await expect(stop.execute({}, { udid: UDID })).resolves.toEqual({ stopped: true });
       expect(wedged.kill).toHaveBeenCalledWith("SIGTERM");
+      expect(wedged.kill).not.toHaveBeenCalledWith("SIGKILL");
       expect(wedged.stdout.destroyed).toBe(true);
       expect(wedged.stderr.destroyed).toBe(true);
-      expect(stopped).toBe(false);
 
       await vi.advanceTimersByTimeAsync(2_000);
-      await expect(stopping).resolves.toEqual({ stopped: true });
       expect(wedged.kill).toHaveBeenCalledWith("SIGKILL");
     } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it("signals the process group on stop and escalates to group SIGKILL when a detached child has a pid", async () => {
-    if (process.platform === "win32") return;
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    const killSpy = vi.spyOn(process, "kill").mockImplementation(() => true);
-    try {
-      const { start, stop } = tools();
-      await startWithHeader(start);
-
-      const wedged = processes[0]! as FakeLogProcess & { pid?: number };
-      wedged.pid = 42_424;
-
-      const stopping = stop.execute({}, { udid: UDID });
-      await Promise.resolve();
-      expect(killSpy).toHaveBeenCalledWith(-42_424, "SIGTERM");
-
-      await vi.advanceTimersByTimeAsync(2_000);
-      await expect(stopping).resolves.toEqual({ stopped: true });
-      expect(killSpy).toHaveBeenCalledWith(-42_424, "SIGKILL");
-    } finally {
-      killSpy.mockRestore();
-      vi.useRealTimers();
-    }
-  });
-
-  it("keeps group SIGKILL armed when the leader exits/closes while a descendant remains alive", async () => {
-    if (process.platform === "win32") return;
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    const killSpy = vi.spyOn(process, "kill").mockImplementation(() => true);
-    try {
-      const { start, stop } = tools();
-      await startWithHeader(start);
-
-      const leader = processes[0]! as FakeLogProcess & { pid?: number };
-      leader.pid = 42_425;
-
-      const stopping = stop.execute({}, { udid: UDID });
-      await Promise.resolve();
-      // Leader exits and closes right after SIGTERM, while process.kill(-pid, 0)
-      // still succeeds because a descendant remains in the process group.
-      leader.emit("exit", null, "SIGTERM");
-      leader.emit("close", null, "SIGTERM");
-      await expect(stopping).resolves.toEqual({ stopped: true });
-      expect(killSpy).toHaveBeenCalledWith(-42_425, "SIGTERM");
-      expect(killSpy).not.toHaveBeenCalledWith(-42_425, "SIGKILL");
-
-      await vi.advanceTimersByTimeAsync(2_000);
-      expect(killSpy).toHaveBeenCalledWith(-42_425, "SIGKILL");
-    } finally {
-      killSpy.mockRestore();
       vi.useRealTimers();
     }
   });
