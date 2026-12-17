@@ -4,23 +4,33 @@ import { promisify } from "node:util";
 /**
  * Read which teams the Apple IDs signed into Xcode belong to. The runner builds
  * with automatic signing, which can provision it only under such a team.
+ *
+ * Xcode caches its accounts' teams under `IDEProvisioningTeamByIdentifier`, and
+ * the cache outlives signing out of the last account, so it counts only while
+ * `DVTDeveloperAccountManagerAppleIDLists` lists an account.
  */
 
 const execFileAsync = promisify(execFile);
 const DEFAULTS_TIMEOUT_MS = 5_000;
 
-/** Team ids in `defaults read com.apple.dt.Xcode IDEProvisioningTeamByIdentifier` output. */
-export function parseXcodeAccountTeamIds(output: string): Set<string> {
-  return new Set([...output.matchAll(/\bteamID = ([A-Z0-9]{10});/g)].map((match) => match[1]!));
+async function readXcodeDefault(key: string): Promise<string> {
+  const { stdout } = await execFileAsync("defaults", ["read", "com.apple.dt.Xcode", key], {
+    timeout: DEFAULTS_TIMEOUT_MS,
+  });
+  return stdout;
 }
 
 async function readXcodeAccountTeamIds(): Promise<Set<string>> {
-  const { stdout } = await execFileAsync(
-    "defaults",
-    ["read", "com.apple.dt.Xcode", "IDEProvisioningTeamByIdentifier"],
-    { timeout: DEFAULTS_TIMEOUT_MS }
-  );
-  return parseXcodeAccountTeamIds(stdout);
+  const [accounts, teams] = await Promise.all([
+    readXcodeDefault("DVTDeveloperAccountManagerAppleIDLists"),
+    readXcodeDefault("IDEProvisioningTeamByIdentifier"),
+  ]);
+
+  if (!/"IDE\.Identifiers\.Prod" =\s*\(\s*[^\s)]/.test(accounts)) {
+    return new Set();
+  }
+
+  return new Set([...teams.matchAll(/\bteamID = ([A-Z0-9]{10});/g)].map((match) => match[1]!));
 }
 
 type AccountReader = () => Promise<Set<string>>;

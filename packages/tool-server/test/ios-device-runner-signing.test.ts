@@ -10,7 +10,7 @@ import {
   __setCertificateListerForTests,
   consumePendingSigningDetectionNote,
 } from "../src/utils/ios-device/team-detect";
-import { TEAM_A_PEM, TEAM_B_PEM } from "./fixtures/signing-certs";
+import { TEAM_A_PEM, TEAM_B_PEM, TIE_A_PEM } from "./fixtures/signing-certs";
 
 describe("resolveRunnerSigningConfig", () => {
   // The keychain seam: every case pins the lister, so no test ever shells out
@@ -228,6 +228,28 @@ describe("resolveRunnerSigningConfig with several teams and a phone", () => {
 
   it("prefers a team signed into Xcode over the newest one when no phone is named", async () => {
     expect(await resolveWith({}, undefined, [OLDER])).toBe(OLDER);
+  });
+
+  it("weighs the profiles and age of the teams signed into Xcode when several are", async () => {
+    expect(await resolveWith({ [OLDER]: [UDID] }, UDID, [OLDER, NEWER])).toBe(OLDER);
+    expect(await resolveWith({}, UDID, [OLDER, NEWER])).toBe(NEWER);
+  });
+
+  it("passes over the profile of a team not signed into Xcode", async () => {
+    // TIEAA11111's certificate is newer than OLDER's and older than NEWER's.
+    __setCertificateListerForTests(async (cn) =>
+      cn === "Apple Development" ? `${TEAM_A_PEM}\n${TEAM_B_PEM}\n${TIE_A_PEM}` : ""
+    );
+    __setXcodeAccountReaderForTests(async () => new Set([OLDER, "TIEAA11111"]));
+    __setProfileReaderForTests(async () => [
+      { teamIds: [NEWER], devices: [UDID], expiresAtMs: Date.now() + 86_400_000 },
+    ]);
+
+    expect((await resolveRunnerSigningConfig(UDID)).teamId).toBe("TIEAA11111");
+    expect(consumePendingSigningDetectionNote(UDID)).toContain(
+      "the newest of 2 teams signed into Xcode; none has a provisioning profile that lists " +
+        `phone ${UDID}. `
+    );
   });
 
   it("weighs every detected team when none is signed into Xcode", async () => {

@@ -247,6 +247,15 @@ describe("buildSigningDetectionNote", () => {
         "the newest of 2 teams signed into Xcode; none has a provisioning profile that " +
           `lists phone ${UDID}. `
       );
+      expect(
+        buildSigningDetectionNote(THREE_TEAMS, NEWEST, { udid: UDID, coveringTeams: 2 }, 2)
+      ).toContain(
+        "the newest of the 2 teams signed into Xcode with a provisioning profile that lists " +
+          `phone ${UDID}. `
+      );
+      expect(buildSigningDetectionNote(THREE_TEAMS, NEWEST, undefined, 2)).toContain(
+        "the newest of 2 teams signed into Xcode. "
+      );
     });
 
     it("names the phone when no team lists it", () => {
