@@ -317,6 +317,34 @@ describe("url on Android", () => {
   });
 });
 
+describe("url on Android, failures by tool", () => {
+  const UNRESOLVED =
+    "Starting: Intent { act=android.intent.action.VIEW dat=myapp://x }\n" +
+    "Error: Activity not started, unable to resolve Intent { act=android.intent.action.VIEW dat=myapp://x }\n";
+  const NO_CLASS =
+    "Starting: Intent { act=android.intent.action.VIEW dat=myapp://x }\nError type 3\n" +
+    `Error: Activity class {${BUNDLE_ID}/${BUNDLE_ID}.Gone} does not exist.\n`;
+
+  it.each([
+    ["an unresolved intent", UNRESOLVED, "ANDROID_RESTART_FAILED"],
+    ["a failed start", NO_CLASS, "ANDROID_RESTART_FAILED"],
+  ])("restart-app reports %s under its own code", async (_label, out, code) => {
+    adb.reply = (cmd) =>
+      cmd.startsWith("am start")
+        ? out
+        : cmd.startsWith("pm path")
+          ? `package:/data/app/${BUNDLE_ID}/base.apk\n`
+          : "";
+    const tool = createRestartAppTool(makeRegistry());
+
+    const err = await failure(
+      tool.execute!({}, { udid: EMULATOR, bundleId: BUNDLE_ID, url: "myapp://x" })
+    );
+
+    expect(getFailureSignal(err)?.error_code).toBe(code);
+  });
+});
+
 describe("url on a physical iPhone", () => {
   it("restart-app passes terminate, the URL, and the args to devicectl in order", async () => {
     const tool = createRestartAppTool(makeRegistry());

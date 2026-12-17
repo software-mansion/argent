@@ -1,4 +1,4 @@
-import { FAILURE_CODES, FailureError } from "@argent/registry";
+import { FAILURE_CODES, FailureError, type FailureCode } from "@argent/registry";
 import type { PlatformImpl } from "../../../utils/cross-platform-tool";
 import { adbShell, shellQuote, isAndroidTv } from "../../../utils/adb";
 import { apksimLauncherActivity, isApksim, rememberLaunchedApp } from "../../../utils/apksim";
@@ -190,7 +190,8 @@ export async function startAndroidAppWithUrl(
   udid: string,
   bundleId: string,
   url: string,
-  activity?: string
+  activity: string | undefined,
+  errorCode: FailureCode
 ): Promise<string | undefined> {
   const target = activity
     ? `-n ${shellQuote(normalizeActivityComponent(bundleId, activity))}`
@@ -207,14 +208,24 @@ export async function startAndroidAppWithUrl(
       `${bundleId} has no activity that accepts the URL. Check the intent filter in its manifest ` +
         `(action VIEW, category DEFAULT, and the URL's scheme and host): ${out.trim()}`,
       {
-        error_code: FAILURE_CODES.ANDROID_LAUNCH_AM_START_FAILED,
+        error_code: errorCode,
         failure_stage: "android_launch_url_unresolved",
         failure_area: "tool_server",
         error_kind: "subprocess",
       }
     );
   }
-  return assertAmStartOk(out);
+  try {
+    return assertAmStartOk(out);
+  } catch (err) {
+    if (errorCode === FAILURE_CODES.ANDROID_LAUNCH_AM_START_FAILED) throw err;
+    throw new FailureError((err as Error).message, {
+      error_code: errorCode,
+      failure_stage: "android_launch_url_am_start",
+      failure_area: "tool_server",
+      error_kind: "subprocess",
+    });
+  }
 }
 
 export const androidImpl: PlatformImpl<
@@ -229,7 +240,8 @@ export const androidImpl: PlatformImpl<
         params.udid,
         params.bundleId,
         params.url,
-        params.activity
+        params.activity,
+        FAILURE_CODES.ANDROID_LAUNCH_AM_START_FAILED
       );
       const capture = await followNativeNetworkCapture(params.udid, params.bundleId);
       return { launched: true, bundleId: params.bundleId, ...(note && { note }), ...capture };
