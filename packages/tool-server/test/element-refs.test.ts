@@ -912,6 +912,24 @@ describe("element refs", () => {
       expect(locatedOrNone(secondCoffee, after)).toBeUndefined();
     });
 
+    it("gives no ref of a deleted item to an identical item beside a sidebar", () => {
+      const sidebar = [
+        node("AXStaticText", "Inbox", { x: 0.7, y: 0.38, width: 0.2, height: 0.05 }),
+        node("AXStaticText", "Archive", { x: 0.7, y: 0.53, width: 0.2, height: 0.05 }),
+      ];
+      const list = (...names: string[]) =>
+        [...names.flatMap((name, i) => listItem(name, 0.1 + 0.15 * i)), ...sidebar].sort(
+          (a, b) => a.frame.y - b.frame.y
+        );
+      const text = describeText(
+        screen(...list("Order X", "Coffee", "Coffee", "Coffee", "Order B"))
+      );
+      const firstCoffee = [...text.matchAll(/\[(e\d+)\] AXButton "Delete"/g)][1]![1]!;
+      expect(
+        locatedOrNone(firstCoffee, list("Order X", "Coffee", "Coffee", "Order B"))
+      ).toBeUndefined();
+    });
+
     it("gives no ref of a top item whose text scrolled off to the item that took its place", () => {
       const topDelete = (y: number) =>
         node("AXButton", "Delete", { x: 0.05, y, width: 0.2, height: 0.05 });

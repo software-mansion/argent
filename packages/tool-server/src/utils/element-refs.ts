@@ -257,8 +257,10 @@ function middleItems(
 }
 
 /**
- * The texts between each two rows of `sorted`, or undefined when the rows do
- * not stack in one column or a text reaches into a row past its edge.
+ * The texts between each two rows of `sorted` that reach under the rows, or
+ * undefined when the rows do not stack in one column or a text reaches into a
+ * row past its edge. Texts beside the list, such as a sidebar's, stay put
+ * while the list moves, so they do not count.
  */
 function gapTexts(
   sorted: readonly DescribeNode[],
@@ -271,9 +273,36 @@ function gapTexts(
     const above = sorted[i]!.frame;
     const top = bottomOf(above);
     if (n.frame.y < top || !stacks(above, n.frame)) return undefined;
-    gaps.push(textsOf(offRows.filter((o) => liesBetween(o.frame, top, n.frame.y))));
+    const column = widest(spanOf(above, nodes), spanOf(n.frame, nodes));
+    const inGap = (o: DescribeNode) =>
+      liesBetween(o.frame, top, n.frame.y) && overlaps(o.frame, column);
+    gaps.push(textsOf(offRows.filter(inGap)));
   }
   return gaps;
+}
+
+interface Span {
+  left: number;
+  right: number;
+}
+
+/** How far across the screen `row` and the elements on it reach. */
+function spanOf(row: DescribeFrame, nodes: readonly DescribeNode[]): Span {
+  const onRow = nodes
+    .map((o) => o.frame)
+    .filter((f) => hasArea(f) && isOnRowOf(f, row) && f.height <= 3 * row.height);
+  return [row, ...onRow].reduce((span, f) => widest(span, { left: f.x, right: f.x + f.width }), {
+    left: row.x,
+    right: row.x + row.width,
+  });
+}
+
+function widest(a: Span, b: Span): Span {
+  return { left: Math.min(a.left, b.left), right: Math.max(a.right, b.right) };
+}
+
+function overlaps(frame: DescribeFrame, span: Span): boolean {
+  return frame.x < span.right && frame.x + frame.width > span.left;
 }
 
 function stacks(a: DescribeFrame, b: DescribeFrame): boolean {
