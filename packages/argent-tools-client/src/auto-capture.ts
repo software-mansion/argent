@@ -19,6 +19,7 @@ export const AUTO_SCREENSHOT_TOOLS = new Set([
   "gesture-pinch",
   "gesture-rotate",
   "button",
+  "fill",
   "keyboard",
   "paste",
   "rotate",
@@ -54,6 +55,7 @@ export const AUTO_SCREENSHOT_DELAY_MS_BY_TOOL: Record<string, number> = {
   // Only the settle after the last step, which is an in-app action like a tap.
   "run-sequence": 1500,
   "button": 1500,
+  "fill": 1500,
   "tv-remote": 1500,
   "rotate": 1000,
   // The fold tool already waits for the panel hand-over; the cap covers the
@@ -580,6 +582,7 @@ export const AUTO_DESCRIBE_TOOLS = new Set([
   "gesture-pinch",
   "gesture-rotate",
   "button",
+  "fill",
   "keyboard",
   "paste",
   "rotate",
