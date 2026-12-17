@@ -60,7 +60,9 @@ describe("claim-device", () => {
 
   it("says a held device is held until release", async () => {
     await call({ udid: SIM, hold: true });
-    await expect(call({ udid: SIM }, "other")).rejects.toThrow(/held by another Argent session/);
+    await expect(call({ udid: SIM }, "other")).rejects.toThrow(
+      /claimed by Argent session ci since .+, held with claim-device. It lapses in/
+    );
   });
 
   it("says how long it waited when the device stays busy", async () => {

@@ -129,8 +129,9 @@ describe("device claims over HTTP", () => {
     const second = await tap(server, SIM, "b");
     expect(second.status).toBe(409);
     expect(second.body.error_code).toBe("DEVICE_IN_USE");
-    expect(second.body.error).toContain(`Device ${SIM} is in use by another Argent session`);
-    expect(second.body.error).not.toContain("session-alpha");
+    expect(second.body.error).toContain(
+      `Device ${SIM} has been claimed by Argent session session-alpha`
+    );
 
     expect((await tap(server, OTHER_SIM, "b")).status).toBe(200);
     expect((await tap(server, SIM, "session-alpha")).status).toBe(200);

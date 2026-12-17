@@ -65,6 +65,24 @@ function execFileSucceeds(): void {
   );
 }
 
+function privacyCalls(): string[][] {
+  return execFileMock.mock.calls
+    .map((c) => c[1] as string[])
+    .filter((args) => args[1] === "privacy");
+}
+
+function execFileAppMissing(): void {
+  execFileMock.mockImplementation(
+    (_cmd: string, args: string[], _opts: unknown, cb: (err: unknown, out?: unknown) => void) => {
+      if (args[1] === "get_app_container") {
+        cb(Object.assign(new Error("No such file or directory"), { code: 1 }));
+      } else {
+        cb(null, { stdout: "", stderr: "" });
+      }
+    }
+  );
+}
+
 function execFileFails(message: string): void {
   execFileMock.mockImplementation(
     (_cmd: string, _args: string[], _opts: unknown, cb: (err: unknown) => void) => {
@@ -203,10 +221,10 @@ describe("settings-permissions iOS branch", () => {
   it("grant runs `simctl privacy <udid> grant <service> <bundleId>`", async () => {
     execFileSucceeds();
     const result = await iosImpl.handler({}, params({}), iosDevice);
-    expect(execFileMock).toHaveBeenCalledTimes(1);
-    const [cmd, args] = execFileMock.mock.calls[0]!;
-    expect(cmd).toBe("xcrun");
-    expect(args).toEqual(["simctl", "privacy", IOS_UDID, "grant", "microphone", "com.example.app"]);
+    expect(execFileMock.mock.calls.every((c) => c[0] === "xcrun")).toBe(true);
+    expect(privacyCalls()).toEqual([
+      ["simctl", "privacy", IOS_UDID, "grant", "microphone", "com.example.app"],
+    ]);
     expect(result).toEqual({
       action: "grant",
       permission: "microphone",
@@ -218,8 +236,14 @@ describe("settings-permissions iOS branch", () => {
   it("deny maps to simctl's `revoke`", async () => {
     execFileSucceeds();
     await iosImpl.handler({}, params({ action: "deny", permission: "photos" }), iosDevice);
-    const [, args] = execFileMock.mock.calls[0]!;
-    expect(args).toEqual(["simctl", "privacy", IOS_UDID, "revoke", "photos", "com.example.app"]);
+    expect(privacyCalls()[0]).toEqual([
+      "simctl",
+      "privacy",
+      IOS_UDID,
+      "revoke",
+      "photos",
+      "com.example.app",
+    ]);
   });
 
   it("reset is per-app: `simctl privacy <udid> reset <service> <bundleId>`", async () => {
@@ -232,8 +256,7 @@ describe("settings-permissions iOS branch", () => {
       params({ action: "reset", permission: "location-always" }),
       iosDevice
     );
-    const [, args] = execFileMock.mock.calls[0]!;
-    expect(args).toEqual([
+    expect(privacyCalls()[0]).toEqual([
       "simctl",
       "privacy",
       IOS_UDID,
@@ -351,7 +374,7 @@ describe("settings-permissions iOS branch", () => {
     for (const action of ["grant", "deny", "reset"] as const) {
       execFileMock.mockClear();
       const result = await iosImpl.handler({}, params({ action, permission: "photos" }), iosDevice);
-      const services = execFileMock.mock.calls.map((c) => (c[1] as string[])[4]);
+      const services = privacyCalls().map((args) => args[4]);
       expect(services, action).toEqual(["photos", "photos-add"]);
       expect(result.applied, action).toEqual(["photos", "photos-add"]);
     }
@@ -418,18 +441,32 @@ describe("settings-permissions iOS branch", () => {
     ]);
   });
 
-  it("denying or resetting location does NOT require the app to be installed", async () => {
-    // The install guard is grant-only: a deny/reset of location for a missing
-    // app is a harmless no-op on device, so it must not probe install state.
-    execFileSucceeds();
+  it("denying or resetting location for an uninstalled app succeeds with a note", async () => {
+    execFileAppMissing();
     for (const action of ["deny", "reset"] as const) {
-      execFileMock.mockClear();
-      await iosImpl.handler({}, params({ action, permission: "location" }), iosDevice);
-      const probed = execFileMock.mock.calls.some(
-        (c) => (c[1] as string[])[1] === "get_app_container"
+      const result = await iosImpl.handler(
+        {},
+        params({ action, permission: "location" }),
+        iosDevice
       );
-      expect(probed, action).toBe(false);
+      expect(result.applied, action).toEqual(["location"]);
+      expect(result.note, action).toMatch(
+        /com\.example\.app is not installed.*Nothing is stored for it now/
+      );
     }
+  });
+
+  it("a TCC grant for an uninstalled app is stored and says the app is missing", async () => {
+    execFileAppMissing();
+    const result = await iosImpl.handler({}, params({ permission: "camera" }), iosDevice);
+    expect(result.applied).toEqual(["camera"]);
+    expect(result.note).toMatch(/com\.example\.app is not installed.*applies once/);
+  });
+
+  it("an installed app gets no note", async () => {
+    execFileSucceeds();
+    const result = await iosImpl.handler({}, params({}), iosDevice);
+    expect(result.note).toBeUndefined();
   });
 
   it("granting location on a shutdown simulator surfaces the boot hint, not a false 'not installed'", async () => {
@@ -909,9 +946,8 @@ describe("settings-permissions dispatch wiring (through tool.execute)", () => {
       { udid: IOS_UDID, action: "grant", permission: "microphone", bundleId: "com.example.app" }
     );
     expect(result.applied).toEqual(["microphone"]);
-    const [cmd, args] = execFileMock.mock.calls[0]!;
-    expect(cmd).toBe("xcrun");
-    expect((args as string[]).slice(0, 2)).toEqual(["simctl", "privacy"]);
+    expect(execFileMock.mock.calls.every((c) => c[0] === "xcrun")).toBe(true);
+    expect(privacyCalls()).toHaveLength(1);
     expect(mockAdbShell).not.toHaveBeenCalled();
   });
 

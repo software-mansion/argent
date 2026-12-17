@@ -50,7 +50,7 @@ To test a first install, the agent uninstalls the app from an iOS simulator, iPh
 
 The agent taps a text field and types into it, or presses keys such as enter or escape. On iOS simulators, Android emulators, and Mac apps, it can also paste text.
 
-The agent can read the clipboard of an iOS simulator or iPhone (for example, to check what a copy button copied). On iOS simulators, iPhones, and Android emulators, it can also set the clipboard before your app reads it. On an iPhone, the clipboard needs Xcode 27.1 or later. Argent does not fill in secret placeholders in clipboard text.
+Through the CLI or SDK (`clipboard`), you can also read the clipboard of an iOS simulator or iPhone (for example, to check what a copy button copied) or set it on iOS simulators, iPhones, and Android emulators before your app reads it. On an iPhone, the clipboard needs Xcode 27.1 or later. Argent does not fill in secret placeholders in clipboard text.
 
 To sign in, give the agent a placeholder for the password (for example, `{{secret:APP_PASSWORD}}`). Argent fills in the value, and the password stays out of the agent conversation. See [Secrets](/docs/reference/configuration#secrets) for where to store the value.
 
@@ -78,7 +78,6 @@ The agent also controls the device:
 - Press hardware buttons, such as home, back, and volume.
 - Shut down an iOS simulator or Android emulator, for example to test a cold start.
 - Shake the device (for example, to open a feedback sheet or the developer menu).
-- Ring an Android emulator with a phone call, or send it an SMS with a verification code.
 - Enroll Face ID or Touch ID, then pass or fail a biometric prompt.
 - Delete the data of an app to start it from its first launch without a reinstall. On an iOS simulator, the agent can also reset the keychain to sign the app out.
 - Turn on dark mode or a larger text size on local iOS simulators and on Android emulators and devices. The change stays after the test, so ask the agent to restore it.
