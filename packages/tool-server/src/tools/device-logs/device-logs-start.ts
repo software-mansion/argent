@@ -15,7 +15,7 @@ const zodSchema = z.object({
     .string()
     .optional()
     .describe(
-      "Case-insensitive regular expression. Keeps only matching lines, e.g. the app's process name. Recommended on iOS, whose system log is very busy."
+      "Case-insensitive regular expression, matched with secret values as {{secret:NAME}} placeholders. Keeps only matching lines, e.g. the app's process name. Recommended on iOS, whose system log is very busy."
     ),
 });
 

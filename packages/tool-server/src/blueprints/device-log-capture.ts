@@ -7,6 +7,8 @@ import {
   type ServiceEvents,
 } from "@argent/registry";
 import { adbArgv, adbShell } from "../utils/adb";
+import { createCachedAppSecretRedactor } from "../utils/app-secrets";
+import type { SecretRedactor } from "../utils/secrets";
 import { resolveAndroidBinary } from "../utils/android-binary";
 import { simctlArgsForUdid } from "../utils/ios-device-sets";
 
@@ -23,6 +25,13 @@ const LOGCAT_DIVIDER = /^-{9} beginning of /;
 
 const LOG_STREAM_HEADER = /^Timestamp\s+Ty\s/;
 
+const LOG_STREAM_PREFIX =
+  /^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d+ [A-Z][a-z]? {1,2})([^[]*?)(\[\d+:[0-9a-f]+\](?: |$))/;
+
+const LOGCAT_PREFIX = /^(\d\d-\d\d \d\d:\d\d:\d\d\.\d+\s+\d+\s+\d+ [A-Z] )(.*?)(: )/;
+
+const CUT_MARKER = "<…>";
+
 /** Where the next capture on a device continues counting, so an older cursor never skips lines. */
 const nextCursorByDevice = new Map<string, number>();
 
@@ -34,6 +43,22 @@ export function deviceLogCaptureRef(
   options: { device: DeviceInfo; filter?: string };
 } {
   return { urn: `${DEVICE_LOG_CAPTURE_NAMESPACE}:${device.id}`, options: { device, filter } };
+}
+
+function redactMessage(redact: SecretRedactor, message: string): string {
+  if (!message.endsWith(CUT_MARKER)) return redact(message);
+  return redact(message.slice(0, -CUT_MARKER.length), { cut: true }) + CUT_MARKER;
+}
+
+/**
+ * `text` with each secret value as its placeholder, leaving the line's own
+ * time, level, and IDs as logged so a short secret cannot replace them.
+ */
+export function redactLogLine(redact: SecretRedactor, text: string): string {
+  const header = LOG_STREAM_PREFIX.exec(text) ?? LOGCAT_PREFIX.exec(text);
+  if (!header) return redactMessage(redact, text);
+  const [prefix, before, name, after] = header;
+  return before + redact(name) + after + redactMessage(redact, text.slice(prefix.length));
 }
 
 export interface LogLine {
@@ -179,6 +204,15 @@ export const deviceLogCaptureBlueprint: ServiceBlueprint<DeviceLogCaptureApi, st
     const device = options?.device as DeviceInfo;
     const filter = options?.filter as string | undefined;
     const pattern = filter === undefined ? undefined : new RegExp(filter, "i");
+    const redactor = createCachedAppSecretRedactor();
+    const keeps = (text: string) => {
+      if (pattern === undefined) return true;
+      try {
+        return pattern.test(redactLogLine(redactor(), text));
+      } catch {
+        return false;
+      }
+    };
     const { command, args, waitsForHeader } = await logCommand(device);
     if (signal?.aborted) throw new Error("The log capture was stopped while it started.");
 
@@ -193,7 +227,7 @@ export const deviceLogCaptureBlueprint: ServiceBlueprint<DeviceLogCaptureApi, st
     const lines = readline.createInterface({ input: child.stdout! });
     lines.on("line", (text: string) => {
       if (!text || LOGCAT_DIVIDER.test(text) || LOG_STREAM_HEADER.test(text)) return;
-      if (pattern?.test(text) ?? true) buffer.append(text);
+      if (keeps(text)) buffer.append(text);
     });
     child.stderr!.on("data", (chunk: Buffer) => {
       stderr = (stderr + chunk.toString()).slice(-2_000);
