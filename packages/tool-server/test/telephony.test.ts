@@ -95,4 +95,8 @@ describe("telephony", () => {
     ).rejects.toThrow(/Android TV/);
     expect(runAdb).not.toHaveBeenCalled();
   });
+
+  it("is hidden from MCP", () => {
+    expect(telephonyTool.hideFromMcp).toBe(true);
+  });
 });

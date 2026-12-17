@@ -36,7 +36,7 @@ import { reinstallAppTool } from "../tools/reinstall-app";
 import { uninstallAppTool } from "../tools/uninstall-app";
 import { settingsPermissionsTool } from "../tools/settings-permissions";
 import { systemSettingsTool } from "../tools/system-settings";
-import { openUrlTool } from "../tools/open-url";
+import { createOpenUrlTool } from "../tools/open-url";
 import { createScreenshotTool } from "../tools/screenshot";
 import { gestureTapTool } from "../tools/gesture-tap";
 import { gestureSwipeTool } from "../tools/gesture-swipe";
@@ -190,7 +190,7 @@ export function createRegistry(): Registry {
   registry.registerTool(uninstallAppTool);
   registry.registerTool(settingsPermissionsTool);
   registry.registerTool(systemSettingsTool);
-  registry.registerTool(openUrlTool);
+  registry.registerTool(createOpenUrlTool(registry));
   registry.registerTool(createScreenshotTool(registry));
   registry.registerTool(createScreenshotDiffTool(registry));
   registry.registerTool(createScreenRecordingStartTool(registry));

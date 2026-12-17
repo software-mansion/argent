@@ -9,7 +9,7 @@ import { getDescribeTapPoint } from "../describe/contract";
 import { iosRequires } from "../describe/platforms/ios";
 import { androidRequires } from "../describe/platforms/android";
 import { readIosUiTree } from "../ui-tree/ios";
-import { readAndroidUiTree } from "../ui-tree/android";
+import { readAndroidScreen } from "../ui-tree/android";
 import {
   findAndroidAlert,
   findButtonByLabel,
@@ -45,9 +45,15 @@ const zodSchema = z.object({
     .enum(["get", "accept", "dismiss", "press"])
     .optional()
     .describe(
-      'get: read the dialog. accept: press its affirmative button (Allow While Using App, Allow, OK). dismiss: press its negative button (Don\'t Allow, Deny, Cancel), else a lone OK, else Android back; never a lone Delete or other action. press: press `button`. Default "press" with `button`, else "get".'
+      'get: read the dialog. accept: press its affirmative button (Allow While Using App, Allow, OK). dismiss: press its negative button (Don\'t Allow, Deny, Cancel), else a lone OK, else Android back; never Delete or another action. press: press `button`. Default "press" with `button`, else "get".'
     ),
-  button: z.string().min(1).optional().describe('Button label to press with action "press".'),
+  button: z
+    .string()
+    .min(1)
+    .optional()
+    .describe(
+      'Button label to press with action "press". The choices of an action sheet or an Android list dialog are buttons, except check box and radio button choices in a dialog with buttons.'
+    ),
 });
 
 type Params = z.infer<typeof zodSchema>;
@@ -160,6 +166,7 @@ export function createAlertTool(registry: Registry): ToolDefinition<Params, Resu
 Use when a dialog blocks the app, instead of describe + gesture-tap.
 Returns { present, title, message, buttons, source, pressed, closed }. closed: false means the same dialog still showed after the tap; check it with get before pressing again. accept, dismiss, and press fail when no dialog shows; accept and dismiss fail with the button list when nothing matches.`,
     zodSchema,
+    hideFromMcp: true,
     searchHint: "alert dialog permission prompt allow deny dismiss accept popup system",
     interaction: {
       startedMsg: ({ params }) => `Alert ${defaultAction(params)}`,
@@ -186,8 +193,11 @@ Returns { present, title, message, buttons, source, pressed, closed }. closed: f
       android: {
         requires: androidRequires,
         handler: async (_services, params, device) => {
-          const read = async () =>
-            findAndroidAlert(nonEmptyTree(await readAndroidUiTree(registry, device)));
+          const read = async () => {
+            const screen = await readAndroidScreen(registry, device);
+            nonEmptyTree(screen.tree);
+            return findAndroidAlert(screen);
+          };
           return handleAlert(registry, params, read);
         },
       },
