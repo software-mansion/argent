@@ -145,6 +145,22 @@ describe("toolResultVerdict", () => {
   });
 });
 
+describe("uninstall-app that removed only an update", () => {
+  const removedUpdate = { uninstalled: false, updateRemoved: true, note: "back to versionCode 1" };
+
+  it("fails the e2e step, since the app is still installed", () => {
+    expect(toolResultVerdict("uninstall-app", removedUpdate)).toEqual({
+      status: "fail",
+      reason: "uninstall-app left the app installed: back to versionCode 1",
+    });
+    expect(toolResultVerdict("uninstall-app", { uninstalled: true })).toBeUndefined();
+  });
+
+  it("is a direct call's answer", () => {
+    expect(directCallFailure("uninstall-app", removedUpdate)).toBeUndefined();
+  });
+});
+
 describe("directCallFailure", () => {
   const notConnected = {
     status: "not_connected",

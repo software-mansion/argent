@@ -25,6 +25,7 @@ import { networkInspectorBlueprint } from "../blueprints/network-inspector";
 import { reactProfilerSessionBlueprint } from "../blueprints/react-profiler-session";
 import { createListDevicesTool } from "../tools/devices/list-devices";
 import { releaseDeviceTool } from "../tools/devices/release-device";
+import { createClaimDeviceTool } from "../tools/devices/claim-device";
 import { createBootDeviceTool } from "../tools/devices/boot-device";
 import { createShutdownDeviceTool } from "../tools/devices/shutdown-device";
 import { createLaunchAppTool } from "../tools/launch-app";
@@ -75,6 +76,7 @@ import { createDeviceLogsStopTool } from "../tools/device-logs/device-logs-stop"
 import { deviceLogCaptureBlueprint } from "../blueprints/device-log-capture";
 import { createDescribeTool } from "../tools/describe";
 import { createUiTreeTool } from "../tools/ui-tree";
+import { createAlertTool } from "../tools/alert";
 import { createForegroundAppTool } from "../tools/foreground-app";
 import { createFillTool } from "../tools/fill";
 import { createAwaitUiElementTool } from "../tools/await-ui-element";
@@ -177,6 +179,7 @@ export function createRegistry(): Registry {
 
   registry.registerTool(createListDevicesTool(registry));
   registry.registerTool(releaseDeviceTool);
+  registry.registerTool(createClaimDeviceTool(registry));
   registry.registerTool(createBootDeviceTool(registry));
   registry.registerTool(createShutdownDeviceTool(registry));
   registry.registerTool(createLaunchAppTool(registry));
@@ -236,6 +239,7 @@ export function createRegistry(): Registry {
   registry.registerTool(createAwaitNetworkRequestTool(registry));
   registry.registerTool(createDescribeTool(registry));
   registry.registerTool(createUiTreeTool(registry));
+  registry.registerTool(createAlertTool(registry));
   registry.registerTool(createForegroundAppTool(registry));
   registry.registerTool(createFillTool(registry));
   registry.registerTool(createAwaitUiElementTool(registry));

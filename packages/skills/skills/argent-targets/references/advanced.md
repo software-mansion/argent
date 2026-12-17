@@ -6,7 +6,7 @@
 | --------------------------- | ---------------------------------------- | -------------------------------------------------------------------------- |
 | Several known steps         | `run-sequence`                           | One call, one screenshot at the end                                        |
 | Open / restart app          | `launch-app` / `restart-app`             | Never tap home-screen icons; `restart-app` clears in-memory state          |
-| Find an app's bundle id     | `list-apps`                              | Installed apps; `includeSystem: true` adds OS apps; no TVs                 |
+| Find an app's bundle id     | `list-apps`                              | iOS/tvOS sim, Android incl. TV; `includeSystem: true` adds OS apps         |
 | Uninstall app               | `uninstall-app`                          | iOS sim, iPhone, Android; iOS keychain stays; install with `reinstall-app` |
 | Open URL / deep link        | `open-url`                               | Web pages, deep links, URL schemes                                         |
 | Fresh first launch          | `clear-app-data`                         | Keeps the install; `resetKeychain` (iOS sim) also signs the app out        |
@@ -14,6 +14,7 @@
 | Scroll / drag (Chromium)    | `gesture-scroll` / `gesture-drag`        | Mouse wheel; sliders, drag-and-drop, text selection                        |
 | Long press, drag & drop     | `gesture-custom`                         | Also any non-linear touch sequence                                         |
 | Pinch / rotate gesture      | `gesture-pinch` / `gesture-rotate`       | Two-finger gestures                                                        |
+| Answer a dialog             | `alert`                                  | Permission prompt, system or app alert: accept, dismiss, press label       |
 | Hardware key / rotate       | `button` / `rotate`                      | Home, back, power, volume, appSwitch, actionButton; orientation changes    |
 | Shake device                | `shake`                                  | Shake handlers (sim/emu only), Undo-typing prompt, RN dev menu             |
 | Face ID / Touch ID / finger | `biometrics`                             | iOS: `enroll` first. Then `match`/`fail` while the prompt shows            |

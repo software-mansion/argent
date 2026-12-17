@@ -23,7 +23,8 @@ vi.mock("../src/utils/ios-device/devicectl", () => ({
 
 import { execFile } from "node:child_process";
 import { isTvOsSimulator } from "../src/utils/ios-devices";
-import { setPasteboardText } from "../src/utils/ios-device/devicectl";
+import { readPasteboardText, setPasteboardText } from "../src/utils/ios-device/devicectl";
+import { __resetTypedSecretsForTesting, noteTypedSecrets } from "../src/utils/typed-secrets";
 
 const IOS_UDID = "AAAAAAAA-BBBB-CCCC-DDDD-EEEEFFFF0000";
 const ANDROID_SERIAL = "emulator-5554";
@@ -51,6 +52,7 @@ describe("clipboard tool", () => {
   afterEach(() => {
     vi.unstubAllGlobals();
     vi.clearAllMocks();
+    __resetTypedSecretsForTesting();
   });
 
   it("sets the Android emulator clipboard over simulator-server and returns the text", async () => {
@@ -117,6 +119,21 @@ describe("clipboard tool", () => {
     expect(vi.mocked(execFile).mock.calls[0]![1]).toEqual(["simctl", "pbpaste", IOS_UDID]);
   });
 
+  it("reads a secret the client sent back as its placeholder", async () => {
+    vi.mocked(execFile).mockImplementationOnce(((
+      _cmd: string,
+      _args: string[],
+      _opts: unknown,
+      cb: (err: unknown, out?: unknown) => void
+    ) => cb(null, { stdout: "Pw-Secret-456", stderr: "" })) as never);
+
+    await expect(
+      toolFor({}).execute({}, { udid: IOS_UDID }, {
+        clientSecrets: new Map([["PW", "Pw-Secret-456"]]),
+      } as never)
+    ).resolves.toEqual({ text: "{{secret:PW}}" });
+  });
+
   it("reports a failed read with simctl's error", async () => {
     vi.mocked(execFile).mockImplementationOnce(((
       _cmd: string,
@@ -154,6 +171,17 @@ describe("clipboard tool", () => {
 });
 
 describe("clipboard tool on an iPhone", () => {
+  afterEach(() => __resetTypedSecretsForTesting());
+
+  it("reads a pasted secret back as its placeholder", async () => {
+    noteTypedSecrets("00008110-001455603CF8801E", [{ name: "PHONE_PW", value: "Phone-Pw-789" }]);
+    vi.mocked(readPasteboardText).mockResolvedValueOnce("Phone-Pw-789");
+
+    await expect(toolFor({}).execute({}, { udid: "00008110-001455603CF8801E" })).resolves.toEqual({
+      text: "{{secret:PHONE_PW}}",
+    });
+  });
+
   it("names the Xcode update when devicectl has no pasteboard command", async () => {
     vi.mocked(setPasteboardText).mockRejectedValueOnce(
       new Error("Failed to set the pasteboard: Error: Unknown option '--device'")

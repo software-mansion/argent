@@ -12,9 +12,7 @@ import { dispatchByPlatform } from "../../utils/cross-platform-tool";
 import { simctlArgsForUdid } from "../../utils/ios-device-sets";
 import { SIMCTL_KILL_SIGNAL } from "../../utils/simctl-config";
 import { DEFAULT_EXEC_MAX_BUFFER } from "../../utils/ios-profiler/run-with-timeout";
-import { adbShell, isAndroidTv } from "../../utils/adb";
-import { isTvOsSimulator } from "../../utils/ios-devices";
-import { UnsupportedOperationError } from "../../utils/capability";
+import { adbShell } from "../../utils/adb";
 
 const execFileAsync = promisify(execFile);
 
@@ -60,7 +58,7 @@ function byBundleId(a: InstalledApp, b: InstalledApp): number {
   return a.bundleId.localeCompare(b.bundleId);
 }
 
-function listAppsFailure(udid: string, err: unknown): FailureError {
+function listAppsFailure(udid: string, err: unknown, step: "simctl" | "plutil"): FailureError {
   const detail = ((err as { stderr?: string }).stderr || (err as Error).message).trim();
   const hint = /current state:\s*shutdown/i.test(detail)
     ? ". Boot the simulator first, for example with boot-device."
@@ -69,10 +67,10 @@ function listAppsFailure(udid: string, err: unknown): FailureError {
     `Failed to list the apps on ${udid}: ${detail}${hint}`,
     {
       error_code: FAILURE_CODES.IOS_LIST_APPS_FAILED,
-      failure_stage: "ios_list_apps_simctl_listapps",
+      failure_stage: step === "simctl" ? "ios_list_apps_simctl_listapps" : "ios_list_apps_plutil",
       failure_area: "tool_server",
       error_kind: "subprocess",
-      ...subprocessFailureMetadata(err, "xcrun_simctl"),
+      ...subprocessFailureMetadata(err, step === "simctl" ? "xcrun_simctl" : "unknown"),
     },
     { cause: err as Error }
   );
@@ -85,9 +83,13 @@ async function readSimctlApps(udid: string): Promise<Record<string, SimctlAppInf
     killSignal: SIMCTL_KILL_SIGNAL,
     maxBuffer: DEFAULT_EXEC_MAX_BUFFER,
   }).catch((err: unknown) => {
-    throw listAppsFailure(udid, err);
+    throw listAppsFailure(udid, err, "simctl");
   });
-  return JSON.parse(await runPlutilToJson(plist)) as Record<string, SimctlAppInfo>;
+  return runPlutilToJson(plist)
+    .then((json) => JSON.parse(json) as Record<string, SimctlAppInfo>)
+    .catch((err: unknown) => {
+      throw listAppsFailure(udid, err, "plutil");
+    });
 }
 
 async function runPlutilToJson(plist: string): Promise<string> {
@@ -95,6 +97,7 @@ async function runPlutilToJson(plist: string): Promise<string> {
     timeout: LIST_TIMEOUT_MS,
     maxBuffer: DEFAULT_EXEC_MAX_BUFFER,
   });
+  plutil.child.stdin?.on("error", () => undefined);
   plutil.child.stdin?.end(plist);
   const { stdout } = await plutil;
   return stdout;
@@ -143,8 +146,9 @@ async function listAndroidApps(udid: string, includeSystem: boolean): Promise<In
 
 export const listAppsTool: ToolDefinition<Params, ListAppsResult> = {
   id: "list-apps",
-  description: `List the apps installed on a device, to find the bundleId for launch-app and other app tools.
-Returns { apps: [{ bundleId, name, version, system }] }, sorted by bundleId. name and version are iOS only.`,
+  description: `List the apps installed on an iOS or Apple TV simulator, or an Android phone or TV.
+Use when you need the bundleId for launch-app or another app tool.
+Returns { apps: [{ bundleId, name, version, system }] }, sorted by bundleId. name and version are Apple simulators only.`,
   zodSchema,
   readOnly: true,
   interaction: {
@@ -159,21 +163,15 @@ Returns { apps: [{ bundleId, name, version, system }] }, sorted by bundleId. nam
     capability,
     ios: {
       requires: ["xcrun"],
-      handler: async (_services, { udid, includeSystem }, device) => {
-        if (await isTvOsSimulator(udid)) {
-          throw new UnsupportedOperationError("list-apps", device, "tvOS");
-        }
-        return { apps: iosAppsFromListing(await readSimctlApps(udid), includeSystem ?? false) };
-      },
+      handler: async (_services, { udid, includeSystem }) => ({
+        apps: iosAppsFromListing(await readSimctlApps(udid), includeSystem ?? false),
+      }),
     },
     android: {
       requires: ["adb"],
-      handler: async (_services, { udid, includeSystem }, device) => {
-        if (await isAndroidTv(udid)) {
-          throw new UnsupportedOperationError("list-apps", device, "Android TV");
-        }
-        return { apps: await listAndroidApps(udid, includeSystem ?? false) };
-      },
+      handler: async (_services, { udid, includeSystem }) => ({
+        apps: await listAndroidApps(udid, includeSystem ?? false),
+      }),
     },
   }),
 };
