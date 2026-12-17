@@ -540,8 +540,6 @@ The `type` step enters text at the cursor. To replace the entire value, add `cle
 - type: { into: { id: name }, text: Ada, clear: true, submit: false }
 ```
 
-Use `type` rather than a `tap` step followed by a `tool: keyboard` step. A `tap` step ends when Argent sends the touch, before the app moves the focus to the field. The keyboard step can then clear or type in the field that had the focus before. This happens most often on a remote device, such as one on Argent Cloud. `type` waits until the tapped field has the focus.
-
 The step fails, without clearing, when another field keeps the focus after the tap on `into`. It reports an error when no field has the focus. HarmonyOS, TV targets, and Vega do not support `clear`. On a physical iPhone, the step cannot tell which field has the focus, and `clear` deletes up to 100 characters before the cursor without verification. Check the value of the field after the step.
 
 ### Typed secrets in a report
