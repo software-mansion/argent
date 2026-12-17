@@ -225,8 +225,9 @@ function bottomOf(frame: DescribeFrame): number {
  * look-alikes above and below it, which hold its own texts whichever side of
  * its row they are on. The first and the last item, whose texts can lie past
  * the edge of the screen, get none. A group gets none when its rows do not
- * stack in one column, or when a gap between rows shows no text or the same
- * texts as another gap, since the same content could then show up elsewhere.
+ * stack in one column, when a text reaches into a row past its edge, or when a
+ * gap between rows shows no text or the same texts as another gap, since the
+ * same content could then show up elsewhere.
  */
 function itemTexts(
   rows: readonly RowIdentity[],
@@ -255,24 +256,40 @@ function middleItems(
   return sorted.slice(1, -1).map((n, i) => [n, [gaps[i]!, gaps[i + 1]!]]);
 }
 
-/** The texts between each two rows of `sorted`, or undefined when the rows do not stack in one column. */
+/**
+ * The texts between each two rows of `sorted`, or undefined when the rows do
+ * not stack in one column or a text reaches into a row past its edge.
+ */
 function gapTexts(
   sorted: readonly DescribeNode[],
   nodes: readonly DescribeNode[]
 ): string[][] | undefined {
   const offRows = nodes.filter((o) => !sorted.some((n) => isOnRowOf(o.frame, n.frame)));
+  if (offRows.some((o) => sorted.some((n) => straddles(o, n.frame)))) return undefined;
   const gaps: string[][] = [];
   for (const [i, n] of sorted.slice(1).entries()) {
     const above = sorted[i]!.frame;
     const top = bottomOf(above);
-    if (n.frame.y < top || !sharesColumn(above, n.frame)) return undefined;
+    if (n.frame.y < top || !stacks(above, n.frame)) return undefined;
     gaps.push(textsOf(offRows.filter((o) => liesBetween(o.frame, top, n.frame.y))));
   }
   return gaps;
 }
 
-function sharesColumn(a: DescribeFrame, b: DescribeFrame): boolean {
-  return a.x < b.x + b.width && b.x < a.x + a.width;
+function stacks(a: DescribeFrame, b: DescribeFrame): boolean {
+  return holdsCenterOf(a, b) && holdsCenterOf(b, a);
+}
+
+function holdsCenterOf(frame: DescribeFrame, other: DescribeFrame): boolean {
+  const center = other.x + other.width / 2;
+  return center >= frame.x && center <= frame.x + frame.width;
+}
+
+/** Whether `n` shows text that reaches into `row` past an edge, so it lies in no gap. */
+function straddles(n: DescribeNode, row: DescribeFrame): boolean {
+  const overlap = Math.min(bottomOf(n.frame), bottomOf(row)) - Math.max(n.frame.y, row.y);
+  const rowSized = n.frame.height <= 3 * row.height;
+  return overlap > EDGE_SLACK && rowSized && textsOf([n]).length > 0;
 }
 
 function isOnRowOf(frame: DescribeFrame, row: DescribeFrame): boolean {

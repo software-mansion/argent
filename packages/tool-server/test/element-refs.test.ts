@@ -938,6 +938,38 @@ describe("element refs", () => {
       expect(locatedOrNone(rightLike, grid("Photo Q"))).toBeUndefined();
     });
 
+    it("gives no ref of a card in a staggered grid with wide buttons to the card that replaced it", () => {
+      const grid = (photo: string) => [
+        node("AXButton", "Like", { x: 0.05, y: 0.2, width: 0.55, height: 0.05 }),
+        node("AXImage", photo, { x: 0.55, y: 0.05, width: 0.4, height: 0.3 }),
+        node("AXStaticText", "L2 title", { x: 0.05, y: 0.28, width: 0.4, height: 0.05 }),
+        node("AXButton", "Like", { x: 0.55, y: 0.4, width: 0.2, height: 0.05 }),
+        node("AXStaticText", "L2 caption", { x: 0.05, y: 0.5, width: 0.4, height: 0.05 }),
+        node("AXButton", "Like", { x: 0.05, y: 0.6, width: 0.55, height: 0.05 }),
+      ];
+      const text = describeText(screen(...grid("Photo P")));
+      const rightLike = [...text.matchAll(/\[(e\d+)\] AXButton "Like"/g)][1]![1]!;
+      expect(locatedOrNone(rightLike, grid("Photo Q"))).toBeUndefined();
+    });
+
+    it("gives no ref to an item whose title reaches into its button row", () => {
+      const item = (title: string, time: string, y: number) => [
+        node("AXStaticText", title, { x: 0.05, y, width: 0.6, height: 0.04 }),
+        node("AXButton", "More", { x: 0.8, y: y + 0.025, width: 0.1, height: 0.04 }),
+        node("AXStaticText", time, { x: 0.05, y: y + 0.07, width: 0.2, height: 0.03 }),
+      ];
+      const list = (second: string) =>
+        [
+          ["A", "1h"],
+          [second, "2h"],
+          ["C", "3h"],
+          ["D", "4h"],
+        ].flatMap(([title, time], i) => item(title!, time!, 0.1 + 0.15 * i));
+      const text = describeText(screen(...list("B")));
+      const more = [...text.matchAll(/\[(e\d+)\] AXButton "More"/g)][1]![1]!;
+      expect(locatedOrNone(more, list("X"))).toBeUndefined();
+    });
+
     it("gives no ref to an item whose texts moved across the row of its neighbor", () => {
       const like = (y: number) =>
         node("AXButton", "Like", { x: 0.05, y, width: 0.2, height: 0.05 });
