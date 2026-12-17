@@ -9,10 +9,7 @@ export interface RestartAppParams {
   bundleId: string;
   /** Android-only: ignored on iOS. */
   activity?: string;
-  /**
-   * Apple-only: the app's launch arguments. With `url` on a simulator only the
-   * launch helper passes them, so they need a custom scheme.
-   */
+  /** Apple launch arguments. With a simulator URL, these require a custom scheme and the launch helper. */
   launchArgs?: string[];
   /** Deep link the app starts with, placeholders resolved. */
   url?: string;

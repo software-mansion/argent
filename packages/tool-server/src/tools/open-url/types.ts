@@ -16,19 +16,15 @@ export interface PendingAlert {
 export interface OpenUrlResult {
   opened: boolean;
   url: string;
-  /**
-   * Without `bundleId`: a caveat for http(s) URLs on iOS/Android and for every
-   * URL on HarmonyOS; never on Chromium. With `bundleId` on a simulator or
-   * Android: launch-app's note on how the start went.
-   */
+  /** Routing advice, a pending prompt, or a warning from the app launch. */
   note?: string;
-  /** iOS/tvOS simulator with `bundleId`, as launch-app's `networkCapture`. */
+  /** Network capture status when targeting an app on a local Apple simulator or Android. */
   networkCapture?: string;
   /** iOS simulator: the system prompt that holds the URL until it is answered. */
   pendingAlert?: PendingAlert;
 }
 
-/** On an iOS/tvOS simulator with `bundleId`, the native-devtools precheck can stop the tool, as it stops launch-app. */
+/** On local Apple simulators, native-devtools setup can block a targeted launch. */
 export type OpenUrlToolResult = OpenUrlResult | NativeDevtoolsInitFailedResult;
 
 export type OpenUrlServices = Record<string, never>;

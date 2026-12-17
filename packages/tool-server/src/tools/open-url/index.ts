@@ -56,7 +56,7 @@ const zodSchema = z.object({
     .regex(BUNDLE_ID_PATTERN, BUNDLE_ID_MESSAGE)
     .optional()
     .describe(
-      "Receiving app; same delivery as `launch-app` with `url`. iOS/tvOS simulator and Android: a custom-scheme URL goes straight to it, with no prompt; fails if the app does not accept the URL. http/https: on a simulator, system routing picks the app, which must end up in front; on Android, the URL goes straight to the app with no App Links check, so omit bundleId to test which app Android picks. Physical iOS: required except for http/https (default Safari). Not on Argent Cloud simulators."
+      "Apple bundle ID or Android package name. Omit for system routing on simulators and Android. Targeting a package bypasses Android App Links verification. On iOS simulators, web links still use system routing and must bring this app forward. Physical iPhones require an ID for custom schemes and default to Safari for web links. Omit on Argent Cloud simulators."
     ),
 });
 
@@ -71,9 +71,9 @@ export function createOpenUrlTool(registry: Registry): ToolDefinition<Params, Op
     // On iOS it first waits up to 15s for its simulator to be armed, so a slow
     // openurl can pass the MCP fetch timeout, whose replay would open the URL twice.
     longRunning: true,
-    description: `Open a URL or deep-link scheme on the device.
-Use when navigating to a web page or deep-linking into an app (prefer custom schemes or \`launch-app\` over \`https://\` Universal/App Links). On Chromium, navigates the primary page (non-page schemes like \`tel:\`/\`mailto:\` fail). On physical iOS, the receiving app becomes active for automation.<flag:harmonyos> HarmonyOS opens URIs via \`aa start -U\`.</flag:harmonyos>
-Returns \`{ opened, url, note?, networkCapture?, pendingAlert? }\`. On an iOS simulator, when an "Open in ...?" prompt holds the URL, \`opened\` is false and \`pendingAlert\` lists its buttons; answer it with \`alert\`. Fails if no handler is registered<flag:harmonyos> (iOS/Android/HarmonyOS)</flag:harmonyos> or Chromium rejects navigation.`,
+    description: `Open a web page or deep link. To target an app without restarting it, pass \`bundleId\`. Argent starts the app if needed. On local Apple simulators and Android, the app must accept the link.
+On physical iPhones, the receiving app becomes active for automation. Chromium navigates the primary page and rejects non-page schemes such as \`tel:\` and \`mailto:\`.<flag:harmonyos> HarmonyOS opens URIs via \`aa start -U\`.</flag:harmonyos>
+Returns \`{ opened, url, note?, networkCapture?, pendingAlert? }\`. If iOS returns \`opened: false\` with \`pendingAlert\`, check the app name and answer the prompt with \`alert\`. Fails if no handler is registered<flag:harmonyos> on iOS, Android, or HarmonyOS</flag:harmonyos> or Chromium rejects navigation.`,
     zodSchema,
     openWorld: true,
     interaction: {
