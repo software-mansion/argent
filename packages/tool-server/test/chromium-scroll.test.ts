@@ -58,6 +58,27 @@ describe("gesture-scroll", () => {
     expect(totalDy).toBeCloseTo(-0.5 * 600, 5);
   });
 
+  it("sends whole-pixel deltas that add up to the rounded total", async () => {
+    // 0.333 of 600 is 199.8px over 19 events: an even split is 10.5px each, and
+    // a page carries the half pixel into its next scroll.
+    const api = fakeChromiumApi();
+    await gestureScrollTool.execute(
+      { chromium: api } as never,
+      { udid: "chromium-cdp-19222", x: 0.5, y: 0.5, deltaX: -0.0131, deltaY: 0.333 } as never
+    );
+    const calls = api.server.sendWheel.mock.calls;
+    expect(calls).toHaveLength(19);
+    for (const [, dx, dy] of calls) {
+      expect(Number.isInteger(dx)).toBe(true);
+      expect(Number.isInteger(dy)).toBe(true);
+    }
+    // -10.48px and 199.8px.
+    expect(calls.reduce((sum, c) => sum + (c[1] as number), 0)).toBe(-10);
+    expect(calls.reduce((sum, c) => sum + (c[2] as number), 0)).toBe(200);
+    // Spread over the events, not one jump at either end.
+    expect(Math.max(...calls.map((c) => c[2] as number))).toBeLessThanOrEqual(11);
+  });
+
   it("fails fast with an actionable error when the window is hidden", async () => {
     // A hidden window halts the input pipeline: wheel dispatches would stall
     // past the CDP timeout, so the tool must refuse before dispatching any.
