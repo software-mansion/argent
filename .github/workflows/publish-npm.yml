@@ -236,7 +236,9 @@ jobs:
       - run: test -f packages/argent/dylibs/macos/libNativeDevtoolsMacos.dylib
       - run: test -f packages/argent/dylibs/macos/libArgentInjectionBootstrap.dylib
       - run: test -x packages/argent/bin/darwin/argent-macos-helper
-      # TODO: assert bin/darwin/sim-launcher once an argent-private release ships it.
+      # Simulator launch helper: without it a launch with both a URL and launch
+      # arguments fails on an iOS or tvOS simulator.
+      - run: test -x packages/argent/bin/darwin/sim-launcher
       # TCP-transport (sim-remote / ios-remote) binaries — the ax-service and
       # native-devtools variants the remote code path spawns/injects over a
       # sim-remote-tunnelled TCP socket. bin/tcp is platform-NEUTRAL:
