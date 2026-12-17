@@ -372,7 +372,7 @@ A failure during a change can leave some settings changed. Use the undo argument
 | `limit`   | `device-logs`       | The number of matching lines to return, from 1 to 2000. Defaults to 200. With `since`, the oldest come first.              |
 | `clear`   | `device-logs`       | Use `true` to drop the captured lines up to the returned `cursor` after the read.                                          |
 
-Argent keeps the newest 20,000 lines. Without `since`, a read returns the newest matching lines. A read returns at most about 50,000 characters. Each read returns a new `cursor`. The result can also have these fields:
+Argent keeps the newest 20,000 lines (up to about 8,000,000 characters in memory, with individual lines capped at 16,384 characters). Without `since`, a read returns the newest matching lines. A read returns at most about 50,000 characters. Each read returns a new `cursor`. The result can also have these fields:
 
 - `omitted`: The number of matching lines that the read left out. With `since`, the next read from the new `cursor` returns them.
 - `dropped`: The number of lines after `since` that left the buffer before the read.
