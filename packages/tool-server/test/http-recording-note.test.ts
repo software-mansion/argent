@@ -7,6 +7,7 @@ import {
   buildScreenRecordingNote,
   clearActiveScreenRecording,
   getActiveScreenRecordings,
+  getScreenRecordingsOf,
   markScreenRecordingFinalized,
   registerActiveScreenRecording,
 } from "../src/utils/screen-recording-reminder";
@@ -239,6 +240,13 @@ describe("screen-recording reminder state & note builder", () => {
 
     clearActiveScreenRecording(UDID);
     expect(getActiveScreenRecordings()).toHaveLength(0);
+  });
+
+  it("treats an empty session like no session", () => {
+    registerActiveScreenRecording(UDID, 1_000, 180, "");
+    expect(getActiveScreenRecordings()[0]?.session).toBeUndefined();
+    expect(getScreenRecordingsOf("")).toHaveLength(1);
+    expect(getScreenRecordingsOf(undefined)).toHaveLength(1);
   });
 
   it("marking an unknown device as finalized is a no-op", () => {

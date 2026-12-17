@@ -59,7 +59,8 @@ export function getActiveScreenRecordings(): ActiveScreenRecording[] {
 
 /** The recordings `session` started; without a session, those no session started. */
 export function getScreenRecordingsOf(session: string | undefined): ActiveScreenRecording[] {
-  return getActiveScreenRecordings().filter((recording) => recording.session === session);
+  const owner = session || undefined;
+  return getActiveScreenRecordings().filter((recording) => recording.session === owner);
 }
 
 /** Test-only: keeps entries from leaking reminders across cases. */
