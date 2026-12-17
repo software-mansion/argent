@@ -542,6 +542,24 @@ describe("DeviceClaims wait", () => {
     });
   });
 
+  it("reports a claim released during a call as ending with that call, also while recording", async () => {
+    let now = 1_000_000;
+    const claims = new DeviceClaims(60_000, () => now, noBoot);
+    const call = await claims.claim("a", [SIM]);
+    claims.holdUntilRelease("a", SIM);
+    claims.holdForRecording("a", SIM, now + 600_000);
+    expect(claims.release("a", SIM)).toEqual([SIM]);
+    now += 5_000;
+
+    expect(claims.holderOf(SIM, "b")).toEqual({
+      session: "a",
+      since: 1_000_000,
+      hold: { until: "call" },
+    });
+    if (call.ok) call.done(true);
+    expect(claims.holderOf(SIM, "b")).toBeUndefined();
+  });
+
   it("names no owner of a free device for a call without a session", async () => {
     const claims = new DeviceClaims(1_000, Date.now, noBoot);
     expect(await claims.ownerOf(SIM, undefined)).toBeUndefined();
