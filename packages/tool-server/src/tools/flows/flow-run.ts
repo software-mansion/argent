@@ -650,19 +650,26 @@ const URL_LAUNCH_REFUSAL: Partial<Record<string, { name: string; fix: string }>>
   },
 };
 
+/** How restart-app ends an error it gives before it stops the app. */
+const APP_NOT_STOPPED = "The app was not stopped.";
+
 /**
- * A sub-tool refused its arguments before it acted: `InvalidToolInputError`, or
- * the refusal of a `url` on apksim, anywhere in the cause chain.
+ * A sub-tool refused its arguments before it acted, anywhere in the cause chain:
+ * `InvalidToolInputError`, the refusal of a `url` on apksim, an Android app
+ * that is not installed (so there was nothing to stop), or an error that says
+ * the app was not stopped.
  */
 function refusedInput(err: unknown): boolean {
   return (
-    findInCauseChain(
-      err,
-      (e) =>
-        e instanceof InvalidToolInputError ||
-        (e instanceof FailureError &&
-          getFailureSignal(e)?.error_code === FAILURE_CODES.APKSIM_TOOL_UNSUPPORTED)
-    ) !== undefined
+    findInCauseChain(err, (e) => {
+      if (e instanceof InvalidToolInputError || e.message.endsWith(APP_NOT_STOPPED)) return true;
+      if (!(e instanceof FailureError)) return false;
+      const signal = getFailureSignal(e);
+      return (
+        signal?.error_code === FAILURE_CODES.APKSIM_TOOL_UNSUPPORTED ||
+        signal?.failure_stage === "android_launch_url_not_installed"
+      );
+    }) !== undefined
   );
 }
 
