@@ -127,7 +127,12 @@ import {
   type AndroidConfig,
   type AndroidConfigRequest,
 } from "../../utils/cloud-android/leases";
-import { bootElectronApp, type ElectronBootResult } from "./boot-electron";
+import { untrackChromiumPort } from "../../utils/chromium-discovery";
+import {
+  bootElectronApp,
+  killChromiumByPortAndWait,
+  type ElectronBootResult,
+} from "./boot-electron";
 import { BROWSER_NAMES, bootBrowser } from "./boot-browser";
 import { bootMacosApp, type MacosBootResult } from "./boot-macos";
 
@@ -180,6 +185,20 @@ async function claimBooted<T extends BootDeviceResult>(
   const id = bootedDeviceId(result);
   if (id) (await claimPickedDevice(session, id))();
   return result;
+}
+
+/** A booted Chromium instance its caller cannot claim is stopped: the caller could not drive it. */
+async function claimChromiumBooted(
+  session: string | undefined,
+  result: ElectronBootResult
+): Promise<ElectronBootResult> {
+  try {
+    return await claimBooted(session, result);
+  } catch (err) {
+    await killChromiumByPortAndWait(result.port);
+    untrackChromiumPort(result.port);
+    throw err;
+  }
 }
 
 /** Claims the running emulator a boot reuses or replaces for the caller's session, until `end`. */
@@ -3264,7 +3283,7 @@ Returns a platform-tagged payload with the target id (\`udid\` / \`serial\` / \`
         );
       }
       if (hasBrowser) {
-        return claimBooted(
+        return claimChromiumBooted(
           ctx?.session,
           await bootBrowser({
             browser: params.browser!,
@@ -3274,7 +3293,7 @@ Returns a platform-tagged payload with the target id (\`udid\` / \`serial\` / \`
           })
         );
       }
-      return claimBooted(
+      return claimChromiumBooted(
         ctx?.session,
         await bootElectronApp({
           appPath: params.electronAppPath!,

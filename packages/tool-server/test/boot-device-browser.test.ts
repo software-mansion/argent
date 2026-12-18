@@ -1,4 +1,7 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
 import type { Registry, ToolContext } from "@argent/registry";
 import { FAILURE_CODES, getFailureSignal } from "@argent/registry";
 
@@ -12,8 +15,17 @@ vi.mock("../src/tools/devices/boot-electron", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../src/tools/devices/boot-electron")>()),
   bootElectronApp: (opts: unknown) => bootElectronAppMock(opts),
 }));
+const untrackMock = vi.fn();
+// Keeps booted ports out of the real home's port registry.
+vi.mock("../src/utils/chromium-discovery", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../src/utils/chromium-discovery")>()),
+  trackChromiumPort: () => {},
+  untrackChromiumPort: (port: number) => untrackMock(port),
+}));
 
 import { createBootDeviceTool } from "../src/tools/devices/boot-device";
+import { deviceClaims } from "../src/utils/device-claims";
+import { isLoopbackPortAnswering, pickFreePort } from "../src/utils/free-port";
 
 describe("boot-device browser", () => {
   const tool = createBootDeviceTool({} as Registry);
@@ -79,5 +91,61 @@ describe("boot-device browser", () => {
   it("rejects a browser outside the supported set at the schema", () => {
     expect(tool.zodSchema!.safeParse({ browser: "firefox" }).success).toBe(false);
     expect(tool.zodSchema!.safeParse({ browser: "brave" }).success).toBe(true);
+  });
+
+  describe("when the caller's session cannot claim what it booted", () => {
+    let dir: string;
+    let app: string;
+    const ports: number[] = [];
+    beforeAll(() => {
+      dir = fs.mkdtempSync(path.join(os.tmpdir(), "boot-device-claim-"));
+      // Answers CDP's readiness probe on the port it is given, as a browser does.
+      app = path.join(dir, "fake-browser");
+      fs.writeFileSync(
+        app,
+        `#!${process.execPath}\n` +
+          `const port = Number(process.argv.find((a) => a.startsWith("--remote-debugging-port=")).split("=")[1]);\n` +
+          `require("http").createServer((_, res) => res.end(JSON.stringify({ Browser: "Fake/1" }))).listen(port, "127.0.0.1");\n`
+      );
+      fs.chmodSync(app, 0o755);
+    });
+    afterEach(async () => {
+      const { killChromiumByPortAndWait } = await vi.importActual<
+        typeof import("../src/tools/devices/boot-electron")
+      >("../src/tools/devices/boot-electron");
+      for (const port of ports.splice(0)) await killChromiumByPortAndWait(port);
+      deviceClaims.release("other");
+    });
+    afterAll(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+    for (const target of ["browser", "Electron app"] as const) {
+      it(`stops the ${target} it launched`, { timeout: 30_000 }, async () => {
+        const { bootElectronApp } = await vi.importActual<
+          typeof import("../src/tools/devices/boot-electron")
+        >("../src/tools/devices/boot-electron");
+        bootBrowserMock.mockImplementation((opts: { port: number }) =>
+          bootElectronApp({ appPath: app, port: opts.port, kind: "browser" })
+        );
+        bootElectronAppMock.mockImplementation(bootElectronApp);
+        const port = await pickFreePort();
+        ports.push(port);
+        // Another session's call on an earlier instance at this port is still in flight.
+        const held = await deviceClaims.claim("other", [`chromium-cdp-${port}`]);
+        expect(held.ok).toBe(true);
+        untrackMock.mockClear();
+
+        const params =
+          target === "browser"
+            ? { browser: "chrome" as const, electronPort: port }
+            : { electronAppPath: app, electronPort: port };
+        const err = await tool.execute!({}, params, { session: "mine" } as ToolContext).catch(
+          (e: unknown) => e
+        );
+
+        expect(getFailureSignal(err)?.error_code).toBe(FAILURE_CODES.DEVICE_IN_USE);
+        expect(await isLoopbackPortAnswering(port)).toBe(false);
+        expect(untrackMock.mock.calls).toEqual([[port]]);
+      });
+    }
   });
 });
