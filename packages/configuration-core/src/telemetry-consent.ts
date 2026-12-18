@@ -88,8 +88,8 @@ interface PersistedConsent {
 // `package.json` ancestor). Restrictive merge: `false` in EITHER document wins,
 // so a committed project opt-out holds on every teammate's machine and a
 // project file can never re-enable what the user turned off globally.
-function readPersistedConsent(cwd: string): PersistedConsent | null {
-  const globalPath = configFilePath("global");
+function readPersistedConsent(cwd: string, argentHome?: string): PersistedConsent | null {
+  const globalPath = configFilePath("global", { argentHome });
   const projectPath = configFilePath("project", { cwd });
   // An opt-out in ~/.argent also holds for an install that moved its home with ARGENT_HOME_DIR.
   const userConfigPath = path.join(resolveHomeDir(), ".argent", "config.json");
@@ -126,10 +126,14 @@ function isDoNotTrackSet(value: string | undefined): boolean {
   return !parseFalsy(value);
 }
 
-/** Effective consent state; never writes to disk. */
+/**
+ * Effective consent state; never writes to disk. `argentHome` replaces
+ * `ARGENT_HOME_DIR` as the global scope.
+ */
 export function getConsentState(
   env: NodeJS.ProcessEnv = process.env,
-  cwd: string = process.cwd()
+  cwd: string = process.cwd(),
+  argentHome?: string
 ): ConsentState {
   if (isDoNotTrackSet(env.DO_NOT_TRACK)) {
     return {
@@ -150,7 +154,7 @@ export function getConsentState(
     return { enabled: sessionOverride, source: { source: "session_override" } };
   }
 
-  const persisted = readPersistedConsent(cwd);
+  const persisted = readPersistedConsent(cwd, argentHome);
   if (persisted !== null) {
     return {
       enabled: persisted.enabled,

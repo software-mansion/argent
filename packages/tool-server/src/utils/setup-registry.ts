@@ -25,6 +25,7 @@ import { networkInspectorBlueprint } from "../blueprints/network-inspector";
 import { reactProfilerSessionBlueprint } from "../blueprints/react-profiler-session";
 import { createListDevicesTool } from "../tools/devices/list-devices";
 import { releaseDeviceTool } from "../tools/devices/release-device";
+import { createClaimDeviceTool } from "../tools/devices/claim-device";
 import { createBootDeviceTool } from "../tools/devices/boot-device";
 import { createShutdownDeviceTool } from "../tools/devices/shutdown-device";
 import { createLaunchAppTool } from "../tools/launch-app";
@@ -35,7 +36,7 @@ import { reinstallAppTool } from "../tools/reinstall-app";
 import { uninstallAppTool } from "../tools/uninstall-app";
 import { settingsPermissionsTool } from "../tools/settings-permissions";
 import { systemSettingsTool } from "../tools/system-settings";
-import { openUrlTool } from "../tools/open-url";
+import { createOpenUrlTool } from "../tools/open-url";
 import { createScreenshotTool } from "../tools/screenshot";
 import { gestureTapTool } from "../tools/gesture-tap";
 import { gestureSwipeTool } from "../tools/gesture-swipe";
@@ -75,6 +76,7 @@ import { createDeviceLogsStopTool } from "../tools/device-logs/device-logs-stop"
 import { deviceLogCaptureBlueprint } from "../blueprints/device-log-capture";
 import { createDescribeTool } from "../tools/describe";
 import { createUiTreeTool } from "../tools/ui-tree";
+import { createAlertTool } from "../tools/alert";
 import { createForegroundAppTool } from "../tools/foreground-app";
 import { createFillTool } from "../tools/fill";
 import { createAwaitUiElementTool } from "../tools/await-ui-element";
@@ -177,6 +179,7 @@ export function createRegistry(): Registry {
 
   registry.registerTool(createListDevicesTool(registry));
   registry.registerTool(releaseDeviceTool);
+  registry.registerTool(createClaimDeviceTool(registry));
   registry.registerTool(createBootDeviceTool(registry));
   registry.registerTool(createShutdownDeviceTool(registry));
   registry.registerTool(createLaunchAppTool(registry));
@@ -187,7 +190,7 @@ export function createRegistry(): Registry {
   registry.registerTool(uninstallAppTool);
   registry.registerTool(settingsPermissionsTool);
   registry.registerTool(systemSettingsTool);
-  registry.registerTool(openUrlTool);
+  registry.registerTool(createOpenUrlTool(registry));
   registry.registerTool(createScreenshotTool(registry));
   registry.registerTool(createScreenshotDiffTool(registry));
   registry.registerTool(createScreenRecordingStartTool(registry));
@@ -236,6 +239,7 @@ export function createRegistry(): Registry {
   registry.registerTool(createAwaitNetworkRequestTool(registry));
   registry.registerTool(createDescribeTool(registry));
   registry.registerTool(createUiTreeTool(registry));
+  registry.registerTool(createAlertTool(registry));
   registry.registerTool(createForegroundAppTool(registry));
   registry.registerTool(createFillTool(registry));
   registry.registerTool(createAwaitUiElementTool(registry));

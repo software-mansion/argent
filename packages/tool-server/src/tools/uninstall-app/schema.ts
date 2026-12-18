@@ -16,4 +16,6 @@ export type UninstallAppParams = z.infer<typeof uninstallAppZodSchema>;
 
 export interface UninstallAppResult {
   uninstalled: boolean;
+  updateRemoved?: true;
+  note?: string;
 }

@@ -125,8 +125,9 @@ function envSource(env: NodeJS.ProcessEnv): SecretSource {
  *
  * Absence is probed with a non-throwing `stat` rather than left to the read's
  * ENOENT, because most sources are absent on most calls and throwing costs far
- * more than the probe. The read stays wrapped anyway: `stat` cannot rule out a
- * directory, a permission error, or a file deleted between the two calls.
+ * more than the probe. Both stay wrapped: `stat` itself throws on a directory
+ * the process may not search, and cannot rule out a directory, an unreadable file,
+ * or a file deleted between the two calls.
  */
 function fileSource(filePath: string, exposure: FileExposure): SecretSource {
   const label = filePath;
@@ -137,9 +138,9 @@ function fileSource(filePath: string, exposure: FileExposure): SecretSource {
     names: [],
     values: new Map(),
   };
-  if (!fs.statSync(filePath, { throwIfNoEntry: false })) return absent;
   let content: string;
   try {
+    if (!fs.statSync(filePath, { throwIfNoEntry: false })) return absent;
     content = fs.readFileSync(filePath, "utf8");
   } catch {
     return absent;

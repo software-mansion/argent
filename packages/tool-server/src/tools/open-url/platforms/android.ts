@@ -2,6 +2,11 @@ import { FAILURE_CODES, FailureError } from "@argent/registry";
 import type { PlatformImpl } from "../../../utils/cross-platform-tool";
 import { runAdb } from "../../../utils/adb";
 import { isApksim, unsupportedOnApksim } from "../../../utils/apksim";
+import { assertHasScheme } from "../../../utils/launch-url";
+import {
+  followNativeNetworkCapture,
+  startAndroidAppWithUrl,
+} from "../../launch-app/platforms/android";
 import type { OpenUrlParams, OpenUrlResult, OpenUrlServices } from "../types";
 import { httpDeepLinkNote } from "../deep-link-note";
 
@@ -16,6 +21,23 @@ async function rethrowUnlessApksim(udid: string, err: unknown): Promise<never> {
 export const androidImpl: PlatformImpl<OpenUrlServices, OpenUrlParams, OpenUrlResult> = {
   requires: ["adb"],
   handler: async (_services, params) => {
+    if (params.bundleId !== undefined) {
+      // Asked first: apksim refuses the launch command's shell operators, which
+      // would read as a failed launch.
+      if (await isApksim(params.udid)) throw unsupportedOnApksim("opening URLs");
+      assertHasScheme(params.url, params.url);
+      // The intent `launch-app` with `url` sends: a running activity that
+      // takes it receives it in `onNewIntent`.
+      const note = await startAndroidAppWithUrl(
+        params.udid,
+        params.bundleId,
+        params.url,
+        undefined,
+        FAILURE_CODES.ANDROID_OPEN_URL_FAILED
+      );
+      const capture = await followNativeNetworkCapture(params.udid, params.bundleId);
+      return { opened: true, url: params.url, ...(note && { note }), ...capture };
+    }
     // `adb shell` re-parses the command in the device's shell, where `&`, `?`,
     // `#` and whitespace are metachars.
     const quoted = `'${params.url.replace(/'/g, "'\\''")}'`;

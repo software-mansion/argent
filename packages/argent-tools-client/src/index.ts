@@ -25,6 +25,7 @@ export {
   generateAuthToken,
   AUTH_TOKEN_ENV,
   STATE_PATHS,
+  UnsafeArgentHomeError,
   type ToolsServerPaths,
   type ToolsServerState,
   type ToolsServerHandle,
