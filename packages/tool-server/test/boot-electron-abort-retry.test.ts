@@ -7,6 +7,11 @@ import * as path from "node:path";
 import { FAILURE_CODES, getFailureSignal } from "@argent/registry";
 import { pickFreePort } from "../src/utils/free-port";
 
+vi.mock("../src/utils/free-port", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../src/utils/free-port")>();
+  return { ...actual, pickFreePort: vi.fn(actual.pickFreePort) };
+});
+
 const spawnMock = vi.fn();
 vi.mock("node:child_process", async () => {
   const actual = await vi.importActual<typeof import("node:child_process")>("node:child_process");
@@ -58,6 +63,7 @@ async function listen(port: number): Promise<net.Server> {
 }
 
 beforeEach(() => {
+  vi.mocked(pickFreePort).mockReset();
   spawnMock.mockReset();
   trackMock.mockReset();
   readyMock.mockReset();
@@ -178,14 +184,18 @@ describe("bootElectronApp", () => {
     expect(trackMock).not.toHaveBeenCalled();
   });
 
-  it("keeps a fixed port claimed until confirm settles", async () => {
+  it.each([
+    ["a fixed port", true],
+    ["a port it picked", false],
+  ])("keeps %s claimed until confirm settles", async (_name, fixed) => {
     const port = await pickFreePort();
+    if (!fixed) vi.mocked(pickFreePort).mockResolvedValueOnce(port);
     spawnMock.mockImplementation(() => makeFakeChild());
     readyMock.mockResolvedValue(undefined);
     let confirmed: (() => void) | undefined;
     const first = bootElectronApp({
       appPath: appBinary,
-      port,
+      port: fixed ? port : undefined,
       kind: "browser",
       confirm: () => new Promise<void>((resolve) => (confirmed = resolve)),
     });
@@ -193,12 +203,51 @@ describe("bootElectronApp", () => {
     const second = await bootElectronApp({ appPath: appBinary, port, kind: "browser" }).catch(
       (e: unknown) => e
     );
+    expect(getFailureSignal(second)?.error_code).toBe(FAILURE_CODES.CHROMIUM_ELECTRON_PORT_IN_USE);
     expect((second as Error).message).toMatch(
       new RegExp(`^Browser boot: another boot on port ${port} is still starting`)
     );
     confirmed!();
     await expect(first).resolves.toMatchObject({ port });
     expect(spawnMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("picks again when the port it picked is claimed, and gives up after three picks", async () => {
+    const port = await pickFreePort();
+    spawnMock.mockImplementation(() => makeFakeChild());
+    readyMock.mockResolvedValue(undefined);
+    let confirmed: (() => void) | undefined;
+    const fixed = bootElectronApp({
+      appPath: appBinary,
+      port,
+      confirm: () => new Promise<void>((resolve) => (confirmed = resolve)),
+    });
+    await vi.waitFor(() => expect(confirmed).toBeDefined());
+
+    vi.mocked(pickFreePort).mockResolvedValueOnce(port);
+    const repicked = await bootElectronApp({ appPath: appBinary });
+    expect(repicked.port).not.toBe(port);
+
+    vi.mocked(pickFreePort).mockClear().mockResolvedValue(port);
+    const gone = vi.fn();
+    const err = await bootElectronApp({
+      appPath: appBinary,
+      kind: "browser",
+      onProcessGone: gone,
+    }).catch((e: unknown) => e);
+    expect(getFailureSignal(err)).toMatchObject({
+      error_code: FAILURE_CODES.CHROMIUM_ELECTRON_PORT_IN_USE,
+      failure_stage: "browser_port_in_use",
+    });
+    expect((err as Error).message).toBe(
+      "Browser boot: every free port picked was claimed by another boot still starting. Retry."
+    );
+    expect(pickFreePort).toHaveBeenCalledTimes(3);
+    expect(gone).toHaveBeenCalledTimes(1);
+    expect(spawnMock).toHaveBeenCalledTimes(2);
+
+    confirmed!();
+    await fixed;
   });
 
   it("fails the boot when confirm throws, and frees the fixed port", async () => {

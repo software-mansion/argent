@@ -37,8 +37,8 @@ interface BootElectronOptions {
    */
   onProcessGone?: () => void;
   /**
-   * Runs on the ready process while a fixed port is still claimed; a throw
-   * fails the boot, and the hook stops the process itself.
+   * Runs on the ready process while its port is still claimed; a throw fails
+   * the boot, and the hook stops the process itself.
    */
   confirm?: (result: ElectronBootResult) => Promise<void>;
 }
@@ -342,8 +342,10 @@ function portInUseError(message: string, kind: LauncherKind): FailureError {
   });
 }
 
-/** Fixed ports with a boot in progress, whose child may not have bound yet. */
+/** Ports with a boot in progress, whose child may not have bound yet. */
 const bootingPorts = new Set<number>();
+
+const PORT_PICK_ATTEMPTS = 3;
 
 /** The killed children of failed fixed-port boots, which hold the port until they are gone. */
 const dyingChildren = new Map<number, ChildProcess>();
@@ -362,6 +364,21 @@ async function portHeld(port: number): Promise<boolean> {
   return isLoopbackPortAnswering(port);
 }
 
+/** A port another boot claimed reads free until that boot's child binds it. */
+async function claimFreePort(kind: LauncherKind): Promise<number> {
+  for (let attempt = 0; attempt < PORT_PICK_ATTEMPTS; attempt++) {
+    const port = await pickFreePort();
+    if (!bootingPorts.has(port)) {
+      bootingPorts.add(port);
+      return port;
+    }
+  }
+  throw portInUseError(
+    `${LABELS[kind]} boot: every free port picked was claimed by another boot still starting. Retry.`,
+    kind
+  );
+}
+
 /**
  * Refuses a caller-chosen port that is taken: the new instance cannot bind it
  * yet keeps running, and readiness would accept the existing listener, so boot
@@ -369,51 +386,51 @@ async function portHeld(port: number): Promise<boolean> {
  */
 export async function bootElectronApp(options: BootElectronOptions): Promise<ElectronBootResult> {
   const kind = options.kind ?? "electron";
-  const port = options.port;
-  if (port === undefined) return bootConfirmed(options, kind);
-  if (bootingPorts.has(port)) {
-    options.onProcessGone?.();
-    throw portInUseError(
-      `${LABELS[kind]} boot: another boot on port ${port} is still starting; if it succeeds, ` +
-        `it is chromium-cdp-${port}. Omit \`electronPort\` to get a free port.`,
-      kind
-    );
-  }
-  bootingPorts.add(port);
+  let port: number;
   try {
-    return await bootConfirmed(options, kind);
+    if (options.port === undefined) {
+      port = await claimFreePort(kind);
+    } else {
+      port = options.port;
+      if (bootingPorts.has(port)) {
+        throw portInUseError(
+          `${LABELS[kind]} boot: another boot on port ${port} is still starting; if it ` +
+            `succeeds, it is chromium-cdp-${port}. Omit \`electronPort\` to get a free port.`,
+          kind
+        );
+      }
+      bootingPorts.add(port);
+    }
+  } catch (err) {
+    options.onProcessGone?.();
+    throw err;
+  }
+  try {
+    const result = await bootOnce(options, kind, port);
+    await options.confirm?.(result);
+    return result;
   } finally {
     bootingPorts.delete(port);
   }
 }
 
-async function bootConfirmed(
-  options: BootElectronOptions,
-  kind: LauncherKind
-): Promise<ElectronBootResult> {
-  const result = await bootOnce(options, kind);
-  await options.confirm?.(result);
-  return result;
-}
-
 async function bootOnce(
   options: BootElectronOptions,
-  kind: LauncherKind
+  kind: LauncherKind,
+  port: number
 ): Promise<ElectronBootResult> {
   const label = LABELS[kind];
   const { signal } = options;
-  let port: number;
   let launcher: { command: string; args: string[] };
   try {
-    if (options.port !== undefined && (await portHeld(options.port))) {
+    if (options.port !== undefined && (await portHeld(port))) {
       throw portInUseError(
-        `${label} boot: port ${options.port} is already in use on 127.0.0.1. If an app or ` +
+        `${label} boot: port ${port} is already in use on 127.0.0.1. If an app or ` +
           `browser with remote debugging holds it, drive that one as ` +
-          `chromium-cdp-${options.port}; otherwise omit \`electronPort\` to get a free port.`,
+          `chromium-cdp-${port}; otherwise omit \`electronPort\` to get a free port.`,
         kind
       );
     }
-    port = options.port ?? (await pickFreePort());
     launcher = resolveLauncher(options.appPath);
     if (signal?.aborted) throw abortedBootError(label);
   } catch (err) {
