@@ -96,6 +96,7 @@ describe("boot-device browser", () => {
   describe("when the caller does not take what it booted", () => {
     let dir: string;
     let app: string;
+    let lingering: string;
     const ports: number[] = [];
     beforeAll(() => {
       dir = fs.mkdtempSync(path.join(os.tmpdir(), "boot-device-claim-"));
@@ -108,6 +109,14 @@ describe("boot-device browser", () => {
           `require("http").createServer((_, res) => res.end(JSON.stringify({ Browser: "Fake/1" }))).listen(port, "127.0.0.1");\n`
       );
       fs.chmodSync(app, 0o755);
+      // Stops answering at once on SIGTERM, but exits only 1.5 s later.
+      lingering = path.join(dir, "lingering-browser");
+      fs.writeFileSync(
+        lingering,
+        fs.readFileSync(app, "utf8").replace("require(", "const server = require(") +
+          `process.on("SIGTERM", () => { server.close(); setTimeout(() => process.exit(0), 1500); });\n`
+      );
+      fs.chmodSync(lingering, 0o755);
     });
     afterEach(async () => {
       const { killChromiumByPortAndWait } = await vi.importActual<
@@ -119,7 +128,7 @@ describe("boot-device browser", () => {
     });
     afterAll(() => fs.rmSync(dir, { recursive: true, force: true }));
 
-    const launches = async (target: "browser" | "Electron app") => {
+    const launches = async (target: "browser" | "Electron app", binary = app) => {
       const { bootElectronApp } = await vi.importActual<
         typeof import("../src/tools/devices/boot-electron")
       >("../src/tools/devices/boot-electron");
@@ -130,7 +139,7 @@ describe("boot-device browser", () => {
         return result;
       };
       bootBrowserMock.mockImplementation((opts: { port: number }) =>
-        booting({ appPath: app, port: opts.port, kind: "browser" })
+        booting({ appPath: binary, port: opts.port, kind: "browser" })
       );
       bootElectronAppMock.mockImplementation(booting);
       const port = await pickFreePort();
@@ -138,7 +147,7 @@ describe("boot-device browser", () => {
       const params =
         target === "browser"
           ? { browser: "chrome" as const, electronPort: port }
-          : { electronAppPath: app, electronPort: port };
+          : { electronAppPath: binary, electronPort: port };
       return { port, params, pids };
     };
 
@@ -204,6 +213,38 @@ describe("boot-device browser", () => {
             expect(untrackMock.mock.calls).toEqual([[port]]);
           } finally {
             restore();
+          }
+        }
+      );
+
+      it(
+        `keeps the registration of a boot that takes the port while the ${target} it stops is exiting`,
+        { timeout: 30_000 },
+        async () => {
+          const { port, params } = await launches(target, lingering);
+          const { started, release, restore } = holdNextClaim();
+          const controller = new AbortController();
+          const events: string[] = [];
+          untrackMock.mockImplementation(() => events.push("untracked"));
+          try {
+            const call = tool.execute!({}, params, {
+              session: "mine",
+              signal: controller.signal,
+            } as ToolContext).catch((e: unknown) => e);
+            await started;
+            controller.abort();
+            release();
+            await vi.waitFor(async () => expect(await isLoopbackPortAnswering(port)).toBe(false));
+            deviceClaims.release("mine");
+            await tool.execute!({}, params, { session: "theirs" } as ToolContext);
+            events.push("replaced");
+
+            expect(((await call) as Error).name).toBe("AbortError");
+            expect(events).toEqual(["untracked", "replaced"]);
+          } finally {
+            restore();
+            untrackMock.mockReset();
+            deviceClaims.release("theirs");
           }
         }
       );

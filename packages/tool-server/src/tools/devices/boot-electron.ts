@@ -4,7 +4,7 @@ import * as path from "node:path";
 import { FAILURE_CODES, FailureError, subprocessFailureMetadata } from "@argent/registry";
 import { ensureCdpReachable } from "../../blueprints/chromium-cdp";
 import { chromiumIdFromPort } from "../../utils/device-info";
-import { trackChromiumPort } from "../../utils/chromium-discovery";
+import { trackChromiumPort, untrackChromiumPort } from "../../utils/chromium-discovery";
 import { electronGuiChildEnv } from "../../utils/electron-env";
 import { isLoopbackPortAnswering, pickFreePort } from "../../utils/free-port";
 import { scheduleGroupSigkill, signalGroup } from "../../utils/process-kill";
@@ -295,14 +295,15 @@ export async function killChromiumByPortAndWait(
 }
 
 /**
- * Terminate the instance `booted` names and wait until it is gone. Returns
- * false, signalling nothing, once that instance has exited, since another boot
- * may have taken its port since.
+ * Terminate the instance `booted` names, untrack its port, and wait until it is
+ * gone. Does nothing once that instance has exited, since another boot may have
+ * taken its port since.
  */
-export async function killBootedAndWait(booted: ElectronBootResult): Promise<boolean> {
-  if (liveChildren.get(booted.port)?.pid !== booted.pid) return false;
+export async function stopBootedAndWait(booted: ElectronBootResult): Promise<void> {
+  if (liveChildren.get(booted.port)?.pid !== booted.pid) return;
+  // Before the wait: a boot taking the port meanwhile tracks it again.
+  untrackChromiumPort(booted.port);
   await killChromiumByPortAndWait(booted.port);
-  return true;
 }
 
 /** Delay that never holds the event loop open. */

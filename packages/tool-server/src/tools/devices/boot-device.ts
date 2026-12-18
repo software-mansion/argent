@@ -128,11 +128,10 @@ import {
   type AndroidConfig,
   type AndroidConfigRequest,
 } from "../../utils/cloud-android/leases";
-import { untrackChromiumPort } from "../../utils/chromium-discovery";
 import {
   abortedBootError,
   bootElectronApp,
-  killBootedAndWait,
+  stopBootedAndWait,
   type ElectronBootResult,
 } from "./boot-electron";
 import { BROWSER_NAMES, bootBrowser } from "./boot-browser";
@@ -203,7 +202,7 @@ async function claimChromiumBooted(
     if (ctx?.signal?.aborted) throw abortedBootError(label);
     return result;
   } catch (err) {
-    if (await killBootedAndWait(result)) untrackChromiumPort(result.port);
+    await stopBootedAndWait(result);
     throw err;
   }
 }
