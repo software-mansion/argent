@@ -94,8 +94,8 @@ describe("deviceUsage", () => {
     });
 
     expect(deviceUsage(services)).toEqual([
-      { id: UDID, lastUsedAt: 300, busy: true },
-      { id: "emulator-5554", lastUsedAt: 70, busy: false },
+      { id: UDID, platform: "ios", lastUsedAt: 300, busy: true },
+      { id: "emulator-5554", platform: "android", lastUsedAt: 70, busy: false },
     ]);
   });
 
@@ -107,8 +107,20 @@ describe("deviceUsage", () => {
     ];
 
     expect(deviceUsage(services, held)).toEqual([
-      { id: UDID, lastUsedAt: 300, busy: true, heldBy: { session: "a", until: 900 } },
-      { id: "emulator-5554", lastUsedAt: 50, busy: false, heldBy: { session: "b", until: 800 } },
+      {
+        id: UDID,
+        platform: "ios",
+        lastUsedAt: 300,
+        busy: true,
+        heldBy: { session: "a", until: 900 },
+      },
+      {
+        id: "emulator-5554",
+        platform: "android",
+        lastUsedAt: 50,
+        busy: false,
+        heldBy: { session: "b", until: 800 },
+      },
     ]);
   });
 
@@ -121,9 +133,34 @@ describe("deviceUsage", () => {
     });
 
     expect(deviceUsage(services)).toEqual([
-      { id: "00008110-001A2B3C4D5E801E", lastUsedAt: 100, busy: false },
-      { id: `remote:${UDID}`, lastUsedAt: 100, busy: false },
-      { id: "r58m12abcde", lastUsedAt: 200, busy: false },
+      { id: "00008110-001A2B3C4D5E801E", platform: "ios", lastUsedAt: 100, busy: false },
+      { id: `remote:${UDID}`, platform: "ios-remote", lastUsedAt: 100, busy: false },
+      { id: "r58m12abcde", platform: "android", lastUsedAt: 200, busy: false },
+    ]);
+  });
+
+  it("merges the calls that used a device with its service stamps and holds", () => {
+    const services = snapshot({
+      [`SimulatorServer:${UDID.toLowerCase()}`]: { lastUsedAt: 100 },
+      "ChromiumCdp:chromium-cdp-9333": { lastUsedAt: 400 },
+    });
+    const used = [
+      { device: UDID, lastUsedAt: 200, busy: false },
+      { device: "emulator-5554", lastUsedAt: 300, busy: true },
+      { device: "chromium-cdp-9333", lastUsedAt: 50, busy: false },
+    ];
+    const held = [{ device: UDID, session: "a", lastUsedAt: 150, busy: false, until: 900 }];
+
+    expect(deviceUsage(services, held, used)).toEqual([
+      {
+        id: UDID,
+        platform: "ios",
+        lastUsedAt: 200,
+        busy: false,
+        heldBy: { session: "a", until: 900 },
+      },
+      { id: "chromium-cdp-9333", platform: "chromium", lastUsedAt: 400, busy: false },
+      { id: "emulator-5554", platform: "android", lastUsedAt: 300, busy: true },
     ]);
   });
 

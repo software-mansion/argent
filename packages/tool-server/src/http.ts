@@ -79,6 +79,7 @@ import {
   CLAIM_DEVICE_TOOL_ID,
   DeviceInUseError,
   RELEASE_DEVICE_TOOL_ID,
+  type EndCall,
   claimKey,
   claimTargets,
   deviceClaims,
@@ -834,7 +835,9 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
   // Not activity, so a program that polls it keeps no tool-server alive.
   app.get("/device-usage", (_req: Request, res: Response) => {
     const { services } = registry.getSnapshot();
-    res.json({ devices: deviceUsage(services, deviceClaims.heldUntilRelease()) });
+    res.json({
+      devices: deviceUsage(services, deviceClaims.heldUntilRelease(), deviceClaims.used()),
+    });
   });
 
   // Not activity either, for the same reason.
@@ -1308,7 +1311,7 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
       const takeHandOverNote = (): string | undefined =>
         callerGone ? undefined : deviceClaims.handOverNote(def.id, claimTargets(parsedData));
 
-      let endClaim: ((succeeded: boolean, result: unknown) => void) | undefined;
+      let endClaim: EndCall | undefined;
       const managesClaims = def.id === RELEASE_DEVICE_TOOL_ID || def.id === CLAIM_DEVICE_TOOL_ID;
       if (session && !managesClaims) {
         const claim = await deviceClaims.claim(
@@ -1339,10 +1342,15 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
         }
         endClaim = claim.done;
       } else if (!session) {
-        endClaim = await deviceClaims.callWithoutSession(claimTargets(parsedData));
+        endClaim = await deviceClaims.callWithoutSession(
+          claimTargets(parsedData),
+          def.id,
+          parsedData
+        );
       }
       if (callerGone) {
-        endClaim?.(false, undefined);
+        // Never dispatched, so the device was not used.
+        endClaim?.(false, undefined, false);
         return;
       }
 
@@ -1636,7 +1644,8 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
         idleTimer.touch();
         if (keepAlive) clearInterval(keepAlive);
         releaseInvocationMeta?.();
-        endClaim?.(succeeded, result);
+        // Claiming or releasing a device does not use it.
+        endClaim?.(succeeded, result, !managesClaims);
       }
     }
   );

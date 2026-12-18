@@ -1,6 +1,8 @@
 import { afterEach, describe, it, expect, vi } from "vitest";
 import {
   DeviceClaims,
+  USAGE_MAX_DEVICES,
+  USAGE_TTL_MS,
   claimPickedDevice,
   claimTargets,
   deviceClaims,
@@ -665,6 +667,130 @@ describe("DeviceClaims wait", () => {
     await vi.advanceTimersByTimeAsync(1_000);
     controller.abort();
     await outcome;
+  });
+});
+
+describe("DeviceClaims use", () => {
+  it("marks a device a call without a session reached, busy while the call runs", async () => {
+    const time = clock(1_000);
+    const claims = new DeviceClaims(1_000, time.now, noBoot);
+    const end = await claims.callWithoutSession([SIM], "terminate-app", { udid: SIM });
+    time.advance(500);
+    expect(claims.used()).toEqual([{ device: SIM, lastUsedAt: 1_500, busy: true }]);
+
+    time.advance(500);
+    end(true, {});
+    time.advance(10 * 60_000);
+    expect(claims.used()).toEqual([{ device: SIM, lastUsedAt: 2_000, busy: false }]);
+  });
+
+  it("records nothing for a call that never reached its tool", async () => {
+    const claims = new DeviceClaims(1_000, clock(1_000).now, noBoot);
+    (await claims.callWithoutSession([SIM], "tap"))(false, undefined, false);
+    const claim = await claims.claim("a", [EMU], "tap");
+    if (claim.ok) claim.done(false, undefined, false);
+    claims.release("a");
+
+    expect(claims.used()).toEqual([]);
+  });
+
+  it("keeps a device busy from a capture start without a session until its stop", async () => {
+    const time = clock();
+    const claims = new DeviceClaims(1_000, time.now, noBoot);
+    (await claims.callWithoutSession([SIM], "screen-recording-start"))(true, {});
+    time.advance(10 * 60_000);
+    expect(claims.used()).toEqual([{ device: SIM, lastUsedAt: time.now(), busy: true }]);
+
+    time.advance(60_000);
+    (await claims.callWithoutSession([SIM], "screen-recording-stop"))(true, {});
+    const stoppedAt = time.now();
+    time.advance(60_000);
+    expect(claims.used()).toEqual([{ device: SIM, lastUsedAt: stoppedAt, busy: false }]);
+  });
+
+  it("ends a capture without a session at its limit, on a session's stop, or when captures are stopped", async () => {
+    const time = clock();
+    const claims = new DeviceClaims(1_000, time.now, noBoot);
+    (await claims.callWithoutSession([SIM], "screen-recording-start"))(true, {
+      timeLimitSeconds: 60,
+    });
+    (await claims.callWithoutSession([EMU], "network-capture-start"))(true, {});
+    (await claims.callWithoutSession([OTHER_EMU], "native-profiler-start"))(true, {});
+    // A capture that did not start holds nothing.
+    (await claims.callWithoutSession(["emulator-5558"], "react-profiler-start"))(false);
+    time.advance(60_001);
+
+    const stop = await claims.claim("a", [EMU], "network-capture-stop");
+    if (stop.ok) stop.done(true, {});
+    claims.release("a");
+    claims.endCaptures([OTHER_EMU]);
+
+    expect(claims.used().filter((use) => use.busy)).toEqual([]);
+  });
+
+  it("reports a session's claim, its calls in flight and its captures", async () => {
+    const time = clock();
+    const claims = new DeviceClaims(60_000, time.now, noBoot);
+    const first = await claims.claim("a", [SIM], "network-capture-start");
+    time.advance(1_000);
+    if (first.ok) first.done(true, {});
+    const running = await claims.claim("a", [EMU], "tap");
+    time.advance(5_000);
+    expect(claims.used()).toEqual([
+      { device: SIM, lastUsedAt: 6_000, busy: true },
+      { device: EMU, lastUsedAt: 6_000, busy: true },
+    ]);
+
+    if (running.ok) running.done(true, {});
+    const stop = await claims.claim("a", [SIM], "network-capture-stop");
+    if (stop.ok) stop.done(true, {});
+    time.advance(5_000);
+    expect(claims.used()).toEqual(
+      expect.arrayContaining([
+        { device: SIM, lastUsedAt: 6_000, busy: false },
+        { device: EMU, lastUsedAt: 6_000, busy: false },
+      ])
+    );
+    expect(claims.used()).toHaveLength(2);
+
+    // The end of the last call outlives the claim.
+    claims.release("a");
+    time.advance(2 * 60_000);
+    expect(claims.isClaimed(SIM)).toBe(false);
+    expect(claims.used()).toContainEqual({ device: SIM, lastUsedAt: 6_000, busy: false });
+  });
+
+  it("merges ids that differ in case under the latest call's spelling", async () => {
+    const time = clock();
+    const claims = new DeviceClaims(1_000, time.now, noBoot);
+    (await claims.callWithoutSession(["R58M12ABCDE"], "shake"))(true, {});
+    time.advance(1_000);
+    const claim = await claims.claim("a", ["r58m12abcde"], "shake");
+    time.advance(1_000);
+    if (claim.ok) claim.done(true, {});
+
+    expect(claims.used()).toEqual([{ device: "r58m12abcde", lastUsedAt: 2_000, busy: false }]);
+  });
+
+  it("forgets a device 24 hours after its last call, and the oldest past the cap", async () => {
+    const time = clock();
+    const claims = new DeviceClaims(1_000, time.now, noBoot);
+    (await claims.callWithoutSession([SIM], "shake"))(true, {});
+    time.advance(1_000);
+    const inFlight = await claims.callWithoutSession([EMU], "flow-run");
+    time.advance(USAGE_TTL_MS - 1_000);
+    expect(claims.used().map((use) => use.device)).toEqual([EMU]);
+    inFlight(true, {});
+
+    for (let i = 0; i <= USAGE_MAX_DEVICES; i++) {
+      time.advance(1);
+      (await claims.callWithoutSession([`device-${i}`], "shake"))(true, {});
+    }
+    const devices = claims.used().map((use) => use.device);
+    expect(devices).toHaveLength(USAGE_MAX_DEVICES);
+    expect(devices).not.toContain(EMU);
+    expect(devices).not.toContain("device-0");
+    expect(devices).toContain(`device-${USAGE_MAX_DEVICES}`);
   });
 });
 

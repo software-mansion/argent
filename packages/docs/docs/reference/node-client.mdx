@@ -80,7 +80,7 @@ The module also exports these members:
 
 | Export                     | Description                                                                                                                                                                                                                                                        |
 | -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `getDeviceUsage(options?)` | Returns the devices that the tool-servers of the Argent home use: `id`, `lastUsedAt`, `busy`, and `heldBy`. Import it from `@swmansion/argent/client`, like `createArgentClient`. See [Device usage](#device-usage)                                                |
+| `getDeviceUsage(options?)` | Returns the devices that the tool-servers of the Argent home use: `id`, `platform`, `lastUsedAt`, `busy`, and `heldBy`. Import it from `@swmansion/argent/client`, like `createArgentClient`. See [Device usage](#device-usage)                                    |
 | `listFlags()`              | Returns the feature flags, like `argent flags`: `name`, `description`, and `enabled`. Import it from `@swmansion/argent/client`, like `createArgentClient`                                                                                                         |
 | `ArgentToolError`          | The error of a rejected or failed call: `message`, `code?`, `kind?`, and `issues?`                                                                                                                                                                                 |
 | Types                      | `ArgentClient`, `ArgentClientOptions`, `ArgentToolName`, `ArgentToolArgs`, `ArgentToolResult`, `ArgentTool`, `CallToolOptions`, `ArgentFlag`, `DeviceUsage`, and the result types of the SDK-only tools: `UiTree`, `UiTreeNode`, `ForegroundApp`, and `FillResult` |
@@ -113,6 +113,17 @@ import { getDeviceUsage } from "@swmansion/argent/client";
 const usage = await getDeviceUsage();
 const recent = usage.filter((d) => d.busy || Date.now() - d.lastUsedAt < 10 * 60_000);
 ```
+
+Each entry has these fields:
+
+| Field        | Value                                                                                                                                  |
+| ------------ | -------------------------------------------------------------------------------------------------------------------------------------- |
+| `id`         | The id of the device in `list-devices`                                                                                                 |
+| `platform`   | `ios`, `ios-remote`, `android`, `chromium`, `vega`, `harmony`, or `macos`. Absent when the tool-server runs an older version of Argent |
+| `lastUsedAt` | The time when a tool call last used the device, in epoch milliseconds. While `busy` is `true`, the time of the request                 |
+| `busy`       | `true` while a tool call uses the device, or while a capture (for example, `screen-recording-start`) runs on it                        |
+
+The route reference tells which calls use a device and how long a tool-server keeps a use. See [`GET /device-usage`](/docs/reference/tool-server-api#get-device-usage).
 
 When a session holds a device with `claim-device` and `hold`, the entry of the device has `heldBy`: `session`, the session that holds the device, and `until`, the time when the hold ends if the session makes no call to the device, in epoch milliseconds.
 

@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import request from "supertest";
-import { ServiceState, type Registry, type ServiceSnapshot } from "@argent/registry";
+import { Registry, ServiceState, type ServiceSnapshot } from "@argent/registry";
+import { z } from "zod";
 import { createHttpApp } from "../src/http";
 
 const UDID = "AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA";
@@ -44,8 +45,8 @@ describe("GET /device-usage", () => {
 
     expect(res.body).toEqual({
       devices: [
-        { id: UDID, lastUsedAt: 100, busy: true },
-        { id: "emulator-5554", lastUsedAt: 50, busy: false },
+        { id: UDID, platform: "ios", lastUsedAt: 100, busy: true },
+        { id: "emulator-5554", platform: "android", lastUsedAt: 50, busy: false },
       ],
     });
     handle.dispose();
@@ -80,6 +81,64 @@ describe("GET /device-usage", () => {
 
     expect(onIdle).toHaveBeenCalled();
     expect(handle.getLastToolCallAt()).toBe(createdAt);
+    handle.dispose();
+  });
+});
+
+describe("GET /device-usage after tool calls", () => {
+  function app() {
+    const registry = new Registry();
+    for (const id of ["terminate-app", "screen-recording-start", "screen-recording-stop"]) {
+      registry.registerTool({
+        id,
+        zodSchema: z.object({ udid: z.string(), bundleId: z.string().optional() }),
+        services: () => ({}),
+        async execute() {
+          return {};
+        },
+      });
+    }
+    return createHttpApp(registry);
+  }
+
+  async function usageOf(handle: ReturnType<typeof createHttpApp>, id: string) {
+    const res = await request(handle.app).get("/device-usage").expect(200);
+    return (res.body.devices as Array<{ id: string }>).find((device) => device.id === id);
+  }
+
+  it("lists a device a call without a session used through a tool with no services", async () => {
+    const handle = app();
+    const udid = "BBBBBBBB-0000-0000-0000-000000000001";
+    // Refused before it reached the tool.
+    await request(handle.app).post("/tools/terminate-app").send({ udid, bundleId: 1 }).expect(400);
+    expect(await usageOf(handle, udid)).toBeUndefined();
+
+    const before = Date.now();
+    await request(handle.app)
+      .post("/tools/terminate-app")
+      .send({ udid: udid.toLowerCase(), bundleId: "com.example" })
+      .expect(200);
+
+    const use = await usageOf(handle, udid);
+    expect(use).toMatchObject({ platform: "ios", busy: false });
+    expect((use as unknown as { lastUsedAt: number }).lastUsedAt).toBeGreaterThanOrEqual(before);
+    handle.dispose();
+  });
+
+  it("keeps a device busy from a capture start without a session until its stop", async () => {
+    const handle = app();
+    const serial = "emulator-5590";
+    await request(handle.app)
+      .post("/tools/screen-recording-start")
+      .send({ udid: serial })
+      .expect(200);
+    expect(await usageOf(handle, serial)).toMatchObject({ busy: true });
+
+    await request(handle.app)
+      .post("/tools/screen-recording-stop")
+      .send({ udid: serial })
+      .expect(200);
+    expect(await usageOf(handle, serial)).toMatchObject({ platform: "android", busy: false });
     handle.dispose();
   });
 });

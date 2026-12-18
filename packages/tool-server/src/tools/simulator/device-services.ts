@@ -1,5 +1,5 @@
 import { ServiceState } from "@argent/registry";
-import type { Registry, ServiceSnapshot } from "@argent/registry";
+import type { Platform, Registry, ServiceSnapshot } from "@argent/registry";
 import {
   SIMULATOR_SERVER_NAMESPACE,
   type SimulatorServerApi,
@@ -28,7 +28,8 @@ import { MACOS_APP_NAMESPACE } from "../../blueprints/macos-app";
 import { DEVICE_LOG_CAPTURE_NAMESPACE } from "../../blueprints/device-log-capture";
 import { ANDROID_NETWORK_INSPECTOR_NAMESPACE } from "../../blueprints/android-network-inspector";
 import { isLogicalKeyedDevice } from "../../utils/debugger/device-alias";
-import { claimKey, type HeldDevice } from "../../utils/device-claims";
+import { claimKey, type HeldDevice, type UsedDevice } from "../../utils/device-claims";
+import { classifyDevice } from "../../utils/device-info";
 import { externalNativeId, isExternalDeviceUrn, isExternalId } from "../../utils/external-devices";
 
 /**
@@ -391,6 +392,7 @@ export function lastDeviceUse(
 export interface DeviceUsage {
   /** The id `list-devices` shows; for a provider's `ext:` id, the raw udid / serial. A UDID is upper case. */
   id: string;
+  platform: Platform;
   /** Epoch ms of the last use; now while `busy`. */
   lastUsedAt: number;
   busy: boolean;
@@ -399,17 +401,28 @@ export interface DeviceUsage {
 }
 
 /**
- * {@link lastDeviceUse} for every device that has a stamp or is in `held`, with
- * no device list to match against. A provider's `ext:` id and its raw udid / serial are one
- * device, and so are ids that differ only in case. A UDID is upper case, as
- * simctl and devicectl list it; any other id keeps the spelling of the latest
- * use.
+ * {@link lastDeviceUse} for every device that has a stamp, that a tool call
+ * used (`used`), or that is in `held`, with no device list to match against. A
+ * provider's `ext:` id and its raw udid / serial are one device, and so are ids
+ * that differ only in case. A UDID is upper case, as simctl and devicectl list
+ * it; any other id keeps the spelling of the latest use. Reads no device.
  */
 export function deviceUsage(
   services: ReadonlyMap<string, ServiceSnapshot>,
-  held: readonly HeldDevice[] = []
+  held: readonly HeldDevice[] = [],
+  used: readonly UsedDevice[] = []
 ): DeviceUsage[] {
-  const byId = new Map<string, DeviceUsage>();
+  const byId = new Map<string, Omit<DeviceUsage, "platform">>();
+  const add = (id: string, lastUsedAt: number, busy: boolean): void => {
+    const key = id.toLowerCase();
+    const seen = byId.get(key);
+    byId.set(key, {
+      id: seen && seen.lastUsedAt > lastUsedAt ? seen.id : id,
+      lastUsedAt: Math.max(seen?.lastUsedAt ?? 0, lastUsedAt),
+      busy: (seen?.busy ?? false) || busy,
+      ...(seen?.heldBy ? { heldBy: seen.heldBy } : {}),
+    });
+  };
   for (const [urn, { lastUsedAt, busy }] of services) {
     if (lastUsedAt === undefined) continue;
     const portion = deviceIdOfUrn(urn, DEVICE_USE_NAMESPACES);
@@ -417,24 +430,16 @@ export function deviceUsage(
     const deviceId = withoutUrnSuffix(portion);
     // A Metro logicalDeviceId, which names no device.
     if (isLogicalKeyedDevice(deviceId)) continue;
-    const id = claimKey(deviceId);
-    const key = id.toLowerCase();
-    const seen = byId.get(key);
-    byId.set(key, {
-      id: seen && seen.lastUsedAt > lastUsedAt ? seen.id : id,
-      lastUsedAt: Math.max(seen?.lastUsedAt ?? 0, lastUsedAt),
-      busy: (seen?.busy ?? false) || busy === true,
-    });
+    add(claimKey(deviceId), lastUsedAt, busy === true);
   }
+  for (const { device, lastUsedAt, busy } of used) add(device, lastUsedAt, busy);
   for (const { device, session, lastUsedAt, busy, until } of held) {
-    const key = device.toLowerCase();
-    const seen = byId.get(key);
-    byId.set(key, {
-      id: seen?.id ?? device,
-      lastUsedAt: Math.max(seen?.lastUsedAt ?? 0, lastUsedAt),
-      busy: (seen?.busy ?? false) || busy,
-      heldBy: { session, until },
-    });
+    add(device, lastUsedAt, busy);
+    byId.get(device.toLowerCase())!.heldBy = { session, until };
   }
-  return [...byId.values()];
+  return [...byId.values()].map(({ id, ...rest }) => ({
+    id,
+    platform: classifyDevice(id),
+    ...rest,
+  }));
 }
