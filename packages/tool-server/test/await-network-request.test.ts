@@ -59,7 +59,7 @@ const tunnel = vi.hoisted(() => ({
 }));
 vi.mock("../src/utils/sim-remote", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../src/utils/sim-remote")>()),
-  proxyStart: async (udid: string, port: number) => tunnel.open?.(udid, port),
+  reverseStart: async (udid: string, port: number) => tunnel.open?.(udid, port),
 }));
 
 const IOS = "11111111-2222-3333-4444-555555555555";

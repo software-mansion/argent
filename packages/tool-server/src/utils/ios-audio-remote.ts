@@ -9,7 +9,7 @@ import { audioDir, parseUIKitApplicationJobs } from "./ios-host";
 import { decideHookState, parseAppStatus, type AppAudioStatus, type HookState } from "./ios-audio";
 import { STREAM_RATE } from "./ios-audio-rings";
 import { InvalidToolInputError } from "./capability";
-import { injectDylib, proxyStart, proxyStop, setSimulatorEnv, simctlSpawn } from "./sim-remote";
+import { injectDylib, reverseStart, reverseStop, setSimulatorEnv, simctlSpawn } from "./sim-remote";
 
 /**
  * The audio mock on an Argent Cloud simulator. The hook in the app talks to its control directory on the Mac that
@@ -182,7 +182,7 @@ class FeederLink {
   async close(): Promise<void> {
     this.drop();
     this.server.close();
-    await proxyStop(this.udid, this.port);
+    await reverseStop(this.udid, this.port);
   }
 }
 
@@ -280,7 +280,7 @@ async function startFeeder(session: RemoteAudioSession): Promise<FeederLink> {
   // Awaited only once the feeder is spawned: a failed spawn must not leave the timeout to reject unobserved.
   connected.catch(() => {});
   try {
-    await proxyStart(session.udid, port);
+    await reverseStart(session.udid, port);
     await simctlSpawn(session.udid, {
       binPath: audioFeederPathTcp(),
       args: [session.dir, String(port), token],
@@ -298,7 +298,7 @@ async function startFeeder(session: RemoteAudioSession): Promise<FeederLink> {
   } catch (err) {
     clearTimeout(timer);
     server.close();
-    await proxyStop(session.udid, port);
+    await reverseStop(session.udid, port);
     if (err instanceof FailureError) throw err;
     throw failure(
       `Could not start the audio feeder in ${session.udid}: ${(err as Error).message}`,
