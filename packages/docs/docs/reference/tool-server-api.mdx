@@ -481,7 +481,12 @@ Current Argent clients send `x-argent-client-telemetry: off` with each `POST /to
 ```json
 {
   "devices": [
-    { "id": "64FF2A4E-8B3C-4E36-9F0A-1B2C3D4E5F60", "lastUsedAt": 1797000000000, "busy": false }
+    {
+      "id": "64FF2A4E-8B3C-4E36-9F0A-1B2C3D4E5F60",
+      "platform": "ios",
+      "lastUsedAt": 1797000000000,
+      "busy": false
+    }
   ]
 }
 ```
@@ -489,11 +494,36 @@ Current Argent clients send `x-argent-client-telemetry: off` with each `POST /to
 | Field        | Value                                                                                                                                          |
 | ------------ | ---------------------------------------------------------------------------------------------------------------------------------------------- |
 | `id`         | The id of the device in `list-devices`. For a device that a provider lends, its own udid or serial, not its `ext:` id. A UDID is in upper case |
+| `platform`   | `ios`, `ios-remote`, `android`, `chromium`, `vega`, `harmony`, or `macos`. The tool-server gets the platform from the shape of `id`            |
 | `lastUsedAt` | The time of the last use, in epoch milliseconds. While `busy` is `true`, the time of the request                                               |
-| `busy`       | `true` while a tool call uses the device                                                                                                       |
+| `busy`       | `true` while a tool call uses the device, while a capture runs on it, or while an E2E test records on it                                       |
 | `heldBy`     | For a device held with `claim-device` and `hold`: the holding `session`, and `until`, when the hold ends without a call, in epoch milliseconds |
 
-A device is in the list under the same rules as `inUse` in `list-devices`. See [Devices and apps](/docs/reference/tools#devices-and-apps). A device that a session holds with `claim-device` and `hold` is also in the list. The route does not check if the device runs. The Argent SDK reads this route from each tool-server. See [Device usage](/docs/reference/node-client#device-usage).
+A tool call uses a device when the tool of the call runs. These calls use a device:
+
+- A call that names the device in `udid`, `device_id`, `device`, or `devices`, with or without a session.
+- A call of a tool that selects a device itself, for example `boot-device`.
+
+The tool-server does not count a call that it refuses before the tool runs. Examples are a call with arguments that are not valid, an unknown tool, and a call that gets `409` because another session holds the device. A call that fails in the tool is a use, except a call that fails with `DEVICE_NOT_CONNECTED`. `claim-device` and `release-device` do not use a device.
+
+A capture keeps the device `busy` from its start tool to its stop tool, whichever session or program calls them. A release of the device, or the end of the session that started the capture, does not end it:
+
+| Start tool               | Stop tool               |
+| ------------------------ | ----------------------- |
+| `screen-recording-start` | `screen-recording-stop` |
+| `network-capture-start`  | `network-capture-stop`  |
+| `native-profiler-start`  | `native-profiler-stop`  |
+| `react-profiler-start`   | `react-profiler-stop`   |
+
+A network capture runs for each app (`bundleId`), so the stop of one app's capture does not end the capture of a different app. Only a stop that succeeds ends a capture. A `network-capture-stop` result with a layer that is still `armed` does not end it. A capture keeps the device `busy` for 30 minutes at most, or for the time limit of the capture if it is shorter. `stop-all-simulator-servers` also ends the captures on the devices that it stops, and so does a call that fails with `DEVICE_NOT_CONNECTED` on its device. `device-logs-start` does not keep the device `busy`.
+
+While an E2E test records on a device, the device is `busy` until `e2e-finish-recording`, or until 30 minutes after the last recording call.
+
+The tool-server keeps the end of the last call to a device for 24 hours, for 1,024 devices at most. When there are more devices, the tool-server removes the device with the oldest use, and removes a device with a running capture only when no other device is left to remove. The list also includes a device that a running service of a tool uses, and a device that a session holds with `claim-device` and `hold`. When no call used a held device, its `lastUsedAt` is the time when the session claimed it. The route does not check if the device runs, and it does not read the device.
+
+An Android emulator serial (for example, `emulator-5554`) and a Chromium id name a port. A different boot can use the same id later. Thus, `lastUsedAt` can be earlier than the start of the current boot of the device.
+
+The Argent SDK reads this route from each tool-server. See [Device usage](/docs/reference/node-client#device-usage).
 
 ## `GET /health`
 

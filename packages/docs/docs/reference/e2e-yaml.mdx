@@ -217,6 +217,7 @@ Use a selector to find a control again after the layout changes. Prefer a stable
 | `{ text: { matches: '^Order #\d+$' } }` | Case-sensitive JavaScript regular expression                                                        |
 | `{ role: button, text: Save }`          | Part of the role and part of the text                                                               |
 | `{ any: true, next: { id: heading } }`  | The next element after the heading                                                                  |
+| `{ text: Follow, index: 1 }`            | The second of several matches in reading order. See [Index](#index).                                |
 
 IDs, roles, and literal text ignore case. IDs and literal text treat consecutive whitespace as one space. A regex preserves case and whitespace. Use `equals` for exact labels with [variables](#vars).
 
@@ -241,7 +242,7 @@ The own text of these elements can hold the text of their children. A `text` sel
 
 A `text` condition reads the first visible match, which can then be such an element in place of the child. On Android and Chromium, it reads the child in place of an element without a label of its own that takes the text inside it as its label. On a Mac app, the condition skips a text area when a text, heading or link in it also matches.
 
-During recording, Argent lists ambiguous action targets. Narrow the selector until it identifies one control. A covered duplicate can become the target when the cover disappears. On replay and inside `run`, Argent chooses one match automatically. Use an ID or a [scope](#relational-scopes) to avoid acting on the wrong control.
+During recording, Argent lists ambiguous action targets and numbers them from 0. Narrow the selector until it identifies one control. If no ID, text, scope, or role tells the matches apart, add [`index`](#index) with the number of the match. A covered duplicate can become the target when the cover disappears. On replay and inside `run`, Argent chooses one match automatically. Use an ID or a [scope](#relational-scopes) to avoid acting on the wrong control.
 
 ### State fields
 
@@ -284,6 +285,24 @@ When rows repeat, identify the row by its content, then select the control insid
 | `next`   | It is the nearest matching follower, possibly in a later row. |
 
 Argent uses screen frames and reads from top to bottom, then left to right within a row. Use `within` to require the same row. Argent applies `has` before the other scopes. A selector accepts up to six scope keys. Pair `any: true` with `within`, `after`, or `next`. It cannot take `has`.
+
+### Index
+
+When nothing on the screen tells several matches apart, select one by its position. `index` counts from 0 in reading order.
+
+```yaml
+- tap: { text: Berlin Hauptbahnhof, index: 1 }
+- assert: { visible: { id: row-title, within: { id: results }, index: 2 } }
+```
+
+Use `index` as the last choice before a point tap. It counts only what the screen shows now, so wait for a list to finish loading first. A scroll does not stop at the same place on each run. After a scroll, count from a unique element with a scope, such as `{ text: Value, after: { text: Section D }, index: 2 }`.
+
+- **What it counts.** Argent applies `index` last, after the other fields, the scopes, and the state fields. It counts the matches that the selector names equally well, one for each place on the screen. A row and the label inside it are one place. A covered or hidden match keeps its position. An off-screen element, a less exact match, a keyboard key, and a banner element beside an app element do not count.
+- **Actions.** The action uses the element at that position and never another match. If that element is covered or disabled, the action waits, then fails. Without `index`, an action can choose a different match than `index: 0`.
+- **Conditions.** The condition reads only the element at that position. If the list is shorter, `exists` and `visible` do not pass, and `hidden` passes.
+- **A list that is too short.** The step waits, then fails with the count, such as `text="Berlin Hauptbahnhof" matches 3 elements, so index 5 names none`.
+- **Recording.** Write the number that the list of ambiguous targets shows. If the selector matches one element without `index`, Argent saves the action without it and returns a warning. If the action would take a row only because a match inside it is covered or hidden, the step fails. Use a scope or a role, or first wait until the covered match shows.
+- **Limits.** `index` takes a whole number from 0 and requires `version: 3`. Only the outer selector of a step accepts it. A scope, a bare string, and a `scroll-to` target do not. The `within` and `from` of `scroll-to` accept it. In `cropOn`, it selects the element to crop.
 
 ### Runner tree and discovery tree
 
@@ -335,13 +354,13 @@ To target a key, use its ID, such as `Done` on iOS or `key_pos_ime_action` on Gb
   args: { condition: visible, selector: { identifier: Done } }
 ```
 
-`await-ui-element` uses the discovery tree. Its selectors do not accept state fields, relational scopes, `equals`, or `matches`.
+`await-ui-element` uses the discovery tree. Its selectors do not accept state fields, relational scopes, `index`, `equals`, or `matches`.
 
 ### Selectors on Mac apps
 
 Select a control inside a window, sheet, alert, or popover. The container itself and scroll bars cannot be targets. Use an ID or role for password fields. For React Native text without a test ID, check the label of the surrounding control.
 
-Menus and combo box lists take priority over dialogs, then windows. Scope duplicate controls even when a dialog covers one of them.
+Menus and combo box lists take priority over dialogs, then windows. Scope duplicate controls, or pick one with [`index`](#index), even when a dialog covers one of them.
 
 ## Directives
 
@@ -513,6 +532,8 @@ Use exactly one of `direction`, `by`, or `to`. Travel must cover at least 0.03 o
 - `from` and `to` accept a selector or a point.
 - `duration` ranges from 150 to 10000 ms and defaults to 300 ms. Use `momentum: false` to suppress the fling.
 
+On a simulator, an emulator, and an Android device, a swipe that covers more than 0.06 of the screen starts with one short step and a pause. They add 100 ms to `duration`. A list then starts to scroll at the same point of the swipe on each run. With `momentum: false`, the list moves the same distance on each run. A swipe that flings does not stop at the same place on each run.
+
 <a id="scroll-to-a-control" />
 
 ### `scroll-to`
@@ -615,6 +636,8 @@ Choose one UI condition for `await`, [`assert`](#assert), or [`when`](#when).
 | `visible` | At least one visible element matches.                                          |
 | `hidden`  | No visible element matches. The element can be absent, off-screen, or covered. |
 | `text`    | The first visible match in reading order has the expected text.                |
+
+With [`index`](#index), a condition reads only the element at that position.
 
 For `text`, give `in` a selector and choose one comparator. `contains` and `equals` ignore case. `matches` uses a case-sensitive JavaScript regular expression. Anchor a pattern with `^` and `$` for a full match.
 
@@ -1089,7 +1112,7 @@ A directory run continues after test failures, validation errors, and failed fra
 
 If a selector no longer matches, inspect the current screen before changing it. If the app takes a different path, record the affected actions and checks again.
 
-Keep the original file and work on a copy in the same directory. To upgrade an older test, set `version: 3`. Selector states, `has`, `text: { equals: … }`, and `scroll-to.from` require version 3.
+Keep the original file and work on a copy in the same directory. To upgrade an older test, set `version: 3`. Selector states, `has`, `text: { equals: … }`, `index`, and `scroll-to.from` require version 3.
 
 1. Check selectors against `e2e-tree`. On iOS simulators, versions 1 and 2 use the native view hierarchy. The main file selects the runner for its `run` fragments.
 2. Recheck point gestures on rotated iOS simulators. Version 1 uses portrait coordinates. Later versions follow the visible screen.

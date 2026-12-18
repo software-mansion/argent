@@ -114,7 +114,8 @@ export function createClaimDeviceTool(
         const error = new DeviceInUseError(claim.device, ctx.session, claim.hold);
         throw params.waitSeconds > 0 ? afterWaiting(error, Date.now() - startedAt) : error;
       }
-      claim.done(true);
+      // A claim alone does not use the device.
+      claim.done(true, undefined, false);
       if (params.hold) deviceClaims.holdUntilRelease(ctx.session, device);
       return { claimed: device, hold: deviceClaims.isHeldUntilRelease(device) };
     },
