@@ -114,7 +114,7 @@ import { createListDevicesTool } from "../src/tools/devices/list-devices";
 import { createBootDeviceTool } from "../src/tools/devices/boot-device";
 import { createLaunchAppTool } from "../src/tools/launch-app";
 import { createRestartAppTool } from "../src/tools/restart-app";
-import { openUrlTool } from "../src/tools/open-url";
+import { createOpenUrlTool } from "../src/tools/open-url";
 import { createNativeNetworkLogsTool } from "../src/tools/native-devtools/native-network-logs";
 import { createNetworkCaptureStartTool } from "../src/tools/network/network-capture-start";
 import { createNetworkCaptureStopTool } from "../src/tools/network/network-capture-stop";
@@ -338,7 +338,7 @@ describe.skipIf(process.platform !== "darwin")("Mac app lifecycle (fake library)
       "boot-device": createBootDeviceTool(registry),
       "launch-app": createLaunchAppTool(registry),
       "restart-app": createRestartAppTool(registry),
-      "open-url": openUrlTool,
+      "open-url": createOpenUrlTool(registry),
       "native-network-logs": createNativeNetworkLogsTool(registry),
       "network-capture-start": createNetworkCaptureStartTool(registry),
       "network-capture-stop": createNetworkCaptureStopTool(registry),
@@ -3136,6 +3136,9 @@ describe.skipIf(process.platform !== "darwin")("process checks outside a UTF-8 l
     const executable = path.join(appDir, "Żółw");
     fs.copyFileSync("/bin/sleep", executable);
     fs.chmodSync(executable, 0o755);
+    // macOS kills a copy of a system binary run outside the system volume and
+    // shows a "damaged app" dialog; an ad hoc signature makes it an ordinary binary.
+    execFileSync("codesign", ["--force", "--sign", "-", executable], { stdio: "ignore" });
     sleeper = spawn(executable, ["30"], { stdio: "ignore" });
     const pid = sleeper.pid!;
     await waitUntil(() => pidAlive(pid));

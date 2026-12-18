@@ -9,7 +9,7 @@ sidebar_custom_props:
 
 # Interacting with apps
 
-Argent lets your agent use your app as a person does. The agent reads the screen, taps buttons, types text, and checks the result. Ask the agent to check a change, reproduce a bug, or go through a flow from start to end.
+Your agent uses your app as a person does. The agent reads the screen, taps buttons, types text, and checks the result.
 
 <Video
   src="/video/interact.mp4"
@@ -27,37 +27,38 @@ The agent uses the controls of each device:
 - **Desktop and web apps.** Click, scroll with the mouse wheel, drag, and use the keyboard in Chromium and Electron apps.
 - **Mac apps.** Click, right-click, hover, drag, scroll, and choose menu commands. See [Mac apps](/docs/features/mac-apps).
 
-The agent finds each button and field by its label. Thus the agent reports what it pressed in words that you know, such as “the Sign In button.” After each action, the agent sees the new screen. If an action has no effect or shows an error, the agent sees that too.
+The agent finds each button and field by its label and reports what it pressed in words that you know, such as “the Sign In button.” After each action, the agent sees the new screen.
 
 ## Check a change or reproduce a bug
 
-Give the agent a goal in your own words. The agent finds the way through the app.
+Give the agent a goal in your own words:
 
 - “Open the app and go to the settings screen.”
 - “Scroll the list to the end. Tell me the last item.”
 - “Sign in, add an item to the cart, and check that the total updates.”
 - “Follow the steps in this bug report and tell me if the crash happens.”
 
-When a flow works, ask the agent to record it as an [e2e test](/docs/features/e2e). The agent or a CI job can then replay the same steps.
+When a flow works, ask the agent to record it as an E2E test with [Argent E2E](/docs/features/e2e) to replay later.
 
 ## Open apps and links
 
-The agent opens your app by its bundle ID or package name. Thus each run starts from a known screen. The agent can also do these tasks:
+The agent opens your app by its bundle ID or package name. It can open a deep link while the app runs or restart the app with the link. To test the first run, the agent can reinstall the app with clean data. On iOS and Apple TV simulators and on Android, including Android TV, it lists the installed apps to find a bundle ID. On Apple simulators, physical iPhones, and Mac apps, it can give launch arguments (for example, to turn on a feature flag).
 
-- Open a deep link.
-- Restart the app.
-- Reinstall the app with clean data, to test the first run.
-- Give launch arguments to the app (for example, to turn on a feature flag). This works on Apple simulators, physical iPhones, and Mac apps.
+To test a first install, the agent uninstalls the app from an iOS simulator, iPhone, or Android device. On iOS, the keychain items of the app stay.
 
 ## Type text and passwords
 
-The agent taps a text field first and then types into it. The agent can also press keys such as enter or escape. On iOS simulators, Android emulators, and Mac apps, the agent can paste text in one step.
+The agent taps a text field and types into it, or presses keys such as enter or escape. On iOS simulators, Android emulators, and Mac apps, it can also paste text.
 
-To sign in, give the agent a placeholder for the password (for example, `{{secret:APP_PASSWORD}}`). Argent fills in the value from your environment. The password does not go into the agent conversation. See [Secrets](/docs/reference/configuration#secrets) for where to store the value.
+Through the CLI or SDK (`clipboard`), you can also read the clipboard of an iOS simulator or iPhone (for example, to check what a copy button copied) or set it on iOS simulators, iPhones, and Android emulators before your app reads it. On an iPhone, the clipboard needs Xcode 27.1 or later. Argent does not fill in secret placeholders in clipboard text.
+
+To sign in, give the agent a placeholder for the password (for example, `{{secret:APP_PASSWORD}}`). Argent fills in the value, and the password stays out of the agent conversation. See [Secrets](/docs/reference/configuration#secrets) for where to store the value.
 
 ## Permissions
 
-The agent grants, denies, or resets a permission such as location, camera, or contacts. Then the agent opens the app again and sees the permission prompt. Thus you can test the first-run permission flow as many times as necessary.
+The agent grants, denies, or resets a permission such as location, camera, or contacts. After a reset, the app shows the permission prompt again, so you can test the first-run flow as often as you need.
+
+When a permission prompt or an alert opens, the agent reads its text and buttons. Then the agent allows, denies, or taps the button that the test needs.
 
 <Video
   src="/video/permissions.mp4"
@@ -70,15 +71,16 @@ If the agent cannot see a system prompt on an iOS simulator that you started you
 
 ## Device state and hardware
 
-The agent also controls the device around the app:
+The agent also controls the device:
 
 - Rotate the device between portrait and landscape.
 - Fold and unfold a foldable iOS simulator or Android emulator.
 - Press hardware buttons, such as home, back, and volume.
-- Shake the device to open what your app shows on a shake, such as a feedback sheet or the developer menu.
-- Turn on dark mode or a larger text size on local iOS simulators and on Android emulators and devices. TVs do not support this.
-
-A settings change stays in effect after the test. Ask the agent to restore the previous settings when you need them back.
+- Shut down an iOS simulator or Android emulator, for example to test a cold start.
+- Shake the device (for example, to open a feedback sheet or the developer menu).
+- Enroll Face ID or Touch ID, then pass or fail a biometric prompt.
+- Delete the data of an app to start it from its first launch without a reinstall. On an iOS simulator, the agent can also reset the keychain to sign the app out.
+- Turn on dark mode or a larger text size on local iOS simulators and on Android emulators and devices. The change stays after the test, so ask the agent to restore it.
 
 <Video
   src="/video/shake.mp4"
@@ -89,17 +91,13 @@ A settings change stays in effect after the test. Ask the agent to restore the p
 
 ## Several agents at the same time
 
-Each agent works on its own device. When one agent uses a device, a different agent gets an error for that device and selects a different one. Subagents in one editor share the devices of that editor. Argent frees a device when the agent disconnects, or 60 seconds after its last action. A live e2e recording keeps its device for up to 30 minutes without an action. See [Device claims](/docs/reference/tools#device-claims) for scripts and other details.
+Each agent works on its own device, and another agent selects a different device. This also holds for agents on different Argent installs or Argent homes of one user. Subagents in one editor share the devices of that editor. Argent frees a device when the agent disconnects or stops using it, unless a script holds it with `claim-device`. See [Device claims](/docs/reference/tools#device-claims).
 
 ## Limits
 
-- On TVs, the agent moves the focus with the remote. The agent cannot tap the screen.
-- Swipe, pinch, and rotate are for touch screens. In Chromium and Mac apps, the agent scrolls and drags with the mouse.
-- Shake works only on iOS simulators and Android emulators. Paste works only on iOS simulators, Android emulators, and Mac apps. Shake and paste do not work on Apple TV, Android TV, Vega, and HarmonyOS devices.
+- Shake and biometrics work only on iOS simulators and Android emulators. On Android, enroll the fingerprint in Settings first.
+- Phone calls and SMS work only on Android emulators.
 - In Chromium, the agent uses the active tab.
 - On a physical iPhone, the agent controls one app at a time. See [Physical devices](/docs/features/physical-devices#physical-iphones).
 
-## Learn more
-
-- [How interaction works](/docs/reference/how-interaction-works) explains how the agent finds elements and how input reaches each device.
-- The [tools reference](/docs/reference/tools) lists all tools, including the ones in the **Interacting** and **Devices and apps** groups.
+[How interaction works](/docs/reference/how-interaction-works) explains how the agent finds elements. The [tools reference](/docs/reference/tools#interacting) lists all interaction tools.

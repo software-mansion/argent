@@ -25,6 +25,18 @@ const { typeTv } = vi.hoisted(() => ({
 }));
 vi.mock("../src/tools/keyboard/platforms/tv", () => ({ typeTv }));
 
+const { isApksim, typeOnApksim, pressKeyOnApksim } = vi.hoisted(() => ({
+  isApksim: vi.fn(async (_serial: string): Promise<boolean> => false),
+  typeOnApksim: vi.fn(async (_serial: string, _text: string) => {}),
+  pressKeyOnApksim: vi.fn(async (_serial: string, _keycode: number, _repeat?: number) => {}),
+}));
+vi.mock("../src/utils/apksim", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../src/utils/apksim")>()),
+  isApksim,
+  typeOnApksim,
+  pressKeyOnApksim,
+}));
+
 // `dispatchByPlatform` preflights the android branch's declared `requires`
 // (`["adb"]`) via `ensureDeps` BEFORE the handler runs. Stub it so it resolves
 // by default (this file's handler-level tests never reach it); the preflight
@@ -354,6 +366,16 @@ describe("android keyboard impl — routing, keys count, result shape", () => {
     typeTv.mockClear();
     isAndroidTv.mockReset();
     isAndroidTv.mockResolvedValue(false);
+    isApksim.mockResolvedValue(false);
+  });
+
+  it("types and presses keys on apksim over its control socket, where adb input does nothing", async () => {
+    isApksim.mockResolvedValue(true);
+    await impl.handler({}, { udid: SERIAL, text: "hi" } as KeyboardParams, phone);
+    await impl.handler({}, { udid: SERIAL, key: "backspace", repeat: 3 } as KeyboardParams, phone);
+    expect(typeOnApksim).toHaveBeenCalledWith(SERIAL, "hi");
+    expect(pressKeyOnApksim).toHaveBeenCalledWith(SERIAL, 67, 3);
+    expect(adbShell).not.toHaveBeenCalled();
   });
 
   it("routes a non-TV android target to the adb phone path (not typeTv)", async () => {
@@ -375,12 +397,8 @@ describe("android keyboard impl — routing, keys count, result shape", () => {
   });
 
   it("no-ops on an empty request (neither key nor text): { typed:'', keys:0 }, zero adb", async () => {
-    // The tool's rule on `text`/`key` is at-most-one, not exactly-one, so an
-    // empty request stays a silent no-op returning { typed:"", keys:0 } and
-    // issuing no adb call — the same contract every keyboard backend
-    // (simulator-server, tv, vega) follows. Pin it so a future change to that
-    // behaviour (e.g. making it throw) is a deliberate, visible edit rather than
-    // an unnoticed drift.
+    // The schema refuses an empty call, but `{{secret:NAME}}` with an empty
+    // value passes it and reaches the backend as an empty `text`.
     const res = await impl.handler({}, { udid: SERIAL } as KeyboardParams, phone);
     expect(res).toEqual({ typed: "", keys: 0 });
     expect(adbShell).not.toHaveBeenCalled();

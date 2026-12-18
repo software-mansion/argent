@@ -206,6 +206,8 @@ export interface ServiceSnapshot {
    * used it since it last started.
    */
   lastUsedAt?: number;
+  /** Set while a tool call is using this service. */
+  busy?: true;
 }
 
 /** URN, optionally with options forwarded to the blueprint factory. */

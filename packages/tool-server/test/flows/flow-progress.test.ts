@@ -173,6 +173,34 @@ describe("flow progress streaming (ctx.emitProgress)", () => {
     }
   );
 
+  it("names the tool a misspelled tool step most likely meant", async () => {
+    const registry = new Registry();
+    registry.registerTool({
+      id: "keyboard",
+      zodSchema: z.object({}),
+      services: () => ({}),
+      async execute() {
+        return {};
+      },
+    });
+    await writeFlow("main", {
+      executionPrerequisite: "",
+      steps: [{ kind: "tool", name: "keybord", args: {} }],
+    });
+
+    const result = asRun(
+      await createRunFlowTool(registry).execute(
+        {},
+        { name: "main", project_root: tmpDir, device: DEVICE }
+      )
+    );
+
+    expect(result.steps[0]).toMatchObject({
+      status: "error",
+      reason: 'Tool "keybord" not found (did you mean "keyboard"?)',
+    });
+  });
+
   it.each([
     ["a CRLF as one line break", "first\r\nsecond", "first\nsecond"],
     ["a lone CR as a CR, beside a CRLF too", "first\r\r\nsecond\r", "first\\r\nsecond\\r"],

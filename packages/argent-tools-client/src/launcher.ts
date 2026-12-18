@@ -16,11 +16,15 @@ import {
 const STATE_DIR = argentHomeDir();
 // Legacy single-slot state file: read (and cleared) for older-argent compat,
 // never written — each install now has its own file (see stateFileForBundle).
-const STATE_FILE = path.join(STATE_DIR, "tool-server.json");
+const STATE_FILE = legacyStateFile(STATE_DIR);
 const LOG_FILE = path.join(STATE_DIR, "tool-server.log");
 // Cross-process mutex guarding ensureToolsServer's "decide whether to spawn,
 // then spawn" critical section (see acquireSpawnLock).
 const LOCK_FILE = path.join(STATE_DIR, "tool-server.lock");
+
+function legacyStateFile(home: string): string {
+  return path.join(home, "tool-server.json");
+}
 
 const AUTH_TOKEN_BYTES = 32;
 export const AUTH_TOKEN_ENV = "ARGENT_AUTH_TOKEN";
@@ -135,6 +139,8 @@ export interface BuildToolsServerEnvOptions {
   /** CLI session selected by the local launcher, including the default (empty name). */
   cloudSession?: string;
   useCloudLogin?: boolean;
+  /** The Argent home of the server, exported as `ARGENT_HOME_DIR`. Omit to keep `baseEnv`'s. */
+  homeDir?: string;
 }
 
 export function buildToolsServerEnv(
@@ -164,6 +170,7 @@ export function buildToolsServerEnv(
     env[CLOUD_API_KEY_ENV] = options.cloud.apiKey;
   }
   if (options.host !== undefined) env.ARGENT_HOST = options.host;
+  if (options.homeDir !== undefined) env.ARGENT_HOME_DIR = options.homeDir;
   if (options.idleTimeoutMinutes !== undefined) {
     env.ARGENT_IDLE_TIMEOUT_MINUTES = String(options.idleTimeoutMinutes);
   }
@@ -403,10 +410,11 @@ export function spawnToolsServer(
   options: SpawnToolsServerOptions = {}
 ): Promise<{ port: number; pid: number }> {
   return new Promise((resolve, reject) => {
+    const home = options.homeDir ?? STATE_DIR;
     let logFd: number;
     try {
-      fs.mkdirSync(STATE_DIR, { recursive: true });
-      logFd = fs.openSync(LOG_FILE, "a");
+      fs.mkdirSync(home, { recursive: true });
+      logFd = fs.openSync(path.join(home, "tool-server.log"), "a");
     } catch {
       logFd = fs.openSync("/dev/null", "w");
     }
@@ -498,10 +506,14 @@ export function spawnToolsServer(
  * slot, so spawning one install's server never clobbers another's record and
  * orphans that server.
  */
-export function stateFileForBundle(bundlePath: string, cloudProfile?: string): string {
+export function stateFileForBundle(
+  bundlePath: string,
+  cloudProfile?: string,
+  home: string = STATE_DIR
+): string {
   const key = createHash("sha256").update(bundlePath).digest("hex").slice(0, 12);
   const profile = cloudProfile ? `-cloud-${cloudProfile}` : "";
-  return path.join(STATE_DIR, `tool-server-${key}${profile}.json`);
+  return path.join(home, `tool-server-${key}${profile}.json`);
 }
 
 async function readStateFile(file: string): Promise<ToolsServerState | null> {
@@ -520,16 +532,17 @@ async function readStateFile(file: string): Promise<ToolsServerState | null> {
  */
 export async function readToolsServerState(
   bundlePath?: string,
-  cloudProfile?: string
+  cloudProfile?: string,
+  home: string = STATE_DIR
 ): Promise<ToolsServerState | null> {
-  if (bundlePath === undefined) return readStateFile(STATE_FILE);
+  if (bundlePath === undefined) return readStateFile(legacyStateFile(home));
   if (cloudProfile) {
-    const own = await readStateFile(stateFileForBundle(bundlePath, cloudProfile));
+    const own = await readStateFile(stateFileForBundle(bundlePath, cloudProfile, home));
     return own?.cloudProfile === cloudProfile ? own : null;
   }
-  const own = await readStateFile(stateFileForBundle(bundlePath));
+  const own = await readStateFile(stateFileForBundle(bundlePath, undefined, home));
   if (own) return own;
-  const legacy = await readStateFile(STATE_FILE);
+  const legacy = await readStateFile(legacyStateFile(home));
   return legacy && legacy.bundlePath === bundlePath ? legacy : null;
 }
 
@@ -545,20 +558,20 @@ function primaryGid(): number | undefined {
   }
 }
 
-class UnsafeArgentHomeError extends Error {
+export class UnsafeArgentHomeError extends Error {
   override name = "UnsafeArgentHomeError";
 }
 
 /** Creates a missing home as 0700. Null when it cannot be created: nothing can be planted in it then. */
-function statHome(): fs.Stats | null {
+function statHome(home: string): fs.Stats | null {
   try {
-    fs.mkdirSync(path.dirname(STATE_DIR), { recursive: true });
-    fs.mkdirSync(STATE_DIR, { mode: 0o700 });
+    fs.mkdirSync(path.dirname(home), { recursive: true });
+    fs.mkdirSync(home, { mode: 0o700 });
   } catch {
     // Already there, or reported by whatever later needs the directory.
   }
   try {
-    return fs.statSync(STATE_DIR);
+    return fs.statSync(home);
   } catch {
     return null;
   }
@@ -573,16 +586,16 @@ function isWritable(dir: string): boolean {
   }
 }
 
-function homeRefusal(stat: fs.Stats, uid: number): string | null {
-  if (stat.uid !== uid && !(stat.uid === 0 && isWritable(STATE_DIR))) {
-    return `The Argent home ${STATE_DIR} belongs to another user. Change its owner or set ARGENT_HOME_DIR to a directory you own.`;
+function homeRefusal(stat: fs.Stats, uid: number, home: string): string | null {
+  if (stat.uid !== uid && !(stat.uid === 0 && isWritable(home))) {
+    return `The Argent home ${home} belongs to another user. Change its owner or set ARGENT_HOME_DIR to a directory you own.`;
   }
   // A home made under umask 002 is group-writable on Linux systems that give
   // each user a private primary group. On macOS every user shares `staff`.
   const ownPrivateGroup = process.platform === "linux" && stat.gid === primaryGid();
   const groupCanWrite = (stat.mode & 0o020) !== 0 && !ownPrivateGroup;
   if ((stat.mode & 0o002) !== 0 || groupCanWrite) {
-    return `The Argent home ${STATE_DIR} is writable by other users. If only you have used it, run \`chmod -R go-w '${STATE_DIR}/'\`. Otherwise set ARGENT_HOME_DIR to a new private directory.`;
+    return `The Argent home ${home} is writable by other users. If only you have used it, run \`chmod -R go-w '${home}/'\`. Otherwise set ARGENT_HOME_DIR to a new private directory.`;
   }
   return null;
 }
@@ -592,35 +605,38 @@ function homeRefusal(stat: fs.Stats, uid: number): string | null {
  * the server records and the link that clients trust. Root may own a home that
  * the user can write.
  */
-export function assertPrivateArgentHome(): void {
+export function assertPrivateArgentHome(home: string = STATE_DIR): void {
   const uid = process.getuid?.();
   if (uid === undefined) return;
-  const stat = statHome();
+  const stat = statHome(home);
   if (!stat) return;
-  const refusal = homeRefusal(stat, uid);
+  const refusal = homeRefusal(stat, uid, home);
   if (refusal) throw new UnsafeArgentHomeError(refusal);
 }
 
 /** The refusal `assertPrivateArgentHome` would raise, without creating the home. */
-export function argentHomeRefusal(): string | null {
+export function argentHomeRefusal(home: string = STATE_DIR): string | null {
   const uid = process.getuid?.();
   if (uid === undefined) return null;
   try {
-    return homeRefusal(fs.statSync(STATE_DIR), uid);
+    return homeRefusal(fs.statSync(home), uid, home);
   } catch {
     return null;
   }
 }
 
-export async function writeToolsServerState(state: ToolsServerState): Promise<void> {
-  writeToolsServerStateSync(state);
+export async function writeToolsServerState(
+  state: ToolsServerState,
+  home: string = STATE_DIR
+): Promise<void> {
+  writeToolsServerStateSync(state, home);
 }
 
 /** 0600: the record may hold an auth token. */
-export function writeToolsServerStateSync(state: ToolsServerState): void {
-  fs.mkdirSync(STATE_DIR, { recursive: true });
+export function writeToolsServerStateSync(state: ToolsServerState, home: string = STATE_DIR): void {
+  fs.mkdirSync(home, { recursive: true });
   writeFileAtomicSync(
-    stateFileForBundle(state.bundlePath, state.cloudProfile),
+    stateFileForBundle(state.bundlePath, state.cloudProfile, home),
     JSON.stringify(state, null, 2) + "\n",
     0o600
   );
@@ -632,15 +648,17 @@ export function writeToolsServerStateSync(state: ToolsServerState): void {
  */
 export async function clearToolsServerState(
   bundlePath?: string,
-  cloudProfile?: string
+  cloudProfile?: string,
+  home: string = STATE_DIR
 ): Promise<void> {
-  const files = [STATE_FILE];
+  const legacyFile = legacyStateFile(home);
+  const files = [legacyFile];
   if (bundlePath !== undefined && cloudProfile) {
-    files[0] = stateFileForBundle(bundlePath, cloudProfile);
+    files[0] = stateFileForBundle(bundlePath, cloudProfile, home);
   } else if (bundlePath !== undefined) {
-    files[0] = stateFileForBundle(bundlePath);
-    const legacy = await readStateFile(STATE_FILE);
-    if (legacy && legacy.bundlePath === bundlePath) files.push(STATE_FILE);
+    files[0] = stateFileForBundle(bundlePath, undefined, home);
+    const legacy = await readStateFile(legacyFile);
+    if (legacy && legacy.bundlePath === bundlePath) files.push(legacyFile);
   }
   for (const file of files) {
     try {
@@ -657,19 +675,19 @@ const STATE_FILE_RE = /^tool-server(-[0-9a-f]{12}(-cloud-[0-9a-f]{12})?)?\.json$
  * Every tracked record: the legacy single-slot file plus all per-bundle files.
  * Dead-pid records included — callers decide what a stale entry means.
  */
-export async function readAllToolsServerStates(): Promise<
-  Array<{ file: string; state: ToolsServerState }>
-> {
+export async function readAllToolsServerStates(
+  home: string = STATE_DIR
+): Promise<Array<{ file: string; state: ToolsServerState }>> {
   let names: string[];
   try {
-    names = await readdir(STATE_DIR);
+    names = await readdir(home);
   } catch {
     return [];
   }
   const out: Array<{ file: string; state: ToolsServerState }> = [];
   for (const name of names) {
     if (!STATE_FILE_RE.test(name)) continue;
-    const file = path.join(STATE_DIR, name);
+    const file = path.join(home, name);
     const state = await readStateFile(file);
     if (state) out.push({ file, state });
   }
@@ -681,9 +699,9 @@ export async function readAllToolsServerStates(): Promise<
 // versions), and a LIVE server whose recorded bundle is GONE from disk can
 // never serve current code again (version-pinned install dirs are replaced
 // wholesale on upgrade, stranding that server at a dead path).
-export async function sweepDeadStateFiles(): Promise<void> {
-  for (const { file } of await readAllToolsServerStates()) {
-    if (file === STATE_FILE) continue; // legacy slot is handled by its owners
+export async function sweepDeadStateFiles(home: string = STATE_DIR): Promise<void> {
+  for (const { file } of await readAllToolsServerStates(home)) {
+    if (file === legacyStateFile(home)) continue; // legacy slot is handled by its owners
     // Re-read before acting: `argent server start --detach` writes without the
     // spawn lock, so a fresh LIVE record may have been rename()'d over this slot
     // since the snapshot, and deleting it would orphan a running server.
@@ -765,16 +783,20 @@ async function terminatePid(pid: number, stillOurs?: () => boolean): Promise<voi
  * recycled pid) is left alone, and its record kept, as in
  * killToolServerForInstallDir.
  */
-export async function killToolServer(bundlePath?: string, cloudProfile?: string): Promise<boolean> {
+export async function killToolServer(
+  bundlePath?: string,
+  cloudProfile?: string,
+  home: string = STATE_DIR
+): Promise<boolean> {
   // One server only: another credential's server holds another session's
   // billed emulator, and only `argent update` / `uninstall` stop them all.
-  const state = await readState(bundlePath, cloudProfile);
+  const state = await readState(bundlePath, cloudProfile, home);
   if (!state) return false;
   const stillOurs = () => couldBeOurToolServer(state.pid, state.bundlePath);
   const alive = isProcessAlive(state.pid);
   if (alive && !stillOurs()) return false;
   if (alive) await terminatePid(state.pid, stillOurs);
-  await clearToolsServerState(bundlePath ?? state.bundlePath, cloudProfile);
+  await clearToolsServerState(bundlePath ?? state.bundlePath, cloudProfile, home);
   return alive;
 }
 
@@ -969,9 +991,9 @@ interface SpawnLock {
   release: () => void;
 }
 
-function spawnLockIsStale(): boolean {
+function spawnLockIsStale(lock: string): boolean {
   try {
-    const { pid, ts } = JSON.parse(fs.readFileSync(LOCK_FILE, "utf8")) as {
+    const { pid, ts } = JSON.parse(fs.readFileSync(lock, "utf8")) as {
       pid?: number;
       ts?: number;
     };
@@ -981,7 +1003,7 @@ function spawnLockIsStale(): boolean {
   } catch {
     // Corrupt / half-written lock — fall back to its age on disk.
     try {
-      return Date.now() - fs.statSync(LOCK_FILE).mtimeMs > LOCK_STALE_MS;
+      return Date.now() - fs.statSync(lock).mtimeMs > LOCK_STALE_MS;
     } catch {
       return true; // vanished underneath us — treat as unlocked
     }
@@ -993,12 +1015,13 @@ function spawnLockIsStale(): boolean {
  * it past LOCK_WAIT_TIMEOUT_MS) and the caller should proceed WITHOUT it: the
  * lock is best-effort and must never deadlock ensureToolsServer.
  */
-async function acquireSpawnLock(): Promise<SpawnLock | null> {
+async function acquireSpawnLock(home: string): Promise<SpawnLock | null> {
   try {
-    fs.mkdirSync(STATE_DIR, { recursive: true });
+    fs.mkdirSync(home, { recursive: true });
   } catch {
     return null;
   }
+  const lock = path.join(home, "tool-server.lock");
   // Per-acquisition nonce so release() can tell our lock from a peer's, after a
   // stale-steal under suspend / clock skew.
   const nonce = randomBytes(8).toString("hex");
@@ -1006,7 +1029,7 @@ async function acquireSpawnLock(): Promise<SpawnLock | null> {
   for (;;) {
     try {
       // wx === O_CREAT | O_EXCL | O_WRONLY: atomic "create iff absent".
-      const fd = fs.openSync(LOCK_FILE, "wx");
+      const fd = fs.openSync(lock, "wx");
       try {
         fs.writeSync(fd, JSON.stringify({ pid: process.pid, nonce, ts: Date.now() }));
       } finally {
@@ -1020,11 +1043,11 @@ async function acquireSpawnLock(): Promise<SpawnLock | null> {
           // Only remove the lock if it is still OURS: after a peer's
           // stale-steal, deleting it would let a third contender spawn too.
           try {
-            const cur = JSON.parse(fs.readFileSync(LOCK_FILE, "utf8")) as {
+            const cur = JSON.parse(fs.readFileSync(lock, "utf8")) as {
               pid?: number;
               nonce?: string;
             };
-            if (cur.pid === process.pid && cur.nonce === nonce) fs.unlinkSync(LOCK_FILE);
+            if (cur.pid === process.pid && cur.nonce === nonce) fs.unlinkSync(lock);
           } catch {
             /* unreadable / already gone — nothing safe to remove */
           }
@@ -1032,16 +1055,16 @@ async function acquireSpawnLock(): Promise<SpawnLock | null> {
       };
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code !== "EEXIST") return null;
-      if (spawnLockIsStale()) {
+      if (spawnLockIsStale(lock)) {
         // Holder died mid-spawn (or the lock is ancient). Try to reclaim it.
         try {
-          fs.unlinkSync(LOCK_FILE);
+          fs.unlinkSync(lock);
         } catch {
           /* couldn't remove (perms / immutable / a peer beat us to it) */
         }
         // Reclaimed → loop and recreate it. Still present → fall through to the
         // bounded wait below, so an unremovable lock can't busy-spin the CPU.
-        if (!fs.existsSync(LOCK_FILE)) continue;
+        if (!fs.existsSync(lock)) continue;
       }
       if (Date.now() >= deadline) return null;
       await new Promise<void>((r) => setTimeout(r, LOCK_POLL_MS));
@@ -1099,14 +1122,15 @@ async function reusableHandle(
 
 export async function ensureToolsServer(
   paths: ToolsServerPaths,
-  env: NodeJS.ProcessEnv = process.env
+  env: NodeJS.ProcessEnv = process.env,
+  home: string = STATE_DIR
 ): Promise<ToolsServerHandle> {
-  assertPrivateArgentHome();
+  assertPrivateArgentHome(home);
   // A client with an Argent Cloud Android credential gets that credential's
   // own server; everyone else the bundle's shared one, exactly as before.
   const cloud = cloudCredential(env) ?? undefined;
   const cloudProfile = clientCloudProfile(env);
-  const readOwnState = () => readState(paths.bundlePath, cloudProfile);
+  const readOwnState = () => readState(paths.bundlePath, cloudProfile, home);
   // Fast path: a healthy server running OUR bundle is already tracked — reuse
   // it without paying for the spawn lock. Records are per bundle, so another
   // install's server is neither considered nor disturbed.
@@ -1116,7 +1140,7 @@ export async function ensureToolsServer(
   // Slow path: a spawn is likely needed. Serialize it across processes so two
   // launchers can't each spawn their own detached tool-server and orphan all
   // but the last.
-  const lock = await acquireSpawnLock();
+  const lock = await acquireSpawnLock(home);
   try {
     // A peer may have spawned a healthy server of our bundle while we waited.
     const state = await readOwnState();
@@ -1144,8 +1168,8 @@ export async function ensureToolsServer(
     // Retire only OUR OWN record — another install's must survive so its server
     // stays reachable by its owner. The sweep then clears per-bundle files whose
     // pid is gone or whose bundle was deleted from disk.
-    await clearToolsServerState(paths.bundlePath, cloudProfile);
-    await sweepDeadStateFiles();
+    await clearToolsServerState(paths.bundlePath, cloudProfile, home);
+    await sweepDeadStateFiles(home);
 
     // A missing bundle means the install serving this session was replaced (a
     // layout that changes dirs across versions) or removed outright. Fail with
@@ -1175,19 +1199,23 @@ export async function ensureToolsServer(
       ...(cloud ? { cloud } : {}),
       cloudSession: env.ARGENT_CLOUD_SESSION || env.SIM_REMOTE_SESSION || "",
       useCloudLogin: !env[CLOUD_URL_ENV] && !env[CLOUD_API_KEY_ENV],
+      ...(home !== STATE_DIR ? { homeDir: home } : {}),
     });
 
-    await writeState({
-      ...(cloudProfile ? { cloudProfile } : {}),
-      port: actualPort,
-      pid,
-      startedAt: new Date().toISOString(),
-      bundlePath: paths.bundlePath,
-      version: diskVersion,
-      host: AUTOSPAWN_HOST,
-      token,
-      managed: "autospawn",
-    });
+    await writeState(
+      {
+        ...(cloudProfile ? { cloudProfile } : {}),
+        port: actualPort,
+        pid,
+        startedAt: new Date().toISOString(),
+        bundlePath: paths.bundlePath,
+        version: diskVersion,
+        host: AUTOSPAWN_HOST,
+        token,
+        managed: "autospawn",
+      },
+      home
+    );
 
     return { url: formatUrl(AUTOSPAWN_HOST, actualPort), token };
   } finally {

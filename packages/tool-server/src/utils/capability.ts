@@ -153,6 +153,20 @@ export function isFlagOffered(flag: string): boolean {
   return isFeatureEnabled(flag);
 }
 
+// Re-evaluated per request (each call re-reads `~/.argent/flags.json` and the
+// project override), so `argent enable/disable <flag>` takes effect without
+// restarting the long-lived tool-server. `hideWhen` hides a tool against live
+// server state even when its flag is on — `await_user_selection` vanishes during
+// an `argent lens` CLI session.
+export function isToolExposed(
+  def: { featureFlag?: string; hideWhen?: () => boolean } | undefined
+): boolean {
+  if (!def) return false;
+  if (def.featureFlag && !isFlagOffered(def.featureFlag)) return false;
+  if (def.hideWhen?.()) return false;
+  return true;
+}
+
 const MACOS_POINTER_ONLY =
   "a Mac app takes mouse input: use gesture-drag to drag and gesture-scroll to scroll";
 const MACOS_NO_TRACKPAD_GESTURES =

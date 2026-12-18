@@ -167,15 +167,16 @@ const RESERVED_NPM_CONFIG_KEYS: readonly string[] = ["node-options", "userconfig
 /**
  * Refused in a caller-supplied environment map, because each steers the
  * runner's own process: `NODE_CHANNEL_FD` and `NODE_UNIQUE_ID` name the IPC
- * channel this protocol runs on, `ELECTRON_RUN_AS_NODE` decides whether the
- * child boots as Node at all, and the activation flag decides which process
- * the runner preload takes over.
+ * channel this protocol runs on, `ELECTRON_RUN_AS_NODE` and `BUN_BE_BUN` decide
+ * whether the child boots as a JavaScript runtime at all, and the activation
+ * flag decides which process the runner preload takes over.
  */
 const RESERVED_ENV_NAMES: readonly string[] = [
   "NODE_CHANNEL_FD",
   "NODE_UNIQUE_ID",
   "NODE_OPTIONS",
   "ELECTRON_RUN_AS_NODE",
+  "BUN_BE_BUN",
   RUNNER_ACTIVATION_ENV,
 ];
 
@@ -1269,6 +1270,15 @@ function buildChildEnv(overrides: Record<string, string> | undefined): NodeJS.Pr
   // has to be put back deliberately.
   if (isElectronHostedEnv()) {
     env.ELECTRON_RUN_AS_NODE = "1";
+  }
+
+  // The same holds for a Bun single-file executable (`bun build --compile`):
+  // without BUN_BE_BUN, a `fork` from it starts the embedded program instead
+  // of running the script. Only on Bun, because the launcher can pass the flag
+  // to a server on Node, where it would only turn each Bun-compiled CLI that
+  // the script starts into plain `bun`.
+  if (process.versions.bun && process.env.BUN_BE_BUN !== undefined) {
+    env.BUN_BE_BUN = process.env.BUN_BE_BUN;
   }
 
   for (const [name, value] of Object.entries(overrides ?? {})) {

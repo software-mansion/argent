@@ -50,8 +50,8 @@ export const AUTO_SCREENSHOT_DELAY_MS_BY_TOOL: Record<string, number> = {
   "gesture-tap": 1500,
   "gesture-pinch": 1500,
   "gesture-rotate": 1500,
-  // Only the settle after the last step; each step is an in-app action.
-  "run-sequence": 3000,
+  // Only the settle after the last step, which is an in-app action like a tap.
+  "run-sequence": 1500,
   "button": 1500,
   "tv-remote": 1500,
   "rotate": 1000,
@@ -591,15 +591,9 @@ export function autoDescribeEnabled(options?: FlagsPathOptions): boolean {
 export const PROFILING_CAPTURE_SKIPPED_NOTE =
   "Auto-screenshot and element tree skipped while a profiler is recording on this device. Call screenshot or describe if you need to see the screen.";
 
-/**
- * Appended instead of the screenshot and element tree after a call whose args
- * hold a secret placeholder. Every instruction must be safe to follow AFTER the
- * typing, since the call already typed the secret: hence it forbids re-sending
- * the typing step (a rebuilt `run-sequence` would type the secret a second time)
- * and states that only this call is skipped, the decision being per call's args.
- */
+/** The action has already run. A retry could type the secret twice or reopen a link. */
 export const SECRET_CAPTURE_SKIPPED_NOTE =
-  "Auto-screenshot and element tree skipped: the input contains a {{secret:…}} placeholder, and a capture of this screen could reveal the typed secret. The secret is already typed — do not send the typing step again, or the field will hold two copies of it. Submit or navigate away, then verify the resulting screen as usual. Only this call is covered: the next call is captured normally, and shows the secret if the field is still on screen. To cover the submit as well, put the typing and the submit in ONE `run-sequence` the next time you type a secret.";
+  "Argent skipped the automatic screenshot and element tree for this call because the input contains {{secret:NAME}}. Do not repeat the action. Submit or navigate away before checking the screen. The next capture could reveal the secret. Next time, group typing and submission in one `run-sequence` to skip capture for both.";
 
 /** Header line that introduces the element tree appended after an action. */
 export const AUTO_DESCRIBE_HEADER = "--- Elements after action (describe) ---";

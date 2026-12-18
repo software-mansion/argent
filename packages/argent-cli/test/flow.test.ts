@@ -3348,6 +3348,7 @@ describe("argent e2e run", () => {
     ["FLOW_FILE_NEWER_VERSION", "not run (needs a newer Argent)"],
     ["FLOW_DEVICE_RESOLUTION", "not run (no device resolved)"],
     ["FLOW_REQUIREMENTS_UNMET", "not run (requires not met)"],
+    ["FLOW_RECORDING_OPEN", "not run (recording open)"],
     ["A_CODE_THIS_CLI_DOES_NOT_MAP", "not run (rejected)"],
   ])("renders a %s rejection of a single flow as %j", async (errorCode, verdict) => {
     toolsClientMock.callTool.mockRejectedValue(

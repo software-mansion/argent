@@ -2,23 +2,29 @@
 
 ## Tool Reference
 
-| Action                      | Tool                                     | Notes                                                                   |
-| --------------------------- | ---------------------------------------- | ----------------------------------------------------------------------- |
-| Several known steps         | `run-sequence`                           | One call, one screenshot at the end                                     |
-| Open / restart app          | `launch-app` / `restart-app`             | Never tap home-screen icons; `restart-app` clears in-memory state       |
-| Open URL / deep link        | `open-url`                               | Web pages, deep links, URL schemes                                      |
-| Tap / swipe                 | `gesture-tap` / `gesture-swipe`          | Touch targets; not Chromium for swipe                                   |
-| Scroll / drag (Chromium)    | `gesture-scroll` / `gesture-drag`        | Mouse wheel; sliders, drag-and-drop, text selection                     |
-| Long press, drag & drop     | `gesture-custom`                         | Also any non-linear touch sequence                                      |
-| Pinch / rotate gesture      | `gesture-pinch` / `gesture-rotate`       | Two-finger gestures                                                     |
-| Hardware key / rotate       | `button` / `rotate`                      | Home, back, power, volume, appSwitch, actionButton; orientation changes |
-| Shake device                | `shake`                                  | Shake handlers (sim/emu only), Undo-typing prompt, RN dev menu          |
-| Fold device                 | `fold`                                   | Foldables only (`references/foldables.md`)                              |
-| Type text / press named key | `keyboard`                               | Every platform; text or one key per call                                |
-| Paste text                  | `paste`                                  | Only where a user would paste; sim/emu, Mac app                         |
-| Slow or offline network     | `network-conditions`                     | iOS sim app, Android emu, or Chromium tab                               |
-| Dark mode or text size      | `system-settings`                        | Device-wide settings on local iOS simulators and Android, excluding TVs |
-| Wait for UI / idle          | `await-ui-element` / `await-screen-idle` | Server-side waits                                                       |
+| Action                      | Tool                                     | Notes                                                                      |
+| --------------------------- | ---------------------------------------- | -------------------------------------------------------------------------- |
+| Several known steps         | `run-sequence`                           | One call, one screenshot at the end                                        |
+| Open / restart app          | `launch-app` / `restart-app`             | Never tap home-screen icons; `restart-app` clears in-memory state          |
+| Find an app's bundle id     | `list-apps`                              | iOS/tvOS sim, Android incl. TV; `includeSystem: true` adds OS apps         |
+| Uninstall app               | `uninstall-app`                          | iOS sim, iPhone, Android; iOS keychain stays; install with `reinstall-app` |
+| Open URL / deep link        | `open-url`                               | Web pages, deep links, URL schemes                                         |
+| Fresh first launch          | `clear-app-data`                         | Keeps the install; `resetKeychain` (iOS sim) also signs the app out        |
+| Tap / swipe                 | `gesture-tap` / `gesture-swipe`          | Touch targets; not Chromium for swipe                                      |
+| Scroll / drag (Chromium)    | `gesture-scroll` / `gesture-drag`        | Mouse wheel; sliders, drag-and-drop, text selection                        |
+| Long press, drag & drop     | `gesture-custom`                         | Also any non-linear touch sequence                                         |
+| Pinch / rotate gesture      | `gesture-pinch` / `gesture-rotate`       | Two-finger gestures                                                        |
+| Hardware key / rotate       | `button` / `rotate`                      | Home, back, power, volume, appSwitch, actionButton; orientation changes    |
+| Shake device                | `shake`                                  | Shake handlers (sim/emu only), Undo-typing prompt, RN dev menu             |
+| Face ID / Touch ID / finger | `biometrics`                             | iOS: `enroll` first. Then `match`/`fail` while the prompt shows            |
+| Fold device                 | `fold`                                   | Foldables only (`references/foldables.md`)                                 |
+| Type text / press named key | `keyboard`                               | Every platform; text or one key per call                                   |
+| Paste text                  | `paste`                                  | Only where a user would paste; sim/emu, Mac app                            |
+| Slow or offline network     | `network-conditions`                     | iOS sim app, Android emu, or Chromium tab                                  |
+| Native device log           | `device-logs-start` / `device-logs`      | iOS sim, Android; `grep` on iOS; read with `since: cursor`                 |
+| Dark mode or text size      | `system-settings`                        | Device-wide settings on local iOS simulators and Android, excluding TVs    |
+| Shut down device            | `shutdown-device`                        | sim/emu; only devices you booted                                           |
+| Wait for UI / idle          | `await-ui-element` / `await-screen-idle` | Server-side waits                                                          |
 
 ## Network Conditions Recovery
 
@@ -44,7 +50,6 @@ After a network test, call `network-conditions` with the same target and omit th
 Use `run-sequence` when every step is known in advance; if a step depends on what the previous one shows, use separate calls. Typical batches:
 
 - Scroll to bottom / until X: 3–5 swipes
-- Clear and retype a field: triple-tap to select all, then type
 - Type then submit: a `keyboard` text step, then a `keyboard` `enter` step
 - Submit form: fill every field, then tap submit
 - Known tap path: e.g. navigating back through screens
@@ -53,7 +58,7 @@ Use `await-ui-element` to gate a step on a screen transition. To gate on an HTTP
 
 ## Text Entry, Paste & Secrets
 
-- Tap the field first; typing or pasting with no focused field is a silent no-op.
+- Tap the field first. With no focused field on iOS or Android, `keyboard` text fails with KEYBOARD_INPUT_NOT_FOCUSED; `paste` is a silent no-op.
 - `paste` is **not** a faster `keyboard`. Keep `keyboard` as the default; use `paste` only where a real user would paste (OTP/2FA codes, long links/tokens, or testing paste handling). Platform text limitations alone are not a reason to switch to `paste`.
 - **Credentials:** pass `{{secret:<NAME>}}` placeholders in `text` (`keyboard`, `paste`, `run-sequence` keyboard steps, e2e `type` steps), never plaintext, and never ask the user for the value. Do **not** `describe` or `screenshot` a non-secure field you just filled with a secret: submit or navigate away first, then verify the resulting screen.
 

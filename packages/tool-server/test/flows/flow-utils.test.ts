@@ -24,9 +24,14 @@ import {
   authoringPlatform,
   chromiumLaunchSpec,
   appLaunchArgs,
+  appLaunchUrl,
+  resolveStepReferences,
+  secretVarProblem,
   writeNewFlowFile,
   blockSteps,
   BLOCK_DIRECTIVE_KEYS,
+  callableToolIds,
+  unknownToolMessage,
   type FlowFile,
 } from "../../src/tools/flows/flow-utils";
 import { scopeTempFlags } from "../helpers/macos-apps-flag";
@@ -296,6 +301,115 @@ describe("parseFlow", () => {
     expect(flow.steps).toEqual([{ kind: "tool", name: "screenshot", args: {} }]);
   });
 
+  it("refuses a tool step whose tool, args or delayMs has the wrong shape, naming the shape", async () => {
+    const refusal = (step: string): string => {
+      try {
+        parseFlow(`steps:\n  - ${step}\n`);
+      } catch (err) {
+        return (err as Error).message;
+      }
+      throw new Error(`parsed: ${step}`);
+    };
+    // The nesting every other directive uses, rebuilt from the sender's values.
+    expect(refusal("tool: { tool: keyboard, args: { text: hi } }")).toContain(
+      "`tool` takes the tool name as a string, got a mapping; write { tool: keyboard, args: { text: hi } })"
+    );
+    expect(refusal("tool: { name: keyboard, text: hi }")).toContain(
+      "write { tool: keyboard, args: { text: hi } })"
+    );
+    // Arguments that cannot be rebuilt still get a place, not a step without them.
+    expect(refusal("tool: { tool: keyboard, args: [hi] }")).toContain(
+      "write { tool: keyboard, args: { ... } })"
+    );
+    for (const step of [
+      "tool: [keyboard]",
+      "tool:",
+      "tool: 123",
+      'tool: ""',
+      "tool: { keyboard: {} }",
+    ]) {
+      expect(refusal(step), step).toContain(
+        "; write { tool: <tool name>, args: { ... } } (args is optional))"
+      );
+    }
+    expect(refusal("{ tool: keyboard, args: [1, 2] }")).toContain(
+      "`args` takes a mapping of the tool's arguments, got a list; write { tool: keyboard, args: { ... } })"
+    );
+    expect(refusal('{ tool: keyboard, args: "" }')).toContain("got an empty string");
+    expect(refusal("{ tool: keyboard, delayMs: soon }")).toContain(
+      "`delayMs` takes a number of milliseconds"
+    );
+    expect(refusal("{ keyboard: { key: enter } }")).toContain(
+      "unrecognized step kind; write a directive such as `tap`, `type`, or `await`, or call a tool with { tool: <tool name>, args: { ... } }"
+    );
+  });
+
+  it.each([
+    ["a tab", "a\tb"],
+    ["a line break", "line1\nline2"],
+  ])("prints a step with %s in a value that reads back as the same value", async (_what, text) => {
+    let message = "";
+    try {
+      parseFlow(`steps:\n  - tool: { tool: keyboard, text: ${JSON.stringify(text)} }\n`);
+    } catch (err) {
+      message = (err as Error).message;
+    }
+    const shape = /; write (\{.*\})\): /.exec(message)?.[1];
+    expect(shape, message).toBeDefined();
+    expect(parseFlow(`steps:\n  - ${shape}\n`).steps).toEqual([
+      { kind: "tool", name: "keyboard", args: { text } },
+    ]);
+  });
+
+  it.each([
+    [
+      "an MCP client's prefix",
+      "mcp__argent__keyboard",
+      'Tool "mcp__argent__keyboard" not found (did you mean "keyboard"?)',
+    ],
+    ["another case", "Keyboard", 'Tool "Keyboard" not found (did you mean "keyboard"?)'],
+    ["a typo", "keybord", 'Tool "keybord" not found (did you mean "keyboard"?)'],
+    [
+      "the arguments after the name",
+      'keyboard {"text":"hi"}',
+      'Tool "keyboard {"text":"hi"}" not found. `tool` takes only the tool name "keyboard"; its arguments go in `args`: { tool: keyboard, args: { text: hi } }',
+    ],
+    // A one-letter change of a short name is another word, not a typo.
+    ["a short word one letter off a tool", "hold", 'Tool "hold" not found'],
+    [
+      "a short name with two letters swapped",
+      "fodl",
+      'Tool "fodl" not found (did you mean "fold"?)',
+    ],
+    ["a short name with a dropped letter", "shak", 'Tool "shak" not found (did you mean "shake"?)'],
+    ["a short word two letters off a tool", "butt", 'Tool "butt" not found'],
+  ])("suggests a tool for %s", (_what, name, message) => {
+    expect(unknownToolMessage(name, ["keyboard", "fold", "shake", "button", "screenshot"])).toBe(
+      message
+    );
+  });
+
+  it("suggests no tool that `hideWhen` hides", () => {
+    const tools: Record<string, { hideWhen?: () => boolean }> = {
+      "update-argent": { hideWhen: () => true },
+      "screenshot": {},
+    };
+    const callable = callableToolIds({
+      getSnapshot: () => ({ tools: Object.keys(tools) }) as never,
+      getTool: (id: string) => tools[id] as never,
+    });
+    expect(callable).toEqual(["screenshot"]);
+    expect(unknownToolMessage("update-argnt", callable)).toBe('Tool "update-argnt" not found');
+  });
+
+  it("keeps parsing a tool step with null args or a quoted number of milliseconds", async () => {
+    // Both run today: null args are no args, and the runner sleeps a quoted
+    // number as the number it holds.
+    expect(
+      parseFlow('steps:\n  - { tool: screenshot, args: null, delayMs: "1500" }\n').steps
+    ).toEqual([{ kind: "tool", name: "screenshot", args: {}, delayMs: "1500" }]);
+  });
+
   it("parses a multi-step flow", async () => {
     const content = [
       "executionPrerequisite: Settings open",
@@ -494,6 +608,36 @@ describe("parseFlow", () => {
     ]);
     expect(serializeFlow(flow)).toContain("submit: false");
     expect(parseFlow(serializeFlow(flow)).steps).toEqual(flow.steps);
+  });
+
+  it("parses and round-trips type.clear, keeping only the opt-in", async () => {
+    const flow = parseFlow(
+      'version: 3\nsteps:\n  - type: { into: email, text: "a@b.com", clear: true }\n'
+    );
+    expect(flow.steps).toEqual([
+      { kind: "type", into: { text: "email", loose: true }, text: "a@b.com", clear: true },
+    ]);
+    expect(serializeFlow(flow)).toContain("clear: true");
+    expect(parseFlow(serializeFlow(flow)).steps).toEqual(flow.steps);
+    const off = parseFlow(
+      'version: 3\nsteps:\n  - type: { into: email, text: "x", clear: false }\n'
+    );
+    expect(off.steps[0]).not.toHaveProperty("clear");
+  });
+
+  it("rejects a non-boolean type.clear", async () => {
+    expect(() =>
+      parseFlow('version: 3\nsteps:\n  - type: { into: email, text: "x", clear: "yes" }\n')
+    ).toThrow(/type.clear must be a boolean/);
+  });
+
+  it("reads type.clear in a file of any version", async () => {
+    for (const header of ["", "version: 2\n"]) {
+      const flow = parseFlow(
+        `${header}steps:\n  - type: { into: email, text: "x", clear: true }\n`
+      );
+      expect(flow.steps[0]).toMatchObject({ kind: "type", clear: true });
+    }
   });
 
   it("rejects a non-boolean type.submit", async () => {
@@ -1382,6 +1526,10 @@ describe("output references", () => {
       "a script env value",
       'steps:\n  - script: { path: a.mjs, env: { USER: "{{output:user.id ?? anon}}" } }\n',
     ],
+    [
+      "a launch url",
+      'steps:\n  - launch: { ios: { app: com.acme.app, url: "acme://u/{{output:user.id}}" } }\n',
+    ],
   ];
 
   it.each(ACCEPTED)("keeps one in %s as written", (_label, yaml) => {
@@ -1409,6 +1557,11 @@ describe("output references", () => {
       "a launch",
       'launch: { chromium: { path: ./app, args: ["--seed={{output:order.id}}"] } }',
       "launch.chromium.args[0]",
+    ],
+    [
+      "the app a launch with a url starts",
+      'launch: { android: { app: "{{output:x}}", url: "acme://home" } }',
+      "launch.android.app",
     ],
     [
       "the test a nested run starts",
@@ -1941,6 +2094,104 @@ describe("native launch shorthand", () => {
   it("native never applies to chromium (chromium takes a path, not an id)", async () => {
     expect(appIdForPlatform({ native: "com.acme.app" }, "chromium")).toBeNull();
     expect(chromiumLaunchSpec({ native: "com.acme.app" })).toBeNull();
+  });
+});
+
+// ── launch url ───────────────────────────────────────────────────────
+
+describe("launch url", () => {
+  const launchOf = (yaml: string) => parseFlow(`steps:\n  - launch: ${yaml}\n`).steps[0];
+
+  it.each(["ios", "android", "native"])("parses a url in a %s entry and writes it back", (key) => {
+    const flow = parseFlow(
+      `steps:\n  - launch:\n      ${key}:\n        app: com.acme.app\n        url: "acme://scenario/split?a=1&b=2#x"\n`
+    );
+    expect(flow.steps).toEqual([
+      {
+        kind: "launch",
+        app: { [key]: { app: "com.acme.app", url: "acme://scenario/split?a=1&b=2#x" } },
+      },
+    ]);
+    expect(parseFlow(serializeFlow(flow))).toEqual(flow);
+  });
+
+  it("parses ios args next to a url", () => {
+    expect(launchOf("{ ios: { app: com.acme.app, args: [-Flag], url: acme://home } }")).toEqual({
+      kind: "launch",
+      app: { ios: { app: "com.acme.app", args: ["-Flag"], url: "acme://home" } },
+    });
+  });
+
+  it("refuses a url in a macos, vega or chromium entry", () => {
+    expect(() => launchOf("{ macos: { app: com.acme.app, url: acme://home } }")).toThrow(
+      /launch.macos has unknown key `url`/
+    );
+    expect(() => launchOf("{ chromium: { path: ./app, url: acme://home } }")).toThrow(
+      /launch.chromium has unknown key `url`/
+    );
+    expect(() => launchOf("{ vega: { app: com.acme.app, url: acme://home } }")).toThrow(
+      /launch needs/
+    );
+  });
+
+  it.each([
+    ['""', "launch.ios.url takes a URL as a non-empty string"],
+    ["[acme://home]", "launch.ios.url takes a URL as a non-empty string"],
+    ["home/screen", '`launch.ios.url` is "home/screen", which has no scheme'],
+    ['"://home"', '`launch.ios.url` is "://home", which has no scheme'],
+  ])("refuses the url %s", (url, message) => {
+    expect(() => launchOf(`{ ios: { app: com.acme.app, url: ${url} } }`)).toThrow(message);
+  });
+
+  it("reads the app and the url of the entry the platform picks, never merging native", () => {
+    const app = {
+      native: { app: "com.acme.native", url: "acme://native" },
+      ios: "com.acme.ios",
+      android: { app: "com.acme.android", url: "acme://android" },
+    };
+    expect(appIdForPlatform(app, "android")).toBe("com.acme.android");
+    expect(appLaunchUrl(app, "android")).toBe("acme://android");
+    // A bare ios id wins over native as a whole: the native url does not carry over.
+    expect(appIdForPlatform(app, "ios-remote")).toBe("com.acme.ios");
+    expect(appLaunchUrl(app, "ios-remote")).toBeUndefined();
+    expect(appIdForPlatform(app, "vega")).toBe("com.acme.native");
+    expect(appLaunchUrl(app, "vega")).toBe("acme://native");
+    expect(appLaunchUrl(app, "chromium")).toBeUndefined();
+    expect(appLaunchUrl("com.acme.app", "ios")).toBeUndefined();
+  });
+
+  it("resolves a var and an output in the url and checks the resolved scheme", () => {
+    const step = launchOf(
+      '{ ios: { app: com.acme.app, url: "{{var:SCHEME}}://u/{{output:user.id}}" } }'
+    );
+    expect(resolveStepReferences(step, { user: { id: 7 } }, { SCHEME: "acme" })).toEqual({
+      kind: "launch",
+      app: { ios: { app: "com.acme.app", url: "acme://u/7" } },
+    });
+    expect(() => resolveStepReferences(step, { user: { id: 7 } }, { SCHEME: "" })).toThrow(
+      '`launch.ios.url` is "://u/7", which has no scheme'
+    );
+  });
+
+  it("takes a var that holds a secret placeholder and leaves the placeholder for the tool", () => {
+    const step = launchOf('{ android: { app: com.acme.app, url: "{{var:LINK}}" } }');
+    const vars = { LINK: "acme://login?token={{secret:TOKEN}}" };
+    expect(secretVarProblem(step, vars)).toBeUndefined();
+    expect(resolveStepReferences(step, {}, vars)).toEqual({
+      kind: "launch",
+      app: { android: { app: "com.acme.app", url: "acme://login?token={{secret:TOKEN}}" } },
+    });
+    // A scheme that only the secret holds is the tool's to check.
+    expect(resolveStepReferences(step, {}, { LINK: "{{secret:LINK}}" })).toMatchObject({
+      app: { android: { url: "{{secret:LINK}}" } },
+    });
+  });
+
+  it("parses a secret placeholder in the url as written", () => {
+    expect(launchOf('{ native: { app: com.acme.app, url: "{{secret:MAGIC_LINK}}" } }')).toEqual({
+      kind: "launch",
+      app: { native: { app: "com.acme.app", url: "{{secret:MAGIC_LINK}}" } },
+    });
   });
 });
 

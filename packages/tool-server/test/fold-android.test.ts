@@ -200,6 +200,17 @@ import {
   parseSnapshot,
 } from "../src/tools/fold/platforms/android";
 import { isFoldableAvd } from "../src/utils/adb";
+import { forgetCloudAndroidAccess } from "../src/utils/cloud-android/access";
+import {
+  __reopenCloudAndroidForTesting,
+  __setCloudAndroidAdbForTesting,
+  __setCloudAndroidCliForTesting,
+  leaseCloudAndroidEmulator,
+  releaseCloudAndroidLeases,
+} from "../src/utils/cloud-android/leases";
+import { scopeCloudMarkers } from "./helpers/cloud-markers";
+import { fakeCloudCli, type FakeCloudCli } from "./helpers/fake-cloud-cli";
+import { startFakeCloudRouter, type FakeCloudRouter } from "./helpers/fake-cloud-router";
 
 const SERIAL = "emulator-5580";
 
@@ -509,21 +520,32 @@ describe("fold on Android — execute", () => {
     expect(getFailureSignal(err)?.error_code).toBe(FAILURE_CODES.ANDROID_FOLD_FAILED);
   });
 
-  it("rejects a loopback serial, which `adb emu` cannot address", async () => {
+  it("rejects a non-cloud loopback serial, which `adb emu` cannot address", async () => {
     const udid = "127.0.0.1:5581";
-    // Through the tool, the capability reads it as a device.
+    // Capability admits `device: true` for leased cloud Android emulators; the
+    // handler rejects any non-cloud loopback serial before touching adb.
     const gated = await foldTool.execute!({}, { udid, posture: "open" } as never).catch(
       (e: unknown) => e
     );
-    expect(getFailureSignal(gated)?.error_code).toBe(
-      FAILURE_CODES.TOOL_CAPABILITY_UNSUPPORTED_OPERATION
-    );
-    // Past the gate, as an `unknown` serial, the handler rejects it.
+    expect(getFailureSignal(gated)?.error_code).toBe(FAILURE_CODES.ANDROID_FOLD_UNSUPPORTED);
+    expect(String(gated)).toMatch(/only an Android emulator's hinge can be moved/);
+    // Past the gate, as an `unknown` serial, the handler rejects it the same way.
     const err = await androidImpl
       .handler({}, { udid, posture: "open" }, { id: udid, platform: "android", kind: "unknown" })
       .catch((e: unknown) => e);
     expect(getFailureSignal(err)?.error_code).toBe(FAILURE_CODES.ANDROID_FOLD_UNSUPPORTED);
     expect(String(err)).toMatch(/only an Android emulator's hinge can be moved/);
+    expect(runAdbMock).not.toHaveBeenCalled();
+  });
+
+  it("rejects a stopped Argent Cloud preset id with boot-device guidance", async () => {
+    const err = await foldTool.execute!({}, {
+      udid: "argent-cloud:android:pixel_fold",
+      posture: "closed",
+    } as never).catch((e: unknown) => e);
+    expect(getFailureSignal(err)?.error_code).toBe(FAILURE_CODES.ANDROID_FOLD_UNSUPPORTED);
+    expect(String(err)).toContain("boot-device");
+    expect(String(err)).not.toContain("physical device");
     expect(runAdbMock).not.toHaveBeenCalled();
   });
 
@@ -561,18 +583,321 @@ describe("fold on Android — execute", () => {
   });
 
   it("rejects a physical device before touching it", async () => {
-    // The capability gate stops a serial known to be a phone; one that resolved
-    // as `unknown` reaches the handler, which needs a console port.
+    // Capability admits `device: true` for leased cloud Android emulators; the
+    // Android fold handler rejects physical phones and non-cloud network serials
+    // before running adb.
     for (const udid of ["R3CX307G84M", "192.168.1.20:5555"]) {
       const err = await foldTool.execute!({}, { udid, posture: "open" } as never).catch(
         (e: unknown) => e
       );
-      expect([
-        FAILURE_CODES.TOOL_CAPABILITY_UNSUPPORTED_OPERATION,
-        FAILURE_CODES.ANDROID_FOLD_UNSUPPORTED,
-      ]).toContain(getFailureSignal(err)?.error_code);
+      expect(getFailureSignal(err)?.error_code).toBe(FAILURE_CODES.ANDROID_FOLD_UNSUPPORTED);
     }
     expect(runAdbMock).not.toHaveBeenCalled();
+  });
+});
+
+describe("fold on Android — Argent Cloud leases", () => {
+  scopeCloudMarkers();
+
+  let router: FakeCloudRouter;
+  let client: FakeCloudCli;
+  let cloudSerial: string;
+
+  beforeEach(async () => {
+    vi.useRealTimers();
+    __reopenCloudAndroidForTesting();
+    router = await startFakeCloudRouter();
+    process.env.ARGENT_CLOUD_URL = router.url;
+    process.env.ARGENT_CLOUD_API_KEY = "invited-android-only";
+    forgetCloudAndroidAccess();
+    __setCloudAndroidAdbForTesting({
+      readPublicKey: async () => "QUFBQQ== user@host",
+      connect: async () => {},
+      disconnect: async () => {},
+      state: async () => "device",
+      bootCompleted: async () => true,
+      disconnectOrphan: async () => {},
+    });
+    client = fakeCloudCli();
+    __setCloudAndroidCliForTesting(client.cli);
+    client.acquire.push({
+      config: {
+        device: "pixel_fold",
+        label: "Pixel Fold",
+        form_factor: "foldable",
+        api_level: 35,
+        width: 2208,
+        height: 1840,
+        density: 420,
+        foldable: true,
+      },
+    });
+    cloudSerial = (await leaseCloudAndroidEmulator({
+      timeoutMs: 10_000,
+      config: { device: "pixel_fold" },
+    }))!.serial;
+    client.foldHandler = (_leaseId, target) => {
+      const angle =
+        target === "closed"
+          ? 0
+          : target === "half-open"
+            ? 90
+            : target === "open"
+              ? 180
+              : Number(target);
+      emu.angle = angle;
+      emu.pending = angle < 30 ? "0" : angle < 150 ? "1" : "2";
+      if (emu.pending === "0" && emu.raisesKeyguard) emu.keyguard = true;
+      afterFold(emu.pending);
+      return { hinge_angle: angle };
+    };
+    vi.useFakeTimers();
+    emu = fresh();
+    runAdbMock.mockClear();
+  });
+
+  afterEach(async () => {
+    vi.useRealTimers();
+    await releaseCloudAndroidLeases();
+    __setCloudAndroidAdbForTesting(null);
+    __setCloudAndroidCliForTesting(null);
+    delete process.env.ARGENT_CLOUD_URL;
+    delete process.env.ARGENT_CLOUD_API_KEY;
+    forgetCloudAndroidAccess();
+    await router.close();
+  });
+
+  it("folds a real cloud lease by posture and passes its lease ID to the client", async () => {
+    emu = fresh({ raisesKeyguard: true });
+    const pending = foldTool.execute!(
+      {},
+      { udid: cloudSerial, posture: "closed" } as never,
+      {} as never
+    );
+    await vi.runAllTimersAsync();
+    const res = await pending;
+
+    expect(client.calls).toContain("fold lease-1 closed");
+    expect(runAdbMock).not.toHaveBeenCalledWith(expect.arrayContaining(["emu"]));
+    expect(emu.dismissals).toBe(1);
+    expect(res).toEqual({ posture: "closed", deviceState: "CLOSED", hingeAngle: 0 });
+  });
+
+  it("folds a real cloud lease by angle and forwards any cloud warning", async () => {
+    client.foldHandler = (_leaseId, target) => {
+      const angle = Number(target);
+      emu.angle = angle;
+      emu.pending = "1";
+      afterFold(emu.pending);
+      return { hinge_angle: angle, warning: "hinge clamped to emulator range" };
+    };
+
+    const pending = foldTool.execute!({}, { udid: cloudSerial, angle: 115 } as never, {} as never);
+    await vi.runAllTimersAsync();
+    const res = await pending;
+
+    expect(client.calls).toContain("fold lease-1 115");
+    expect(res).toEqual({
+      posture: "half-open",
+      deviceState: "HALF_OPENED",
+      hingeAngle: 115,
+      warning: "hinge clamped to emulator range",
+    });
+  });
+
+  it("reports a cloud fold failure as ANDROID_FOLD_FAILED", async () => {
+    client.foldHandler = () => {
+      throw new Error("router fold failed");
+    };
+
+    const err = await foldTool.execute!(
+      {},
+      { udid: cloudSerial, angle: 90 } as never,
+      {} as never
+    ).catch((e: unknown) => e);
+
+    expect(getFailureSignal(err)?.error_code).toBe(FAILURE_CODES.ANDROID_FOLD_FAILED);
+    expect(String(err)).toContain("router fold failed");
+    expect(runAdbMock).not.toHaveBeenCalledWith(expect.arrayContaining(["emu"]));
+  });
+
+  it("forwards the caller abort signal to the cloud fold client and rethrows without wrapping", async () => {
+    const reason = new Error("caller cancelled");
+    const controller = new AbortController();
+    let markStarted!: () => void;
+    const started = new Promise<void>((resolve) => {
+      markStarted = resolve;
+    });
+    client.foldHandler = (_leaseId, _target, signal) =>
+      new Promise((_, reject) => {
+        markStarted();
+        signal?.addEventListener("abort", () => reject(signal.reason as Error), { once: true });
+      });
+
+    const pending = foldTool.execute!(
+      {},
+      { udid: cloudSerial, posture: "closed" } as never,
+      { signal: controller.signal } as never
+    ).catch((e: unknown) => e);
+    await started;
+    controller.abort(reason);
+    const err = await pending;
+
+    expect(err).toBe(reason);
+    expect(getFailureSignal(err)).toBeNull();
+  });
+
+  it("points to a foldable target when a cloud lease is not foldable", async () => {
+    emu = fresh({ states: PHONE_STATES });
+    const err = await foldTool.execute!(
+      {},
+      { udid: cloudSerial, posture: "open" } as never,
+      {} as never
+    ).catch((e: unknown) => e);
+
+    expect(getFailureSignal(err)?.error_code).toBe(FAILURE_CODES.ANDROID_FOLD_UNSUPPORTED);
+    expect(String(err)).toContain("foldable: true");
+    expect(String(err)).toContain("argent-cloud:android:pixel_fold");
+  });
+
+  it("reports the end reason with error_kind 'unknown' if the lease ends while waiting on the lock", async () => {
+    let markFirstFoldEntered!: () => void;
+    const firstFoldEntered = new Promise<void>((resolve) => {
+      markFirstFoldEntered = resolve;
+    });
+    let releaseFirstFold!: () => void;
+    const firstFoldBlocker = new Promise<void>((resolve) => {
+      releaseFirstFold = resolve;
+    });
+    client.foldHandler = async (_leaseId, target) => {
+      if (target === "closed") {
+        markFirstFoldEntered();
+        await firstFoldBlocker;
+        emu.angle = 0;
+        emu.pending = "0";
+        afterFold("0");
+        return { hinge_angle: 0 };
+      }
+      return { hinge_angle: 180 };
+    };
+
+    const first = foldTool.execute!(
+      {},
+      { udid: cloudSerial, posture: "closed" } as never,
+      {} as never
+    ).catch((e: unknown) => e);
+    await firstFoldEntered;
+    const second = foldTool.execute!(
+      {},
+      { udid: cloudSerial, posture: "open" } as never,
+      {} as never
+    ).catch((e: unknown) => e);
+    for (let i = 0; i < 5; i++) await Promise.resolve();
+
+    vi.useRealTimers();
+    await releaseCloudAndroidLeases();
+    vi.useFakeTimers();
+
+    releaseFirstFold();
+    await vi.runAllTimersAsync();
+    const firstErr = await first;
+    const secondErr = await second;
+
+    expect(getFailureSignal(firstErr)).toMatchObject({
+      error_code: FAILURE_CODES.ANDROID_FOLD_FAILED,
+      error_kind: "unknown",
+    });
+    expect(getFailureSignal(secondErr)).toMatchObject({
+      error_code: FAILURE_CODES.ANDROID_FOLD_FAILED,
+      error_kind: "unknown",
+    });
+    expect(String(secondErr)).toContain("the tool server stopped");
+    expect(client.calls).not.toContain("fold lease-1 open");
+  });
+
+  it("fails cleanly without folding a replacement lease that reuses the same serial while waiting on the lock", async () => {
+    let markFirstFoldEntered!: () => void;
+    const firstFoldEntered = new Promise<void>((resolve) => {
+      markFirstFoldEntered = resolve;
+    });
+    let releaseFirstFold!: () => void;
+    const firstFoldBlocker = new Promise<void>((resolve) => {
+      releaseFirstFold = resolve;
+    });
+    client.foldHandler = async (_leaseId, target) => {
+      if (target === "closed") {
+        markFirstFoldEntered();
+        await firstFoldBlocker;
+        emu.angle = 0;
+        emu.pending = "0";
+        afterFold("0");
+        return { hinge_angle: 0 };
+      }
+      return { hinge_angle: 180 };
+    };
+
+    const first = foldTool.execute!(
+      {},
+      { udid: cloudSerial, posture: "closed" } as never,
+      {} as never
+    ).catch((e: unknown) => e);
+    await firstFoldEntered;
+    // Queue second fold while first holds the per-device lock.
+    const second = foldTool.execute!(
+      {},
+      { udid: cloudSerial, posture: "open" } as never,
+      {} as never
+    ).catch((e: unknown) => e);
+    // Let `second` pass `ensureDeps` and queue behind `first` in `withDeviceLock`.
+    for (let i = 0; i < 5; i++) await Promise.resolve();
+
+    // End the original lease and install a replacement lease at the same loopback serial.
+    vi.useRealTimers();
+    await releaseCloudAndroidLeases();
+    __reopenCloudAndroidForTesting();
+    const replacement = fakeCloudCli();
+    replacement.foldHandler = client.foldHandler;
+    replacement.acquire.push({
+      config: {
+        device: "pixel_fold",
+        label: "Pixel Fold",
+        form_factor: "foldable",
+        api_level: 35,
+        width: 2208,
+        height: 1840,
+        density: 420,
+        foldable: true,
+      },
+    });
+    const origAcquire = replacement.cli.acquire;
+    replacement.cli.acquire = async (cfg, opts) => {
+      const granted = await origAcquire(cfg, opts);
+      return { ...granted, lease_id: "lease-replacement" };
+    };
+    __setCloudAndroidCliForTesting(replacement.cli);
+    const replaced = (await leaseCloudAndroidEmulator({
+      timeoutMs: 10_000,
+      config: { device: "pixel_fold" },
+    }))!;
+    expect(replaced.serial).toBe(cloudSerial);
+    vi.useFakeTimers();
+
+    releaseFirstFold();
+    await vi.runAllTimersAsync();
+    const firstErr = await first;
+    const secondErr = await second;
+
+    expect(getFailureSignal(firstErr)).toMatchObject({
+      error_code: FAILURE_CODES.ANDROID_FOLD_FAILED,
+      error_kind: "unknown",
+    });
+    expect(getFailureSignal(secondErr)).toMatchObject({
+      error_code: FAILURE_CODES.ANDROID_FOLD_FAILED,
+      error_kind: "unknown",
+    });
+    expect(String(secondErr)).toContain("no longer the same active Argent Cloud Android lease");
+    expect(client.calls).not.toContain("fold lease-1 open");
+    expect(replacement.calls).not.toContain("fold lease-replacement open");
   });
 });
 

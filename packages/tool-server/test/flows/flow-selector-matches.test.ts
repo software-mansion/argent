@@ -135,14 +135,14 @@ describe("regex text selectors: parse/serialize", () => {
           },
         ],
       })
-    ).toThrow(/both `text` and `textMatches` are set.*only one `text` constraint/i);
+    ).toThrow(/`text` and `textMatches` are set.*only one `text` constraint/i);
 
     expect(() =>
       serializeFlow({
         executionPrerequisite: "",
         steps: [{ kind: "tap", selector: { text: "Order", textMatches: "#\\d+" } }],
       })
-    ).toThrow(/both `text` and `textMatches` are set.*only one `text` constraint/i);
+    ).toThrow(/`text` and `textMatches` are set.*only one `text` constraint/i);
   });
 
   it("rejects loose selector shapes that bare-string YAML cannot preserve", () => {
@@ -218,27 +218,30 @@ describe("regex text selectors: parse/serialize", () => {
   it("rejects unknown and extra matcher keys specifically", () => {
     expect(() =>
       parseFlow("steps:\n  - assert: { visible: { text: { contains: 'a' } } }\n")
-    ).toThrow(/text matcher has unknown key `contains` — allowed keys: matches/i);
+    ).toThrow(
+      /text matcher has unknown key `contains` — allowed keys: equals, matches\. .*substring \(text: Follow\).*text: \{ equals: Follow \}/i
+    );
     expect(() =>
       parseFlow("steps:\n  - assert: { visible: { text: { matches: 'a', equals: 'b' } } }\n")
-    ).toThrow(/text matcher has unknown key `equals` — allowed keys: matches/i);
+    ).toThrow(/a text matcher takes exactly one key\. .*text: \{ equals: Follow \}/i);
   });
 
-  it("keeps the exact-shape diagnostic for empty maps and wrong matcher shapes", () => {
+  it("refuses an empty text map and a text list", () => {
     expect(() => parseFlow("steps:\n  - assert: { visible: { text: {} } }\n")).toThrow(
-      /text matcher takes exactly \{ matches/i
+      /text matcher takes exactly one key/i
     );
     expect(() => parseFlow("steps:\n  - assert: { visible: { text: [matches] } }\n")).toThrow(
-      /text matcher takes exactly \{ matches/i
+      /text takes no list/i
     );
   });
 
   it("rejects an empty or non-string pattern", () => {
     expect(() => parseFlow("steps:\n  - assert: { visible: { text: { matches: '' } } }\n")).toThrow(
-      /non-empty `matches` pattern/i
+      /non-empty `matches`/i
     );
+    // A number is no empty value: the author has to quote it.
     expect(() => parseFlow("steps:\n  - assert: { visible: { text: { matches: 3 } } }\n")).toThrow(
-      /non-empty `matches` pattern/i
+      /`matches` takes a string; quote a number/
     );
   });
 

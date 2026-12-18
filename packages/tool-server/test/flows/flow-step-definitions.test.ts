@@ -73,12 +73,6 @@ const CASES = {
       summary: "1. tool: key\\nboard {}",
       target: undefined,
     },
-    {
-      // parseFlow does not type-check `tool:`, so a hand-edited `tool: 123` arrives as a number.
-      step: { kind: "tool", name: 123 as unknown as string, args: {} },
-      summary: "1. tool: 123 {}",
-      target: undefined,
-    },
   ],
   "echo": [
     {
@@ -282,6 +276,13 @@ const CASES = {
       step: { kind: "type", into: { identifier: "email" }, text: "other@b.c" },
       summary: '1. type: {"id":"email"} ← "other@b.c"',
       target: 'into id=email ← "other@b.c"',
+    },
+    {
+      // `clear` changes what the field holds after replay, so the summary
+      // spells it; the target names the field and text alone.
+      step: { kind: "type", into: { identifier: "email" }, text: "a@b.c", clear: true },
+      summary: '1. type: {"id":"email"} ← "a@b.c" (clear first)',
+      target: 'into id=email ← "a@b.c"',
     },
   ],
   "await": [

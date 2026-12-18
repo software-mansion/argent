@@ -265,6 +265,14 @@ describe("a gesture on an element when the app's library cannot say what covers 
     expect(r.elapsed).toBeLessThan(1000);
   });
 
+  it("taps an element of a notification banner, which the library does not judge, at once", async () => {
+    serve(screen(save(), node({ label: "Banner body", banner: true })), NOT_CONNECTED);
+    const r = await run("  - tap: Banner body\n");
+    expect(r.steps[0]).toMatchObject({ status: "pass" });
+    expect(calls).toContain("gesture-tap");
+    expect(r.elapsed).toBeLessThan(1000);
+  });
+
   it("taps on a read whose library call failed: a missed cover only means the next read asks", async () => {
     serve(screen(save()), NO_ANSWER);
     const r = await run("  - tap: Save\n");

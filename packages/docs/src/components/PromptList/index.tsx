@@ -3,6 +3,7 @@ import clsx from "clsx";
 import { Check, Copy, Play, X } from "lucide-react";
 
 import Video from "@site/src/components/Video";
+import { textOf } from "@site/src/utils/textOf";
 
 import { PROMPT_CLIPS, type PromptClip } from "./clips";
 import styles from "./styles.module.css";
@@ -16,19 +17,6 @@ const COPY_LABELS: Record<CopyState, string> = {
 };
 
 const COPY_ICONS: Record<CopyState, typeof Copy> = { idle: Copy, copied: Check, failed: X };
-
-function textOf(node: React.ReactNode): string {
-  if (typeof node === "string" || typeof node === "number") {
-    return String(node);
-  }
-  if (Array.isArray(node)) {
-    return node.map(textOf).join("");
-  }
-  if (React.isValidElement<{ children?: React.ReactNode }>(node)) {
-    return textOf(node.props.children);
-  }
-  return "";
-}
 
 function promptsIn(children: React.ReactNode): string[] {
   const list = React.Children.toArray(children).find(

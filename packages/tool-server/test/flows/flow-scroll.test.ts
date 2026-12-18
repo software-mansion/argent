@@ -153,6 +153,40 @@ describe("scroll-to directive", () => {
     expect(swipes[0].fromY).toBeGreaterThan(swipes[0].toY);
   });
 
+  it("does not stop on a notification banner that shows the target's text", async () => {
+    const banner = n({
+      label: "Order #1234",
+      banner: true,
+      frame: { x: 0.02, y: 0.07, width: 0.96, height: 0.08 },
+    });
+    const offscreen = screen([
+      banner,
+      n({ label: "Top", frame: { x: 0.1, y: 0.3, width: 0.8, height: 0.1 } }),
+    ]);
+    const withTarget = screen([
+      banner,
+      n({ label: "Order #1234", frame: { x: 0.1, y: 0.5, width: 0.8, height: 0.1 } }),
+    ]);
+    let revealed = false;
+    currentTree = () => (revealed ? withTarget : offscreen);
+    const swipes: SwipeCall[] = [];
+    const registry = mockRegistry(swipes, () => {
+      revealed = true;
+    });
+
+    await writeFlow("banner", {
+      executionPrerequisite: "",
+      steps: [{ kind: "scroll-to", target: { text: "Order #1234" }, direction: "down" }],
+    });
+    const tool = createRunFlowTool(registry);
+    const result = asRun(
+      await tool.execute({}, { name: "banner", project_root: tmpDir, device: DEVICE })
+    );
+
+    expect(result.steps.map((s) => `${s.kind}:${s.status}`)).toEqual(["scroll-to:pass"]);
+    expect(swipes).toHaveLength(1);
+  });
+
   it("returns immediately without scrolling when the target is already visible", async () => {
     currentTree = () =>
       screen([n({ label: "Account", frame: { x: 0.1, y: 0.4, width: 0.8, height: 0.1 } })]);

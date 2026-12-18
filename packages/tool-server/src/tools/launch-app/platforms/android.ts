@@ -1,6 +1,7 @@
-import { FAILURE_CODES, FailureError } from "@argent/registry";
+import { FAILURE_CODES, FailureError, type FailureCode } from "@argent/registry";
 import type { PlatformImpl } from "../../../utils/cross-platform-tool";
 import { adbShell, shellQuote, isAndroidTv } from "../../../utils/adb";
+import { apksimLauncherActivity, isApksim, rememberLaunchedApp } from "../../../utils/apksim";
 import { attachAndroidNetworkInspectorToLaunch } from "../../../blueprints/android-network-inspector";
 import type { LaunchAppParams, LaunchAppResult } from "../types";
 import { similarPackages } from "./similar-packages";
@@ -27,7 +28,8 @@ export function assertAmStartOk(out: string): string | undefined {
     });
   }
   // "Warning: Activity not started, its current task has been brought to the
-  // front" also comes with Status: ok, and foregrounding is what callers want.
+  // front" also comes with Status: ok. A singleTask or singleTop activity then
+  // still gets the intent in onNewIntent; a standard one does not.
   return undefined;
 }
 
@@ -95,6 +97,10 @@ export async function resolveLauncherActivity(
   }
   const launcher = await resolveFor();
   if (launcher) return { component: launcher, category: LAUNCHER };
+  if (await isApksim(udid)) {
+    const activity = await apksimLauncherActivity(udid, bundleId);
+    return { component: normalizeActivityComponent(bundleId, activity), category: LAUNCHER };
+  }
 
   const pmPath = await adbShell(udid, `pm path ${shellQuote(bundleId)}; true`);
   throw new FailureError(
@@ -173,6 +179,136 @@ export function launcherStartArgs(category: string | null): string {
   return category ? ` -a android.intent.action.MAIN -c ${shellQuote(category)}` : "";
 }
 
+/**
+ * Before restart-app stops the app: fail when no activity of it would take the
+ * URL. `am start` with the package reaches only an activity whose VIEW filter
+ * has category DEFAULT, which query-activities marks `isDefault=true`. With
+ * `activity` the intent names the activity and reaches it whatever its
+ * filters, so nothing is checked. Output Argent cannot read leaves the
+ * decision to `am start`.
+ */
+export async function assertAndroidAppTakesUrl(
+  udid: string,
+  bundleId: string,
+  url: string,
+  activity: string | undefined,
+  errorCode: FailureCode
+): Promise<void> {
+  if (activity) return;
+  const out = await adbShell(
+    udid,
+    `cmd package query-activities --brief -a android.intent.action.VIEW -d ${shellQuote(url)} ${shellQuote(bundleId)}; true`,
+    { timeoutMs: 10_000 }
+  ).catch(() => "");
+  if (/isDefault=true/.test(out) || !/activities found/i.test(out)) return;
+  throw await urlNotTaken(
+    udid,
+    bundleId,
+    errorCode,
+    "android_restart_url_not_taken",
+    ". The app was not stopped."
+  );
+}
+
+/**
+ * No activity of the app took the URL: the app is not installed, or none accepts
+ * the link. `stage` is for the second case, and tells whether the app was
+ * stopped first.
+ */
+async function urlNotTaken(
+  udid: string,
+  bundleId: string,
+  errorCode: FailureCode,
+  stage: "android_restart_url_not_taken" | "android_launch_url_unresolved",
+  ending: string
+): Promise<FailureError> {
+  const pmPath = await adbShell(udid, `pm path ${shellQuote(bundleId)}; true`);
+  if (!pmPath.includes("package:")) {
+    return new FailureError(
+      `Could not open the URL in ${bundleId}. ` +
+        (await notInstalledHint(udid, bundleId, await isAndroidTv(udid))).trim(),
+      {
+        error_code: errorCode,
+        failure_stage: "android_launch_url_not_installed",
+        failure_area: "tool_server",
+        error_kind: "not_found",
+      }
+    );
+  }
+  return new FailureError(
+    `${bundleId} has no activity that accepts the URL. Check the intent filter in its manifest ` +
+      `(action VIEW, category DEFAULT, and the URL's scheme and host)${ending}`,
+    {
+      error_code: errorCode,
+      failure_stage: stage,
+      failure_area: "tool_server",
+      error_kind: "subprocess",
+    }
+  );
+}
+
+/**
+ * `am start -W` with a `VIEW` intent for `url`, scoped to the app's package as
+ * a link a user opens is: the app's intent filter must accept it. No
+ * `BROWSABLE` category, which a filter with only `VIEW` and `DEFAULT` would
+ * reject. An `activity` targets that component and skips the filter. A running
+ * activity that takes the intent receives it in `onNewIntent`. Returns the note
+ * of {@link assertAmStartOk}.
+ * A failed start reports `errorCode`.
+ */
+export async function startAndroidAppWithUrl(
+  udid: string,
+  bundleId: string,
+  url: string,
+  activity: string | undefined,
+  errorCode: FailureCode
+): Promise<string | undefined> {
+  const target = activity
+    ? `-n ${shellQuote(normalizeActivityComponent(bundleId, activity))}`
+    : shellQuote(bundleId);
+  // Older Android exits 0 on a failed start and newer exits non-zero, so the
+  // output alone decides, with stderr merged into it.
+  const out = await adbShell(
+    udid,
+    `am start -W -a android.intent.action.VIEW -d ${shellQuote(url)} ${target} 2>&1 || true`,
+    { timeoutMs: 30_000 }
+  );
+  if (/unable to resolve Intent|No Activity found/i.test(out)) {
+    throw await urlNotTaken(
+      udid,
+      bundleId,
+      errorCode,
+      "android_launch_url_unresolved",
+      `: ${out.trim()}`
+    );
+  }
+  // More than one of the app's activities accepts the intent: the system's chooser is up.
+  if (/^Activity:\s*android\/\S*(Resolver|Chooser)Activity\s*$/m.test(out)) {
+    throw new FailureError(
+      `Android shows a chooser, because more than one activity of ${bundleId} accepts the URL, ` +
+        "so the link did not reach the app. Close it with the back button. To give the link to one " +
+        "of them, call launch-app or restart-app with `activity`.",
+      {
+        error_code: errorCode,
+        failure_stage: "android_launch_url_chooser",
+        failure_area: "tool_server",
+        error_kind: "validation",
+      }
+    );
+  }
+  try {
+    return assertAmStartOk(out);
+  } catch (err) {
+    if (errorCode === FAILURE_CODES.ANDROID_LAUNCH_AM_START_FAILED) throw err;
+    throw new FailureError((err as Error).message, {
+      error_code: errorCode,
+      failure_stage: "android_launch_url_am_start",
+      failure_area: "tool_server",
+      error_kind: "subprocess",
+    });
+  }
+}
+
 export const androidImpl: PlatformImpl<
   Record<string, unknown>,
   LaunchAppParams,
@@ -180,6 +316,17 @@ export const androidImpl: PlatformImpl<
 > = {
   requires: ["adb"],
   handler: async (_services, params) => {
+    if (params.url !== undefined) {
+      const note = await startAndroidAppWithUrl(
+        params.udid,
+        params.bundleId,
+        params.url,
+        params.activity,
+        FAILURE_CODES.ANDROID_LAUNCH_AM_START_FAILED
+      );
+      const capture = await followNativeNetworkCapture(params.udid, params.bundleId);
+      return { launched: true, bundleId: params.bundleId, ...(note && { note }), ...capture };
+    }
     // Resolve a concrete component on every path so the launch can use
     // `am start -W`, which blocks until the activity is drawn; otherwise
     // describe/tap can race a still-forking process.
@@ -197,6 +344,7 @@ export const androidImpl: PlatformImpl<
       timeoutMs: 30_000,
     });
     const note = assertAmStartOk(out);
+    rememberLaunchedApp(params.udid, params.bundleId);
     const capture = await followNativeNetworkCapture(params.udid, params.bundleId);
     return { launched: true, bundleId: params.bundleId, ...(note && { note }), ...capture };
   },

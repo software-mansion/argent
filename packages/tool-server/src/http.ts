@@ -44,14 +44,11 @@ import {
 import { ToolNotFoundError } from "@argent/registry";
 import { createIdleTimer, IDLE_CHECK_INTERVAL_MS } from "./utils/idle-timer";
 import { DependencyMissingError, ensureDeps } from "./utils/check-deps";
-import { formatErrorForAgent } from "./utils/format-error";
+import { findInCauseChain, formatErrorForAgent } from "./utils/format-error";
 import { getUpdateState, isUpdateNoteSuppressed, suppressUpdateNote } from "./utils/update-checker";
 import { isUpdatingAutomatically } from "./tools/system/update-argent";
 import { buildUpdateNote } from "./update-utils";
-import {
-  buildScreenRecordingNote,
-  getActiveScreenRecordings,
-} from "./utils/screen-recording-reminder";
+import { buildScreenRecordingNote, getScreenRecordingsOf } from "./utils/screen-recording-reminder";
 import { consumePendingSigningDetectionNote } from "./utils/ios-device/team-detect";
 import { createPreviewRouter } from "./preview";
 import { makeArtifactListRoute, makeArtifactRoute } from "./artifacts";
@@ -60,6 +57,7 @@ import {
   assertSupported,
   InvalidToolInputError,
   isFlagOffered,
+  isToolExposed,
   NotImplementedOnPlatformError,
   UnsupportedOperationError,
 } from "./utils/capability";
@@ -78,13 +76,21 @@ import { isProfiling } from "./utils/profiling-devices";
 import { attributeDeviceForTelemetry, type DeviceAttribution } from "./utils/telemetry-platform";
 import { deriveInvalidParams } from "./utils/invalid-params";
 import {
+  CLAIM_DEVICE_TOOL_ID,
   DeviceInUseError,
   RELEASE_DEVICE_TOOL_ID,
+  claimKey,
   claimTargets,
   deviceClaims,
   deviceInUseMessage,
   parseSession,
 } from "./utils/device-claims";
+import {
+  DeviceNotConnectedError,
+  asDeviceNotConnected,
+  presenceTarget,
+  whileDevicePresent,
+} from "./utils/device-presence";
 import type { Server as HttpServer } from "node:http";
 import {
   CHROMIUM_CDP_NAMESPACE,
@@ -97,6 +103,7 @@ import {
 } from "./chromium-server/http-api";
 import { resolveDevice as resolveDeviceForWs } from "./utils/device-info";
 import { RESULT_NOTE_KEY } from "./tools/screenshot/dropped-geometry";
+import { deviceUsage } from "./tools/simulator/device-services";
 import { renderFlagGated } from "./utils/flag-gated-text";
 import { directCallFailure } from "./utils/tool-result-verdict";
 import { ARGENT_HOME_HEADER, argentHomeId, isLocalConnection } from "./utils/argent-home-id";
@@ -134,20 +141,6 @@ function constantTimeEqual(a: string, b: string): boolean {
 function extractBearerToken(authHeader: string | undefined): string | null {
   if (!authHeader || !authHeader.startsWith(BEARER_PREFIX)) return null;
   return authHeader.slice(BEARER_PREFIX.length).trim() || null;
-}
-
-// Re-evaluated per request (each call re-reads `~/.argent/flags.json` and the
-// project override), so `argent enable/disable <flag>` takes effect without
-// restarting the long-lived tool-server. `hideWhen` hides a tool against live
-// server state even when its flag is on — `await_user_selection` vanishes during
-// an `argent lens` CLI session.
-function isToolExposed(
-  def: { featureFlag?: string; hideWhen?: () => boolean } | undefined
-): boolean {
-  if (!def) return false;
-  if (def.featureFlag && !isFlagOffered(def.featureFlag)) return false;
-  if (def.hideWhen?.()) return false;
-  return true;
 }
 
 function findDependencyMissing(err: unknown): DependencyMissingError | null {
@@ -189,17 +182,28 @@ function streamErrorMessage(err: unknown): string {
   return formatErrorForAgent(err);
 }
 
+function mayBeDeviceFault(err: unknown): boolean {
+  const notFromDevice = [
+    DeviceInUseError,
+    InvalidToolInputError,
+    UnsupportedOperationError,
+    NotImplementedOnPlatformError,
+  ];
+  const signal = getFailureSignal(err);
+  return (
+    !(err instanceof ToolNotFoundError) &&
+    signal?.error_code !== FAILURE_CODES.TOOL_INPUT_INVALID &&
+    signal?.error_kind !== "unsupported" &&
+    !findDependencyMissing(err) &&
+    notFromDevice.every((ctor) => !findErrorInCauseChain(err, ctor))
+  );
+}
+
 function findErrorInCauseChain<T extends Error>(
   err: unknown,
   ctor: new (...args: never[]) => T
 ): T | null {
-  let current: unknown = err;
-  // Bounded against cyclic `.cause` chains.
-  for (let depth = 0; depth < 8 && current instanceof Error; depth++) {
-    if (current instanceof ctor) return current;
-    current = current.cause;
-  }
-  return null;
+  return findInCauseChain(err, (e): e is T => e instanceof ctor) ?? null;
 }
 
 function extractDeviceArg(data: unknown): string | null {
@@ -612,6 +616,14 @@ function takeToolNote(data: unknown): string | undefined {
   return typeof note === "string" && note.length > 0 ? note : undefined;
 }
 
+/**
+ * Appends a note to the message of a failed call. Clients show only `error`
+ * for a failure, so a note there rides the message rather than the envelope.
+ */
+function withNote(message: string, note: string | undefined): string {
+  return note ? `${message}\n\n${note}` : message;
+}
+
 export function createHttpApp(registry: Registry, options?: HttpAppOptions): HttpAppHandle {
   const app = express();
   // Before the body is read: a caller's own timer, unlike fetch's, runs while it sends one.
@@ -647,7 +659,9 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
   }, 60_000);
   uploadSweeper.unref();
 
-  const idleTimer = createIdleTimer(options?.idleTimeoutMs ?? 0, options?.onIdle);
+  const idleTimer = createIdleTimer(options?.idleTimeoutMs ?? 0, options?.onIdle, () =>
+    deviceClaims.hasHeld()
+  );
   let toolCallsInFlight = 0;
   // A connected MCP session lists tools every 30 s as a health check, which
   // keeps the idle timer warm. The automatic update waits for tool calls alone.
@@ -815,6 +829,17 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
       namespaces: snapshot.namespaces,
       tools: snapshot.tools,
     });
+  });
+
+  // Not activity, so a program that polls it keeps no tool-server alive.
+  app.get("/device-usage", (_req: Request, res: Response) => {
+    const { services } = registry.getSnapshot();
+    res.json({ devices: deviceUsage(services, deviceClaims.heldUntilRelease()) });
+  });
+
+  // Not activity either, for the same reason.
+  app.get("/health", (_req: Request, res: Response) => {
+    res.json({ status: "ok", version: getUpdateState().currentVersion });
   });
 
   // The client tars a file or dir and streams it here before the tool call.
@@ -1279,8 +1304,13 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
       // Nobody is left to read the result.
       if (callerGone) return;
 
+      // Consuming the note when the caller already hung up would drop it before anyone reads it.
+      const takeHandOverNote = (): string | undefined =>
+        callerGone ? undefined : deviceClaims.handOverNote(def.id, claimTargets(parsedData));
+
       let endClaim: ((succeeded: boolean, result: unknown) => void) | undefined;
-      if (session && def.id !== RELEASE_DEVICE_TOOL_ID) {
+      const managesClaims = def.id === RELEASE_DEVICE_TOOL_ID || def.id === CLAIM_DEVICE_TOOL_ID;
+      if (session && !managesClaims) {
         const claim = await deviceClaims.claim(
           session,
           claimTargets(parsedData),
@@ -1298,17 +1328,22 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
             parsedData
           );
           res.status(409).json({
-            error: deviceInUseMessage(claim.device),
+            error: withNote(
+              deviceInUseMessage(claim.device, session, claim.hold),
+              takeHandOverNote()
+            ),
             error_code: FAILURE_CODES.DEVICE_IN_USE,
             error_kind: "validation",
           });
           return;
         }
         endClaim = claim.done;
-        if (callerGone) {
-          endClaim(false, undefined);
-          return;
-        }
+      } else if (!session) {
+        endClaim = await deviceClaims.callWithoutSession(claimTargets(parsedData));
+      }
+      if (callerGone) {
+        endClaim?.(false, undefined);
+        return;
       }
 
       const controller = new AbortController();
@@ -1388,32 +1423,37 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
       if (invalidatesTree) invalidateSettledTree(invalidationTarget);
       let succeeded = false;
       let result: unknown;
+      const presenceDevice = presenceTarget(toolId, parsedData);
       try {
-        const data = await registry.invokeTool(name, parsedData, {
-          signal: controller.signal,
-          ...(resolvedFileInputs ? { fileInputs: resolvedFileInputs } : {}),
-          // The argent client marks every call it sends over a link. A false
-          // mark makes the recorder stricter for that caller and keeps its
-          // recording in memory, sent back in client-file directives.
-          ...(firstHeader(req.headers[LINKED_CALL_HEADER]) === "1" ? { linked: true } : {}),
-          // A client released before the rename writes client files only under
-          // `.argent/flows/`, so the recorder keeps its recordings there.
-          ...(firstHeader(req.headers[E2E_DIR_CLIENT_HEADER]) === "1"
-            ? {}
-            : { legacyE2eDir: true }),
-          ...(firstHeader(req.headers[REUSE_SETTLED_TREE_HEADER]) === "1"
-            ? { reuseSettledTree: true }
-            : {}),
-          ...(clientSecrets ? { clientSecrets } : {}),
-          ...(clientFlags ? { clientFlags } : {}),
-          ...(telemetryOff ? { telemetryOff: true } : {}),
-          ...(session ? { session } : {}),
-          toolInvocationId,
-          ...(recordChildInvocation ? { recordChildInvocation } : {}),
-          ...(wantsStream
-            ? { emitProgress: (event: unknown) => writeLine({ event: "progress", data: event }) }
-            : {}),
-        });
+        const invoke = () =>
+          registry.invokeTool(name, parsedData, {
+            signal: controller.signal,
+            ...(resolvedFileInputs ? { fileInputs: resolvedFileInputs } : {}),
+            // The argent client marks every call it sends over a link. A false
+            // mark makes the recorder stricter for that caller and keeps its
+            // recording in memory, sent back in client-file directives.
+            ...(firstHeader(req.headers[LINKED_CALL_HEADER]) === "1" ? { linked: true } : {}),
+            // A client released before the rename writes client files only under
+            // `.argent/flows/`, so the recorder keeps its recordings there.
+            ...(firstHeader(req.headers[E2E_DIR_CLIENT_HEADER]) === "1"
+              ? {}
+              : { legacyE2eDir: true }),
+            ...(firstHeader(req.headers[REUSE_SETTLED_TREE_HEADER]) === "1"
+              ? { reuseSettledTree: true }
+              : {}),
+            ...(clientSecrets ? { clientSecrets } : {}),
+            ...(clientFlags ? { clientFlags } : {}),
+            ...(telemetryOff ? { telemetryOff: true } : {}),
+            ...(session ? { session } : {}),
+            toolInvocationId,
+            ...(recordChildInvocation ? { recordChildInvocation } : {}),
+            ...(wantsStream
+              ? { emitProgress: (event: unknown) => writeLine({ event: "progress", data: event }) }
+              : {}),
+          });
+        const data = presenceDevice
+          ? await whileDevicePresent(presenceDevice, controller, invoke)
+          : await invoke();
         succeeded = true;
         result = data;
         // Gate on `updateInstallable`, not `updateAvailable`, and advertise the
@@ -1431,9 +1471,9 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
           : [];
         // Per-call and never suppressed, unlike the update note: an in-flight (or
         // ended-but-unretrieved) recording still owes a `screen-recording-stop`.
-        const activeRecordings = getActiveScreenRecordings();
+        const activeRecordings = getScreenRecordingsOf(session);
         if (activeRecordings.length > 0) {
-          notes.push(buildScreenRecordingNote(activeRecordings, Date.now()));
+          notes.push(buildScreenRecordingNote(activeRecordings, Date.now(), session));
         }
         // Staged once per phone and team when keychain team detection signs the
         // on-device runner (utils/ios-device/team-detect); drained here into the
@@ -1447,6 +1487,8 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
         if (signingNote) {
           notes.push(signingNote);
         }
+        const handOverNote = takeHandOverNote();
+        if (handOverNote) notes.push(handOverNote);
         // A tool can raise a per-call note by returning this reserved key. It
         // rides the envelope rather than the result body because clients render
         // image results as image blocks plus a "Saved:" line and drop every
@@ -1476,7 +1518,13 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
         } else {
           res.json({ data, ...notePayload, ...profilingPayload, ...failurePayload });
         }
-      } catch (err: unknown) {
+      } catch (caught: unknown) {
+        const err = mayBeDeviceFault(caught)
+          ? await asDeviceNotConnected(caught, presenceDevice, controller.signal)
+          : caught;
+        if (err instanceof DeviceNotConnectedError && session) {
+          deviceClaims.release(session, claimKey(err.device), { keepHeld: true });
+        }
         /**
          * Attribution, applied once here rather than at ~30 throw sites. A
          * failure on a provider-supplied device names the provider and points
@@ -1493,17 +1541,20 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
           const separator = /[.!?]$/.test(message.trimEnd()) ? " " : ". ";
           return `${message.trimEnd()}${separator}${hint}`;
         };
+        // A failed call learns of a hand-over as a successful one does.
+        const handOverNote = takeHandOverNote();
+        const explain = (message: string): string => withNote(attribute(message), handOverNote);
         if (wantsStream) {
           writeLine({
             event: "error",
-            error: attribute(streamErrorMessage(err)),
+            error: explain(streamErrorMessage(err)),
             ...errorSignalFields(err),
           });
           res.end();
           return;
         }
         if (err instanceof ToolNotFoundError) {
-          res.status(404).json({ error: attribute(err.message), ...errorSignalFields(err) });
+          res.status(404).json({ error: explain(err.message), ...errorSignalFields(err) });
           return;
         }
         // Walk the cause chain so a ToolExecutionError wrapping a
@@ -1513,7 +1564,7 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
         const depErr = findDependencyMissing(err);
         if (depErr) {
           res.status(424).json({
-            error: attribute(depErr.message),
+            error: explain(depErr.message),
             missing: depErr.missing,
             ...errorSignalFields(err),
           });
@@ -1526,14 +1577,18 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
         if (unsupportedErr) {
           res
             .status(400)
-            .json({ error: attribute(unsupportedErr.message), ...errorSignalFields(err) });
+            .json({ error: explain(unsupportedErr.message), ...errorSignalFields(err) });
+          return;
+        }
+        if (err instanceof DeviceNotConnectedError) {
+          res.status(409).json({ error: err.message, ...errorSignalFields(err) });
           return;
         }
         const deviceInUseErr = findErrorInCauseChain(err, DeviceInUseError);
         if (deviceInUseErr) {
           res
             .status(409)
-            .json({ error: attribute(deviceInUseErr.message), ...errorSignalFields(err) });
+            .json({ error: explain(deviceInUseErr.message), ...errorSignalFields(err) });
           return;
         }
         // A tool rejecting its arguments is a client input error, not an internal
@@ -1549,17 +1604,20 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
         if (invalidInputErr) {
           res
             .status(400)
-            .json({ error: attribute(invalidInputErr.message), ...errorSignalFields(err) });
+            .json({ error: explain(invalidInputErr.message), ...errorSignalFields(err) });
           return;
         }
         if (getFailureSignal(err)?.error_code === FAILURE_CODES.TOOL_INPUT_INVALID) {
-          res.status(400).json({ error: formatErrorForAgent(err), ...errorSignalFields(err) });
+          res.status(400).json({
+            error: withNote(formatErrorForAgent(err), handOverNote),
+            ...errorSignalFields(err),
+          });
           return;
         }
         const notImplementedErr = findErrorInCauseChain(err, NotImplementedOnPlatformError);
         if (notImplementedErr) {
           res.status(501).json({
-            error: attribute(notImplementedErr.message),
+            error: explain(notImplementedErr.message),
             toolId: notImplementedErr.toolId,
             platform: notImplementedErr.platform,
             hint: notImplementedErr.hint,
@@ -1569,7 +1627,7 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
         }
         res
           .status(500)
-          .json({ error: attribute(formatErrorForAgent(err)), ...errorSignalFields(err) });
+          .json({ error: explain(formatErrorForAgent(err)), ...errorSignalFields(err) });
       } finally {
         if (invalidatesTree) invalidateSettledTree(invalidationTarget);
         toolCallsInFlight--;

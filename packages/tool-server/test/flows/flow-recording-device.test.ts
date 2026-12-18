@@ -18,6 +18,8 @@ const statusBar = vi.hoisted(() => ({
   onRestore: undefined as (() => void) | undefined,
   /** Makes every pin fail, as a broken adb or simctl does. */
   failPins: false,
+  /** The simulator has a status bar override the user set, which a pin keeps. */
+  userOverride: false,
 }));
 const hasBar = (id: string) => id.startsWith("emulator-") || /^[0-9A-F-]{36}$/i.test(id);
 // Replaces the suite-wide stub (test/setup/stub-status-bar.ts) with one that records.
@@ -26,9 +28,10 @@ vi.mock("../../src/utils/status-bar", () => ({
   pinStatusBar: vi.fn(async (device: { id: string }) => {
     statusBar.pinned.push(device.id);
     statusBar.events.push("pin");
-    return !statusBar.failPins && hasBar(device.id);
+    return !statusBar.failPins && !statusBar.userOverride && hasBar(device.id);
   }),
   hasStatusBar: vi.fn(async (device: { id: string }) => hasBar(device.id)),
+  keepsUserStatusBar: vi.fn(async () => statusBar.userOverride),
   restoreStatusBar: vi.fn(async (device: { id: string }) => {
     statusBar.onRestore?.();
     statusBar.restored.push(device.id);
@@ -68,6 +71,7 @@ beforeEach(async () => {
   statusBar.restored = [];
   statusBar.events = [];
   statusBar.failPins = false;
+  statusBar.userOverride = false;
   statusBar.onRestore = undefined;
   macos.refusal = null;
   root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "rec-device-")));
@@ -352,6 +356,17 @@ describe("a start that goes wrong", () => {
     expect(statusBar.pinned).toEqual([EMU, EMU, EMU]);
     await finish("a");
     expect(statusBar.restored).toEqual([EMU]);
+  });
+
+  it("keeps the user's own override without calling it a failed pin or retrying it", async () => {
+    statusBar.userOverride = true;
+    expect((await start("a", SIM)).message).toBe(`Started recording "a" e2e test on ${SIM}.`);
+    const reg = registry();
+    await addStep(reg, "a", SIM, "echo: one");
+    await addStep(reg, "a", SIM, "echo: two");
+    expect(statusBar.pinned).toEqual([SIM]);
+    await finish("a");
+    expect(statusBar.restored).toEqual([]);
   });
 
   it("pins at the next step after a start cancelled before its pin", async () => {

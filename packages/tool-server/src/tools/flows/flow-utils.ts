@@ -12,8 +12,14 @@ import {
   isUnexpandedPath,
   LEGACY_E2E_DIRS,
   e2eDirFor,
+  type Registry,
 } from "@argent/registry";
-import { stringify as yamlStringify, parse as yamlParse } from "yaml";
+import {
+  Document as YamlDocument,
+  stringify as yamlStringify,
+  parse as yamlParse,
+  visit as yamlVisit,
+} from "yaml";
 import { z } from "zod";
 import {
   CLIENT_FILE_MARKER,
@@ -46,7 +52,8 @@ import { settingsSchema } from "../system-settings/schema";
 // match engine defines it.
 export { SELECTOR_RELATIONS };
 import { SECRET_PLACEHOLDER_MARKER } from "../../utils/secrets";
-import { MACOS_APPS_FLAG, isFlagOffered } from "../../utils/capability";
+import { writtenUrlScheme } from "../../utils/url-schemes";
+import { MACOS_APPS_FLAG, isFlagOffered, isToolExposed } from "../../utils/capability";
 import { MACOS_MODIFIERS, type MacosModifier } from "../../utils/macos-modifiers";
 import { withKeyedLock } from "../../utils/keyed-lock";
 import { claimKey } from "../../utils/device-claims";
@@ -243,8 +250,8 @@ function flowPathIn(flowsDir: string, name: string): string {
  *
  * The same resolution {@link writeFlowFile} performs before its swap, so the key
  * and the write agree by construction — fallbacks included: where no flows dir
- * exists yet both keep the pure-path spelling (and the write does produce two
- * files), and for a dangling vault symlink both follow the link by hand
+ * exists yet both resolve its nearest existing ancestor, so the key stays the
+ * same once the dir is created, and for a dangling vault symlink both follow the link by hand
  * ({@link followDanglingLink}), collapsing the two spellings onto the one file
  * the write produces there.
  *
@@ -252,8 +259,8 @@ function flowPathIn(flowsDir: string, name: string): string {
  * `realpath` there simply fails to find the variant spelling.
  *
  * "client" mode needs no special case. When the caller's root does not exist
- * on this host, both `realpath` calls fail and the fallback returns
- * {@link getFlowPath} unchanged. When it does (a link to 127.0.0.1, or a
+ * on this host, the key is {@link getFlowPath} with its nearest existing
+ * ancestor resolved, which no later call resolves differently. When it does (a link to 127.0.0.1, or a
  * client path this host also has), the key is this host's real path, which is
  * harmless: the key is only an identity.
  */
@@ -613,6 +620,19 @@ export function listActiveRecordings(): { name: string; projectRoot: string; ste
   }));
 }
 
+/**
+ * The live recording that writes one of `files`, which name one e2e test file:
+ * its canonical path on this host, and over a link the client's paths. A
+ * session matches by its key ({@link resolveFlowKey}) and by
+ * {@link RecordingSession.filePath}, the path its caller spelled.
+ */
+export function recordingOfFile(files: readonly string[]): RecordingSession | undefined {
+  for (const session of recordings.values()) {
+    if (files.includes(session.key) || files.includes(session.filePath)) return session;
+  }
+  return undefined;
+}
+
 export async function requireRecordingSession(
   projectRoot: string,
   name: string
@@ -760,27 +780,30 @@ export function __flowFileLockCountForTesting(): number {
 type ChromiumLaunch = string | { path: string; args?: string[] };
 
 /**
- * An ios or macos `launch` target: a bundle id (bare string) or a bundle id
- * plus the arguments passed to the app process at launch, on a simulator, a
- * physical iPhone or a Mac.
+ * An installed-app `launch` target: an app id (bare string) or the app id in
+ * `app` with what it starts with. `args` are the arguments passed to the app
+ * process at launch (`ios` and `macos`). `url` is the deep link the app starts
+ * with, as its launch URL (`ios`, `android` and `native`). The parser allows
+ * each field only under those keys ({@link APP_LAUNCH_FIELDS}).
  */
-type AppLaunch = string | { app: string; args?: string[] };
+type AppLaunch = string | { app: string; args?: string[]; url?: string };
 
 /**
  * The app a `launch` step starts from scratch. A bare string applies to every
  * platform; the map targets a specific id per platform (chromium takes a path —
- * see {@link ChromiumLaunch}), and `ios` and `macos` may carry launch args
- * ({@link AppLaunch}).
+ * see {@link ChromiumLaunch}), and `ios`, `android`, `native` and `macos` may
+ * carry launch args or a URL ({@link AppLaunch}).
  * `native` is a shared id for the installed-app platforms (ios/android/vega/macos),
- * overridden by a specific `ios`/`android`/`vega`/`macos` key. A flow that BEGINS
- * with a `launch` step is standalone; one that doesn't is a fragment.
+ * overridden by a specific `ios`/`android`/`vega`/`macos` key as a whole entry:
+ * nothing of the `native` entry carries over. A flow that BEGINS with a `launch`
+ * step is standalone; one that doesn't is a fragment.
  */
 export type Launch =
   | string
   | {
-      native?: string;
+      native?: AppLaunch;
       ios?: AppLaunch;
-      android?: string;
+      android?: AppLaunch;
       vega?: string;
       macos?: AppLaunch;
       chromium?: ChromiumLaunch;
@@ -845,7 +868,7 @@ type SelectorState = (typeof SELECTOR_STATES)[number];
  * The selector keys that came with version 3. The iOS simulator runner of an
  * older file (`version-2/`) would drop them and match another element.
  */
-const VERSION_3_SELECTOR_KEYS = [...SELECTOR_STATES, "has"] as const;
+const VERSION_3_SELECTOR_KEYS = [...SELECTOR_STATES, "has", "text.equals"] as const;
 type Version3SelectorKey = (typeof VERSION_3_SELECTOR_KEYS)[number];
 
 /**
@@ -930,7 +953,7 @@ export type FlowStep =
       momentum?: boolean;
       duration?: number;
     }
-  | { kind: "type"; into: FlowSelector; text: string; submit?: boolean }
+  | { kind: "type"; into: FlowSelector; text: string; clear?: boolean; submit?: boolean }
   | {
       kind: "await";
       condition: WaitCondition;
@@ -1115,14 +1138,38 @@ export function appIdForPlatform(launch: Launch | undefined, platform: string): 
     if (c === undefined) return null;
     return typeof c === "string" ? c : c.path;
   }
+  const entry = appLaunchEntry(launch, platform);
+  if (entry === undefined) return null;
+  return typeof entry === "string" ? entry : entry.app;
+}
+
+/**
+ * The installed-app entry a launch map holds for a device platform: its own
+ * key, else `native`, as a whole.
+ */
+function appLaunchEntry(launch: Exclude<Launch, string>, platform: string): AppLaunch | undefined {
+  const key = launchEntryKey(launch, platform);
+  return key === undefined ? undefined : (launch as Record<string, AppLaunch | undefined>)[key];
+}
+
+/** The key of the entry {@link appLaunchEntry} picks, or undefined for Chromium. */
+function launchEntryKey(launch: Exclude<Launch, string>, platform: string): string | undefined {
   const key = authoringPlatform(platform);
-  if (key === "ios" || key === "macos") {
-    const entry = launch[key];
-    if (entry !== undefined) return typeof entry === "string" ? entry : entry.app;
-    return launch.native ?? null;
-  }
-  const v = (launch as Record<string, string | undefined>)[key];
-  return v ?? launch.native ?? null;
+  if (key === "chromium") return undefined;
+  const own = Object.hasOwn(launch, key)
+    ? (launch as Record<string, AppLaunch | undefined>)[key]
+    : undefined;
+  return own !== undefined ? key : "native";
+}
+
+/**
+ * The deep link the entry {@link appIdForPlatform} picks for `platform` starts
+ * the app with, or undefined when it declares none.
+ */
+export function appLaunchUrl(launch: Launch | undefined, platform: string): string | undefined {
+  if (launch === undefined || typeof launch === "string") return undefined;
+  const entry = appLaunchEntry(launch, platform);
+  return entry !== undefined && typeof entry !== "string" ? entry.url : undefined;
 }
 
 /**
@@ -1164,7 +1211,10 @@ export function chromiumLaunchSpec(
  * `{ text: { matches: '<pattern>' } }` — matched against each node's own
  * label/value (internal `textMatches`): unanchored, case-sensitive, validated
  * at parse. In action ranking a pattern that consumes a node's whole
- * label/value counts as an exact match.
+ * label/value counts as an exact match. Or an exact matcher map —
+ * `{ text: { equals: '<text>' } }` (internal `textEquals`, version 3 files
+ * only) — that the node's own label or value equals as a text check's `equals`
+ * compares.
  *
  * A map selector may also carry relational scopes, the geometric readings of
  * the CSS combinators (flow trees are flat — see the `Selector` type), each
@@ -1186,10 +1236,13 @@ export function chromiumLaunchSpec(
  */
 type YamlSelector =
   | string
-  | (Omit<Selector, "identifier" | "text" | "textMatches" | "has" | "within" | "after" | "next"> & {
+  | (Omit<
+      Selector,
+      "identifier" | "text" | "textMatches" | "textEquals" | "has" | "within" | "after" | "next"
+    > & {
       id?: string;
       any?: boolean;
-      text?: string | { matches: string };
+      text?: string | { matches: string } | { equals: string };
       has?: YamlSelector;
       within?: YamlSelector;
       after?: YamlSelector;
@@ -1292,7 +1345,7 @@ type YamlStep =
   | { tap: TapBody }
   | { "long-press": YamlTarget | { on: YamlTarget; duration?: number } }
   | { swipe: SwipeBody }
-  | { type: { into: YamlSelector; text: string; submit?: boolean } }
+  | { type: { into: YamlSelector; text: string; clear?: boolean; submit?: boolean } }
   | { await: (YamlWaitCondition & { timeout?: number }) | YamlIdleCondition }
   | { assert: YamlWaitCondition | YamlOutputCheck }
   | { wait: number }
@@ -1336,15 +1389,27 @@ export function selectorToYaml(sel: FlowSelector): YamlSelector {
     );
   }
 
-  // YAML has a single `text` slot — a literal string or a `{ matches }` map —
-  // so emitting one would drop the other and change the selector's AND
-  // semantics. Reject this internal-only combination at the boundary instead of
-  // quietly weakening the selector.
-  if (sel.text !== undefined && sel.textMatches !== undefined) {
+  // YAML has a single `text` slot — a literal string, a `{ matches }` map, or
+  // an `{ equals }` map — so emitting one would drop the others and change the
+  // selector's AND semantics. Reject this internal-only combination at the
+  // boundary instead of quietly weakening the selector.
+  const textFields = (["text", "textMatches", "textEquals"] as const).filter(
+    (field) => sel[field] !== undefined
+  );
+  if (textFields.length > 1) {
     throw new Error(
-      "Cannot serialize e2e test selector without losing constraints: both `text` and " +
-        "`textMatches` are set, but e2e test YAML can represent only one `text` constraint " +
-        '(a literal string or `{ matches: "<regex>" }`). Use either literal or regex text matching.'
+      "Cannot serialize e2e test selector without losing constraints: " +
+        `${textFields.map((f) => `\`${f}\``).join(" and ")} are set, but e2e test YAML can ` +
+        'represent only one `text` constraint (a literal string, `{ matches: "<regex>" }`, or ' +
+        '`{ equals: "<text>" }`). Use one form of text matching.'
+    );
+  }
+  if (
+    sel.textEquals !== undefined &&
+    (typeof sel.textEquals !== "string" || !hasVisibleText(sel.textEquals))
+  ) {
+    throw new Error(
+      "Cannot serialize e2e test selector: `textEquals` must contain at least one visible character."
     );
   }
 
@@ -1376,7 +1441,7 @@ export function selectorToYaml(sel: FlowSelector): YamlSelector {
           "omit it to select by text/id/role."
       );
     }
-    if (sel.text !== undefined || sel.textMatches !== undefined || sel.identifier || sel.role) {
+    if (textFields.length > 0 || sel.identifier || sel.role) {
       throw new Error(
         "Cannot serialize e2e test selector: `any` already matches every element, so it cannot be " +
           "combined with text/id/role — keep one or the other."
@@ -1391,13 +1456,7 @@ export function selectorToYaml(sel: FlowSelector): YamlSelector {
     if (sel.has !== undefined) {
       throw new Error(`Cannot serialize e2e test selector: ${ANY_HAS_REFUSAL}.`);
     }
-  } else if (
-    scopeCount > 0 &&
-    sel.text === undefined &&
-    sel.textMatches === undefined &&
-    !sel.identifier &&
-    !sel.role
-  ) {
+  } else if (scopeCount > 0 && textFields.length === 0 && !sel.identifier && !sel.role) {
     throw new Error(
       `Cannot serialize e2e test selector: a scope (${SELECTOR_RELATIONS.join("/")}) only narrows ` +
         "where to look — the selector still needs its own text/id/role naming what to find " +
@@ -1412,6 +1471,7 @@ export function selectorToYaml(sel: FlowSelector): YamlSelector {
     sel.loose &&
     (sel.text === undefined ||
       sel.textMatches !== undefined ||
+      sel.textEquals !== undefined ||
       sel.identifier !== undefined ||
       sel.role !== undefined ||
       sel.any !== undefined ||
@@ -1420,6 +1480,7 @@ export function selectorToYaml(sel: FlowSelector): YamlSelector {
   ) {
     const incompatible = [
       sel.textMatches !== undefined ? "textMatches" : undefined,
+      sel.textEquals !== undefined ? "textEquals" : undefined,
       sel.identifier !== undefined ? "identifier" : undefined,
       sel.role !== undefined ? "role" : undefined,
       sel.any !== undefined ? "any" : undefined,
@@ -1443,13 +1504,15 @@ export function selectorToYaml(sel: FlowSelector): YamlSelector {
     return sel.text;
   }
   // YAML spells the identifier field `id` (parseSelector maps it back), and the
-  // internal `textMatches` field spells `text: { matches }`. A relational scope
-  // recurses — each level keeps its own bare-string/map spelling.
+  // internal `textMatches` and `textEquals` fields spell `text: { matches }`
+  // and `text: { equals }`. A relational scope recurses — each level keeps its
+  // own bare-string/map spelling.
   const {
     loose: _loose,
     any,
     identifier,
     textMatches,
+    textEquals,
     selected,
     checked,
     disabled,
@@ -1464,6 +1527,7 @@ export function selectorToYaml(sel: FlowSelector): YamlSelector {
   const out: Exclude<YamlSelector, string> = { ...rest };
   if (any) out.any = true;
   if (textMatches !== undefined) out.text = { matches: textMatches };
+  if (textEquals !== undefined) out.text = { equals: textEquals };
   if (identifier !== undefined) out.id = identifier;
   for (const state of SELECTOR_STATES) {
     if (states[state] !== undefined) out[state] = states[state];
@@ -1514,11 +1578,14 @@ export function describeSelector(s: FlowSelector): string {
   const fields = Object.entries(rest)
     // `identifier` is spelled `id` in flow YAML — print the spelling the flow
     // file uses. A regex matcher prints in /slashes/ so it can't be misread as
-    // a literal.
+    // a literal, and an exact matcher as `text==` so it can't be misread as a
+    // substring.
     .map(([k, v]) =>
       k === "textMatches"
         ? `text=/${escapeInline(String(v))}/`
-        : `${k === "identifier" ? "id" : k}=${escapeInline(JSON.stringify(String(v)))}`
+        : k === "textEquals"
+          ? `text==${escapeInline(JSON.stringify(String(v)))}`
+          : `${k === "identifier" ? "id" : k}=${escapeInline(JSON.stringify(String(v)))}`
     )
     .join(" ");
   // The universal selector prints as CSS spells it, so a relation-only target
@@ -1888,10 +1955,11 @@ function toYamlStep(step: FlowStep): YamlStep {
       return { swipe: body };
     }
     case "type": {
-      const body: { into: YamlSelector; text: string; submit?: boolean } = {
+      const body: { into: YamlSelector; text: string; clear?: boolean; submit?: boolean } = {
         into: selectorToYaml(step.into),
         text: step.text,
       };
+      if (step.clear === true) body.clear = true;
       // `submit` defaults to true; only serialize the explicit opt-out.
       if (step.submit === false) body.submit = false;
       return { type: body };
@@ -2089,17 +2157,24 @@ function editDistance(a: string, b: string): number {
 
 /** The allowed key an unknown key most plausibly misspells, or null. */
 function closestKey(key: string, allowed: readonly string[]): string | null {
+  const threshold = (candidate: string) => Math.max(1, Math.floor(candidate.length / 3));
+  // A candidate whose length is further off than the widest threshold cannot
+  // be suggested, so skip it: a long pasted key would otherwise cost a full
+  // edit distance per candidate.
+  const widest = Math.max(0, ...allowed.map(threshold));
+  const lower = key.toLowerCase();
   let best: string | null = null;
   let bestDistance = Infinity;
   for (const candidate of allowed) {
-    const d = editDistance(key.toLowerCase(), candidate.toLowerCase());
+    if (Math.abs(key.length - candidate.length) > widest) continue;
+    const d = editDistance(lower, candidate.toLowerCase());
     if (d < bestDistance) {
       bestDistance = d;
       best = candidate;
     }
   }
   // Only suggest a typo-sized distance — `z` is not a misspelling of `id`.
-  return best !== null && bestDistance <= Math.max(1, Math.floor(best.length / 3)) ? best : null;
+  return best !== null && bestDistance <= threshold(best) ? best : null;
 }
 
 function describeUnknownKeys(unknown: string[], allowed: readonly string[]): string {
@@ -2108,6 +2183,138 @@ function describeUnknownKeys(unknown: string[], allowed: readonly string[]): str
     return hint ? `\`${k}\` (did you mean \`${hint}\`?)` : `\`${k}\``;
   });
   return `unknown key${unknown.length > 1 ? "s" : ""} ${listed.join(", ")}`;
+}
+
+/** The accepted shape of a `tool:` step, for messages that cannot name the tool. */
+const TOOL_STEP_TEMPLATE = "{ tool: <tool name>, args: { ... } } (args is optional)";
+
+function isPlainMapping(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** "a mapping", "a list", ...: what a YAML value is, for a message that refuses it. */
+function valueKind(value: unknown): string {
+  if (value === null || value === undefined) return "no value";
+  if (value === "") return "an empty string";
+  if (Array.isArray(value)) return "a list";
+  if (typeof value === "object") return "a mapping";
+  if (typeof value === "boolean") return "true or false";
+  return `a ${typeof value}`;
+}
+
+/** Whether `delayMs` is absent, a number, or a string that holds one. */
+function isDelayValue(value: unknown): boolean {
+  if (value === undefined || value === null || typeof value === "number") return true;
+  return typeof value === "string" && value.trim() !== "" && !Number.isNaN(Number(value));
+}
+
+/**
+ * `value` as one line of flow-style YAML, or null when it does not fit in
+ * `MAX_ENTRY_RENDER_CHARS`. A string with a tab or a line break is double
+ * quoted: plain style would keep the raw character, which then reads back as
+ * a different value or breaks the line.
+ */
+function flowYaml(value: unknown): string | null {
+  let rendered: string;
+  try {
+    const doc = new YamlDocument(value);
+    yamlVisit(doc, {
+      Scalar(_, node) {
+        // eslint-disable-next-line no-control-regex
+        if (typeof node.value === "string" && /[\u0000-\u001f\u007f]/.test(node.value)) {
+          node.type = "QUOTE_DOUBLE";
+        }
+      },
+    });
+    rendered = escapeInline(doc.toString({ collectionStyle: "flow", lineWidth: 0 }).trim());
+  } catch {
+    return null;
+  }
+  return rendered.length <= MAX_ENTRY_RENDER_CHARS ? rendered : null;
+}
+
+/**
+ * The `tool:` step its sender most likely meant, in flow style: rebuilt from
+ * their own values when `tool:` is a mapping that names the tool under `tool`
+ * or `name` (the nesting every other directive uses), else the template.
+ */
+function toolStepShape(r: { tool: unknown; args?: unknown; delayMs?: unknown }): string {
+  const inner = r.tool;
+  if (!isPlainMapping(inner)) return TOOL_STEP_TEMPLATE;
+  const nameKey = ["tool", "name"].find((k) => typeof inner[k] === "string" && inner[k] !== "");
+  if (nameKey === undefined) return TOOL_STEP_TEMPLATE;
+  const { [nameKey]: name, args: innerArgs, delayMs: innerDelay, ...rest } = inner;
+  // Arguments that are there but not a mapping cannot be rebuilt; say where
+  // they go rather than print a step without them.
+  const argsGiven = [r.args, innerArgs].some((a) => a !== undefined && a !== null);
+  if (argsGiven && !isPlainMapping(r.args) && !isPlainMapping(innerArgs)) {
+    const shown = flowYaml(name);
+    return shown === null ? TOOL_STEP_TEMPLATE : `{ tool: ${shown}, args: { ... } }`;
+  }
+  const args = isPlainMapping(r.args)
+    ? r.args
+    : isPlainMapping(innerArgs)
+      ? innerArgs
+      : Object.keys(rest).length > 0
+        ? rest
+        : undefined;
+  const delayMs = r.delayMs ?? innerDelay;
+  const step = {
+    tool: name,
+    ...(args !== undefined && { args }),
+    ...(delayMs !== undefined && delayMs !== null && isDelayValue(delayMs) && { delayMs }),
+  };
+  return flowYaml(step) ?? TOOL_STEP_TEMPLATE;
+}
+
+/**
+ * The tools a `tool:` step can name here, as `/tools` lists them: a tool behind
+ * a flag that is off, or hidden by `hideWhen`, reads as not found, so no
+ * suggestion may reveal it.
+ */
+export function callableToolIds(registry: Pick<Registry, "getSnapshot" | "getTool">): string[] {
+  return registry.getSnapshot().tools.filter((id) => isToolExposed(registry.getTool(id)));
+}
+
+/**
+ * Why a `tool:` step names no tool, with the tool its sender most likely meant
+ * among `callable`: the name without an MCP client's `mcp__<server>__` prefix,
+ * in another case, misspelled, or followed by the arguments. e2e-check and the
+ * current runner give this same text (the frozen version 1 and 2 runner does not).
+ */
+export function unknownToolMessage(name: string, callable: readonly string[]): string {
+  const notFound = `Tool "${escapeInline(name)}" not found`;
+  const guess = (candidate: string): string | null => {
+    const bare = candidate.replace(/^mcp__.+?__/, "");
+    const hit = closestKey(bare, callable);
+    if (hit === null || bare.length >= 5) return hit;
+    // One changed letter turns a short name into another word: `hold` is not
+    // a misspelling of `fold`. A short name keeps a hint for another case, a
+    // dropped letter (`shak`) or two swapped ones (`fodl`).
+    const [a, b] = [bare.toLowerCase(), hit.toLowerCase()];
+    if (a === b) return hit;
+    if (a.length !== b.length)
+      return a.length >= 4 && Math.abs(a.length - b.length) === 1 ? hit : null;
+    const diff = [...a].flatMap((c, i) => (c === b[i] ? [] : [i]));
+    return diff.length === 2 && diff[1] === diff[0]! + 1 && a[diff[0]!] === b[diff[1]!]
+      ? hit
+      : null;
+  };
+  const whole = guess(name.trim());
+  if (whole !== null) return `${notFound} (did you mean "${whole}"?)`;
+  // `keyboard {"text":"hi"}`: the recorder's own `recorded` line spells a
+  // tool step this way, so it gets copied back as the name.
+  const lead = /^(\S+?)(?:\s|[{(])/.exec(name.trim());
+  const leadTool = lead ? guess(lead[1]!) : null;
+  if (leadTool === null) return notFound;
+  let shape = `{ tool: ${leadTool}, args: { ... } }`;
+  try {
+    const parsed: unknown = yamlParse(name.trim().slice(lead![1]!.length));
+    if (isPlainMapping(parsed)) shape = toolStepShape({ tool: { tool: leadTool, args: parsed } });
+  } catch {
+    // Not YAML: the template stands.
+  }
+  return `${notFound}. \`tool\` takes only the tool name "${leadTool}"; its arguments go in \`args\`: ${shape}`;
 }
 
 /**
@@ -2121,13 +2328,24 @@ function rejectUnknownKeys(
   body: Record<string, unknown>,
   allowed: readonly string[],
   where: string,
-  named: readonly string[] = allowed
+  {
+    named = allowed,
+    hint,
+  }: {
+    /** The keys the message lists, when not `allowed`. */
+    named?: readonly string[];
+    /** Said after the list: always, or when an unknown key is one of `keys`. */
+    hint?: { keys?: readonly string[]; text: string };
+  } = {}
 ): void {
   const unknown = Object.keys(body).filter((k) => !allowed.includes(k));
   if (unknown.length === 0) return;
+  const hinted =
+    hint !== undefined && (hint.keys === undefined || unknown.some((k) => hint.keys!.includes(k)));
   badEntry(
     raw,
-    `${where} has ${describeUnknownKeys(unknown, named)} — allowed keys: ${named.join(", ")}`
+    `${where} has ${describeUnknownKeys(unknown, named)} — allowed keys: ${named.join(", ")}` +
+      (hinted ? `. ${hint.text}` : "")
   );
 }
 
@@ -2150,6 +2368,7 @@ const SELECTOR_KEYS: readonly string[] = [
 const WRITABLE_SELECTOR_KEYS = Object.keys({
   text: true,
   textMatches: true,
+  textEquals: true,
   identifier: true,
   role: true,
   any: true,
@@ -2186,6 +2405,24 @@ const ANY_HAS_REFUSAL =
 // The scopes an `any: true` selector can take.
 const ANY_SCOPES = SELECTOR_RELATIONS.filter((relation) => relation !== "has").join("/");
 
+// The keys of a text matcher map, `text: { <key>: … }`.
+const TEXT_MATCHER_KEYS: readonly string[] = ["equals", "matches"];
+
+// The selector text forms, for a refusal that a `text` value or a key beside it
+// caused: where an agent reaches for `textMatch` or `contains`, this is the
+// spelling that works.
+const TEXT_MATCHER_FORMS =
+  "A selector's text takes a plain string for a case-insensitive substring (text: Follow), " +
+  "{ equals: <text> } for the whole text (text: { equals: Follow }), " +
+  "or { matches: '<regex>' } for a pattern";
+
+// The keys an author writes beside a selector's text, or beside a condition,
+// when reaching for an exact match: `textMatch` is `await-ui-element`'s.
+const TEXT_FORM_HINT = {
+  keys: ["textMatch", "equals", "contains", "matches", "exact"],
+  text: TEXT_MATCHER_FORMS,
+};
+
 function parseSelector(
   raw: unknown,
   where: string,
@@ -2208,7 +2445,9 @@ function parseSelector(
   // Reject unknown keys here so flow errors can name the YAML selector and list
   // its accepted spellings.
   if (raw !== null && typeof raw === "object" && !Array.isArray(raw)) {
-    rejectUnknownKeys(raw, raw as Record<string, unknown>, SELECTOR_KEYS, `${where}: selector`);
+    rejectUnknownKeys(raw, raw as Record<string, unknown>, SELECTOR_KEYS, `${where}: selector`, {
+      hint: TEXT_FORM_HINT,
+    });
   }
   // Split off the relational scopes before field validation — each is a nested
   // selector slot, not a field the shared schema knows. A scope alone selects
@@ -2287,41 +2526,59 @@ function parseSelector(
     }
     normalized = { ...rest, identifier: id };
   }
-  // Regex text matcher: `text: { matches: '<pattern>' }`. Split off before
-  // schema validation (the schema's `text` is a plain string) and validated
-  // here, deviceless. The remaining fields (`id`/`role`) AND-combine as usual.
+  // Text matcher map: `text: { matches: '<pattern>' }` (regex) or
+  // `text: { equals: '<text>' }` (exact). Split off before schema validation
+  // (the schema's `text` is a plain string) and validated here, deviceless. The
+  // remaining fields (`id`/`role`) AND-combine as usual.
   if (normalized !== null && typeof normalized === "object") {
     const { text, ...rest } = normalized as { text?: unknown } & Record<string, unknown>;
     if (text !== null && typeof text === "object") {
+      if (Array.isArray(text)) badEntry(raw, `${where}: text takes no list. ${TEXT_MATCHER_FORMS}`);
       const keys = Object.keys(text);
-      if (!Array.isArray(text)) {
-        rejectUnknownKeys(
-          raw,
-          text as Record<string, unknown>,
-          ["matches"],
-          `${where}: text matcher`
-        );
+      rejectUnknownKeys(
+        raw,
+        text as Record<string, unknown>,
+        TEXT_MATCHER_KEYS,
+        `${where}: text matcher`,
+        {
+          hint: { text: TEXT_MATCHER_FORMS },
+        }
+      );
+      if (keys.length !== 1) {
+        badEntry(raw, `${where}: a text matcher takes exactly one key. ${TEXT_MATCHER_FORMS}`);
       }
-      const pattern = (text as Record<string, unknown>).matches;
-      if (keys.length !== 1 || keys[0] !== "matches") {
+      const [key] = keys as ["matches" | "equals"];
+      const value = (text as Record<string, unknown>)[key];
+      if (typeof value !== "string") {
         badEntry(
           raw,
-          `${where}: a text matcher takes exactly { matches: '<regex>' } — for a substring, use the plain-string form (text: "…")`
+          `${where}: text matcher \`${key}\` takes a string; quote a number or true/false (${key}: "404")`
         );
       }
-      if (typeof pattern !== "string" || pattern.length === 0) {
-        badEntry(raw, `${where}: text matcher needs a non-empty \`matches\` pattern`);
-      }
-      validatePattern(raw, pattern, `${where}: text`);
-      // A regex matcher is itself the selector's required text constraint, so
+      if (value.length === 0) badEntry(raw, `${where}: text matcher needs a non-empty \`${key}\``);
+      // A matcher is itself the selector's required text constraint, so
       // validate only the remaining fields. The unrefined field schema keeps
       // matcher-only selectors valid while giving id/role exactly the same
       // validation as literal selectors.
-      const fields = selectorFieldsSchema.safeParse(rest);
+      const fields = selectorFieldsSchema.safeParse(
+        // An exact text gets the plain text's own check: an invisible-only
+        // value would equal the empty label of every unlabeled element.
+        key === "equals" ? { ...rest, text: value } : rest
+      );
       if (!fields.success) {
-        badEntry(raw, `${where}: ${fields.error.issues[0]?.message ?? "invalid selector"}`);
+        const issue = fields.error.issues[0];
+        badEntry(
+          raw,
+          `${where}${issue?.path[0] === "text" ? ".text.equals" : ""}: ${issue?.message ?? "invalid selector"}`
+        );
       }
-      return attachScopes({ ...fields.data, textMatches: pattern });
+      if (key === "equals") {
+        parsedVersion3Keys.add("text.equals");
+        const { text: equals, ...own } = fields.data;
+        return attachScopes({ ...own, textEquals: equals });
+      }
+      validatePattern(raw, value, `${where}: text`);
+      return attachScopes({ ...fields.data, textMatches: value });
     }
   }
   const r = selectorSchema.safeParse(normalized);
@@ -2397,12 +2654,11 @@ function parseWaitFields(raw: unknown, kind: "await" | "assert" | "when"): WaitF
   // `await` takes the condition key plus `timeout`; `assert` the condition key
   // only (an explicit assert timeout was already rejected above with a pointed
   // message). Anything else — `timeut`, a stray option — is a typo.
-  rejectUnknownKeys(
-    { [kind]: b },
-    b,
-    kind === "await" ? [...WAIT_CONDITIONS, "timeout"] : WAIT_CONDITIONS,
-    kind
-  );
+  const allowed = kind === "await" ? [...WAIT_CONDITIONS, "timeout"] : WAIT_CONDITIONS;
+  // The selector forms do not fit a `text` check, whose `equals` sits beside `in`.
+  rejectUnknownKeys({ [kind]: b }, b, allowed, kind, {
+    ...(condition === "text" ? {} : { hint: TEXT_FORM_HINT }),
+  });
 
   if (condition === "text") {
     const t = b.text;
@@ -2731,21 +2987,60 @@ function parseChromiumLaunch(raw: unknown): ChromiumLaunch | null {
   return null;
 }
 
+/** The fields the object form of each installed-app launch key takes. */
+const APP_LAUNCH_FIELDS = {
+  ios: ["app", "args", "url"],
+  android: ["app", "url"],
+  native: ["app", "url"],
+  macos: ["app", "args"],
+} as const;
+type AppLaunchKey = keyof typeof APP_LAUNCH_FIELDS;
+
 /**
- * Parse an ios or macos launch value: a bundle id (bare string) or `{ app, args? }`.
- * Returns null when the shape is invalid (caller reports the launch error).
+ * Why a launch `url` cannot start an app, or undefined. A URL needs a scheme.
+ * When the scheme itself comes from a `{{secret:NAME}}` placeholder, the tool
+ * checks it once it substitutes the value.
  */
-function parseAppLaunch(raw: unknown, key: "ios" | "macos"): AppLaunch | null {
+function launchUrlProblem(where: string, url: string): string | undefined {
+  const known = url.split(SECRET_PLACEHOLDER_MARKER)[0]!;
+  if (known.length < url.length && !known.includes(":")) return undefined;
+  if (writtenUrlScheme(url) !== undefined) return undefined;
+  return `\`${where}\` is ${JSON.stringify(url)}, which has no scheme: a URL needs one, such as myapp://path`;
+}
+
+/**
+ * Parse an installed-app launch value: an app id (bare string) or the object
+ * form with the fields {@link APP_LAUNCH_FIELDS} allows for `key`. Returns null
+ * when the shape is invalid (caller reports the launch error).
+ */
+function parseAppLaunch(raw: unknown, key: AppLaunchKey): AppLaunch | null {
   if (typeof raw === "string" && raw.length > 0) return raw;
   if (raw !== null && typeof raw === "object" && !Array.isArray(raw)) {
     const b = raw as Record<string, unknown>;
-    rejectUnknownKeys({ launch: { [key]: raw } }, b, ["app", "args"], `launch.${key}`);
+    const where = `launch.${key}`;
+    rejectUnknownKeys({ launch: { [key]: raw } }, b, APP_LAUNCH_FIELDS[key], where);
     if (typeof b.app !== "string" || b.app.length === 0) return null;
-    if (b.args === undefined) return { app: b.app };
-    if (Array.isArray(b.args))
-      rejectUnquotedLaunchArg({ launch: { [key]: raw } }, b.args, `launch.${key}`);
-    if (!Array.isArray(b.args) || !b.args.every((a) => typeof a === "string")) return null;
-    return { app: b.app, args: b.args as string[] };
+    const entry: { app: string; args?: string[]; url?: string } = { app: b.app };
+    if (b.args !== undefined) {
+      if (Array.isArray(b.args)) rejectUnquotedLaunchArg({ launch: { [key]: raw } }, b.args, where);
+      if (!Array.isArray(b.args) || !b.args.every((a) => typeof a === "string")) return null;
+      entry.args = b.args as string[];
+    }
+    if (b.url !== undefined) {
+      if (typeof b.url !== "string" || b.url.length === 0) {
+        badEntry(
+          { launch: { [key]: raw } },
+          `${where}.url takes a URL as a non-empty string, such as myapp://path`
+        );
+      }
+      // A reference is checked once it resolves (resolveStepReferences).
+      const problem = holdsReferenceMarker(b.url)
+        ? undefined
+        : launchUrlProblem(`${where}.url`, b.url);
+      if (problem) badEntry({ launch: { [key]: raw } }, problem);
+      entry.url = b.url;
+    }
+    return entry;
   }
   return null;
 }
@@ -2757,20 +3052,12 @@ function parseLaunch(raw: unknown): Launch {
     const b = raw as Record<string, unknown>;
     // Name a misspelled platform key (`amdroid:`) instead of falling through
     // to the generic shape error below.
-    rejectUnknownKeys({ launch: raw }, b, LAUNCH_MAP_KEYS, "launch", [
-      "native",
-      ...namedLaunchPlatforms(),
-    ]);
+    rejectUnknownKeys({ launch: raw }, b, LAUNCH_MAP_KEYS, "launch", {
+      named: ["native", ...namedLaunchPlatforms()],
+    });
     const keys = Object.keys(b);
     if (keys.length > 0) {
-      const out: {
-        native?: string;
-        ios?: AppLaunch;
-        android?: string;
-        vega?: string;
-        macos?: AppLaunch;
-        chromium?: ChromiumLaunch;
-      } = {};
+      const out: Exclude<Launch, string> = {};
       let valid = true;
       for (const k of keys) {
         if (k === "chromium") {
@@ -2780,13 +3067,14 @@ function parseLaunch(raw: unknown): Launch {
             break;
           }
           out.chromium = c;
-        } else if (k === "ios" || k === "macos") {
-          const entry = parseAppLaunch(b[k], k);
+        } else if (Object.hasOwn(APP_LAUNCH_FIELDS, k)) {
+          const key = k as AppLaunchKey;
+          const entry = parseAppLaunch(b[k], key);
           if (entry === null) {
             valid = false;
             break;
           }
-          out[k] = entry;
+          out[key] = entry;
         } else if (typeof b[k] === "string" && (b[k] as string).length > 0) {
           (out as Record<string, string>)[k] = b[k] as string;
         } else {
@@ -2803,7 +3091,8 @@ function parseLaunch(raw: unknown): Launch {
       `({ native | ${namedLaunchPlatforms()
         .filter((p) => p !== "chromium")
         .join(" | ")}: <app id>, ` +
-      `ios${isFlagOffered(MACOS_APPS_FLAG) ? " | macos" : ""}: { app, args }, ` +
+      `ios: { app, args, url }, android | native: { app, url }, ` +
+      `${isFlagOffered(MACOS_APPS_FLAG) ? "macos: { app, args }, " : ""}` +
       `chromium: <app path> | { path, args } })`
   );
 }
@@ -3356,7 +3645,7 @@ function parseWhenCondition(raw: unknown): WhenCondition {
   // exactly as one in the target's own fields would.
   const guardStrings: (string | undefined)[] = [expectedText];
   for (const s of selectorTree(selector)) {
-    guardStrings.push(s.text, s.textMatches, s.identifier, s.role);
+    guardStrings.push(s.text, s.textMatches, s.textEquals, s.identifier, s.role);
   }
   for (const s of guardStrings) {
     if (s !== undefined && s.includes(SECRET_PLACEHOLDER_MARKER)) {
@@ -3801,31 +4090,56 @@ interface StepField {
    * What the parser asks of the field as written, asked again of the resolved
    * value: `visible` for a selector, which an empty or blank value would let
    * match any element, `nonEmpty` for text a check compares with or a step
-   * types.
+   * types, `url` for a launch URL, which needs a scheme.
    */
-  required?: "visible" | "nonEmpty";
+  required?: "visible" | "nonEmpty" | "url";
+  /** The launch-map key of the entry the field belongs to: a run resolves only the entry its device reads. */
+  launchEntry?: string;
   /**
    * Takes a var that holds a `{{secret:NAME}}` placeholder: text a step types,
-   * and a tool's arguments, where the tool resolves the placeholder as it would
-   * one spelled in the file. Anywhere else the placeholder would be compared
-   * as literal text that is never on screen.
+   * a tool's arguments and a launch URL, where the tool resolves the
+   * placeholder as it would one spelled in the file. Anywhere else the
+   * placeholder would be compared as literal text that is never on screen.
    */
   secretOk?: boolean;
 }
 
 /** A selector's own string leaves, addressed by their YAML spellings. */
+// The plain `text` a selector had in the file, by the selector with its vars
+// and outputs filled in (see resolveStepReferences).
+const writtenSelectorTexts = new WeakMap<FlowSelector, string>();
+
+/** A selector's plain `text` as the file spells it: `{{var:NAME}}`, not its value. */
+export function writtenSelectorText(sel: FlowSelector): string | undefined {
+  return writtenSelectorTexts.get(sel) ?? sel.text;
+}
+
 function* selectorFields(sel: FlowSelector, where: string): Generator<StepField> {
   if (sel.text !== undefined) {
+    const written = sel.text;
     yield {
       where: `${where}.text`,
       value: sel.text,
-      set: (v) => (sel.text = v as string),
+      set: (v) => {
+        writtenSelectorTexts.set(sel, written);
+        sel.text = v as string;
+      },
       required: "visible",
     };
   }
   // `textMatches` spells `text: { matches }` in the file (see selectorToYaml).
   if (sel.textMatches !== undefined)
     yield { where: `${where}.text.matches`, value: sel.textMatches };
+  // `textEquals` spells `text: { equals }`. Unlike a pattern it takes a var: a
+  // value is compared as text, so an exact check on a value a var holds needs it.
+  if (sel.textEquals !== undefined) {
+    yield {
+      where: `${where}.text.equals`,
+      value: sel.textEquals,
+      set: (v) => (sel.textEquals = v as string),
+      required: "visible",
+    };
+  }
   if (sel.identifier !== undefined) {
     yield {
       where: `${where}.id`,
@@ -4059,10 +4373,33 @@ function* outputReferenceFields(step: FlowStep): Generator<StepField> {
         }
       }
       return;
-    // Which app and which test a step starts are spelled in the file.
-    case "launch":
-      yield* argFields(step.app, "launch", undefined);
+    // Which app and which test a step starts are spelled in the file. The
+    // link a launch starts the app with is not.
+    case "launch": {
+      const app = step.app;
+      if (typeof app === "string") {
+        yield { where: "launch", value: app };
+        return;
+      }
+      for (const [key, entry] of Object.entries(app)) {
+        if (typeof entry !== "object" || entry === null || !("url" in entry)) {
+          yield* argFields(entry, `launch.${key}`, undefined);
+          continue;
+        }
+        const { url, ...rest } = entry;
+        yield* argFields(rest, `launch.${key}`, undefined);
+        if (url === undefined) continue;
+        yield {
+          where: `launch.${key}.url`,
+          value: url,
+          set: (v) => (entry.url = v as string),
+          required: "url",
+          secretOk: true,
+          launchEntry: key,
+        };
+      }
       return;
+    }
     case "run":
       yield { where: "run", value: step.flow };
       return;
@@ -4091,20 +4428,31 @@ export function holdsReferenceMarker(text: string): boolean {
  * `step` with each var and output reference in its own fields resolved, as a
  * copy; the steps a block holds resolve when they run. Vars resolve first: a
  * var's value holds no reference, and an output's value is never read for one.
- * Throws a {@link StepReferenceError}.
+ * With `platform`, a launch resolves only the entry that platform's device
+ * reads. Throws a {@link StepReferenceError}.
  */
 export function resolveStepReferences<S extends FlowStep>(
   step: S,
   output: FlowOutput,
-  vars: FlowVars
+  vars: FlowVars,
+  platform?: string
 ): S {
   if (![...outputReferenceFields(step)].some((field) => holdsReferenceMarker(field.value))) {
     return step;
   }
   const copy = structuredClone(step);
   const fields = [...outputReferenceFields(copy)];
+  // A launch entry for another platform does not run, so its references
+  // need no value: a script before the launch may produce only this one.
+  const runs =
+    platform !== undefined && copy.kind === "launch" && typeof copy.app !== "string"
+      ? launchEntryKey(copy.app, platform)
+      : undefined;
   for (const field of fields) {
     if (!field.set || !holdsReferenceMarker(field.value)) continue;
+    if (platform !== undefined && field.launchEntry !== undefined && field.launchEntry !== runs) {
+      continue;
+    }
     let value: unknown = field.value;
     if (holdsVarMarker(field.value)) {
       const secret = field.secretOk ? undefined : secretVarNames(field.value, vars)[0];
@@ -4122,6 +4470,10 @@ export function resolveStepReferences<S extends FlowStep>(
     if (field.required === "nonEmpty" && value === "") {
       throw new StepReferenceError(`\`${field.where}\` resolved to an empty value`);
     }
+    if (field.required === "url") {
+      const problem = launchUrlProblem(field.where, value as string);
+      if (problem) throw new StepReferenceError(problem);
+    }
     field.set(value);
   }
   return copy;
@@ -4130,7 +4482,7 @@ export function resolveStepReferences<S extends FlowStep>(
 function secretVarReason(where: string, name: string): string {
   return (
     `\`${where}\` takes {{var:${name}}}, whose value is a {{secret:...}} placeholder. ` +
-    "A secret resolves only in text a step types, a tool's arguments and a script's env; " +
+    "A secret resolves only in text a step types, a tool's arguments, a launch url, and a script's env; " +
     "here it would be compared as literal text that is never on screen"
   );
 }
@@ -4182,23 +4534,34 @@ function stepReferenceProblem(step: FlowStep): string | undefined {
  * Why a step of `steps` (blocks included) references a var that `vars` does
  * not set and gives no fallback, or undefined. A run asks it before the first
  * step, and of a `run:` fragment when it loads, since every var is known then.
+ *
+ * A launch url needs its vars only on the platform whose device reads its
+ * entry: with `platform`, only that entry counts; without, only a var every
+ * entry of the map needs, which no platform can run without.
  */
 export function unsetVarProblem(
   steps: FlowStep[],
   vars: FlowVars,
-  label = "Step",
-  trail: number[] = []
+  {
+    label = "Step",
+    trail = [],
+    platform,
+  }: { label?: string; trail?: number[]; platform?: string } = {}
 ): string | undefined {
   for (const [i, step] of steps.entries()) {
     const at = [...trail, i + 1];
-    const fields: Array<{ where: string; value: string }> = [...outputReferenceFields(step)];
+    const fields: Array<{ where: string; value: string; launchEntry?: string }> = [
+      ...outputReferenceFields(step),
+    ];
     if (step.kind === "script" && step.env) {
       for (const [name, value] of Object.entries(step.env)) {
         fields.push({ where: `script.env.${name}`, value });
       }
     }
+    const needed = step.kind === "launch" ? launchVarFilter(step.app, platform) : undefined;
     for (const field of fields) {
       for (const name of requiredVarNames(field.value)) {
+        if (field.launchEntry !== undefined && needed && !needed(field.launchEntry, name)) continue;
         if (!varIsSet(vars, name)) {
           return (
             `${label} ${at.join(".")} (\`${step.kind}\`): \`${field.where}\` takes {{var:${name}}}, ` +
@@ -4209,10 +4572,33 @@ export function unsetVarProblem(
       }
     }
     const inner = blockSteps(step);
-    const problem = inner ? unsetVarProblem(inner, vars, label, at) : undefined;
+    const problem = inner
+      ? unsetVarProblem(inner, vars, { label, trail: at, platform })
+      : undefined;
     if (problem) return problem;
   }
   return undefined;
+}
+
+/**
+ * Whether a run on `platform` needs var `name` of a launch entry: only in the
+ * entry that platform reads, or, with no platform, when every entry needs it.
+ */
+function launchVarFilter(
+  app: Launch,
+  platform: string | undefined
+): ((entry: string, name: string) => boolean) | undefined {
+  if (typeof app === "string") return undefined;
+  if (platform !== undefined) {
+    const runs = launchEntryKey(app, platform);
+    return (entry) => entry === runs;
+  }
+  const needs = Object.values(app).map((entry) =>
+    typeof entry === "object" && entry !== null && "url" in entry && entry.url !== undefined
+      ? new Set(requiredVarNames(entry.url))
+      : new Set<string>()
+  );
+  return (_entry, name) => needs.every((names) => names.has(name));
 }
 
 function assertOutputReferences(steps: FlowStep[], trail: number[] = [], label = "Step"): void {
@@ -4407,7 +4793,10 @@ function fromYamlStep(
     const hint = Object.keys(entry)
       .map((k) => closestKey(k, STEP_DIRECTIVE_KEYS))
       .find((h) => h !== null);
-    badEntry(raw, `unrecognized step kind${hint ? ` (did you mean \`${hint}\`?)` : ""}`);
+    badEntry(
+      raw,
+      `unrecognized step kind${hint ? ` (did you mean \`${hint}\`?)` : `; write a directive such as \`tap\`, \`type\`, or \`await\`, or call a tool with ${TOOL_STEP_TEMPLATE}`}`
+    );
   }
   if (kinds.length > 1) {
     badEntry(
@@ -4449,12 +4838,22 @@ function fromYamlStep(
   if ("swipe" in raw) return parseSwipe((raw as { swipe: unknown }).swipe, raw);
 
   if ("type" in raw) {
-    const body = (raw as { type: { into?: unknown; text?: unknown; submit?: unknown } }).type;
+    const body = (
+      raw as { type: { into?: unknown; text?: unknown; clear?: unknown; submit?: unknown } }
+    ).type;
     if (!body || typeof body !== "object") badEntry(raw, "type needs { into, text }");
     // A misspelled `sumbit` would silently drop the submit opt-out.
-    rejectUnknownKeys(raw, body as Record<string, unknown>, ["into", "text", "submit"], "type");
+    rejectUnknownKeys(
+      raw,
+      body as Record<string, unknown>,
+      ["into", "text", "clear", "submit"],
+      "type"
+    );
     if (typeof body.text !== "string" || body.text.length === 0) {
       badEntry(raw, "type needs a non-empty text");
+    }
+    if (body.clear !== undefined && typeof body.clear !== "boolean") {
+      badEntry(raw, "type.clear must be a boolean");
     }
     if (body.submit !== undefined && typeof body.submit !== "boolean") {
       badEntry(raw, "type.submit must be a boolean");
@@ -4464,6 +4863,8 @@ function fromYamlStep(
       into: parseSelector(body.into, "type.into"),
       text: body.text,
     };
+    // `clear` defaults to false; only keep the explicit opt-in.
+    if (body.clear === true) step.clear = true;
     if (body.submit === false) step.submit = false;
     return step;
   }
@@ -4627,15 +5028,34 @@ function fromYamlStep(
   if ("script" in raw) return parseScriptStep(raw, (raw as { script: unknown }).script);
 
   if ("tool" in raw) {
-    const r = raw as { tool: string; args?: Record<string, unknown>; delayMs?: number };
-    let args = r.args ?? {};
+    const r = raw as { tool: unknown; args?: unknown; delayMs?: unknown };
+    if (typeof r.tool !== "string" || r.tool.length === 0) {
+      badEntry(
+        raw,
+        `\`tool\` takes the tool name as a string, got ${valueKind(r.tool)}; write ${toolStepShape(r)}`
+      );
+    }
+    if (r.args !== undefined && r.args !== null && !isPlainMapping(r.args)) {
+      const name = flowYaml(r.tool);
+      badEntry(
+        raw,
+        `\`args\` takes a mapping of the tool's arguments, got ${valueKind(r.args)}; write ` +
+          (name === null ? TOOL_STEP_TEMPLATE : `{ tool: ${name}, args: { ... } }`)
+      );
+    }
+    // A quoted number sleeps as one at replay (`setTimeout` coerces it), so only
+    // a value with no number in it at all is refused.
+    if (!isDelayValue(r.delayMs)) {
+      badEntry(raw, "`delayMs` takes a number of milliseconds (e.g. `delayMs: 500`)");
+    }
+    let args = (r.args ?? {}) as Record<string, unknown>;
     try {
       args = canonicalToolArgs(r.tool, args);
     } catch (err) {
       badEntry(raw, err instanceof Error ? err.message : String(err));
     }
     const step: FlowStep = { kind: "tool", name: r.tool, args };
-    if (r.delayMs !== undefined) step.delayMs = r.delayMs;
+    if (r.delayMs !== undefined) step.delayMs = r.delayMs as number;
     return step;
   }
 
@@ -4655,7 +5075,8 @@ function fromYamlStep(
  *   only for a landscape or upside-down UI on an iOS simulator.
  * - 3: its points are as in version 2. On an iOS simulator, its selectors
  *   resolve against the accessibility tree `describe` shows, not the UIView
- *   hierarchy. Selector states, `has`, and `scroll-to.from` need it.
+ *   hierarchy. Selector states, `has`, `text.equals`, and `scroll-to.from`
+ *   need it.
  *
  * An older file still runs as it was recorded. On an iOS simulator, a version 1
  * or 2 e2e test runs on the runner from before version 3
@@ -5056,7 +5477,9 @@ function scrubTempPath(err: unknown, tmpPath: string, filePath: string): Error {
  * resolves it by hand.
  *
  * Shared with {@link resolveFlowKey}, so the identity a recording is keyed by
- * and the file its steps land in can never disagree.
+ * and the file its steps land in can never disagree. A directory that does not
+ * exist yet resolves through its nearest existing ancestor ({@link realDir}),
+ * so the key a recording starts with stays its key once the directory exists.
  *
  * `dir` — the flows directory as the filesystem sees it — is returned alongside,
  * because it is the only thing a caller can compare `target`'s directory against
@@ -5065,10 +5488,25 @@ function scrubTempPath(err: unknown, tmpPath: string, filePath: string): Error {
  * `/var/folders` path has a symlinked ancestor.
  */
 async function canonicalFlowTarget(filePath: string): Promise<{ dir: string; target: string }> {
-  const dir = await fs.realpath(path.dirname(filePath)).catch(() => path.dirname(filePath));
+  const dir = await realDir(path.dirname(filePath));
   const real = await fs.realpath(filePath).catch(() => null);
   if (real !== null) return { dir, target: real };
   return { dir, target: await followDanglingLink(path.join(dir, path.basename(filePath))) };
+}
+
+/**
+ * `dir` with its nearest existing ancestor resolved: the path `dir` will have
+ * once it is created. A recording over a link starts before the client creates
+ * `.argent/e2e`, and a root spelled through a symlink would otherwise key the
+ * recording by its spelling until then and by the real path after.
+ */
+async function realDir(dir: string): Promise<string> {
+  try {
+    return await fs.realpath(dir);
+  } catch {
+    const parent = path.dirname(dir);
+    return parent === dir ? dir : path.join(await realDir(parent), path.basename(dir));
+  }
 }
 
 async function canonicalFlowPath(filePath: string): Promise<string> {

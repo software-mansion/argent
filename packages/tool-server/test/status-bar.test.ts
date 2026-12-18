@@ -63,7 +63,12 @@ vi.mock("../src/utils/ios-devices", async () => {
 // implementation (against the execFile mock above), so opt back in.
 vi.unmock("../src/utils/status-bar");
 
-import { hasStatusBar, pinStatusBar, restoreStatusBar } from "../src/utils/status-bar";
+import {
+  hasStatusBar,
+  keepsUserStatusBar,
+  pinStatusBar,
+  restoreStatusBar,
+} from "../src/utils/status-bar";
 import { isRemoteTvOsSimulator } from "../src/utils/sim-remote";
 import { getSimulatorRuntimeKind } from "../src/utils/ios-devices";
 
@@ -110,7 +115,7 @@ describe("pinStatusBar (ios)", () => {
     execFileMock.mockReturnValue({ stdout: "", stderr: "" });
 
     expect(await pinStatusBar(IOS_SIMULATOR)).toBe(true);
-    expect(execFileMock).toHaveBeenCalledTimes(1);
+    expect(execFileMock).toHaveBeenCalledTimes(2);
     expect(execFileMock).toHaveBeenCalledWith(
       "xcrun",
       [
@@ -131,6 +136,52 @@ describe("pinStatusBar (ios)", () => {
       ],
       undefined
     );
+  });
+
+  it("keeps an override the user set and owes no restore", async () => {
+    execFileMock.mockReturnValue({
+      stdout:
+        "Current Status Bar Overrides:\n=============================\nTime: 9:41\u202f\nDataNetworkType: 1\n",
+      stderr: "",
+    });
+
+    expect(await pinStatusBar(IOS_SIMULATOR)).toBe(false);
+    expect(execFileMock).toHaveBeenCalledTimes(1);
+    expect(execFileMock.mock.calls[0]![1]).toEqual([
+      "simctl",
+      "status_bar",
+      IOS_SIMULATOR.id,
+      "list",
+    ]);
+  });
+
+  it("leaves the bar alone when the override list fails", async () => {
+    execFileMock.mockReturnValueOnce(new Error("simctl status_bar list failed"));
+
+    expect(await pinStatusBar(IOS_SIMULATOR)).toBe(false);
+    expect(execFileMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("pins over a pin a crashed run left behind, so the teardown clears it", async () => {
+    execFileMock.mockReturnValueOnce({
+      stdout:
+        "Current Status Bar Overrides:\n=============================\nTime: 9:37\u202f\nBattery State: 2, Battery Level: 100, Not Charging: 0\n",
+      stderr: "",
+    });
+
+    expect(await pinStatusBar(IOS_SIMULATOR)).toBe(true);
+    expect(execFileMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("pins over a leftover pin listed with a 24-hour clock", async () => {
+    execFileMock.mockReturnValueOnce({
+      stdout:
+        "Current Status Bar Overrides:\n=============================\nTime: 09:37\u202f\nBattery State: 2, Battery Level: 100, Not Charging: 0\n",
+      stderr: "",
+    });
+
+    expect(await pinStatusBar(IOS_SIMULATOR)).toBe(true);
+    expect(execFileMock).toHaveBeenCalledTimes(2);
   });
 
   it("skips a physical device without spawning anything and returns false", async () => {
@@ -164,7 +215,7 @@ describe("pinStatusBar (ios-remote)", () => {
     execFileMock.mockReturnValue({ stdout: "", stderr: "" });
 
     await pinStatusBar(IOS_SIMULATOR);
-    const local = (execFileMock.mock.calls[0]![1] as string[]).slice(3);
+    const local = (execFileMock.mock.calls.at(-1)![1] as string[]).slice(3);
     execFileMock.mockClear();
 
     await pinStatusBar(IOS_REMOTE_SIMULATOR);
@@ -353,6 +404,24 @@ describe("restoreStatusBar (android)", () => {
 
     expect(await restoreStatusBar(ANDROID_DEVICE)).toBe(false);
     expect(shellCalls().some((c) => c.includes("sysui_demo_allowed 0"))).toBe(true);
+  });
+});
+
+describe("keepsUserStatusBar", () => {
+  it("is true only for a simulator with an override the user set", async () => {
+    const list = (time: string) => ({
+      stdout: `Current Status Bar Overrides:\n=============================\nTime: ${time}\n`,
+      stderr: "",
+    });
+    execFileMock.mockReturnValue(list("10:10"));
+    expect(await keepsUserStatusBar(IOS_SIMULATOR)).toBe(true);
+    execFileMock.mockReturnValue(list("9:37"));
+    expect(await keepsUserStatusBar(IOS_SIMULATOR)).toBe(false);
+    execFileMock.mockReturnValue({ stdout: "", stderr: "" });
+    expect(await keepsUserStatusBar(IOS_SIMULATOR)).toBe(false);
+    expect(await keepsUserStatusBar(ANDROID_DEVICE)).toBe(false);
+    expect(await keepsUserStatusBar(IOS_PHYSICAL_DEVICE)).toBe(false);
+    expect(execFileMock).toHaveBeenCalledTimes(3);
   });
 });
 

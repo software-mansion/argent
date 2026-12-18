@@ -1,10 +1,14 @@
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import request from "supertest";
 import { Registry, type ToolContext } from "@argent/registry";
 import { z } from "zod";
 import type { AddressInfo } from "node:net";
 import { createHttpApp } from "../src/http";
-import { claimPickedDevice, deviceClaims } from "../src/utils/device-claims";
+import { InvalidToolInputError } from "../src/utils/capability";
+import { DeviceClaims, claimPickedDevice, deviceClaims } from "../src/utils/device-claims";
 import { releaseDeviceTool } from "../src/tools/devices/release-device";
 import { createStopAllSimulatorServersTool } from "../src/tools/simulator/stop-all-simulator-servers";
 
@@ -26,6 +30,7 @@ vi.mock("../src/utils/emulator-console", async (importOriginal) => ({
 }));
 
 let finishHold = (): void => {};
+let holdRuns = 0;
 
 function app() {
   const registry = new Registry();
@@ -34,6 +39,7 @@ function app() {
     zodSchema: z.object({ udid: z.string() }),
     services: () => ({}),
     async execute() {
+      holdRuns += 1;
       await new Promise<void>((resolve) => (finishHold = resolve));
       return {};
     },
@@ -57,6 +63,25 @@ function app() {
     });
   }
   registry.registerTool({
+    id: "device-logs",
+    zodSchema: z.object({ udid: z.string() }),
+    services: () => ({}),
+    async execute(_services: Record<string, unknown>, params: { udid: string }) {
+      throw new InvalidToolInputError(`No log capture runs on ${params.udid}.`);
+    },
+  });
+  registry.registerTool({
+    id: "await-network-request",
+    zodSchema: z.object({ udid: z.string() }),
+    services: () => ({}),
+    async execute(_services: Record<string, unknown>, _params: unknown, ctx?: ToolContext) {
+      await new Promise<void>((_, reject) => {
+        ctx?.signal?.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+      });
+      return {};
+    },
+  });
+  registry.registerTool({
     id: "pick",
     zodSchema: z.object({}),
     services: () => ({}),
@@ -74,6 +99,13 @@ function tap(server: Parameters<typeof request>[0], udid: string, session?: stri
   const call = request(server).post("/tools/tap");
   if (session !== undefined) call.set("x-argent-session", session);
   return call.send({ udid });
+}
+
+function readLogs(server: ReturnType<typeof app>) {
+  return request(server)
+    .post("/tools/device-logs")
+    .set("x-argent-session", "a")
+    .send({ udid: SIM });
 }
 
 function release(server: ReturnType<typeof app>, session: string | undefined, udid?: string) {
@@ -97,8 +129,9 @@ describe("device claims over HTTP", () => {
     const second = await tap(server, SIM, "b");
     expect(second.status).toBe(409);
     expect(second.body.error_code).toBe("DEVICE_IN_USE");
-    expect(second.body.error).toContain(`Device ${SIM} is in use by another Argent session`);
-    expect(second.body.error).not.toContain("session-alpha");
+    expect(second.body.error).toContain(
+      `Device ${SIM} has been claimed by Argent session session-alpha`
+    );
 
     expect((await tap(server, OTHER_SIM, "b")).status).toBe(200);
     expect((await tap(server, SIM, "session-alpha")).status).toBe(200);
@@ -235,6 +268,46 @@ describe("device claims over HTTP", () => {
     server.close();
   });
 
+  it("runs no tool for a caller without a session that hung up while other tool-servers were asked", async () => {
+    let asking = (): void => {};
+    const asked = new Promise<void>((resolve) => (asking = resolve));
+    let finishAsking = (): void => {};
+    const endCall = vi.fn();
+    const spy = vi.spyOn(deviceClaims, "callWithoutSession").mockImplementation(async () => {
+      asking();
+      await new Promise<void>((resolve) => (finishAsking = resolve));
+      return endCall;
+    });
+    const server = app().listen(0, "127.0.0.1");
+    try {
+      await new Promise((resolve) => server.once("listening", resolve));
+      const hungUp = new Promise<void>((resolve) =>
+        server.once("connection", (socket) => socket.once("close", () => resolve()))
+      );
+      const { port } = server.address() as AddressInfo;
+      const abort = new AbortController();
+      const call = fetch(`http://127.0.0.1:${port}/tools/hold`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ udid: SIM }),
+        signal: abort.signal,
+      }).catch(() => undefined);
+      await asked;
+      abort.abort();
+      await Promise.all([call, hungUp]);
+      const runsBefore = holdRuns;
+      finishAsking();
+      await vi.waitFor(() =>
+        expect(endCall.mock.calls.length + holdRuns).toBeGreaterThan(runsBefore)
+      );
+      expect(holdRuns).toBe(runsBefore);
+    } finally {
+      finishHold();
+      spy.mockRestore();
+      server.close();
+    }
+  });
+
   it("refuses release-device with an unknown key and keeps every claim", async () => {
     const server = app();
     await tap(server, SIM, "a");
@@ -268,5 +341,96 @@ describe("device claims over HTTP", () => {
     const res = await tap(app(), SIM, "two words");
     expect(res.status).toBe(400);
     expect(res.body.error).toContain("x-argent-session");
+  });
+
+  describe("after another tool-server took the device", () => {
+    const HAND_OVER = `Another Argent tool-server took device ${SIM} at`;
+    let other: DeviceClaims | undefined;
+    let dir: string | undefined;
+
+    /** Lets another tool-server take SIM once session "a" left it idle, and keeps it there. */
+    async function handOver(server: ReturnType<typeof app>): Promise<void> {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      dir = fs.mkdtempSync(path.join(os.tmpdir(), "lease-"));
+      deviceClaims.shareAcrossServers(dir, async () => {});
+      other = new DeviceClaims(
+        60_000,
+        () => Date.now(),
+        async () => null
+      );
+      other.shareAcrossServers(dir, async () => {});
+      expect((await tap(server, SIM, "a")).status).toBe(200);
+      await new Promise((resolve) => setImmediate(resolve));
+      vi.advanceTimersByTime(60_000 + 1);
+      const claim = await other.claim("b", [SIM]);
+      expect(claim.ok).toBe(true);
+      if (claim.ok) claim.done(true);
+    }
+
+    afterEach(() => {
+      other?.stopSharing();
+      other = undefined;
+      deviceClaims.stopSharing();
+      deviceClaims.handOverNote("device-logs", [SIM]);
+      if (dir) fs.rmSync(dir, { recursive: true, force: true });
+      dir = undefined;
+    });
+
+    it("tells a refused call that reads captured data once", async () => {
+      const server = app();
+      await handOver(server);
+
+      const refused = await readLogs(server);
+      expect(refused.status).toBe(409);
+      expect(refused.body.error).toContain("is in use by another Argent tool-server");
+      expect(refused.body.error).toContain(HAND_OVER);
+      expect((await readLogs(server)).body.error).not.toContain(HAND_OVER);
+    });
+
+    it("tells a failed call that reads captured data once", async () => {
+      const server = app();
+      await handOver(server);
+      other!.release("b");
+
+      const failed = await readLogs(server);
+      expect(failed.status).toBe(400);
+      expect(failed.body.error).toContain(`No log capture runs on ${SIM}.`);
+      expect(failed.body.error).toContain(HAND_OVER);
+      expect((await readLogs(server)).body.error).not.toContain(HAND_OVER);
+    });
+
+    it("keeps the note when a caller hangs up before a failed read answers", async () => {
+      const server = app();
+      await handOver(server);
+      other!.release("b");
+
+      const listener = server.listen(0, "127.0.0.1");
+      try {
+        await new Promise((resolve) => listener.once("listening", resolve));
+        const { port } = listener.address() as AddressInfo;
+        const abort = new AbortController();
+        const hungUp = new Promise<void>((resolve) =>
+          listener.once("connection", (socket) => socket.once("close", () => resolve()))
+        );
+        const call = fetch(`http://127.0.0.1:${port}/tools/await-network-request`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "x-argent-session": "a" },
+          body: JSON.stringify({ udid: SIM }),
+          signal: abort.signal,
+        }).catch(() => undefined);
+        await vi.waitFor(async () =>
+          expect(await deviceClaims.ownerOf(SIM, "a")).toBe("this session")
+        );
+        abort.abort();
+        await Promise.all([call, hungUp]);
+        await new Promise((resolve) => setImmediate(resolve));
+
+        const next = await readLogs(server);
+        expect(next.status).toBe(400);
+        expect(next.body.error).toContain(HAND_OVER);
+      } finally {
+        listener.close();
+      }
+    });
   });
 });

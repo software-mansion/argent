@@ -19,6 +19,7 @@ import {
   MAX_RUN_DEPTH,
   nestedFlowTarget,
   pickE2eFile,
+  ToolNotFoundError,
   wrapFailure,
 } from "@argent/registry";
 import { getE2eBaselinesDirectory } from "@argent/configuration-core";
@@ -35,6 +36,7 @@ import type {
 import {
   appIdForPlatform,
   appLaunchArgs,
+  appLaunchUrl,
   authoringPlatform,
   assertSafeFlowName,
   assertValidProjectRoot,
@@ -50,12 +52,15 @@ import {
   isBeforeVersion3,
   parseFlow,
   flowFormatVersion,
+  recordingOfFile,
   resolveStepReferences,
   type BlockStep,
   type FlowFile,
   type FlowStep,
   type Launch,
   windowsPathRefusal,
+  callableToolIds,
+  unknownToolMessage,
 } from "./flow-utils";
 import { resolveScriptEnv } from "./flow-script-step";
 import {
@@ -122,6 +127,7 @@ import { isNestedOrchestratorTool } from "./flow-nested-outcome";
 import { uprightLegacyPoints } from "./flow-legacy-points";
 import { inCoordinateSpace } from "../../utils/ios-ui-orientation";
 import { toolResultVerdict } from "../../utils/tool-result-verdict";
+import { findInCauseChain } from "../../utils/format-error";
 import {
   runDirective,
   invokeOnDevice,
@@ -155,7 +161,7 @@ import {
   parseChromiumCdpPort,
   resolveDevice,
 } from "../../utils/device-info";
-import { assertSupported, MACOS_APPS_FLAG } from "../../utils/capability";
+import { assertSupported, InvalidToolInputError, MACOS_APPS_FLAG } from "../../utils/capability";
 import { FLAG_ENUM_META_KEY } from "../../utils/flag-gated-text";
 import { getTrackedMacosApp, otherWorktreeOfBuild } from "../../utils/macos-apps";
 import { createRunFlowTool as createVersion2RunFlowTool } from "./version-2/flow-run";
@@ -167,7 +173,9 @@ import {
 } from "./flow-visual";
 import type { ArtifactHandle } from "../../artifacts";
 import { SECRET_PLACEHOLDER_MARKER } from "../../utils/secrets";
+import { URL_LAUNCH_SUPPORTED, urlLaunchUnsupported } from "../../utils/launch-url";
 import { describeVega } from "../describe/platforms/vega";
+import { isIosSimulatorAppleAppScheme, isWebScheme, urlScheme } from "../../utils/url-schemes";
 import { holdStatusBar, reassertStatusBar } from "../../utils/status-bar-pins";
 import { claimKey, claimPickedDevice, deviceClaims } from "../../utils/device-claims";
 
@@ -377,6 +385,39 @@ function preflightFailure(refusal: PreflightRefusal): FailureError {
 }
 
 /**
+ * The refusal of a top-level run whose root e2e test is the file of a live
+ * recording. Every recorded step is on disk at once, so the run would pass like
+ * a saved test while the finish's fragment cleanup, device release, and
+ * summary never happen. `e2e-check` reports it too.
+ */
+export async function openRecordingRefusal(
+  root: RootTest,
+  ctx: ToolContext | undefined
+): Promise<PreflightRefusal | undefined> {
+  // A run that a `tool: e2e-execute` step starts, in a recording or a replay,
+  // carries the run stack of that step; only a call from outside is refused.
+  if (ctx?.flowStack !== undefined) return undefined;
+  const files = [root.canonicalPath];
+  // Over a link the file is a temp copy here: match the client's paths.
+  if (root.viaUpload) {
+    const input = ctx?.fileInputs?.e2e_test_path ?? ctx?.fileInputs?.e2e_test_file;
+    if (input) files.push(input.clientPath, ...(input.canonical ? [input.canonical] : []));
+  }
+  const session = recordingOfFile(files);
+  if (!session) return undefined;
+  const steps = session.flow.steps.length;
+  return {
+    code: FAILURE_CODES.FLOW_RECORDING_OPEN,
+    message:
+      `The recording "${session.name}" (${steps} ${steps === 1 ? "step" : "steps"}) of this ` +
+      `e2e test is still open, so e2e-execute refuses it and runs no step. Call ` +
+      `e2e-finish-recording with name ` +
+      `"${session.name}" and project_root "${session.projectRoot}" first: it runs pending ` +
+      `fragment cleanup, releases the device, and returns the summary. Then run the e2e test again.`,
+  };
+}
+
+/**
  * The directory of a run's baselines ({@link ExecState.baselineDir}). In client
  * mode it keys on the root flow's real file on the client (`clientCanonical`):
  * the stem of the temp copy is the sanitized basename of the client's
@@ -439,6 +480,100 @@ const FOREGROUND_CHANGING_TOOLS = new Set([
   "open-url",
   "button",
 ]);
+
+/**
+ * Failure stages of a URL launch refused before anything reached the app,
+ * because the named app does not take the link as written: the app does not
+ * declare the scheme, the launch helper does not take the URL, or no activity
+ * of the app accepts the intent. A routed `tool: open-url` step that fails
+ * with one runs again as written. Exported for tests.
+ */
+export const URL_NOT_ACCEPTED_STAGES: ReadonlySet<string> = new Set([
+  "ios_launch_url_scheme_undeclared",
+  "ios_launch_url_helper_invalid_url",
+  "android_launch_url_unresolved",
+]);
+
+/**
+ * Stages that, with the error kind `not_found`, say the pinned app is not
+ * installed, such as after a `tool: uninstall-app` step. The link then goes to
+ * the system, as before the app was launched. The iOS stage is also a failed
+ * read of an installed app, which is not this case.
+ */
+const APP_NOT_INSTALLED_STAGES: ReadonlySet<string> = new Set([
+  "ios_launch_url_app_container",
+  "android_launch_url_not_installed",
+]);
+
+/**
+ * A routed `open-url` call failed before the link reached the app, so the step
+ * runs as written. Exported for tests.
+ */
+export function sendAsWritten(err: unknown): boolean {
+  const signal = getFailureSignal(err);
+  const stage = signal?.failure_stage ?? "";
+  return (
+    URL_NOT_ACCEPTED_STAGES.has(stage) ||
+    (signal?.error_kind === "not_found" && APP_NOT_INSTALLED_STAGES.has(stage))
+  );
+}
+
+/**
+ * The app a `tool: open-url` step that names no `bundleId` sends its link to:
+ * the launch pin, for a custom scheme, on an iOS or tvOS simulator or Android,
+ * where `open-url` checks that the app takes the link (see
+ * {@link URL_NOT_ACCEPTED_STAGES}). There the app gets no system prompt and
+ * keeps running. An `http(s)` link is left to the system's routing, as a link
+ * a user opens. So is an `sms` or `maps` link on an iOS simulator: Messages or
+ * Maps takes it there, also from an app that declares the scheme, while a
+ * launch would hand it to that app. A physical iPhone cannot check the scheme,
+ * and would start the pinned app with any link, so the step runs there as
+ * written. Exported for tests.
+ */
+export function pinnedUrlReceiver(
+  toolName: string,
+  args: Record<string, unknown>,
+  device: DeviceInfo | null | undefined,
+  pinned: string | undefined
+): string | undefined {
+  if (!pinned || toolName !== "open-url" || args.bundleId !== undefined) return undefined;
+  const iosSimulator = device?.platform === "ios" && device.kind === "simulator";
+  if (!iosSimulator && device?.platform !== "android") return undefined;
+  const scheme = typeof args.url === "string" ? urlScheme(args.url) : undefined;
+  if (!scheme || isWebScheme(scheme)) return undefined;
+  if (iosSimulator && isIosSimulatorAppleAppScheme(scheme)) return undefined;
+  return pinned;
+}
+
+/**
+ * The note of an app start or link that a step shows as its warning, for the
+ * `launch` directive and for `tool:` steps alike: news about this start, not
+ * advice. A `restart-app` note always tells how the start went: a system alert
+ * shows over the app, Android stopped waiting before the first frame, argent
+ * quit its own copy of a Mac app, or the new process showed no window.
+ * `launch-app` and `open-url` with `bundleId` bring the same news on an iOS or
+ * tvOS simulator and on Android. Their notes on a Mac app and a physical
+ * iPhone are advice: the app already ran, the iPhone's signing, a link that
+ * opens in Safari. An `open-url` result with `pendingAlert` is news on every
+ * path, also a step run as written: a system prompt holds the link, so it has
+ * not opened. Exported for tests.
+ */
+export function launchNoteWarning(
+  toolName: string,
+  args: unknown,
+  result: unknown,
+  device: DeviceInfo | null | undefined
+): string | undefined {
+  const note = (result as { note?: unknown } | null)?.note;
+  if (typeof note !== "string" || !note) return undefined;
+  if (toolName === "restart-app") return note;
+  if (toolName !== "launch-app" && toolName !== "open-url") return undefined;
+  if (toolName === "open-url" && (result as { pendingAlert?: unknown }).pendingAlert) return note;
+  const { bundleId } = (args ?? {}) as { bundleId?: unknown };
+  if (typeof bundleId !== "string" || !device) return undefined;
+  if (isIosPhysicalDevice(device)) return undefined;
+  return device.platform === "ios" || device.platform === "android" ? note : undefined;
+}
 
 /**
  * Poll until the Vega automation toolkit — the only tree source on Vega —
@@ -594,6 +729,63 @@ function refreshMacosDeviceKind(state: ExecState): void {
 }
 
 /**
+ * How a launch step names a platform that refuses a `url` (see
+ * urlLaunchUnsupported), and the edit of the launch map that runs the test
+ * there. A refused platform with no entry is left to restart-app's refusal.
+ */
+const URL_LAUNCH_REFUSAL: Partial<Record<string, { name: string; fix: string }>> = {
+  "macos": { name: "a Mac app", fix: "Give `macos` its own launch entry without url" },
+  "vega": { name: "Vega", fix: "Give `vega` its own launch entry without url" },
+  // The launch map has no `harmony` key: a HarmonyOS run reads `native`.
+  "harmony": { name: "HarmonyOS", fix: "A HarmonyOS run reads the `native` entry: remove its url" },
+  // An Argent Cloud simulator reads the `ios` entry, which a local simulator shares.
+  "ios-remote": {
+    name: "an Argent Cloud simulator",
+    fix: "Run this e2e test on a local simulator",
+  },
+};
+
+/**
+ * Stages of the `FailureError`s that restart-app with `url` raises before it
+ * stops the app (utils/ios-url-launch.ts, utils/ios-launch-helper.ts,
+ * tools/launch-app/platforms/android.ts). Its pre-stop `InvalidToolInputError`s
+ * and the apksim refusal need no entry. An app that is not installed had
+ * nothing to stop, before or after the stop. The launch helper's own stages
+ * listed here are the exits it reports before it acts on the app; a failed
+ * launch or a timeout may come after it stopped the app.
+ */
+const RESTART_STAGES_BEFORE_STOP: ReadonlySet<string> = new Set([
+  "ios_launch_url_app_container",
+  "ios_launch_url_info_plist",
+  "ios_launch_url_scheme_approval",
+  "ios_launch_url_helper_arguments",
+  "ios_launch_url_helper_device_not_found",
+  "ios_launch_url_helper_device_not_booted",
+  "ios_launch_url_helper_device_set_not_found",
+  "android_restart_url_not_taken",
+  "android_launch_url_not_installed",
+]);
+
+/**
+ * A sub-tool failed before it acted, anywhere in the cause chain: it refused
+ * its input (`InvalidToolInputError`), refused a `url` on apksim, or failed at
+ * one of {@link RESTART_STAGES_BEFORE_STOP}.
+ */
+export function failedBeforeActing(err: unknown): boolean {
+  return (
+    findInCauseChain(err, (e) => {
+      if (e instanceof InvalidToolInputError) return true;
+      if (!(e instanceof FailureError)) return false;
+      const signal = getFailureSignal(e);
+      return (
+        signal?.error_code === FAILURE_CODES.APKSIM_TOOL_UNSUPPORTED ||
+        RESTART_STAGES_BEFORE_STOP.has(signal?.failure_stage ?? "")
+      );
+    }) !== undefined
+  );
+}
+
+/**
  * Execute a `launch` step: start the app from a clean state — terminate and
  * relaunch via `restart-app`, so a copy left running by a prior run can't leak
  * state in — then settle and wait for the platform's flow tree source to serve
@@ -624,6 +816,24 @@ async function runLaunch(state: ExecState, app: Launch): Promise<DirectiveOutcom
       reason: `no app id declared for platform "${authoringPlatform(device.platform)}" — add a launch entry for it`,
     };
   }
+  const key = authoringPlatform(device.platform);
+  // A `native` entry can carry a URL to a platform that cannot start an app
+  // with one, and an Argent Cloud simulator reads the `ios` entry. restart-app
+  // refuses these too; this names the launch entry to change instead of the
+  // tool's parameter. Nothing is stopped yet.
+  const url = appLaunchUrl(app, device.platform);
+  const noUrlOn =
+    url !== undefined && urlLaunchUnsupported(device.platform)
+      ? URL_LAUNCH_REFUSAL[device.platform]
+      : undefined;
+  if (noUrlOn !== undefined) {
+    return {
+      ok: false,
+      reason:
+        `launch with a url is not supported on ${noUrlOn.name}. ${URL_LAUNCH_SUPPORTED} ` +
+        noUrlOn.fix,
+    };
+  }
   // The previous app is terminating and the new one has not started, so a
   // failed or aborted launch must not leave the old target behind.
   const before = { treeTarget: state.treeTarget, appStarted: state.appStarted };
@@ -631,7 +841,6 @@ async function runLaunch(state: ExecState, app: Launch): Promise<DirectiveOutcom
   state.appStarted = true;
   // An `{ app, args }` entry's args reach only its own platform. A Mac app
   // declared without args gets none, not the arguments of its last start.
-  const key = authoringPlatform(device.platform);
   const launchArgs =
     key === "ios"
       ? appLaunchArgs(app, "ios")
@@ -643,11 +852,19 @@ async function runLaunch(state: ExecState, app: Launch): Promise<DirectiveOutcom
     restart = await invokeOnDevice(env, "restart-app", {
       bundleId,
       ...(launchArgs ? { launchArgs } : {}),
+      ...(url !== undefined ? { url } : {}),
     });
   } catch (err) {
     // A cancellation makes the sub-tool reject; that rejection is the abort,
     // not an app failure, so it must not be attributed to restart-app.
     if (signal?.aborted) return ABORTED_OUTCOME;
+    // restart-app failed before it stopped anything, so the app in front is
+    // the one before.
+    if (failedBeforeActing(err)) {
+      state.treeTarget = before.treeTarget;
+      state.appStarted = before.appStarted;
+      return { ok: false, reason: `restart-app failed: ${errMsg(err)}` };
+    }
     // It may have stopped the app before it failed.
     return {
       ok: false,
@@ -672,11 +889,9 @@ async function runLaunch(state: ExecState, app: Launch): Promise<DirectiveOutcom
   if (signal?.aborted) return ABORTED_OUTCOME;
   if (gate) return { ok: false, reason: gate, acted: `restarted ${bundleId}` };
   state.treeTarget = { bundleId };
-  // A Mac app's note: argent force-quit its own copy, or the new process
-  // showed no window in time. An Android app's note: Android stopped waiting
-  // before the app drew its first frame. The launch worked either way.
+  // The launch worked; its note says how (see launchNoteWarning).
   const warnings = [
-    (restart as { note?: string } | null)?.note,
+    launchNoteWarning("restart-app", { bundleId, url }, restart, device),
     networkCaptureWarning(state, bundleId, restart),
   ];
   // Host mode only: in client mode `projectRoot` is a path on the client, which
@@ -1723,7 +1938,7 @@ export function createRunFlowTool(
     id: "e2e-execute",
     description: `Run a saved YAML e2e test end to end. Use when replaying a recorded path or regression. Choose exactly one e2e test source, \`name\` or \`e2e_test_path\`. Use \`e2e-start-recording\` to author a test.
 Returns \`ok\` and a per-step report, or a notice if a fragment's prerequisite still needs acknowledgment. A main-step failure skips later main steps and runs cleanup. Check \`shutdownFailed\` for failed cleanup. A false \`when:\` guard can skip steps in a successful run.
-Fails before the first step if the YAML is invalid, a required device cannot be selected, or link validation fails. Over a link, the client uploads the test, fragments, baselines, and eligible PNG, YAML, and audio file arguments with absolute paths. Scripts and directory arguments require a run without a link.`,
+Fails before the first step if a recording of the test is still open (call \`e2e-finish-recording\` first), the YAML is invalid, a required device cannot be selected, or link validation fails. Over a link, the client uploads the test, fragments, baselines, and eligible PNG, YAML, and audio file arguments with absolute paths. Scripts and directory arguments require a run without a link.`,
     zodSchema,
     aliases: ["flow-execute"],
     destructive: true,
@@ -1741,6 +1956,10 @@ Fails before the first step if the YAML is invalid, a required device cannot be 
       const runStartedAt = Date.now();
       const signal = ctx?.signal;
       const root = await readRootTest(params, ctx);
+      // First, so no device is resolved or booted, and before the dispatch of
+      // an older file to the version 2 runner below.
+      const recordingOpen = await openRecordingRefusal(root, ctx);
+      if (recordingOpen) throw preflightFailure(recordingOpen);
       const { filePath, flowName, viaUpload, shadowed, canonicalPath, project } = root;
       const clientProject = root.client?.project;
       const warning = shadowed ? { warning: e2eShadowWarning(filePath, shadowed) } : {};
@@ -1794,7 +2013,8 @@ Fails before the first step if the YAML is invalid, a required device cannot be 
       resolveScriptEnv(runVars, params.project_root, ctx?.clientSecrets);
       // Every var is known now, so a reference to one nobody sets is an
       // authoring mistake, refused before step 1 rather than halfway through.
-      const unsetVar = unsetVarRefusal(flow, flowName, mergeScriptEnv(flow.vars, runVars));
+      const runFileVars = mergeScriptEnv(flow.vars, runVars);
+      const unsetVar = unsetVarRefusal(flow, flowName, runFileVars);
       if (unsetVar) throw preflightFailure(unsetVar);
       // A nested run continues the run stack of the flows that run it
       // (`ctx.flowStack`, from the `tool:` step that started it), so the cycle
@@ -1883,6 +2103,14 @@ Fails before the first step if the YAML is invalid, a required device cannot be 
       // The device the run STARTS on — `state.device` moves when a chromium
       // launch boots one, so the status-bar restore below must not follow it.
       const device = resolved.device;
+      // The device decides which launch entry runs, and so which launch url
+      // vars the run needs: the check above counted only those every entry needs.
+      const unsetLaunchVar =
+        device && unsetVarRefusal(flow, flowName, runFileVars, device.platform);
+      if (unsetLaunchVar) {
+        if (resolved.booted) await teardownBootedChromium(registry, resolved.booted);
+        throw preflightFailure(unsetLaunchVar);
+      }
       let endClaim: (() => void) | undefined;
       try {
         endClaim =
@@ -2725,7 +2953,12 @@ async function execSteps(state: ExecState, steps: FlowStep[], scope: StepScope):
     if (typesSecret(step)) state.secret.typed = true;
     let leaf: typeof step;
     try {
-      leaf = resolveStepReferences(step, state.output.doc, scopeVars(state, scope));
+      leaf = resolveStepReferences(
+        step,
+        state.output.doc,
+        scopeVars(state, scope),
+        state.device?.platform
+      );
       if (typesSecret(leaf)) state.secret.typed = true;
     } catch (err) {
       if (!(err instanceof StepReferenceError)) throw err;
@@ -2976,7 +3209,12 @@ async function execWhenStep(
   const inner = childScope(scope);
   let step: typeof authored;
   try {
-    step = resolveStepReferences(authored, state.output.doc, scopeVars(state, scope));
+    step = resolveStepReferences(
+      authored,
+      state.output.doc,
+      scopeVars(state, scope),
+      state.device?.platform
+    );
   } catch (err) {
     if (!(err instanceof StepReferenceError)) throw err;
     pushReport(state, { ...unresolved, status: "error", reason: escapeInline(err.message) });
@@ -3002,7 +3240,10 @@ async function execWhenStep(
     const platform = authoringPlatform(guardEnv.device.platform);
     met = platform === step.condition.platform;
   } else {
-    const probe = await probeWhenCondition(deviceEnv(state), step.condition);
+    const probe = await probeWhenCondition(
+      { ...deviceEnv(state), recording: scope.recording },
+      step.condition
+    );
     // The guard's warning (a cut tree) rides its marker, whatever the verdict.
     if (probe.warning !== undefined) guardWarning = { warning: probe.warning };
     if (probe.aborted) {
@@ -3107,7 +3348,8 @@ async function execRunStep(
   const unsetVar = fragmentUnsetVarProblem(
     fragment,
     target,
-    mergeScriptEnv(fileVars, state.runVars)
+    mergeScriptEnv(fileVars, state.runVars),
+    state.device?.platform
   );
   if (unsetVar) return fail(unsetVar);
 
@@ -3203,6 +3445,36 @@ async function runScriptStep(
       : { ...outcome, reason: oneLineReason(outcome.reason) }),
     ...actedOf(state, acted ? "ran its script" : undefined),
   };
+}
+
+/**
+ * Runs a `tool:` step's tool. With a `receiver` (see {@link pinnedUrlReceiver})
+ * the call goes to that app first; when the app does not take the link or is
+ * not installed, the step runs again as the file wrote it, unless the run was
+ * cancelled. `routedTo` names the app only when the routed call returned.
+ */
+async function invokeToolStep(
+  state: ExecState,
+  toolName: string,
+  args: Record<string, unknown>,
+  extra: Parameters<typeof invokeSubTool>[4],
+  receiver: string | undefined
+): Promise<{ result: unknown; routedTo?: string }> {
+  const { registry, ctx, signal } = state;
+  if (!receiver) return { result: await invokeSubTool(registry, ctx, toolName, args, extra) };
+  try {
+    const result = await invokeSubTool(
+      registry,
+      ctx,
+      toolName,
+      { ...args, bundleId: receiver },
+      extra
+    );
+    return { result, routedTo: receiver };
+  } catch (err) {
+    if (signal?.aborted || !sendAsWritten(err)) throw err;
+    return { result: await invokeSubTool(registry, ctx, toolName, args, extra) };
+  }
 }
 
 type LeafStep = Exclude<FlowStep, BlockStep | { kind: "run" }>;
@@ -3327,7 +3599,7 @@ async function execLeafStep(
     target: stepTarget(step),
     ...depthOf(scope),
   } as const;
-  const { registry, ctx, device, signal } = state;
+  const { registry, device, signal } = state;
 
   switch (step.kind) {
     case "echo":
@@ -3487,7 +3759,7 @@ async function execLeafStep(
       // the cleanup-flow case `bindDeviceArgs` guards by keeping whatever the
       // recording scoped — as it does with a device resolved, unless the caller
       // named it.
-      const args = bindDeviceArgs(
+      let args = bindDeviceArgs(
         registry,
         step.name,
         device?.id ?? "",
@@ -3548,14 +3820,28 @@ async function execLeafStep(
           nestedRunArgs(state, step.name, args)
         );
         invoked = true;
-        const result = await invokeSubTool(registry, ctx, step.name, prepared.args, {
+        const invokeExtra = {
           ...(prepared.fileInputs ? { fileInputs: prepared.fileInputs } : {}),
           // The two tools that can start a nested run continue this run's
           // stack, so a flow that runs itself stops at the cycle guard.
           ...(FLOW_STARTING_TOOLS.has(canonicalToolId(step.name))
             ? { flowStack: scope.runStack, flowSecret: state.secret }
             : {}),
-        });
+        };
+        const { result, routedTo } = await invokeToolStep(
+          state,
+          step.name,
+          prepared.args,
+          invokeExtra,
+          pinnedUrlReceiver(step.name, prepared.args, device, state.treeTarget?.bundleId)
+        );
+        if (routedTo) args = { ...args, bundleId: routedTo };
+        // A tool may resolve once the run is cancelled, with its check cut
+        // short: the in-front wait of a link returns without a verdict. That
+        // is the abort, as the catch below reports it, not a pass.
+        if (signal?.aborted) {
+          return { ...base, status: "skip", tool: step.name, reason: ABORTED_OUTCOME.reason };
+        }
         // A tool that reports its failure in a result it returns instead of
         // throwing would otherwise count as a passing step (#606).
         const verdict = toolResultVerdict(step.name, result);
@@ -3591,6 +3877,9 @@ async function execLeafStep(
           // A launch in the nested run updates the record, not this run's device.
           refreshMacosDeviceKind(state);
         }
+        // The app's news, by the rule `launch` uses.
+        const note = launchNoteWarning(step.name, args, result, device);
+        if (note) warning = warning ? `${note} ${warning}` : note;
         return {
           ...base,
           status: "pass",
@@ -3614,7 +3903,11 @@ async function execLeafStep(
           prepared?.args ?? args,
           step.args ?? {}
         );
-        const reason = reframed ?? errMsg(err);
+        const reason =
+          reframed ??
+          (err instanceof ToolNotFoundError && err.toolId === step.name
+            ? unknownToolMessage(step.name, callableToolIds(registry))
+            : errMsg(err));
         // An argument the tool refused, by its schema or before its work, ran
         // nothing. A finer input code (a character the keyboard cannot type)
         // may come after a part of the work.

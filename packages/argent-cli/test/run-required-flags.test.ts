@@ -100,6 +100,9 @@ describe("argent run input validation", () => {
     expect(stderr()).toContain("Error: missing required flags --udid, --x, --y");
     expect(stdout()).toContain("argent run gesture-tap [flags]");
     expect(stdout()).toContain("--udid <value>");
+    expect(Math.min(...errorSpy.mock.invocationCallOrder)).toBeGreaterThan(
+      Math.max(...logSpy.mock.invocationCallOrder)
+    );
     expect(telemetryMock.track).toHaveBeenCalledWith(
       "cli:run_fail",
       expect.objectContaining({
@@ -131,6 +134,16 @@ describe("argent run input validation", () => {
   it("accepts required fields split across --args and flags", async () => {
     await invoke(["gesture-tap", "--udid", "X", "--args", '{"x":0.5,"y":0.5}']);
     expect(toolsClientMock.callTool).toHaveBeenCalledTimes(1);
+  });
+
+  it("lets a flag override the same field in --args", async () => {
+    await invoke(["gesture-tap", "--args", '{"udid":"X","x":0.5,"y":0.5}', "--x", "0.9"]);
+
+    expect(toolsClientMock.callTool).toHaveBeenCalledWith("gesture-tap", {
+      udid: "X",
+      x: 0.9,
+      y: 0.5,
+    });
   });
 
   it("reports only the fields still missing after --args is merged", async () => {

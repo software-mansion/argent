@@ -11,7 +11,10 @@ import type { z } from "zod";
 import { Registry, ServiceState, TypedEventEmitter, zodObjectToJsonSchema } from "@argent/registry";
 import type { ServiceEvents } from "@argent/registry";
 import { createStopSimulatorServerTool } from "../src/tools/simulator/stop-simulator-server";
-import { createStopAllSimulatorServersTool } from "../src/tools/simulator/stop-all-simulator-servers";
+import {
+  createStopAllSimulatorServersTool,
+  stopDeviceServices,
+} from "../src/tools/simulator/stop-all-simulator-servers";
 import { stopMetroTool } from "../src/tools/simulator/stop-metro";
 import {
   forgetJsCapturesOf,
@@ -684,6 +687,22 @@ describe("stop-all-simulator-servers device scoping", () => {
     expect(result).toEqual({ stopped: [`NativeDevtools:${MINE}:tcp`] });
     expect(registry.disposeService).toHaveBeenCalledOnce();
     expect(registry.disposeService).toHaveBeenCalledWith(`NativeDevtools:${MINE}:tcp`);
+  });
+
+  it("stops the services of an ext: device when handing over its native id", async () => {
+    const viaExt = "ext:acme-1:emulator-5556";
+    const services = new Map([
+      [`SimulatorServer:${viaExt}`, { state: ServiceState.RUNNING, dependents: [] }],
+      [`AndroidDevtools:${viaExt}`, { state: ServiceState.RUNNING, dependents: [] }],
+      ["AndroidDevtools:ext:acme-1:emulator-5558", { state: ServiceState.RUNNING, dependents: [] }],
+    ]);
+    const registry = createMockRegistry(services);
+
+    await stopDeviceServices(registry, "emulator-5556");
+
+    expect(registry.disposeService).toHaveBeenCalledTimes(2);
+    expect(registry.disposeService).toHaveBeenCalledWith(`SimulatorServer:${viaExt}`);
+    expect(registry.disposeService).toHaveBeenCalledWith(`AndroidDevtools:${viaExt}`);
   });
 
   it("matches a device id that itself contains a colon (wireless adb serial)", async () => {

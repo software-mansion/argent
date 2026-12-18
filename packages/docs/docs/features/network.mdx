@@ -9,7 +9,7 @@ sidebar_custom_props:
 
 # Network inspection
 
-Argent lets your agent see the HTTP requests that your app sends and the responses that it gets. The agent finds a failed request without your help, and checks that an action sends the right data. Your agent can:
+Your agent sees the HTTP requests that your app sends and the responses that it gets. Your agent can:
 
 - [See every request](#read-a-request) with its URL, status, duration, headers, and body.
 - [Capture JavaScript and native requests](#what-argent-captures) on iOS simulators, Android, Mac apps, Chromium, and Electron.
@@ -27,45 +27,41 @@ Argent lets your agent see the HTTP requests that your app sends and the respons
 ## What Argent captures
 
 - **React Native**: The JavaScript requests of the app, from `fetch`, `XMLHttpRequest`, and libraries such as Axios. The app must be a development build that is connected to Metro.
-- **iOS simulators and Mac apps**: The native requests from URLSession and NSURLConnection, also the requests of native modules and SDKs. Argent does not capture background transfers, web views, or the networking of Flutter apps.
-- **Android**: The OkHttp requests of a debuggable app. Android 9 and later give full coverage. Android 8 has [limited coverage](/docs/reference/tools#native-network-capture-on-android).
+- **iOS simulators and Mac apps**: The native requests from URLSession and NSURLConnection, also those of native modules and SDKs. Argent does not capture background transfers, web views, or the networking of Flutter apps.
+- **Android**: The OkHttp requests of a debuggable app. Android 8 has [limited coverage](/docs/reference/tools#native-network-capture-on-android).
 - **Chromium and Electron**: All requests of the active tab, also images, scripts, and styles.
 
-Argent reads HTTPS traffic without a proxy or a certificate. In a React Native app, one request can show in both the JavaScript log and the native log. An empty log means that the selected capture saw no request. Other kinds of traffic can still go out. Argent does not capture the traffic of physical iPhones.
+Argent reads HTTPS traffic without a proxy or a certificate. In a React Native app, one request can show in both the JavaScript log and the native log. Argent does not capture the traffic of physical iPhones.
 
 ## Capture the requests
 
-Ask the agent to start the capture and then do the action that sends the requests. The agent then reads the log. On iOS simulators, Android, and Mac apps, the agent can capture the JavaScript requests, the native requests, or both. On Vega (Fire TV), the agent starts the capture when it reads the log for the first time. In Chromium and Electron, Argent records the requests from the moment it connects to the page.
+Ask the agent to start the capture and then do the action that sends the requests. The agent then reads the log. On iOS simulators, Android, and Mac apps, the agent can capture the JavaScript requests, the native requests, or both.
 
-A reload of the JavaScript or a restart of the app clears the JavaScript log. Ask the agent to start the capture again before you repeat the action. The capture can miss the requests that the app sends at startup. For startup traffic, read the notes for [Android](/docs/reference/tools#native-network-capture-on-android) and for [iOS and Mac apps](/docs/reference/tools#native-network-capture-on-ios-and-mac-apps) first.
-
-When the agent stops the capture, the requests that Argent recorded stay in the log. On Android, the agent must read the bodies of native requests before it stops the capture. Native capture can change the timings of a profile. Before you [profile the app](/docs/features/profiling), ask the agent to stop the capture and restart the app.
+- A reload of the JavaScript or a restart of the app clears the JavaScript log. Start the capture again before you repeat the action.
+- The capture can miss the requests that the app sends at startup. See the notes for [Android](/docs/reference/tools#native-network-capture-on-android) and for [iOS and Mac apps](/docs/reference/tools#native-network-capture-on-ios-and-mac-apps).
+- Native capture changes the timings of a profile. Before you [profile the app](/docs/features/profiling), ask the agent to stop the capture and restart the app.
 
 ## Read a request
 
-The agent reads the URL, the status, the duration, the headers, and the bodies of a request. For a native request, the agent also sees each redirect before the final response. Argent shows a preview of a large body.
+The agent reads the URL, the status, the duration, the headers, and the bodies of a request, and each redirect of a native request. Read a body before the app exits or restarts.
 
-Argent hides the values of sensitive headers. When you give Argent a [secret](/docs/reference/configuration#secrets), the agent sees a placeholder such as `{{secret:APP_PASSWORD}}` in place of its value. Other credentials still show (for example, a token that the server sends). Treat the log as app data.
+On Android, read the bodies of native requests that you need before you stop the capture. After the capture stops, the requests stay in the log, but their bodies can become unavailable, even while the app still runs.
 
-Argent keeps a recent history of requests. If you need the body of a native request for a comparison, ask the agent to read it before the app exits or restarts.
+Argent hides the values of sensitive headers and of your [secrets](/docs/reference/configuration#secrets). Other credentials still show (for example, a token that the server sends), so treat the log as app data.
 
 ## Wait for a request
 
-Ask the agent to check that an action sends the expected request. For example, the agent checks that a tap on Sign In sends a POST request and gets a successful response. The agent starts the capture before the action, so it finds the response also when the response was fast. If no request matches, Argent shows the requests with a different status or URL.
-
-The agent can also check a header, the request body, or the response body (for example, the analytics consent in the token of a request). To check for unwanted traffic, the agent can confirm that no request goes out for a time (for example, no analytics request in the 10 seconds after the user turns off consent).
-
-You can add these checks to an [e2e test](/docs/features/e2e).
+Ask the agent to check that an action sends the expected request (for example, a tap on Sign In sends a POST request and gets a successful response). The agent can also check a header or a body, or confirm that no request goes out for a time (for example, no analytics request after the user turns off consent). If no request matches, Argent shows the near matches. You can add these checks to an [Argent E2E](/docs/features/e2e) test.
 
 ## Test a slow or offline network
 
 Ask the agent to make the network slow or to go offline. Then check the loading states, the retries, and the error messages of your app.
 
-- **iOS simulators**: Argent adds a delay, limits the speed, or goes offline for the requests of one app. While Argent controls or captures the requests, the app does not use its HTTP cache.
-- **Android emulators**: Argent adds a delay or limits the speed of the traffic that uses the system proxy. Offline mode turns off Wi-Fi and mobile data. Offline mode stays on after Argent stops, so ask the agent to restore the network after the test. An emulator with Ethernet, such as Android TV, cannot go offline.
-- **Chromium and Electron**: Argent adds a delay, limits the speed, or goes offline for the page in the active tab.
+- **iOS simulators, local or on Argent Cloud**: Argent adds a delay, limits the speed, or goes offline for one app.
+- **Android emulators**: Argent adds a delay or limits the speed of the traffic that uses the system proxy. Offline mode stays on after the test, so ask the agent to restore the network. An emulator with Ethernet, such as Android TV, cannot go offline.
+- **Chromium and Electron**: Argent adds a delay, limits the speed, or goes offline for the active tab.
 
-Argent cannot change the network of Mac apps, Vega apps, physical devices, or Argent Cloud simulators. For the details of each platform, see the [network conditions reference](/docs/reference/tools#network-conditions).
+Argent cannot change the network of Mac apps, Vega apps, or physical devices. See the [network conditions reference](/docs/reference/tools#network-conditions).
 
 ## Example instructions
 
@@ -74,9 +70,4 @@ Argent cannot change the network of Mac apps, Vega apps, physical devices, or Ar
 - “Check that the app sends no analytics request after I turn off consent.”
 - “Slow down the network and show me the loading state of the feed.”
 
-## Learn more
-
-- [Tools reference](/docs/reference/tools#network-capture-on-ios-android-and-mac-apps) for the capture options and the limits of each platform.
-- [Debugging](/docs/features/debugging) for console logs, app state, and the component tree.
-- [Record and replay e2e tests](/docs/features/e2e) to repeat a network check on each run.
-- [Profiling](/docs/features/profiling) for slow screens, UI hangs, and memory leaks.
+The [tools reference](/docs/reference/tools#network-capture-on-ios-android-and-mac-apps) lists the capture options and the limits of each platform.

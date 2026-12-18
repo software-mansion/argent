@@ -63,7 +63,8 @@ export function makeIosDeviceImpl(
         );
       }
 
-      // Empty request is a documented no-op. Return before resolving the runner.
+      // The schema refuses an empty request, but `{{secret:NAME}}` with an empty
+      // value passes it and resolves to "" here: return before resolving the runner.
       if (!params.text && !key && !params.clear) {
         return {
           typed: "",

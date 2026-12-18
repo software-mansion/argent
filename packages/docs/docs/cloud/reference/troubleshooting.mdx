@@ -9,15 +9,16 @@ sidebar_custom_props:
 
 # Troubleshooting
 
-The CLI prints `error: <message>` on stderr and exits with code `1`. When the CLI has advice, it prints a second line that starts with two spaces: `  hint: <advice>`.
+For client errors, the CLI prints `error: <message>` on stderr and exits with code `1`. For usage errors, the CLI exits with code `2`. See [Exit codes](/docs/cloud/reference/cli#exit-codes). When the CLI has advice, it prints a second line that starts with two spaces: `  hint: <advice>`.
 
 ## Error messages
 
 | Message                                                                                                         | Cause                                                                                                                                | Action                                                                                                                                                                                                                        |
 | --------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `not logged in`                                                                                                 | The daemon holds no login token                                                                                                      | Run `argent cloud login`. If you need an iOS session, run `argent cloud acquire --platform ios`                                                                                                                               |
+| `not logged in`                                                                                                 | The CLI has no active login and cannot restore a saved sign-in                                                                       | Run `argent cloud login`. If you need an iOS session, run `argent cloud acquire --platform ios`                                                                                                                               |
 | `your session is no longer valid`                                                                               | The login token expired, the API key changed, or your saved sign-in ended                                                            | Run `argent cloud login`. If you need an iOS session, run `argent cloud acquire --platform ios`                                                                                                                               |
-| `authentication failed: <detail>`                                                                               | The server rejected the API key or the saved sign-in                                                                                 | If you use an API key, check `ARGENT_CLOUD_API_KEY`. If you use your account, run `argent cloud login` and sign in again                                                                                                      |
+| `no credential in CI: pass --api-key <KEY> or set ARGENT_CLOUD_API_KEY`                                         | A nonempty `CI` variable disables browser sign-in, even with `CI=false`. Without a credential, `login` exits with code `2`           | In CI, supply a credential such as an API key through a secret. Outside CI, unset `CI` and run `argent cloud login` again                                                                                                     |
+| `authentication failed: <detail>`                                                                               | The server rejected a credential, you denied the sign-in, or the request expired                                                     | For a browser sign-in, run `argent cloud login` again, even if the hint mentions an API key. For an API-key login, check `ARGENT_CLOUD_API_KEY`                                                                               |
 | `client/server protocol mismatch: <detail>`                                                                     | The CLI version is too old for the server                                                                                            | If you use Argent, run `argent update`. If you use the standalone CLI, install the latest release of `argent-cloud`. If the CLI that Argent includes does not update, see the symptoms below                                  |
 | `no simulator is available right now`                                                                           | All of your team’s sessions are busy                                                                                                 | Run `argent cloud acquire` with `--timeout <SECS>` to wait for a free session                                                                                                                                                 |
 | `you no longer hold a machine`                                                                                  | The daemon or the server released the session (for example, after the idle timeout)                                                  | Run `argent cloud acquire` to reserve a session. To switch to a session that you still hold, run `argent cloud attach <MACHINE_ID>`                                                                                           |
@@ -37,6 +38,8 @@ The CLI prints `error: <message>` on stderr and exits with code `1`. When the CL
 | `no sim-router URL: pass --server <URL> or set ARGENT_CLOUD_URL`                                                | This CLI build has no server URL                                                                                                     | Use an official release of the CLI, or pass `--server <URL>`                                                                                                                                                                  |
 
 ## Symptoms
+
+**`argent cloud login` prints a link and exits with code `3`.** The daemon waits for browser approval. Open the link and check that the confirmation codes match. Click **Allow** within 10 minutes of the request. Run `argent cloud status --json`. If the output contains `pending_login`, wait a few seconds and check again. See [Sign in through an agent](/docs/cloud/fundamentals/installation#sign-in-through-an-agent-without-a-terminal).
 
 **`acquire` waits in the queue.** All of your team’s sessions are in use. Wait for a session. To limit the wait, run `argent cloud acquire --timeout <SECS>`. To exit immediately when no session is free, run `argent cloud acquire --no-wait`. Run `argent cloud list` to check whether you hold a session yourself.
 
@@ -60,7 +63,13 @@ Argent does not use the standalone CLI. Both CLIs use the same daemon, so they s
 
 On a computer where the CLI has no build, such as Windows or macOS on Intel, Argent shows no hosted simulators. Run `argent cloud --version` to see the reason. See [Argent](/docs/cloud/integrations/argent).
 
-**The CLI that Argent includes does not update.** `argent update` updates Argent. When Argent is already the newest release, the command also updates the CLI. The command installs the newest CLI release in the `argent-cloud` version range that Argent allows. The command does not update the CLI in these cases:
+**The daemon released the session while a test ran.** The idle timeout expired because no CLI command ran for 15 minutes. Run `argent cloud keepalive <TIME>` while the test runs, or increase `ARGENT_CLOUD_IDLE_TIMEOUT_SECS`. See [Sessions and limits](/docs/cloud/reference/sessions).
+
+**Maestro or Appium cannot start the test runner.** Read the log of the `xcodebuild` process: `xctest_runner_*.log` for Maestro, or the Appium server log with `appium:showXcodeLog: true`. The shim writes its steps there. See [Maestro](/docs/cloud/integrations/test-frameworks/maestro) and [Appium](/docs/cloud/integrations/test-frameworks/appium).
+
+## The CLI that Argent includes does not update {#cli-update}
+
+`argent update` updates Argent. When Argent is already the newest release, the command also updates the CLI. The command installs the newest CLI release in the `argent-cloud` version range that Argent allows. The command does not update the CLI in these cases:
 
 - You installed Argent in a project. The lockfile of the project sets the CLI version. Update `argent-cloud` with your package manager, or update Argent.
 - A newer Argent release is available. `argent update` installs that release and its CLI first. To get a newer CLI in the version range, run `argent update` again.
@@ -71,7 +80,3 @@ On a computer where the CLI has no build, such as Windows or macOS on Intel, Arg
 - `argent update` runs without a terminal and without `--yes`. Run `argent update --yes --global`.
 
 Run `argent cloud --version` to see the version of the CLI that Argent runs.
-
-**The daemon released the session while a test ran.** The idle timeout expired because no CLI command ran for 15 minutes. Run `argent cloud keepalive <TIME>` while the test runs, or increase `ARGENT_CLOUD_IDLE_TIMEOUT_SECS`. See [Sessions and limits](/docs/cloud/reference/sessions).
-
-**Maestro or Appium cannot start the test runner.** Read the log of the `xcodebuild` process: `xctest_runner_*.log` for Maestro, or the Appium server log with `appium:showXcodeLog: true`. The shim writes its steps there. See [Maestro](/docs/cloud/integrations/maestro) and [Appium](/docs/cloud/integrations/appium).

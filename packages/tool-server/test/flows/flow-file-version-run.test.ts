@@ -144,7 +144,7 @@ function axTree(foregroundApp: string): AXTreeResponse {
 }
 
 /** What `getFullHierarchy` returns: the ready row, an empty field and a VH-only view. */
-function viewHierarchy() {
+function viewHierarchy(emailFocused = false) {
   const at = (r: typeof ROW) => ({
     x: r.x * 400,
     y: r.y * 800,
@@ -160,7 +160,12 @@ function viewHierarchy() {
         windowFrame: full,
         children: [
           { className: "RCTView", identifier: "ready", label: "Ready", windowFrame: at(ROW) },
-          { className: "UITextField", identifier: "email", windowFrame: at(FIELD) },
+          {
+            className: "UITextField",
+            identifier: "email",
+            windowFrame: at(FIELD),
+            ...(emailFocused ? { firstResponder: true } : {}),
+          },
           { className: "RCTView", identifier: "vh-only", windowFrame: at(AX_ROW) },
         ],
       },
@@ -174,6 +179,12 @@ interface Device {
   services: string[];
   /** Native devtools calls, as `<method>:<arg>`. */
   native: string[];
+  /** The arguments of each `restart-app` call. */
+  restarts: Record<string, unknown>[];
+  /** The args of each `keyboard` call. */
+  keyboard: Record<string, unknown>[];
+  /** The args of each `open-url` call. */
+  opens: Record<string, unknown>[];
 }
 
 function device(
@@ -181,9 +192,19 @@ function device(
     nativeDevtoolsDown?: boolean;
     /** Native devtools connects this long after each launch. */
     connectAfterMs?: number;
+    /** When the email field holds focus: from the start, or once a tap lands. */
+    emailFocus?: "always" | "after-tap";
   } = {}
 ): Device {
-  const d: Device = { services: [], native: [], registry: undefined as unknown as Registry };
+  const d: Device = {
+    services: [],
+    native: [],
+    restarts: [],
+    keyboard: [],
+    opens: [],
+    registry: undefined as unknown as Registry,
+  };
+  let tapped = false;
   let foreground = APP;
   let launchedAt = Date.now();
   const since = (ms = 0) => Date.now() - launchedAt >= ms;
@@ -210,7 +231,9 @@ function device(
       if (method === "ViewHierarchy.hitTestPoints") {
         return { results: (params?.points ?? []).map(() => ({ self: true })), controls: [] };
       }
-      return viewHierarchy();
+      return viewHierarchy(
+        opts.emailFocus === "always" || (opts.emailFocus === "after-tap" && tapped)
+      );
     },
   };
   d.registry = {
@@ -237,6 +260,10 @@ function device(
       if (id === "e2e-execute") {
         return createRunFlowTool(d.registry).execute({}, args as never, options as never);
       }
+      if (id === "restart-app") d.restarts.push(args);
+      if (id === "gesture-tap") tapped = true;
+      if (id === "keyboard") d.keyboard.push(args);
+      if (id === "open-url") d.opens.push(args);
       if ((id === "restart-app" || id === "launch-app") && typeof args.bundleId === "string") {
         foreground = args.bundleId;
         launchedAt = Date.now();
@@ -402,6 +429,26 @@ describe("the launch gate", () => {
     expect(axGateReads).toBe(0);
   });
 
+  // A launch url works in every file version, so the runner from before
+  // version 3 passes it too.
+  it.each([
+    [LOCAL, "version-2"],
+    [ANDROID, "current"],
+  ])("starts the app with the url of a version 2 file on %s", async (id, runner) => {
+    const url = "acme://scenario/split?a=1&b=2";
+    await writeFlow("flow", 2, [
+      { kind: "launch", app: { ios: { app: APP, url }, android: { app: APP, url } } },
+      READY,
+    ]);
+    const d = device();
+
+    const result = await run(d, id);
+
+    expect(statuses(result)).toEqual(["launch:pass", "assert:pass"]);
+    expect(runners).toEqual([runner]);
+    expect(d.restarts).toEqual([expect.objectContaining({ bundleId: APP, url })]);
+  });
+
   it("waits for the foreground app in a version 3 file", async () => {
     await writeFlow("flow", 3, [{ kind: "launch", app: APP }, READY]);
     const d = device();
@@ -411,6 +458,34 @@ describe("the launch gate", () => {
     expect(statuses(result)).toEqual(["launch:pass", "assert:pass"]);
     expect(axGateReads).toBeGreaterThan(0);
     expect(d.native).not.toContain(`ViewHierarchy.getFullHierarchy:${APP}`);
+  });
+});
+
+describe("`type` with `clear` on the runner from before version 3", () => {
+  it("clears the field the tap focused", async () => {
+    await writeFlow("flow", 2, [
+      { kind: "type", into: { identifier: "email" }, text: "Ada", clear: true, submit: false },
+    ]);
+    const d = device({ emailFocus: "after-tap" });
+
+    const result = await run(d, LOCAL);
+
+    expect(statuses(result)).toEqual(["type:pass"]);
+    expect(runners[0]).toBe("version-2");
+    expect(d.keyboard).toEqual([{ text: "Ada", clear: true, udid: LOCAL }]);
+  });
+
+  it("fails without clearing when another field keeps focus", async () => {
+    await writeFlow("flow", 2, [
+      { kind: "type", into: { identifier: "ready" }, text: "Ada", clear: true },
+    ]);
+    const d = device({ emailFocus: "always" });
+
+    const result = await run(d, LOCAL);
+
+    expect(statuses(result)).toEqual(["type:fail"]);
+    expect(result.steps[0]!.reason).toMatch(/^the tap on id="ready" left focus on .*id=email/);
+    expect(d.keyboard).toEqual([]);
   });
 });
 
@@ -472,6 +547,27 @@ describe("a file run by another", () => {
     expect(result.steps[0]!.reason).toBe(
       "new.yaml uses `scroll-to.from`, so it needs `version: 3` at the top of the e2e test that runs it"
     );
+  });
+
+  // The test that runs picks the runner, and only the version 3 runner sends
+  // the link to the launched app.
+  it("sends a fragment's `tool: open-url` link to the launched app only under a version 3 test", async () => {
+    const openUrl: Step = { kind: "tool", name: "open-url", args: { url: "acme://orders/7" } };
+    await writeFlow("old", 2, [openUrl]);
+    await writeFlow("new", 3, [openUrl]);
+    await writeFlow("flow", 3, [{ kind: "launch", app: APP }, runStep("old")]);
+    await writeFlow("old-flow", 2, [{ kind: "launch", app: APP }, runStep("new")]);
+    const current = device();
+    const old = device();
+
+    expect(statuses(await run(current, LOCAL))).toEqual(["launch:pass", "run:pass", "tool:pass"]);
+    expect(statuses(await run(old, LOCAL, "old-flow"))).toEqual([
+      "launch:pass",
+      "run:pass",
+      "tool:pass",
+    ]);
+    expect(current.opens).toEqual([expect.objectContaining({ bundleId: APP })]);
+    expect(old.opens).toEqual([expect.not.objectContaining({ bundleId: expect.anything() })]);
   });
 
   it("an e2e test that `tool: e2e-execute` runs uses its own version", async () => {

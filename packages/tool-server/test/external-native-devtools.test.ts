@@ -376,9 +376,13 @@ describe("a provider that lends its native-devtools agent", () => {
    * The provider armed the injection, so there is nothing of ours to set up
    * and no reason to make the agent restart somebody else's app.
    */
-  it("gives up on a hit test the app does not answer after 1 s, on other view queries after 5 s", async () => {
+  it("gives up on a hit test or touch check the app does not answer after 1 s, on other view queries after 5 s", async () => {
     const agent = await startLentAgent({
-      unanswered: ["ViewHierarchy.hitTestPoints", "ViewHierarchy.describeScreen"],
+      unanswered: [
+        "ViewHierarchy.hitTestPoints",
+        "ViewHierarchy.touchesDropped",
+        "ViewHierarchy.describeScreen",
+      ],
     });
     publishDescriptor({ socketPath: agent.socketPath });
     const instance = await instantiate();
@@ -396,13 +400,20 @@ describe("a provider that lends its native-devtools agent", () => {
     const hit = watch(
       instance.api.queryViewHierarchy(BUNDLE_ID, "ViewHierarchy.hitTestPoints", { points: [] })
     );
+    const touches = watch(
+      instance.api.queryViewHierarchy(BUNDLE_ID, "ViewHierarchy.touchesDropped", { points: [] })
+    );
     const screen = watch(
       instance.api.queryViewHierarchy(BUNDLE_ID, "ViewHierarchy.describeScreen")
     );
     await vi.advanceTimersByTimeAsync(999);
     expect(hit.settled).toBe(false);
+    expect(touches.settled).toBe(false);
     await vi.advanceTimersByTimeAsync(1);
     expect(getFailureSignal(hit.error)?.error_code).toBe(FAILURE_CODES.NATIVE_DEVTOOLS_RPC_TIMEOUT);
+    expect(getFailureSignal(touches.error)?.error_code).toBe(
+      FAILURE_CODES.NATIVE_DEVTOOLS_RPC_TIMEOUT
+    );
     expect(screen.settled).toBe(false);
     await vi.advanceTimersByTimeAsync(4_000);
     expect(getFailureSignal(screen.error)?.error_code).toBe(

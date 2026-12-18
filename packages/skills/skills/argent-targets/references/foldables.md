@@ -5,7 +5,8 @@ Read this for a device `list-devices` marks `foldable: true`: a foldable iOS sim
 - Keep one screenshot-diff baseline per posture: the screenshot size changes with the panel.
 - Fold between gestures, not during one. A gesture stays on the panel where it started.
 - iOS: if argent cannot find the active panel, it uses the cover panel and sets `warning` (a screenshot-diff summary gets a `panel:` line). Take a screenshot to see what the device shows, then do the check the warning names.
-- Android: on a closed generic foldable AVD, tap only full-width rows; test the cover panel on a Pixel Fold AVD.
+- Android: on a closed generic foldable AVD, tap only full-width rows; test the cover panel on a Pixel Fold AVD or hosted `argent-cloud:android:pixel_fold` preset.
+- Argent Cloud Android: boot a foldable preset (for example, `boot-device` with `udid: "argent-cloud:android:pixel_fold"`) first, then pass the returned running `serial` to `fold` (not the stopped preset id).
 
 ## Move a full-screen app into Split View on iPhone Duo
 

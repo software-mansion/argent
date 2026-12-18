@@ -70,7 +70,7 @@ export async function captureScreenshotUpright(
     if (inNativeCoordinates()) return capture(api, undefined, signal, scale);
     return captureIosUpright(api, device, signal, scale, capture);
   }
-  if (device.platform !== "android") return capture(api, undefined, signal, scale);
+  if (device.platform !== "android" || api.transport) return capture(api, undefined, signal, scale);
 
   const surface = await readAndroidSurfaceRotation(device.id, peek);
   const rotation = captureRotationForSurface(surface);

@@ -6,14 +6,20 @@
  * The public types are declared here rather than re-exported, so the emitted
  * client.d.ts references no private workspace package.
  */
-import { FLAG_REGISTRY, isFeatureEnabled } from "@argent/configuration-core";
+import { argentHomeFrom, FLAG_REGISTRY, isFeatureEnabled } from "@argent/configuration-core";
 import {
+  argentHomeRefusal,
   createToolsClient,
+  fetchDeviceUsage,
   getDeviceIdFromArgs,
   killToolServer,
   clientCloudProfile,
   materializeArtifacts,
+  SESSION_HEADER,
   ToolInvocationError,
+  UnsafeArgentHomeError,
+  type CallToolOptions as ToolsCallOptions,
+  type ToolsClient,
 } from "@argent/tools-client";
 import { BUNDLED_RUNTIME_PATHS } from "./bundled-paths.js";
 import type { ArgentToolArgs } from "./tool-args.generated.js";
@@ -137,6 +143,24 @@ export interface CallToolOptions {
   onProgress?: (event: unknown) => void;
   /** Stop waiting for the call. It rejects with the signal's reason, not ArgentToolError. */
   signal?: AbortSignal;
+  /** The Argent session of this call, in place of the client's `session`. */
+  session?: string;
+}
+
+/** Each option replaces the environment variable it names. */
+export interface ArgentClientOptions {
+  /**
+   * The Argent home, in place of `ARGENT_HOME_DIR`. Its link and tool-server
+   * are used, also when `ARGENT_TOOLS_URL` is set. A relative path is resolved
+   * against the working directory.
+   */
+  homeDir?: string;
+  /** A tool-server to call, in place of `ARGENT_TOOLS_URL` and `argent link`. */
+  toolsUrl?: string;
+  /** The token of `toolsUrl`, in place of `ARGENT_AUTH_TOKEN`. */
+  authToken?: string;
+  /** The Argent session of every call, in place of `ARGENT_SESSION`. */
+  session?: string;
 }
 
 /** The tool-server rejected or failed a call. */
@@ -175,6 +199,35 @@ export function listFlags(): ArgentFlag[] {
   }));
 }
 
+/** A device that an Argent tool call used. */
+export interface DeviceUsage {
+  /** The id `list-devices` shows. For a device a provider lends, its own udid or serial, not the `ext:` id. A UDID is upper case. */
+  id: string;
+  /** When a tool call last used the device, in ms since epoch. While `busy`, the time of the request. */
+  lastUsedAt: number;
+  /** A tool call is using the device now. */
+  busy: boolean;
+  /**
+   * The session that holds the device with `claim-device` and `hold`, and when
+   * that hold lapses without another call, in ms since epoch.
+   */
+  heldBy?: { session: string; until: number };
+}
+
+/**
+ * The devices that the tool-servers of this Argent home use, merged by id.
+ * Starts no tool-server and does not count as activity, so a program can poll
+ * it. Empty when no tool-server runs. Rejects when a running tool-server does
+ * not list its devices, which are then unknown.
+ */
+export function getDeviceUsage(options?: { homeDir?: string }): Promise<DeviceUsage[]> {
+  return fetchDeviceUsage(absoluteHome(options?.homeDir));
+}
+
+function absoluteHome(homeDir: string | undefined): string | undefined {
+  return argentHomeFrom(homeDir) ?? undefined;
+}
+
 /** `args` may be omitted only when the tool has no required argument. */
 type CallToolParams<N extends ArgentToolName> =
   Record<never, never> extends ArgentToolArgs[N]
@@ -188,20 +241,51 @@ export interface ArgentClient {
     ...params: CallToolParams<N>
   ): Promise<ArgentToolResult<T>>;
   /**
-   * Stop this install's local tool-server, like `argent server stop`. The next
-   * call starts a fresh one. Resolves false when none was running.
+   * Stop this install's local tool-server in the client's Argent home, like
+   * `argent server stop`. The next call starts a fresh one. Resolves false
+   * when none was running.
    */
   stopServer(): Promise<boolean>;
 }
 
-export function createArgentClient(): ArgentClient {
-  let client = createToolsClient({ paths: BUNDLED_RUNTIME_PATHS });
+function toolsClientFor(options: ArgentClientOptions): ToolsClient {
+  const { homeDir, toolsUrl, authToken, session } = options;
+  return createToolsClient({
+    paths: BUNDLED_RUNTIME_PATHS,
+    homeDir,
+    ...(toolsUrl !== undefined
+      ? {
+          baseUrl: async () => ({
+            url: toolsUrl.replace(/\/+$/, ""),
+            token: authToken ?? "",
+            remote: true,
+          }),
+        }
+      : {}),
+    ...(session !== undefined
+      ? { headers: () => ({ [SESSION_HEADER]: session }), ignoreEnvSession: true }
+      : {}),
+  });
+}
+
+async function stopToolServer(homeDir: string | undefined): Promise<boolean> {
+  const refusal = argentHomeRefusal(homeDir);
+  if (refusal) throw new UnsafeArgentHomeError(refusal);
+  const { bundlePath } = BUNDLED_RUNTIME_PATHS;
+  return homeDir === undefined
+    ? killToolServer(bundlePath, clientCloudProfile())
+    : killToolServer(bundlePath, clientCloudProfile(), homeDir);
+}
+
+export function createArgentClient(options: ArgentClientOptions = {}): ArgentClient {
+  const clientOptions = { ...options, homeDir: absoluteHome(options.homeDir) };
+  let client = toolsClientFor(clientOptions);
 
   async function stopServer(): Promise<boolean> {
     // The server this client reaches, not another session's.
-    const stopped = await killToolServer(BUNDLED_RUNTIME_PATHS.bundlePath, clientCloudProfile());
+    const stopped = await stopToolServer(clientOptions.homeDir);
     // The tools client caches the server it reached; drop it with the server.
-    client = createToolsClient({ paths: BUNDLED_RUNTIME_PATHS });
+    client = toolsClientFor(clientOptions);
     return stopped;
   }
 
@@ -219,7 +303,7 @@ export function createArgentClient(): ArgentClient {
     options?: CallToolOptions
   ): Promise<ArgentToolResult<T>> {
     try {
-      const response = await client.callTool(name, args, options);
+      const response = await client.callTool(name, args, withSessionHeader(options));
       const { url, token } = await client.baseUrl();
       // Aborted after the reply: skip materialization, which can copy or download files.
       options?.signal?.throwIfAborted();
@@ -231,6 +315,7 @@ export function createArgentClient(): ArgentClient {
         authToken: token,
         deviceId: getDeviceIdFromArgs(args),
         signal: options?.signal,
+        argentHome: clientOptions.homeDir,
       });
       // An aborted download reads as a missing file; report the abort instead.
       options?.signal?.throwIfAborted();
@@ -252,4 +337,10 @@ export function createArgentClient(): ArgentClient {
   }
 
   return { listTools, callTool, stopServer };
+}
+
+function withSessionHeader(options: CallToolOptions | undefined): ToolsCallOptions | undefined {
+  if (options?.session === undefined) return options;
+  const { session, ...rest } = options;
+  return { ...rest, headers: { [SESSION_HEADER]: session } };
 }
