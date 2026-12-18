@@ -637,7 +637,7 @@ In a `text` condition, the text of an element includes the text of its children.
 - On Chromium, a child that a parent with `overflow: hidden` hides completely, and the content of a closed `details` other than its `summary`
 - On Android, an iOS simulator, Chromium and a Mac app, a child that another element covers, such as a dialog or a sheet. The on-screen keyboard does not count as a cover
 - On Android, a child that Android reports as hidden from the user, such as a child that the keyboard covers completely
-- The state value of a switch on an iOS simulator, or of a switch or a checkbox on a Mac app, such as `1`
+- The state value of a switch on an iOS simulator, or of a switch, a checkbox or a radio button on a Mac app, such as `1`
 
 So `'^$'` passes on a container that has all its text in such children.
 
@@ -686,7 +686,7 @@ When an element holds text, Argent reads it like this:
 - A Chromium element other than an `input` or `textarea`, with an `aria-label`, `aria-labelledby` or `title`, reads that label or title, and then its text. When the text between its tags, outside its child elements, is the same as the label, also in the capitalization that the `text-transform` of the element gives, it reads the label once. This applies only to a label of up to 200 characters. An `img` with an `alt` reads the `alt` in place of the `title`.
 - An Android element with a content description reads the description, and then its text. When its text is the same as the description, it reads the description once.
 - An iOS element with an accessibility label reads the label and then its value. On an iOS simulator, a secure text field reads only its label.
-- A switch with a label on an iOS simulator, or a switch or a checkbox with a label on a Mac app, also reads the label without its state value, unless another element covers it.
+- A switch with a label on an iOS simulator, or a switch, a checkbox or a radio button with a label on a Mac app, also reads the label without its state value, unless an element other than the keyboard covers it.
 
 `'^$'` can pass on these filled Chromium elements:
 
