@@ -597,6 +597,38 @@ describe("macOS describe and flow trees of one read", () => {
     expect(JSON.stringify(describe) + JSON.stringify(flow)).not.toMatch(/hunter2|•/);
   });
 
+  // Documented in reference/e2e-yaml.mdx.
+  it("gives a container a text field's placeholder, unless the field is secure or identified, and reads a labelled secure field as [password]", async () => {
+    const tree = probeTree();
+    const box = (identifier: string, y: number, field: Json) =>
+      axNode("AXGroup", rect(0.6, y, 0.3, 0.03), { identifier }, [
+        axNode("AXTextField", rect(0.61, y + 0.005, 0.28, 0.02), { value: "", ...field }),
+      ]);
+    (windowRoot(tree).children as Json[]).push(
+      box("login", 0.86, {
+        subrole: "AXSecureTextField",
+        title: "Secret",
+        placeholder: "Password",
+        value: "•••",
+      }),
+      box("named", 0.9, { identifier: "email", placeholder: "Email" }),
+      box("search", 0.94, { placeholder: "Search" })
+    );
+    const flow = await flowTree({ trees: [tree] });
+    const read = (id: string) => findAll(flow, { identifier: id });
+    const emptyPasses = (id: string) => evaluateCondition("text", "^$", read(id), "matches", true);
+    expect(["login", "named", "search"].map((id) => read(id).map(assertText))).toEqual([
+      [""],
+      [""],
+      ["Search"],
+    ]);
+    expect(emptyPasses("login")).toBe(true);
+    expect(emptyPasses("named")).toBe(true);
+    expect(emptyPasses("search")).toBe(false);
+    const [secure] = findAll(flow, { role: "AXTextField", within: { identifier: "login" } });
+    expect(assertText(secure!)).toBe("[password]");
+  });
+
   it.each([
     "_NS:87",
     "_popUpItemAction:",
@@ -1177,6 +1209,24 @@ describe("macOS states in the flow tree", () => {
     );
     const flow = await flowTree({ trees: [tree] });
     expect(leaf(flow, byId("wrap"))!.subtreeText).toBe("Wrapped");
+  });
+
+  it("reads an NSSwitch (an AXButton with the subrole AXSwitch) as a toggle", async () => {
+    const tree = probeTree();
+    (windowRoot(tree).children as Json[]).push(
+      axNode("AXGroup", rect(0.6, 0.3, 0.3, 0.05), { identifier: "wrap" }, [
+        axNode("AXButton", rect(0.61, 0.31, 0.05, 0.03), {
+          subrole: "AXSwitch",
+          description: "Wi-Fi",
+          value: "1",
+        }),
+      ])
+    );
+    const flow = await flowTree({ trees: [tree] });
+    expect(leaf(flow, byId("wrap"))!.subtreeText).toBe("Wi-Fi");
+    const matches = findAll(flow, { text: "Wi-Fi", checked: true });
+    expect(matches.map((n) => n.role)).toEqual(["AXButton"]);
+    expect(evaluateCondition("text", "Wi-Fi", matches, "equals", true)).toBe(true);
   });
 
   it("keeps the state of a web radio whose form value is 2", async () => {
