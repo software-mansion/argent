@@ -240,8 +240,10 @@ Physical iOS: an edge gesture (back-swipe) needs \`fromX: 0\` exactly; \`duratio
     const vecX = params.toX - params.fromX;
     const vecY = params.toY - params.fromY;
     const travel = Math.hypot(vecX, vecY);
-    // Where the ramp takes over from the start step, as a share of the travel.
-    const rampFrom = travel > START_STEP_MIN_TRAVEL ? START_STEP / travel : 0;
+    // Where the ramp takes over from the start step, as a share of the travel. The
+    // margin keeps a swipe of exactly the minimum on the plain ramp: 0.56 - 0.5 is
+    // 0.06000000000000005, where 0.5 - 0.44 is 0.06.
+    const rampFrom = travel > START_STEP_MIN_TRAVEL + 1e-9 ? START_STEP / travel : 0;
     // Last dispatched sample, so an abort can lift from where the finger is.
     let warning: string | undefined;
     let lastX = 0;

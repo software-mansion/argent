@@ -525,4 +525,47 @@ describe("gesture-swipe start step", () => {
       "Up@0.480",
     ]);
   });
+
+  // The travel is computed, so a swipe authored as exactly 0.06 can come out a few
+  // bits either side of it, depending on its start point and direction. 0.56 - 0.5
+  // is 0.06000000000000005, 0.5 - 0.44 is 0.06.
+  it.each([
+    ["down", 0.5, 0.5, 0.5, 0.56],
+    ["up", 0.5, 0.5, 0.5, 0.44],
+    ["right", 0.1, 0.5, 0.16, 0.5],
+    ["left", 0.1, 0.5, 0.04, 0.5],
+    ["diagonally", 0.5, 0.5, 0.536, 0.548],
+  ] as const)(
+    "keeps the plain ramp for a swipe of exactly 0.06 %s",
+    async (_direction, fromX, fromY, toX, toY) => {
+      await gestureSwipeTool.execute(services, {
+        udid: IOS_UDID,
+        fromX,
+        fromY,
+        toX,
+        toY,
+        durationMs: 160,
+      });
+
+      // The first Move is a tenth of the way, not the 0.03 step.
+      expect(sent[1].x).toBeCloseTo(fromX + (toX - fromX) / 10, 12);
+      expect(sent[1].y).toBeCloseTo(fromY + (toY - fromY) / 10, 12);
+      // Down, nine ramp Moves, the end point and the Up: nothing else.
+      expect(sent).toHaveLength(12);
+    }
+  );
+
+  it("takes the start step for a swipe just over 0.06", async () => {
+    await gestureSwipeTool.execute(services, {
+      udid: IOS_UDID,
+      fromX: 0.5,
+      fromY: 0.5,
+      toX: 0.5,
+      toY: 0.57,
+      durationMs: 160,
+    });
+
+    expect(sent).toHaveLength(13);
+    expect(sent[1].y).toBeCloseTo(0.53, 12);
+  });
 });
