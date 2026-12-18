@@ -129,7 +129,7 @@ Pass `--capture` to wait for the screen to settle and print the screenshot path 
 `argent run` refuses `--out` and exits with code `2` before it calls the tool in these cases:
 
 - The call does not return an image and does not capture after an action.
-- The arguments contain a `{{secret:NAME}}` placeholder. The screen could show the typed secret.
+- The arguments contain a `{{secret:NAME}}` placeholder. A screenshot could expose the secret.
 
 When `--capture` is set on a call that does not capture after an action, `argent run` prints a note on stderr. `--capture` also prints a note on stderr when the capture after the action fails or times out. In that case, or while a profiler records on the device, `--out` leaves the file unchanged and `argent run` exits with code `1`.
 
@@ -167,7 +167,7 @@ argent run describe --udid <OTHER_UDID>
 | `list [dir]`                     | List the E2E tests in `.argent/e2e` and `.argent/flows`, or in a directory |
 | `check <name \| path.yaml>`      | Check an E2E test without a device and without running a step              |
 
-The [`argent e2e` command](/docs/reference/e2e-yaml#the-argent-e2e-command) section of the E2E YAML reference lists the options of each subcommand.
+See the [E2E reference](/docs/reference/e2e-yaml#the-argent-e2e-command) for command options, suites, and reports.
 
 ## `argent server`
 

@@ -1,11 +1,17 @@
 # E2E runner for version 1 and 2 files
 
-`e2e-execute` sends an e2e test file older than `version: 3` to this runner when the run's
-device is an iOS simulator (see the check in `../flow-run.ts`). The files here are main's
-files at `b426ddc35`, unchanged except for import paths, the refusal of a fragment that
-needs version 3, and `type: { clear: true }`, which no older file could hold, so an old e2e
-test runs as main's runner at that commit ran it. That
-runner already reads both version 1 and version 2:
+On iOS simulators, `e2e-execute` uses this runner for version 1 and 2 E2E tests.
+See the version check in `../flow-run.ts`.
+
+The runner preserves the behavior of `main` at `b426ddc35`. Apart from import paths,
+the runner has three changes.
+
+- Reject fragments that require version 3.
+- Support `type: { clear: true }`.
+- Resolve `launch` URLs only for the selected platform and pass them to `restart-app`.
+  Launch URLs work in every file version.
+
+Use this command to compare the runner with the original.
 
 ```sh
 git show b426ddc35:packages/tool-server/src/tools/flows/flow-run.ts |

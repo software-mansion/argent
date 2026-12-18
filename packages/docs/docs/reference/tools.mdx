@@ -131,7 +131,7 @@ On Android, `launch-app` and `restart-app` start the app with `am start -W`. And
 
 On a local iOS simulator, `boot-device` fails if `simctl list` does not answer within 10 seconds, because Argent cannot read the state of the simulator. In that case, `list-devices` returns a note that says that the list can be incomplete.
 
-On a local iOS simulator, the first time a custom URL scheme opens an app, iOS can show an “Open in …?” prompt before it opens the URL. In that case, `open-url` returns `opened: false` and a `pendingAlert` with the title and buttons of the prompt. Answer it with `gesture-tap` using the attached element tree (or call `describe` first if none is attached; CLI and SDK callers can also use `alert`). On Android, when more than one app handles a URL, Android shows a list of apps to choose from, and `open-url` still returns `opened: true`.
+For app selection and system prompts, see [Open a URL](#open-a-url).
 
 On Chromium, `open-url` fails when the URL does not load a page, start a download, or run as a `javascript:` URL. Examples are a URL with no scheme, an unknown scheme, `tel:`, `mailto:`, a host that does not resolve, a response with no content, and a navigation that a `beforeunload` handler on the current page cancels. An HTTP error status such as 404 does not make the tool fail, even when Chromium shows its own error page for it. In headless Chrome, a 401 that asks for credentials makes the tool fail.
 
@@ -259,6 +259,54 @@ A HarmonyOS device never gets the fields. On a Vega device, only debugger tools 
 Another program can read when Argent last used each device, without a tool call. See [`GET /device-usage`](/docs/reference/tool-server-api#get-device-usage).
 
 With `macos-apps` enabled, `list-devices` includes Mac apps that Argent started and that are still running. See [Mac app IDs and kinds](#start-and-restart-an-app).
+
+### Deep links
+
+Pass `url` to `launch-app` or `restart-app` on a local iOS or tvOS simulator, a physical iPhone, or Android. Argent Cloud simulators and apksim do not support this option.
+
+- Use `restart-app` to test how the app handles a link at startup. Argent stops the app first.
+- Use `launch-app` to open the link without stopping a running app. If the app is stopped, the link starts it. On Apple devices and simulators, `launchArgs` forces a restart.
+
+Include a scheme, as in `acme://orders/42` or `https://example.com/orders/42`. Argent trims surrounding whitespace and checks that HTTP and HTTPS URLs are valid. Use `{{secret:NAME}}` for [secrets](/docs/reference/configuration#secrets). Argent sends the value to the device and shows the placeholder in errors.
+
+**Local iOS and tvOS simulators**
+
+Declare custom schemes in `CFBundleURLTypes` in the app’s `Info.plist`. If a scheme is missing, Argent fails before it stops the app. Rebuild and reinstall the app after you add the scheme.
+
+The Argent launch helper sends custom links directly to the app without an “Open in …?” prompt. To include `launchArgs`, use a custom scheme with the helper.
+
+- If the helper is missing or incompatible with Xcode or macOS, Argent uses `simctl openurl`. Argent saves a scheme approval on the simulator. The approval suppresses future prompts for that scheme, but another app can still handle the link.
+- For HTTP and HTTPS links, the system always selects the app. The app must have an association with the domain.
+- If the system must open the link, omit `launchArgs`. Otherwise, Argent rejects the call before it stops the app.
+
+If the helper fails during launch or reaches its 30-second timeout, Argent does not retry. Check the app before you retry because the helper may already have stopped or started it.
+
+On iOS, Argent waits up to 15 seconds for the app to come to the foreground. When the system routes a link to a running app, Argent checks for 2 seconds whether another app opens. This check can extend to 6 seconds if another app starts. Check the destination screen even if the app stays in the foreground.
+
+- The tool fails if another app or the home screen stays in front, or if no app comes to the foreground. The error indicates if the app stopped and did not restart.
+- If a system alert covers the running app, the tool returns a `note`. Use `describe` to check whether the alert asks to open the link in another app. If the app is no longer running, the tool fails.
+- If Argent cannot read the foreground app, as on tvOS, the check fails only if the app is not running.
+
+**Android**
+
+Argent sends a `VIEW` intent to the specified package. If the link fails, check that the app is installed and that an intent filter matches the URL. `restart-app` checks for a matching activity before it stops the app. To bypass the filters, specify `activity`.
+
+If several activities match, Android can show a chooser and the tool fails. Press Back to close the chooser and retry with `activity`. If the link started a task with a standard-mode activity, Android can bring that task forward without sending the link again.
+
+Android can deliver HTTPS links to the package even if the domain is unverified. Use `open-url` without an app ID to check which app Android selects.
+
+#### Open a URL
+
+Use `open-url` to open a link without restarting the app. On local Apple simulators and Android, omit `bundleId` to let the system choose the app. An [E2E test](/docs/reference/e2e-yaml#send-a-link-to-the-running-app) can choose the app automatically.
+
+To target an app, set `bundleId` to its bundle ID or Android package name. On local Apple simulators and Android, the same [deep link rules](#deep-links) apply as for `launch-app` with `url`. Argent starts the app if necessary.
+
+- On local Apple simulators, the app must declare the custom scheme. For HTTP and HTTPS, the system still selects the app. On iOS, Argent checks that the specified app comes to the foreground.
+- On Android, `bundleId` bypasses App Links verification. Without `bundleId`, `opened: true` can mean Android is waiting for you to choose an app.
+- On a physical iPhone, specify `bundleId` for custom schemes. HTTP and HTTPS links default to Safari. The receiving app becomes the active app for automation.
+- On Argent Cloud simulators, omit `bundleId`. Otherwise, the tool fails before it opens the link.
+
+On a local iOS simulator, the system can ask “Open in …?” before opening a custom link. If `open-url` detects this prompt, it returns `opened: false` even with `bundleId`. `pendingAlert` lists the title and buttons. Check the app name, then answer the prompt with `gesture-tap` using the attached element tree, or call `describe` first if none is attached. CLI and SDK callers can also use `alert`.
 
 ### Accessibility on a pre-booted iOS simulator
 
@@ -1564,31 +1612,48 @@ Load the CPU session with `profiler-load` in `load_native` mode, then use `profi
 
 ## E2E
 
-Each tool except `e2e-set-vars` and `e2e-tree` also answers to its old `flow-*` name (such as `flow-execute`). See [Argent E2E](/docs/features/e2e).
+See [Argent E2E](/docs/features/e2e) for the workflow and [Directives](/docs/reference/e2e-yaml#directives) for YAML examples.
 
-| Tool                   | Description                                                                                                                                                                                                                                                |
-| ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `e2e-start-recording`  | Start recording a new E2E test in `.argent/e2e/<name>.yaml` on the device `udid`. Replace a saved test only with `overwrite: true`. The recording holds the device and pins its status bar until the finish, or until 30 min pass without a recording call |
-| `e2e-add-step`         | Run one YAML step on the recording’s device. Argent saves a successful step. A failed step can change the device, but Argent does not save it. A `when` tag puts the step in a [`when:` block](/docs/reference/e2e-yaml#record-optional-steps)             |
-| `e2e-add-echo`         | Record an echo step that prints a message during replay. A `when` tag puts the step in a `when:` block                                                                                                                                                     |
-| `e2e-add-script`       | Run a local JavaScript or TypeScript file and add it to the open recording. A `when` tag puts the step in a `when:` block                                                                                                                                  |
-| `e2e-set-vars`         | Update the default vars of the E2E test in an active recording                                                                                                                                                                                             |
-| `e2e-finish-recording` | Finish the recording and write the E2E test to disk                                                                                                                                                                                                        |
-| `e2e-execute`          | Run a saved E2E test. Fails while a recording of the E2E test is open                                                                                                                                                                                      |
-| `e2e-tree`             | Read the tree that the E2E runner uses. Use it to write selectors for a recording or to diagnose a replay                                                                                                                                                  |
+| Tool                   | Description                                                                                                                                                       |
+| ---------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `e2e-start-recording`  | Start recording on `udid` before the first action. Restarting a live recording discards its steps and can run pending fragment cleanup.                           |
+| `e2e-tree`             | Read the elements and states that the runner uses to match selectors. Use `describe` for general inspection.                                                      |
+| `e2e-set-vars`         | Set or remove input defaults before recording steps that use them.                                                                                                |
+| `e2e-add-step`         | Run one YAML entry and save it on success. A failed step can still change the app.                                                                                |
+| `e2e-add-echo`         | Add a label to the replay report. A label does not check the app.                                                                                                 |
+| `e2e-add-script`       | Run and record a local JavaScript or TypeScript file. Argent refuses this call over a link.                                                                       |
+| `e2e-finish-recording` | Run pending cleanup, release the device, and return the file and step summary. Check `notRun` for untested platform blocks.                                       |
+| `e2e-execute`          | Replay a finished test by name or absolute path. Prepare a [fragment’s starting state](/docs/reference/e2e-yaml#executionprerequisite) before you acknowledge it. |
 
-When recording with `shutdown: true`, `stepCount` counts entries in the shutdown list. In `e2e-add-step` and `e2e-add-script`, `recorded` starts with `shutdown`. `e2e-finish-recording` reports the count as `shutdownSteps` when the list has entries. See [Record shutdown steps](/docs/reference/e2e-yaml#record-shutdown-steps).
+<details>
+<summary>Recording arguments and example call</summary>
 
-When no step of the E2E test checks anything, the `e2e-finish-recording` message says that a replay can pass even when the app shows a wrong result. These steps check, or can check:
+Start with a new `name` (letters, digits, `_`, or `-`), the absolute `project_root`, and the `udid` from `list-devices`. Omit the `.yaml` extension. Argent refuses to replace a saved local test with steps or an unreadable file unless you pass `overwrite: true`. This protection does not apply to a live recording or a [linked client](/docs/reference/e2e-yaml#e2e-tests-over-a-link).
 
-- `await` with a UI condition, `assert`, and `snapshot`.
-- `run:`, `script:`, and `tool:` steps.
+Starting a recording requires an available device, even for script-only tests. The recording reserves it. After 30 minutes without a recording call, Argent releases the device but keeps the recording open. The next step tries to reserve the device again.
 
-Argent also looks for these steps in `when:` blocks and in the `shutdown:` list.
+`e2e-add-step` requires the same `name`, `project_root`, and `udid`. Argent rejects steps sent to another device. Pass one YAML entry as a string.
 
-While a recording of an E2E test is open, `e2e-execute` of that E2E test fails with `FLOW_RECORDING_OPEN` before it uses a device. Call `e2e-finish-recording` first.
+```json
+{
+  "name": "team-favorite",
+  "project_root": "/Users/dev/Team",
+  "udid": "DEVICE_ID",
+  "step": "tap: { text: Grace Hopper }"
+}
+```
 
-When a recording call runs deferred fragment cleanup, `fragmentShutdown` contains the step reports and an `ok` indicator. If the call returns an error after running cleanup, the error can report that cleanup already ran.
+`recorded` confirms that Argent added the step to the recording. Check `savedTo` to verify the file write. Call `e2e-add-echo` and `e2e-add-script` directly. To finish, pass `name` and `project_root` to `e2e-finish-recording`.
+
+`e2e-execute` requires `project_root` and exactly one of `name` or `e2e_test_path`. Use `device` or `platform` to select a target. An open recording blocks replay with `FLOW_RECORDING_OPEN`.
+
+</details>
+
+The three `e2e-add-*` tools accept [`when` for optional steps](/docs/reference/e2e-yaml#record-optional-steps) and [`shutdown: true` for cleanup](/docs/reference/e2e-yaml#record-shutdown-steps). For cleanup, `stepCount` counts shutdown entries. The final summary gives that count in `shutdownSteps`. Check `fragmentShutdown` for cleanup that already ran.
+
+Argent warns when it finds no checks. A script, nested test, or tool call can suppress the warning, even in an optional block or cleanup. Verify that a required step checks the expected result.
+
+Except for `e2e-set-vars` and `e2e-tree`, these tools also accept their former `flow-*` names.
 
 ## Design variants
 
