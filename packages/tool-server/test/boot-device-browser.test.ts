@@ -93,7 +93,7 @@ describe("boot-device browser", () => {
     expect(tool.zodSchema!.safeParse({ browser: "brave" }).success).toBe(true);
   });
 
-  describe("when the caller's session cannot claim what it booted", () => {
+  describe("when the caller does not take what it booted", () => {
     let dir: string;
     let app: string;
     const ports: number[] = [];
@@ -115,37 +115,88 @@ describe("boot-device browser", () => {
       >("../src/tools/devices/boot-electron");
       for (const port of ports.splice(0)) await killChromiumByPortAndWait(port);
       deviceClaims.release("other");
+      deviceClaims.release("mine");
     });
     afterAll(() => fs.rmSync(dir, { recursive: true, force: true }));
 
+    const launches = async (target: "browser" | "Electron app") => {
+      const { bootElectronApp } = await vi.importActual<
+        typeof import("../src/tools/devices/boot-electron")
+      >("../src/tools/devices/boot-electron");
+      bootBrowserMock.mockImplementation((opts: { port: number }) =>
+        bootElectronApp({ appPath: app, port: opts.port, kind: "browser" })
+      );
+      bootElectronAppMock.mockImplementation(bootElectronApp);
+      const port = await pickFreePort();
+      ports.push(port);
+      const params =
+        target === "browser"
+          ? { browser: "chrome" as const, electronPort: port }
+          : { electronAppPath: app, electronPort: port };
+      return { port, params };
+    };
+
     for (const target of ["browser", "Electron app"] as const) {
-      it(`stops the ${target} it launched`, { timeout: 30_000 }, async () => {
-        const { bootElectronApp } = await vi.importActual<
-          typeof import("../src/tools/devices/boot-electron")
-        >("../src/tools/devices/boot-electron");
-        bootBrowserMock.mockImplementation((opts: { port: number }) =>
-          bootElectronApp({ appPath: app, port: opts.port, kind: "browser" })
-        );
-        bootElectronAppMock.mockImplementation(bootElectronApp);
-        const port = await pickFreePort();
-        ports.push(port);
-        // Another session's call on an earlier instance at this port is still in flight.
-        const held = await deviceClaims.claim("other", [`chromium-cdp-${port}`]);
-        expect(held.ok).toBe(true);
-        untrackMock.mockClear();
+      it(
+        `stops the ${target} it launched when its session cannot claim it`,
+        { timeout: 30_000 },
+        async () => {
+          const { port, params } = await launches(target);
+          // Another session's call on an earlier instance at this port is still in flight.
+          const held = await deviceClaims.claim("other", [`chromium-cdp-${port}`]);
+          expect(held.ok).toBe(true);
+          untrackMock.mockClear();
 
-        const params =
-          target === "browser"
-            ? { browser: "chrome" as const, electronPort: port }
-            : { electronAppPath: app, electronPort: port };
-        const err = await tool.execute!({}, params, { session: "mine" } as ToolContext).catch(
-          (e: unknown) => e
-        );
+          const err = await tool.execute!({}, params, { session: "mine" } as ToolContext).catch(
+            (e: unknown) => e
+          );
 
-        expect(getFailureSignal(err)?.error_code).toBe(FAILURE_CODES.DEVICE_IN_USE);
-        expect(await isLoopbackPortAnswering(port)).toBe(false);
-        expect(untrackMock.mock.calls).toEqual([[port]]);
-      });
+          expect(getFailureSignal(err)?.error_code).toBe(FAILURE_CODES.DEVICE_IN_USE);
+          expect(await isLoopbackPortAnswering(port)).toBe(false);
+          expect(untrackMock.mock.calls).toEqual([[port]]);
+        }
+      );
+
+      it(
+        `stops the ${target} it launched when the call is cancelled during its claim`,
+        { timeout: 30_000 },
+        async () => {
+          const { port, params } = await launches(target);
+          const claim = deviceClaims.claim.bind(deviceClaims);
+          let claiming!: () => void;
+          const started = new Promise<void>((resolve) => (claiming = resolve));
+          let release!: () => void;
+          const released = new Promise<void>((resolve) => (release = resolve));
+          const claimSpy = vi
+            .spyOn(deviceClaims, "claim")
+            .mockImplementationOnce(async (...args) => {
+              claiming();
+              await released;
+              return claim(...args);
+            });
+          untrackMock.mockClear();
+          const controller = new AbortController();
+          try {
+            const call = tool.execute!({}, params, {
+              session: "mine",
+              signal: controller.signal,
+            } as ToolContext).catch((e: unknown) => e);
+            await started;
+            controller.abort();
+            release();
+            const err = await call;
+
+            expect((err as Error).name).toBe("AbortError");
+            expect((err as Error).message).toBe(
+              `${target === "browser" ? "Browser" : "Electron"} boot was cancelled.`
+            );
+            expect(await isLoopbackPortAnswering(port)).toBe(false);
+            expect(untrackMock.mock.calls).toEqual([[port]]);
+          } finally {
+            claimSpy.mockRestore();
+          }
+        }
+      );
     }
   });
 });

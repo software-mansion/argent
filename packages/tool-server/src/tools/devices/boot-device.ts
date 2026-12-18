@@ -24,6 +24,7 @@ import {
   subprocessFailureMetadata,
   type Registry,
   type ToolCapability,
+  type ToolContext,
   type ToolDefinition,
 } from "@argent/registry";
 import { TV_CONTROL_NAMESPACE } from "../../blueprints/tv-control";
@@ -129,6 +130,7 @@ import {
 } from "../../utils/cloud-android/leases";
 import { untrackChromiumPort } from "../../utils/chromium-discovery";
 import {
+  abortedBootError,
   bootElectronApp,
   killChromiumByPortAndWait,
   type ElectronBootResult,
@@ -187,13 +189,19 @@ async function claimBooted<T extends BootDeviceResult>(
   return result;
 }
 
-/** A booted Chromium instance its caller cannot claim is stopped: the caller could not drive it. */
+/**
+ * A booted Chromium instance is stopped when its caller cannot claim it or has
+ * cancelled: nothing would drive it.
+ */
 async function claimChromiumBooted(
-  session: string | undefined,
+  ctx: ToolContext | undefined,
+  label: string,
   result: ElectronBootResult
 ): Promise<ElectronBootResult> {
   try {
-    return await claimBooted(session, result);
+    await claimBooted(ctx?.session, result);
+    if (ctx?.signal?.aborted) throw abortedBootError(label);
+    return result;
   } catch (err) {
     await killChromiumByPortAndWait(result.port);
     untrackChromiumPort(result.port);
@@ -3284,7 +3292,8 @@ Returns a platform-tagged payload with the target id (\`udid\` / \`serial\` / \`
       }
       if (hasBrowser) {
         return claimChromiumBooted(
-          ctx?.session,
+          ctx,
+          "Browser",
           await bootBrowser({
             browser: params.browser!,
             port: params.electronPort,
@@ -3294,7 +3303,8 @@ Returns a platform-tagged payload with the target id (\`udid\` / \`serial\` / \`
         );
       }
       return claimChromiumBooted(
-        ctx?.session,
+        ctx,
+        "Electron",
         await bootElectronApp({
           appPath: params.electronAppPath!,
           port: params.electronPort,
