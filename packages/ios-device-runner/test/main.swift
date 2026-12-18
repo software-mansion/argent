@@ -20,4 +20,8 @@ for address in ["::1", "fe80::1", "2001:db8::1", "0.0.0.0"] {
         fatalError("Accepted non-tunnel address \(address)")
     } catch { }
 }
+let listenerFailed = DispatchSemaphore(value: 0)
+let absentTunnel = RunnerHTTPServer(tunnelAddress: "fdb0:dead:beef::1", dispatch: { _, _ in }, onFinish: {}, onListenerFailure: { _ in listenerFailed.signal() })
+try absentTunnel.start(port: 0)
+assert(listenerFailed.wait(timeout: .now() + 5) == .success, "A tunnel address this host lacks must fail the listener")
 print("Runner HTTP tunnel binding and request framing passed")
