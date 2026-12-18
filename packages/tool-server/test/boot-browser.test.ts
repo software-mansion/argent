@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { spawn, type ChildProcess } from "node:child_process";
+import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { getEventListeners } from "node:events";
 import * as fs from "node:fs";
 import { FAILURE_CODES, FailureError, getFailureSignal } from "@argent/registry";
@@ -572,6 +572,26 @@ describe("bootBrowser", () => {
       expect(
         rmCalls.filter((d) => [planted, plantedSocket, link, linkedSocket].includes(d))
       ).toEqual([]);
+    });
+
+    it("reads nothing in another user's profile, where a FIFO pid file would block the read", async () => {
+      const planted = make("argent-browser-fifo");
+      const fifo = path.join(planted, "argent-browser.pid");
+      execFileSync("mkfifo", [fifo]);
+      foreignOwned.add(planted);
+      settle();
+      // Lets a blocked read through after 3 s, so a failing run ends.
+      holders.push(
+        spawn(process.execPath, [
+          "-e",
+          "setTimeout(() => require('fs').writeFileSync(process.argv[1], ''), 3000)",
+          fifo,
+        ])
+      );
+      installed.set(chrome!, "exec");
+      const started = performance.now();
+      await bootBrowser({ browser: "chrome" });
+      expect(performance.now() - started).toBeLessThan(2000);
     });
 
     it("treats a Windows lockfile as held", async () => {

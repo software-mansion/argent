@@ -226,12 +226,13 @@ async function removeStaleProfiles(): Promise<void> {
       let stats: fs.Stats;
       try {
         stats = fs.lstatSync(dir);
+        // Another user can plant a profile in a shared /tmp, linking to this user's
+        // files, or with a FIFO pid file that blocks the read.
+        if (!stats.isDirectory() || (process.getuid && stats.uid !== process.getuid())) continue;
         pidFile = fs.readFileSync(path.join(dir, PID_FILE), "utf8");
       } catch {
         continue; // not ours, or already gone
       }
-      // Another user can plant a profile in a shared /tmp, linking to this user's files.
-      if (!stats.isDirectory() || (process.getuid && stats.uid !== process.getuid())) continue;
       // A browser exiting deletes its lock, so a fresh mtime may be a relaunch.
       const settled = Date.now() - stats.mtimeMs >= RELAUNCH_GRACE_MS;
       if (settled && !(await holderOf(dir, pidFile)) && !(await profileLocked(dir))) {
