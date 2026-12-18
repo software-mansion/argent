@@ -31,6 +31,7 @@ describe("precedesLeadingLaunch", () => {
     "rotate": false,
     "fold": false,
     "snapshot": false,
+    "device": false,
   };
 
   const SAMPLES: Record<FlowStep["kind"], FlowStep> = {
@@ -43,6 +44,7 @@ describe("precedesLeadingLaunch", () => {
       condition: { kind: "platform", platform: "ios" },
       steps: [{ kind: "tap", x: 0, y: 0 }],
     },
+    "device": { kind: "device", device: "alice", steps: [{ kind: "tap", x: 0, y: 0 }] },
     "tool": { kind: "tool", name: "screenshot", args: {} },
     "tap": { kind: "tap", x: 0, y: 0 },
     "long-press": { kind: "long-press", x: 0, y: 0 },
@@ -77,6 +79,7 @@ describe("precedesLeadingLaunch", () => {
       const flow: FlowFile = {
         executionPrerequisite: "The Settings screen is open",
         steps: [SAMPLES[kind], { kind: "launch", app: { ios: "com.example" } }],
+        ...(kind === "device" ? { devices: { alice: {}, bob: {} } } : {}),
       };
       const refused = CAN_PRECEDE_A_LEADING_LAUNCH[kind];
       if (refused) {

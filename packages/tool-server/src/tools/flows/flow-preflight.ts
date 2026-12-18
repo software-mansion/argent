@@ -33,6 +33,7 @@ import {
   secretVarProblem,
   unknownToolMessage,
   unsetVarProblem,
+  usesDevices,
   type FlowFile,
   type FlowStep,
   type Launch,
@@ -48,7 +49,7 @@ import { locateScript, typeScriptScriptRefusal } from "./flow-script-step";
 import { mergeScriptEnv } from "./script/flow-script-executor";
 import type { FlowVars } from "./flow-vars";
 import { DEVICE_BIND_KEYS, DEVICE_BIND_LIST_KEYS } from "./flow-device-keys";
-import { bindDeviceArgsTo } from "./flow-device";
+import { bindDeviceArgsTo, stepOutsideDeviceBlocks } from "./flow-device";
 
 /** The input schemas of a tool a `tool:` step can call. */
 type CallableTool = Pick<ToolDefinition, "inputSchema" | "zodSchema">;
@@ -93,7 +94,7 @@ export function* walkSteps(
       yield* walkSteps(
         inner,
         ` of the ${step.kind}: block at ${where}`,
-        intoStep(at, { [step.kind]: true })
+        intoStep(at, step.kind === "device" ? { device: step.device } : { [step.kind]: true })
       );
     }
   }
@@ -339,8 +340,11 @@ export async function fragmentLoadRefusal(
   fragment: FlowFile,
   target: string
 ): Promise<string | undefined> {
-  const refusedArg = findRefusedToolArg(schemas, fragment);
   const shown = escapeInline(target);
+  if (usesDevices(fragment)) {
+    return `fragment "${shown}" declares devices. A run: fragment runs on the device of the block that runs it, so it cannot declare devices or hold device blocks`;
+  }
+  const refusedArg = findRefusedToolArg(schemas, fragment);
   if (refusedArg) return `fragment "${shown}" ${refusedArgReason(refusedArg)}`;
   const unrunnableScript = await findUnrunnableScript(fragment);
   return unrunnableScript ? `fragment "${shown}" cannot run. ${unrunnableScript}` : undefined;
@@ -594,7 +598,8 @@ export async function leadingLaunch(
  * reaches its launch, so any hop it would error on stays `null` (give up)
  * here, never transparent. Anything unreadable is `null` too — a fragment the
  * client did not send included: the executor reports that when it executes
- * the step.
+ * the step. A leading `device:` block is read through, as its first steps run
+ * first.
  */
 async function scanLeadingLaunch(
   flow: FlowFile,
@@ -605,6 +610,16 @@ async function scanLeadingLaunch(
   const top = stack[stack.length - 1]!;
   for (const step of flow.steps) {
     if (precedesLeadingLaunch(step)) continue;
+    if (step.kind === "device") {
+      const inner = await scanLeadingLaunch(
+        { ...flow, steps: step.steps },
+        stack,
+        rootDisplay,
+        env
+      );
+      if (inner !== NO_EXECUTABLE_STEP) return inner;
+      continue;
+    }
     if (step.kind === "launch") return { app: step.app, flow: top.display };
     if (step.kind !== "run") return null;
     let nested: FlowFile;
@@ -660,6 +675,29 @@ function refusedArgRefusals(
   }));
 }
 
+/**
+ * The refusal of the multi-device e2e test `flowName` when a step that acts on
+ * a device stands outside every `device:` block, so no device is named for it.
+ */
+export function deviceBlockRefusal(
+  schemas: ToolSchemaLookup,
+  flow: FlowFile,
+  flowName: string
+): PreflightRefusal | undefined {
+  const outside = stepOutsideDeviceBlocks({ getTool: schemas }, flow);
+  if (!outside) return undefined;
+  const names = Object.keys(flow.devices ?? {}).join(", ");
+  return {
+    code: FAILURE_CODES.FLOW_FILE_INVALID,
+    message:
+      `E2E test "${flowName}" was not run. Its ${outside.where} (counting every step as written) ` +
+      (outside.scopes
+        ? `scopes to devices outside a device block, so it would act on every device of the host. `
+        : `acts on a device outside a device block. `) +
+      `Put it in a \`device:\` block that names one of ${names}.`,
+  };
+}
+
 /** The {@link findUnrunnableScript} refusal of the root e2e test `flowName`. */
 export async function unrunnableScriptRefusal(
   flow: FlowFile,
@@ -677,15 +715,20 @@ export async function unrunnableScriptRefusal(
  * The refusal of the root e2e test `flowName` when a step references a var
  * that `vars`, the file's defaults under the run's own, does not set. Every
  * var is known before the first step, so this is an authoring mistake. With
- * no `platform`, a launch url var counts only when every entry needs it.
+ * no `platform`, a launch url var counts only when every entry needs it. A
+ * multi-device test gives the platform of each name in `devicePlatforms`.
  */
 export function unsetVarRefusal(
   flow: FlowFile,
   flowName: string,
   vars: FlowVars,
-  platform?: string
+  platform?: string,
+  devicePlatforms?: Readonly<Record<string, string>>
 ): PreflightRefusal | undefined {
-  const problem = unsetVarProblem([...flow.steps, ...(flow.shutdown ?? [])], vars, { platform });
+  const problem = unsetVarProblem([...flow.steps, ...(flow.shutdown ?? [])], vars, {
+    platform,
+    devicePlatforms,
+  });
   if (!problem) return undefined;
   return {
     code: FAILURE_CODES.FLOW_FILE_INVALID,
@@ -743,9 +786,11 @@ export async function leadingLaunchRefusal(
   // chromiumPinnable): the guard also fires for unpinned runs of every
   // platform and for pinned native ones, and sending the caller of an
   // android flow after a chromium id would only misdirect.
-  const pinRemedy = chromiumPinnable(leading.app, platform)
-    ? ` Or pin the run to a chromium instance you have already brought to that state (--device chromium-cdp-<port>), where the leading launch only attaches.`
-    : "";
+  // A multi-device test takes no plain device to pin.
+  const pinRemedy =
+    !flow.devices && chromiumPinnable(leading.app, platform)
+      ? ` Or pin the run to a chromium instance you have already brought to that state (--device chromium-cdp-<port>), where the leading launch only attaches.`
+      : "";
   return {
     code: FAILURE_CODES.FLOW_E2E_HAS_PREREQUISITE,
     message: `An e2e test whose leading run: chain reaches a launch step must not declare executionPrerequisite — it launches its own app and controls its start state. Drop the leading launch in "${leading.flow}" to make it a fragment, or drop executionPrerequisite from "${flowName}".${pinRemedy}`,
@@ -968,6 +1013,7 @@ async function checkTest(
     return followReferences(walk, flow, stack, flowName, edge?.prefix ?? [], vars, floor);
   }
   const refusals = [
+    deviceBlockRefusal(walk.schemas, flow, flowName),
     ...refusedArgRefusals(walk.schemas, flow, flowName),
     await unrunnableScriptRefusal(flow, flowName),
     vars && unsetVarRefusal(flow, flowName, scopeVars(vars)),

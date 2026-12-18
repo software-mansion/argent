@@ -224,17 +224,25 @@ function extractDeviceArg(data: unknown): string | null {
 
 /**
  * The physical iPhone the call names as the device it acts on, if any. Reads
- * `device` as well as the three spellings above: `flow-execute` names its
- * target that way, and a session that only replays flows on the phone must
- * still be handed the signing note.
+ * `device` and `device_map` as well as the three spellings above: `e2e-execute`
+ * names its targets that way, and a session that only replays e2e tests on the
+ * phone must still be handed the signing note.
  */
 function targetedIosPhysicalDevice(data: unknown): string | null {
   const record = data && typeof data === "object" ? (data as Record<string, unknown>) : null;
   const flowDevice = typeof record?.device === "string" ? record.device : null;
+  const map = record?.device_map;
+  // A multi-device e2e test names its devices in `device_map`.
+  const mapped =
+    map && typeof map === "object" && !Array.isArray(map)
+      ? Object.values(map).filter((id): id is string => typeof id === "string" && id !== "")
+      : [];
   const deviceArg = extractDeviceArg(data) ?? flowDevice;
-  if (deviceArg === null) return null;
-  const device = resolveDevice(deviceArg);
-  return isIosPhysicalDevice(device) ? device.id : null;
+  for (const id of deviceArg === null ? mapped : [deviceArg]) {
+    const device = resolveDevice(id);
+    if (isIosPhysicalDevice(device)) return device.id;
+  }
+  return null;
 }
 
 type InvocationMeta = {

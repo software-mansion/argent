@@ -173,6 +173,31 @@ Locally, fragment cleanup recorded in the main list is typically deferred until 
 
 Over a link, use a current CLI or MCP adapter for file-backed `run:` and `snapshot:` steps. Prefer regular files under `project_root`. The actual destination of a symlink must be in an allowed location and have a supported extension. For declared `tool:` file arguments, use absolute paths to PNG, YAML, or supported audio files such as WAV and MP3.
 
+## Multi-device tests
+
+For one test across devices (for example two chat users), declare `devices:` with two or more names, each with `requires`-shaped requirements (`{}` for any), and put each device's steps in top-level `device: <name>` blocks. A name can have several blocks. Needs `version: 3`; no top-level `requires`.
+
+```yaml
+version: 3
+devices:
+  alice: { platform: ios }
+  bob: { platform: android }
+steps:
+  - device: alice
+    steps:
+      - tap: { text: Send }
+  - device: bob
+    steps:
+      - await: { visible: { text: Hello }, timeout: 10000 }
+  - device: alice
+    steps:
+      - await: { visible: { text: Read } }
+```
+
+Steps that need no device (`echo`, `wait`, `script`, output checks) may sit outside blocks; a cleanup tool such as `stop-all-simulator-servers` goes in a block. Blocks run in file order; on the receiving device, use `await` with a `timeout`.
+
+The recorder writes one device: record each part, then combine them by hand. Delete the part files after, or a directory run also runs them alone. Run with `--device <name>=<id>` for every name (`device_map` on `e2e-execute`). An unbound name whose first block starts with a Chromium or Mac `launch` gets that app; any other takes the first free booted device that meets its requirements, in `devices:` order. Snapshot keys do not include the device: two devices of one platform and screen size share a snapshot name's key, and the second capture fails. Give each device its own snapshot names.
+
 ## Vars
 
 Set ordinary test inputs with `e2e-start-recording.vars` or `e2e-set-vars` before recording steps that use them. Reference them as `"{{var:NAME}}"`. Supply a value or a fallback such as `"{{var:NAME ?? guest}}"`. Override defaults with `e2e-execute.vars` or `--var NAME=value`. For credentials, use secret placeholders and keep them out of selectors, logs, and expected text.

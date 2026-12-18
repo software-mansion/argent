@@ -812,12 +812,17 @@ export function claimKey(deviceId: string): string {
   return id.slice(0, id.length - udid.length) + udid.toUpperCase();
 }
 
-/** The devices a call acts on: `udid`, `device_id`, `devices`, and e2e-execute's `device`. */
+/**
+ * The devices a call acts on: `udid`, `device_id`, `devices`, and e2e-execute's
+ * `device` and `device_map`.
+ */
 export function claimTargets(args: unknown): string[] {
   if (!args || typeof args !== "object") return [];
   const record = args as Record<string, unknown>;
   const ids = [record.udid, record.device_id, record.device];
   if (Array.isArray(record.devices)) ids.push(...record.devices);
+  const map = record.device_map;
+  if (map && typeof map === "object" && !Array.isArray(map)) ids.push(...Object.values(map));
   const named = ids.filter(
     (id): id is string => typeof id === "string" && id.length > 0 && !isCloudAndroidDeviceId(id)
   );
@@ -907,12 +912,18 @@ function duration(ms: number): string {
 }
 
 /** Claims a device a tool picked itself, after the HTTP gate saw no device in its arguments. */
-export async function claimPickedDevice(
+export function claimPickedDevice(session: string | undefined, deviceId: string): Promise<EndCall> {
+  return claimPickedDevices(session, [deviceId]);
+}
+
+/** Claims all of `deviceIds` or, when another session holds one, none of them. */
+export async function claimPickedDevices(
   session: string | undefined,
-  deviceId: string
+  deviceIds: readonly string[]
 ): Promise<EndCall> {
-  if (!session) return deviceClaims.callWithoutSession([claimKey(deviceId)]);
-  const claim = await deviceClaims.claim(session, [claimKey(deviceId)]);
+  const keys = deviceIds.map(claimKey);
+  if (!session) return deviceClaims.callWithoutSession(keys);
+  const claim = await deviceClaims.claim(session, keys);
   if (!claim.ok) {
     throw new DeviceInUseError(claim.device, session, claim.hold);
   }
