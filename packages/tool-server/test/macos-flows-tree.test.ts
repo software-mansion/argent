@@ -1211,6 +1211,23 @@ describe("macOS states in the flow tree", () => {
     expect(leaf(flow, byId("wrap"))!.subtreeText).toBe("Wrapped");
   });
 
+  it("hoists a web radio's form value of 1 like any other", async () => {
+    const tree = probeTree();
+    const view = (windowRoot(tree).children as Json[]).find((n) => n.webView === 0)!;
+    view.identifier = "web.wrap";
+    const radio = (value: string, x: number) => ({
+      tag: "input",
+      type: "radio",
+      value,
+      normalizedFrame: rect(x, 0.6, 0.02, 0.03),
+    });
+    const flow = await flowTree({
+      trees: [tree],
+      web: webTree([radio("1", 0.1), radio("2", 0.2)]),
+    });
+    expect(leaf(flow, byId("web.wrap"))!.subtreeText).toBe("1 2");
+  });
+
   it("keeps the state of a web radio whose form value is 2", async () => {
     const web = probeWeb();
     (web.items as Json[]).push(
