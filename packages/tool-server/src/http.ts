@@ -1431,6 +1431,8 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
       if (invalidatesTree) invalidateSettledTree(invalidationTarget);
       let succeeded = false;
       let result: unknown;
+      /** The call failed because its device is not connected, so it did not use it. */
+      let deviceGone = false;
       const presenceDevice = presenceTarget(toolId, parsedData);
       try {
         const invoke = () =>
@@ -1530,8 +1532,11 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
         const err = mayBeDeviceFault(caught)
           ? await asDeviceNotConnected(caught, presenceDevice, controller.signal)
           : caught;
-        if (err instanceof DeviceNotConnectedError && session) {
-          deviceClaims.release(session, claimKey(err.device), { keepHeld: true });
+        if (err instanceof DeviceNotConnectedError) {
+          deviceGone = true;
+          // What ran on a device that left is gone with it.
+          deviceClaims.endCaptures([err.device]);
+          if (session) deviceClaims.release(session, claimKey(err.device), { keepHeld: true });
         }
         /**
          * Attribution, applied once here rather than at ~30 throw sites. A
@@ -1644,8 +1649,8 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
         idleTimer.touch();
         if (keepAlive) clearInterval(keepAlive);
         releaseInvocationMeta?.();
-        // Claiming or releasing a device does not use it.
-        endClaim?.(succeeded, result, !managesClaims);
+        // Claiming or releasing a device does not use it, nor does a call on one that is not connected.
+        endClaim?.(succeeded, result, !managesClaims && !deviceGone);
       }
     }
   );

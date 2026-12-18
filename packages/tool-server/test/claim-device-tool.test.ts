@@ -58,6 +58,11 @@ describe("claim-device", () => {
     expect(await call({ udid: SIM })).toEqual({ claimed: SIM, hold: true });
   });
 
+  it("does not mark the device used", async () => {
+    await call({ udid: SIM });
+    expect(deviceClaims.used().map((use) => use.device)).not.toContain(SIM);
+  });
+
   it("says a held device is held until release", async () => {
     await call({ udid: SIM, hold: true });
     await expect(call({ udid: SIM }, "other")).rejects.toThrow(

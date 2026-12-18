@@ -143,7 +143,7 @@ interface DeviceUse {
   touchedAt: number;
   /** When the last call that reached the device ended. */
   endedAt?: number;
-  /** When each capture a call without a session started ends: at its stop, or at its limit. */
+  /** When each capture on the device ends: at its stop, or at its limit. Any caller's stop ends it. */
   captures: Map<string, number>;
 }
 
@@ -174,8 +174,8 @@ export interface Holder {
 export interface HeldDevice {
   device: string;
   session: string;
-  lastUsedAt: number;
-  busy: boolean;
+  /** When the session claimed the device. */
+  since: number;
   until: number;
 }
 
@@ -197,7 +197,10 @@ export class DeviceClaims implements LeaseHolder {
   private readonly withoutSession = new Map<string, number>();
   /** When each device was handed over to another tool-server, until a call that reads captured data learns it. */
   private readonly handedOver = new Map<string, number>();
-  /** Each device's use, kept apart from claims: a claim's lifetime decides who gets refused. */
+  /**
+   * Each device's use and running captures, whoever called. Kept apart from
+   * claims, whose lifetime only decides who gets refused.
+   */
   private readonly uses = new Map<string, DeviceUse>();
   private leases?: DeviceLeases;
 
@@ -297,10 +300,8 @@ export class DeviceClaims implements LeaseHolder {
         for (const claim of held) {
           if (toolId !== undefined) {
             this.trackCapture(claim.captures, toolId, args, succeeded, result);
-            if (used) this.recordUse(claim.device, toolId, args, succeeded, result, false);
-          } else if (used) {
-            this.recordUse(claim.device);
           }
+          if (used) this.recordUse(claim.device, toolId, args, succeeded, result);
           claim.activeCalls -= 1;
           claim.lastUsedAt = this.now();
           claim.boot = this.reidentify(claim);
@@ -382,10 +383,8 @@ export class DeviceClaims implements LeaseHolder {
       const claim = this.liveClaim(key);
       const hold = this.holdOf(key);
       if (!claim || hold?.until === "call" || !hold?.untilRelease) return [];
-      const { device, session, lastUsedAt, activeCalls } = claim;
-      return [
-        { device, session, lastUsedAt, busy: activeCalls > 0, until: this.now() + hold.inMs },
-      ];
+      const { device, session, claimedAt } = claim;
+      return [{ device, session, since: claimedAt, until: this.now() + hold.inMs }];
     });
   }
 
@@ -433,13 +432,13 @@ export class DeviceClaims implements LeaseHolder {
     return (succeeded = false, result?: unknown, used = true) => {
       this.count(this.withoutSession, keys, -1);
       if (!used) return;
-      for (const device of devices) this.recordUse(device, toolId, args, succeeded, result, true);
+      for (const device of devices) this.recordUse(device, toolId, args, succeeded, result);
     };
   }
 
   /**
-   * Each device a call reached or is in flight on: live claims, calls without
-   * a session, and the end of the last call of the past {@link USAGE_TTL_MS}.
+   * Each device a call is in flight on, a capture or recording runs on, or a
+   * call reached in the past {@link USAGE_TTL_MS}. A claim alone is no use.
    * Reads no device.
    */
   used(): UsedDevice[] {
@@ -462,12 +461,7 @@ export class DeviceClaims implements LeaseHolder {
     }
     for (const key of [...this.claims.keys()]) {
       const claim = this.liveClaim(key);
-      if (!claim) continue;
-      add(
-        claim.device,
-        claim.lastUsedAt,
-        claim.activeCalls > 0 || this.capturing(claim.captures, now)
-      );
+      if (claim && claim.activeCalls > 0) add(claim.device, undefined, true);
     }
     for (const key of this.withoutSession.keys()) {
       add(this.uses.get(key)?.device ?? key, undefined, true);
@@ -505,22 +499,31 @@ export class DeviceClaims implements LeaseHolder {
       }
     }
     for (const [key, use] of this.uses) {
-      if (!keys || keys.has(key)) use.captures.clear();
+      if (keys && !keys.has(key)) continue;
+      for (const name of [...use.captures.keys()]) {
+        if (name !== RECORDING_HOLD) use.captures.delete(name);
+      }
     }
   }
 
   /**
-   * Holds `device` for `session` until `until`, as a capture does, while a
-   * recording runs on it. Does nothing unless `session` claims the device.
+   * Keeps `device` busy until `until`, as a capture does, while a recording
+   * runs on it, and holds it for `session` when that session claims it.
    */
-  holdForRecording(session: string, device: string, until: number): void {
-    const claim = this.liveClaim(claimKey(device));
-    if (claim?.session === session) claim.captures.set(RECORDING_HOLD, until);
+  holdForRecording(session: string | undefined, device: string, until: number): void {
+    const key = claimKey(device);
+    this.touchUse(key).captures.set(RECORDING_HOLD, until);
+    const claim = this.liveClaim(key);
+    if (session !== undefined && claim?.session === session) {
+      claim.captures.set(RECORDING_HOLD, until);
+    }
   }
 
-  /** Ends the hold of a recording on `device`; the idle window starts again. */
+  /** Ends the hold of a recording on `device`; a claim's idle window starts again. */
   endRecordingHold(device: string): void {
-    const claim = this.liveClaim(claimKey(device));
+    const key = claimKey(device);
+    this.uses.get(foldCase(key))?.captures.delete(RECORDING_HOLD);
+    const claim = this.liveClaim(key);
     if (claim?.captures.delete(RECORDING_HOLD)) claim.lastUsedAt = this.now();
   }
 
@@ -596,22 +599,20 @@ export class DeviceClaims implements LeaseHolder {
   }
 
   /**
-   * Notes the end of a call that reached `device`. A capture a call without a
-   * session starts is kept here; a stop from any caller ends it.
+   * Notes the end of a call that reached `device`, and the capture it started
+   * or stopped. Only a stop that succeeded ends a capture here.
    */
   private recordUse(
     device: string,
     toolId?: string,
     args?: unknown,
     succeeded = false,
-    result?: unknown,
-    withoutSession = false
+    result?: unknown
   ): void {
     const use = this.touchUse(device);
     use.endedAt = use.touchedAt;
-    // A session's capture is kept on its claim; only its stop counts here.
     if (toolId !== undefined) {
-      this.trackCapture(use.captures, toolId, args, withoutSession && succeeded, result);
+      this.trackCapture(use.captures, toolId, args, succeeded, result, { stopMustSucceed: true });
     }
   }
 
@@ -656,21 +657,25 @@ export class DeviceClaims implements LeaseHolder {
     toolId: string,
     args: unknown,
     succeeded: boolean,
-    result: unknown
+    result: unknown,
+    { stopMustSucceed = false } = {}
   ): void {
     const recorded = toolId === RECORDED_STEP_TOOL;
-    const tool = recorded ? recordedCommand(args) : toolId;
-    if (tool === undefined) return;
+    const step = recorded ? recordedStep(args) : { tool: toolId, args };
+    if (step === undefined) return;
+    const { tool } = step;
     const answer = recorded ? (result as { toolResult?: unknown } | undefined)?.toolResult : result;
     // A step line that did not pass answers too, with nothing recorded: its
     // capture did not start.
     const ran = !recorded || (result as { recorded?: unknown } | undefined)?.recorded !== undefined;
     if (succeeded && ran && CAPTURE_STARTS.has(tool)) {
       const holdMs = captureHoldMs(answer);
-      if (holdMs !== undefined) captures.set(tool, this.now() + holdMs);
+      if (holdMs !== undefined) captures.set(captureKey(tool, step.args), this.now() + holdMs);
     }
     const start = CAPTURE_STOPS[tool];
-    if (start !== undefined) captures.delete(start);
+    if (start === undefined) return;
+    if (stopMustSucceed && !(succeeded && ran && !stillRecording(answer))) return;
+    captures.delete(captureKey(start, step.args));
   }
 
   private claimedByAnother(session: string, devices: readonly string[]): boolean {
@@ -744,8 +749,8 @@ function holdsPastCall(result: ClaimResult): boolean {
   return !result.ok && result.hold !== undefined && result.hold.until !== "call";
 }
 
-/** The tool an e2e-add-step call runs: the tool of a step line that is one `tool:` step. */
-function recordedCommand(args: unknown): string | undefined {
+/** The tool an e2e-add-step call runs, and its arguments: a step line that is one `tool:` step. */
+function recordedStep(args: unknown): { tool: string; args: unknown } | undefined {
   const { step } = (args ?? {}) as { step?: unknown };
   if (typeof step !== "string") return undefined;
   let value: unknown;
@@ -755,8 +760,20 @@ function recordedCommand(args: unknown): string | undefined {
     return undefined;
   }
   if (Array.isArray(value) && value.length === 1) value = value[0];
-  const tool = (value as { tool?: unknown } | null)?.tool;
-  return typeof tool === "string" ? canonicalToolId(tool) : undefined;
+  const { tool, args: stepArgs } = (value ?? {}) as { tool?: unknown; args?: unknown };
+  return typeof tool === "string" ? { tool: canonicalToolId(tool), args: stepArgs } : undefined;
+}
+
+/** One capture per app where the capture is per app (`bundleId`), else one per tool. */
+function captureKey(startTool: string, args: unknown): string {
+  const { bundleId } = (args ?? {}) as { bundleId?: unknown };
+  return typeof bundleId === "string" ? `${startTool}:${bundleId}` : startTool;
+}
+
+/** A stop that answers that a layer may still record did not end the capture. */
+function stillRecording(result: unknown): boolean {
+  const { layers } = (result ?? {}) as { layers?: unknown };
+  return Array.isArray(layers) && layers.some((layer) => layer?.armed === true);
 }
 
 /** How long a started capture holds its device: none when it was already running, at most its time limit. */

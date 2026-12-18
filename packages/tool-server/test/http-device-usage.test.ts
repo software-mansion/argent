@@ -3,6 +3,8 @@ import request from "supertest";
 import { Registry, ServiceState, type ServiceSnapshot } from "@argent/registry";
 import { z } from "zod";
 import { createHttpApp } from "../src/http";
+import { DeviceNotConnectedError } from "../src/utils/device-presence";
+import { deviceClaims } from "../src/utils/device-claims";
 
 const UDID = "AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA";
 
@@ -88,7 +90,14 @@ describe("GET /device-usage", () => {
 describe("GET /device-usage after tool calls", () => {
   function app() {
     const registry = new Registry();
-    for (const id of ["terminate-app", "screen-recording-start", "screen-recording-stop"]) {
+    const ids = [
+      "terminate-app",
+      "screen-recording-start",
+      "screen-recording-stop",
+      "claim-device",
+      "release-device",
+    ];
+    for (const id of ids) {
       registry.registerTool({
         id,
         zodSchema: z.object({ udid: z.string(), bundleId: z.string().optional() }),
@@ -98,6 +107,14 @@ describe("GET /device-usage after tool calls", () => {
         },
       });
     }
+    registry.registerTool({
+      id: "launch-app",
+      zodSchema: z.object({ udid: z.string() }),
+      services: () => ({}),
+      async execute(_services, params) {
+        throw new DeviceNotConnectedError((params as unknown as { udid: string }).udid);
+      },
+    });
     return createHttpApp(registry);
   }
 
@@ -123,6 +140,54 @@ describe("GET /device-usage after tool calls", () => {
     expect(use).toMatchObject({ platform: "ios", busy: false });
     expect((use as unknown as { lastUsedAt: number }).lastUsedAt).toBeGreaterThanOrEqual(before);
     handle.dispose();
+  });
+
+  it("records no use for claiming or releasing a device, or for a device that is not connected", async () => {
+    const handle = app();
+    const serial = "emulator-5592";
+    await request(handle.app).post("/tools/claim-device").send({ udid: serial }).expect(200);
+    await request(handle.app)
+      .post("/tools/release-device")
+      .set("x-argent-session", "s1")
+      .send({ udid: serial })
+      .expect(200);
+    expect(await usageOf(handle, serial)).toBeUndefined();
+
+    await request(handle.app)
+      .post("/tools/screen-recording-start")
+      .send({ udid: serial })
+      .expect(200);
+    await request(handle.app).post("/tools/launch-app").send({ udid: "emulator-5594" }).expect(409);
+    await request(handle.app).post("/tools/launch-app").send({ udid: serial }).expect(409);
+    expect(await usageOf(handle, "emulator-5594")).toBeUndefined();
+    // The capture ended with the device.
+    expect(await usageOf(handle, serial)).toMatchObject({ busy: false });
+    handle.dispose();
+  });
+
+  it("records no use for a call whose caller hung up before it reached the tool", async () => {
+    const handle = app();
+    const serial = "emulator-5596";
+    const enter = deviceClaims.callWithoutSession.bind(deviceClaims);
+    const entered = vi
+      .spyOn(deviceClaims, "callWithoutSession")
+      .mockImplementationOnce(async (...args) => {
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        return enter(...args);
+      });
+    try {
+      await request(handle.app)
+        .post("/tools/terminate-app")
+        .send({ udid: serial })
+        .timeout(50)
+        .catch(() => undefined);
+      await vi.waitFor(() => expect(entered).toHaveBeenCalled());
+      await new Promise((resolve) => setTimeout(resolve, 400));
+      expect(await usageOf(handle, serial)).toBeUndefined();
+    } finally {
+      entered.mockRestore();
+      handle.dispose();
+    }
   });
 
   it("keeps a device busy from a capture start without a session until its stop", async () => {

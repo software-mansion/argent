@@ -99,20 +99,29 @@ describe("deviceUsage", () => {
     ]);
   });
 
-  it("adds the holder of a held device, and a held device no tool call used", () => {
+  it("adds the holder of a held device, and lists a held device no tool call used from its claim", () => {
     const services = snapshot({ [`SimulatorServer:${UDID}`]: { lastUsedAt: 300 } });
     const held = [
-      { device: UDID.toLowerCase(), session: "a", lastUsedAt: 100, busy: true, until: 900 },
-      { device: "emulator-5554", session: "b", lastUsedAt: 50, busy: false, until: 800 },
+      { device: UDID.toLowerCase(), session: "a", since: 400, until: 900 },
+      { device: "emulator-5554", session: "b", since: 50, until: 800 },
+      { device: "emulator-5556", session: "b", since: 70, until: 800 },
     ];
+    const used = [{ device: "emulator-5556", lastUsedAt: 60, busy: true }];
 
-    expect(deviceUsage(services, held)).toEqual([
+    expect(deviceUsage(services, held, used)).toEqual([
       {
         id: UDID,
         platform: "ios",
         lastUsedAt: 300,
-        busy: true,
+        busy: false,
         heldBy: { session: "a", until: 900 },
+      },
+      {
+        id: "emulator-5556",
+        platform: "android",
+        lastUsedAt: 60,
+        busy: true,
+        heldBy: { session: "b", until: 800 },
       },
       {
         id: "emulator-5554",
@@ -122,6 +131,15 @@ describe("deviceUsage", () => {
         heldBy: { session: "b", until: 800 },
       },
     ]);
+  });
+
+  it("leaves out a Metro logicalDeviceId a call named", () => {
+    rememberLogicalKeyedDevice("logical-abc", "logical-abc");
+    const used = [
+      { device: "logical-abc", lastUsedAt: 10, busy: false },
+      { device: "emulator-5554", lastUsedAt: 20, busy: false },
+    ];
+    expect(deviceUsage(snapshot({}), [], used).map((use) => use.id)).toEqual(["emulator-5554"]);
   });
 
   it("reports a physical or remote UDID in upper case and a serial as its latest use spelled it", () => {
@@ -149,7 +167,7 @@ describe("deviceUsage", () => {
       { device: "emulator-5554", lastUsedAt: 300, busy: true },
       { device: "chromium-cdp-9333", lastUsedAt: 50, busy: false },
     ];
-    const held = [{ device: UDID, session: "a", lastUsedAt: 150, busy: false, until: 900 }];
+    const held = [{ device: UDID, session: "a", since: 150, until: 900 }];
 
     expect(deviceUsage(services, held, used)).toEqual([
       {

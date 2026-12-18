@@ -432,9 +432,12 @@ export function deviceUsage(
     if (isLogicalKeyedDevice(deviceId)) continue;
     add(claimKey(deviceId), lastUsedAt, busy === true);
   }
-  for (const { device, lastUsedAt, busy } of used) add(device, lastUsedAt, busy);
-  for (const { device, session, lastUsedAt, busy, until } of held) {
-    add(device, lastUsedAt, busy);
+  for (const { device, lastUsedAt, busy } of used) {
+    if (!isLogicalKeyedDevice(device)) add(device, lastUsedAt, busy);
+  }
+  // A held device no call used yet is listed from when the session claimed it.
+  for (const { device, session, since, until } of held) {
+    if (!byId.has(device.toLowerCase())) add(device, since, false);
     byId.get(device.toLowerCase())!.heldBy = { session, until };
   }
   return [...byId.values()].map(({ id, ...rest }) => ({
