@@ -24,7 +24,7 @@ sidebar_custom_props:
 | [`argent run`](#argent-run)             | Call a tool by name                                                                               |
 | [`argent e2e`](#argent-e2e)             | Run, list, or check E2E tests                                                                     |
 | `argent flow`                           | Alias for `e2e`                                                                                   |
-| [`argent server`](#argent-server)       | Start, inspect, and stop the shared tool-server: `start` / `status` / `stop` / `logs`             |
+| [`argent server`](#argent-server)       | Start, inspect, and stop the shared tool-server: `start` / `status` / `usage` / `stop` / `logs`   |
 | [`argent lens`](#argent-lens)           | Open Argent Lens bound to a new coding-agent session (macOS)                                      |
 | [`argent link`](#argent-link)           | Send client requests to a remote tool-server                                                      |
 | [`argent unlink`](#argent-unlink)       | Remove the remote tool-server link                                                                |
@@ -177,8 +177,20 @@ See the [E2E reference](/docs/reference/e2e-yaml#the-argent-e2e-command) for com
 | ---------- | --------------------------------------------------------------------------------------------------------------------- |
 | `start`    | Start a tool-server. It runs in the foreground unless you pass `--detach`                                             |
 | `status`   | Show the URL, the process ID, and the health of the tool-server. `--json` prints the result as JSON                   |
+| `usage`    | Show when Argent last used each device, from every tool-server in the Argent home. `--json` prints the result as JSON |
 | `stop`     | Stop the tool-server                                                                                                  |
 | `logs`     | Print the tool-server log, `<argent-home>/tool-server.log`. `--follow` (`-f`) prints new lines until you press Ctrl-C |
+
+`argent server usage` reads [`GET /device-usage`](/docs/reference/tool-server-api#get-device-usage) from each tool-server that runs in the [Argent home](/docs/reference/configuration#argent-home), like [`getDeviceUsage()`](/docs/reference/node-client#device-usage). The command does not start a tool-server, and the tool-servers do not count the request as activity. Thus, a program can run the command at an interval. The command does not create the Argent home. `argent link` and `ARGENT_TOOLS_URL` do not change the command.
+
+With `--json`, the command prints an object with these fields:
+
+| Field     | Description                                                                                                                             |
+| --------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| `devices` | The devices of all tool-servers, merged by `id`. Each device has the fields of `GET /device-usage`                                      |
+| `unread`  | The tool-servers that the command cannot read, each with a `url` and a `reason`. The devices of these tool-servers are not in `devices` |
+
+The command exits with code `0` when it reads every tool-server, also when no tool-server runs. It exits with code `1` when it cannot read a tool-server or when Argent refuses the Argent home. It exits with code `2` for an incorrect option.
 
 Options of `argent server start`:
 

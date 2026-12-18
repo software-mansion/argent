@@ -16,6 +16,8 @@ import {
   isToolsServerProcessAlive,
   readToolsServerState,
   readAllToolsServerStates,
+  readDeviceUsageReport,
+  UnsafeArgentHomeError,
   writeToolsServerState,
   writeToolsServerStateSync,
   clearToolsServerState,
@@ -143,6 +145,55 @@ async function stopCmd(paths?: ToolsServerPaths): Promise<void> {
       `tool-server: not running (pid ${state.pid} is gone or not an argent tool-server).`
     );
   }
+}
+
+/**
+ * When Argent last used each device, from every tool-server in the Argent home,
+ * like `getDeviceUsage()` of the SDK. Starts no tool-server and resets no idle
+ * timer. Exits 1 when the home is refused or a running tool-server was not read.
+ */
+async function usageCmd(json: boolean): Promise<void> {
+  let report: Awaited<ReturnType<typeof readDeviceUsageReport>>;
+  try {
+    report = await readDeviceUsageReport();
+  } catch (err) {
+    if (!(err instanceof UnsafeArgentHomeError)) throw err;
+    console.error(`argent server usage: ${err.message}`);
+    process.exit(1);
+  }
+  const { devices, unread } = report;
+  devices.sort((a, b) => b.lastUsedAt - a.lastUsedAt);
+  if (json) {
+    console.log(JSON.stringify({ devices, unread }, null, 2));
+  } else if (devices.length === 0) {
+    console.log("No devices used by a running tool-server.");
+  } else {
+    const rows = [
+      ["DEVICE", "PLATFORM", "LAST USED", "BUSY", "HELD BY"],
+      ...devices.map((d) => [
+        d.id,
+        d.platform ?? "-",
+        new Date(d.lastUsedAt).toISOString(),
+        d.busy ? "yes" : "no",
+        d.heldBy ? `${d.heldBy.session} until ${new Date(d.heldBy.until).toISOString()}` : "-",
+      ]),
+    ];
+    const widths = rows[0]!.map((_, i) => Math.max(...rows.map((row) => row[i]!.length)));
+    for (const row of rows) {
+      console.log(
+        row
+          .map((cell, i) => cell.padEnd(widths[i]!))
+          .join("  ")
+          .trimEnd()
+      );
+    }
+  }
+  if (unread.length === 0) return;
+  for (const { url, reason } of unread) {
+    console.error(`argent server usage: could not read the devices of ${url} (${reason}).`);
+  }
+  // Not process.exit: it can cut off the JSON on a piped stdout.
+  process.exitCode = 1;
 }
 
 function logsCmd(follow: boolean): void {
@@ -637,6 +688,19 @@ Flags:
   --json                  Print machine-readable JSON.
   --help, -h              Show this help.
 `,
+  usage: `Usage: argent server usage [--json]
+
+Show when Argent last used each device, from every tool-server running in the
+Argent home (ARGENT_HOME_DIR, default ~/.argent). Starts no tool-server and
+resets no idle timer.
+
+Exits 1 when a running tool-server could not be read; its devices are then
+missing from the list. With --json, those tool-servers are under "unread".
+
+Flags:
+  --json                  Print machine-readable JSON: {"devices": [...], "unread": [...]}.
+  --help, -h              Show this help.
+`,
   stop: `Usage: argent server stop
 
 Terminate this install's tool-server.
@@ -655,6 +719,7 @@ Flags:
 };
 
 const STATUS_OPTIONS = { json: { kind: "boolean" } } as const satisfies OptionSpecs;
+const USAGE_OPTIONS = { json: { kind: "boolean" } } as const satisfies OptionSpecs;
 const STOP_OPTIONS = {} as const satisfies OptionSpecs;
 const LOGS_OPTIONS = { follow: { kind: "boolean", alias: "f" } } as const satisfies OptionSpecs;
 
@@ -684,6 +749,7 @@ function printServerHelp(): void {
   console.log(`Usage:
   argent server start [flags]     Spawn a long-lived tool-server
   argent server status [--json]   Show tool-server pid, port, and health
+  argent server usage [--json]    Show when each device was last used
   argent server stop              Terminate the running tool-server
   argent server logs [-f]         Print (or follow) the tool-server log
 
@@ -709,6 +775,11 @@ export async function server(
     case "status": {
       const parsed = parseSubcommandArgs("status", rest, STATUS_OPTIONS);
       if (parsed) await statusCmd(parsed.json === true, options?.paths);
+      return;
+    }
+    case "usage": {
+      const parsed = parseSubcommandArgs("usage", rest, USAGE_OPTIONS);
+      if (parsed) await usageCmd(parsed.json === true);
       return;
     }
     case "stop":

@@ -314,8 +314,14 @@ describe.skipIf(process.platform === "win32")("cli dispatcher: Argent home", () 
     expect(fs.statSync(home).mode & 0o777).toBe(0o700);
   });
 
-  it("leaves no home behind for doctor, uninstall, --help or --version", () => {
-    for (const args of [["doctor"], ["uninstall", "--yes"], ["--help"], ["--version"]]) {
+  it("leaves no home behind for doctor, uninstall, server usage, --help or --version", () => {
+    for (const args of [
+      ["doctor"],
+      ["uninstall", "--yes"],
+      ["server", "usage"],
+      ["--help"],
+      ["--version"],
+    ]) {
       const home = path.join(stageRoot, "untouched-home", args[0]!);
       const result = spawnSync(process.execPath, [cliEntry, ...args], {
         cwd: stageRoot,

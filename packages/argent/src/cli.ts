@@ -135,7 +135,9 @@ async function main(): Promise<void> {
     return;
   }
 
-  if (!LEAVES_HOME_ALONE.has(command ?? "")) createPrivateArgentHome();
+  // `server usage` reads the home and must not create one.
+  const readsHomeOnly = command === "server" && rest[0] === "usage";
+  if (!LEAVES_HOME_ALONE.has(command ?? "") && !readsHomeOnly) createPrivateArgentHome();
 
   switch (command) {
     case "mcp": {
