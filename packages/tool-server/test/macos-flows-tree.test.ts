@@ -1211,21 +1211,22 @@ describe("macOS states in the flow tree", () => {
     expect(leaf(flow, byId("wrap"))!.subtreeText).toBe("Wrapped");
   });
 
-  it("hoists a web radio's form value of 1 like any other", async () => {
+  it("reads an NSSwitch (an AXButton with the subrole AXSwitch) as a toggle", async () => {
     const tree = probeTree();
-    const view = (windowRoot(tree).children as Json[]).find((n) => n.webView === 0)!;
-    view.identifier = "web.wrap";
-    const radio = (value: string, x: number) => ({
-      tag: "input",
-      type: "radio",
-      value,
-      normalizedFrame: rect(x, 0.6, 0.02, 0.03),
-    });
-    const flow = await flowTree({
-      trees: [tree],
-      web: webTree([radio("1", 0.1), radio("2", 0.2)]),
-    });
-    expect(leaf(flow, byId("web.wrap"))!.subtreeText).toBe("1 2");
+    (windowRoot(tree).children as Json[]).push(
+      axNode("AXGroup", rect(0.6, 0.3, 0.3, 0.05), { identifier: "wrap" }, [
+        axNode("AXButton", rect(0.61, 0.31, 0.05, 0.03), {
+          subrole: "AXSwitch",
+          description: "Wi-Fi",
+          value: "1",
+        }),
+      ])
+    );
+    const flow = await flowTree({ trees: [tree] });
+    expect(leaf(flow, byId("wrap"))!.subtreeText).toBe("Wi-Fi");
+    const matches = findAll(flow, { text: "Wi-Fi", checked: true });
+    expect(matches.map((n) => n.role)).toEqual(["AXButton"]);
+    expect(evaluateCondition("text", "Wi-Fi", matches, "equals", true)).toBe(true);
   });
 
   it("keeps the state of a web radio whose form value is 2", async () => {

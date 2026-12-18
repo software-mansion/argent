@@ -10,6 +10,7 @@ import {
 } from "../describe/platforms/macos";
 import { flattenHoisting, type FlatNode, scrollCut } from "./flow-tree-flatten";
 import { resolveMacosApp } from "../../utils/macos-input";
+import { isToggleValue } from "../../utils/ui-tree-match";
 import {
   parseDescribeResult,
   type DescribeNode,
@@ -38,9 +39,8 @@ function projectMacosNode(node: MacosNode): FlatNode<MacosNode> {
   // on content the screen does not show. Neither does a password's text, a
   // scroll bar's position, nor the text of an element that something covers:
   // its own leaf keeps it, so a selector still finds it and names the cover.
-  // A native toggle's 0/1 (or a mixed checkbox's 2) is its state, not text it
-  // shows; a web one's value is its form value.
-  const value = node.toggle ? undefined : d.value;
+  // A toggle's 0/1 (or a mixed checkbox's 2) is its state, not text it shows.
+  const value = isToggleValue(d) || node.mixed ? undefined : d.value;
   const text = [d.label, value].filter(Boolean).join(" ");
   const ownText = shows && !d.password && !d.coveredBy ? text : "";
   let leaf: DescribeNode | null = null;
