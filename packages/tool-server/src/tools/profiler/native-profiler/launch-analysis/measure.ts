@@ -13,7 +13,6 @@ import {
 import {
   commandFailureKind,
   ensureLaunchDeviceReady,
-  freeProfileLimitMessage,
   prepareLaunch,
   runLogged,
   runnerBuildCacheDir,
@@ -22,6 +21,11 @@ import {
 } from "../../../../utils/ios-launch-time/workflow";
 import { launchSampleStats } from "../../../../utils/ios-launch-time/results";
 import { reserveLaunchMeasurement } from "../../../../utils/ios-device/runner-reservation";
+import {
+  freeProfileLimitMessage,
+  leftoverRunnerApps,
+  removeLeftoverRunners,
+} from "../../../../utils/ios-device/free-profile-limit";
 import {
   resolveRunnerProjectPath,
   runnerBuildLocationArgs,
@@ -133,49 +137,62 @@ async function measurePreparedLaunch(
         ]
       : ["CODE_SIGNING_ALLOWED=NO"]),
   ];
-  try {
-    // The build and the five launches hold the runner's DerivedData.
-    await withRunnerBuildLock(runnerDerivedData, () =>
-      runLogged("xcodebuild", args, {
-        cwd: context.runDir,
-        logPath: runnerLog,
-        signal: ctx?.signal,
-        env: {
-          ...process.env,
-          TEST_RUNNER_ARGENT_LAUNCH_BUNDLE_ID: context.bundleId,
-        },
-      })
-    );
-  } catch (error) {
-    ctx?.signal?.throwIfAborted();
-    const message = error instanceof Error ? error.message : String(error);
-    // The message keeps only the cap line; the installed bundle IDs follow it in the log.
-    const log = await fsp.readFile(runnerLog, "utf8").catch(() => message);
-    const friendly = freeProfileLimitMessage(log, {
-      logPath: runnerLog,
-      ownBundleIdPrefix: runnerBundleId,
-    });
-    const failure = {
-      failure_stage: "launch_analysis_runner_test",
-      failure_area: "tool_server",
-      error_kind: commandFailureKind(error),
-      ...subprocessFailureMetadata(error, "xcodebuild"),
-    } as const;
-    if (friendly) {
-      throw new FailureError(
-        friendly,
-        { error_code: FAILURE_CODES.LAUNCH_ANALYSIS_FREE_PROFILE_LIMIT, ...failure },
-        { cause: error as Error }
+  // When runners other teams left hold free-profile slots, remove them and run once more.
+  let removed: string[] = [];
+  for (;;) {
+    try {
+      // The build and the five launches hold the runner's DerivedData.
+      await withRunnerBuildLock(runnerDerivedData, () =>
+        runLogged("xcodebuild", args, {
+          cwd: context.runDir,
+          logPath: runnerLog,
+          signal: ctx?.signal,
+          env: {
+            ...process.env,
+            TEST_RUNNER_ARGENT_LAUNCH_BUNDLE_ID: context.bundleId,
+          },
+        })
       );
+      break;
+    } catch (error) {
+      ctx?.signal?.throwIfAborted();
+      const message = error instanceof Error ? error.message : String(error);
+      // The message keeps only the cap line; the installed bundle IDs follow it in the log.
+      const log = await fsp.readFile(runnerLog, "utf8").catch(() => message);
+      const leftovers = removed.length === 0 ? leftoverRunnerApps(log, runnerBundleId) : [];
+      if (leftovers.length > 0) {
+        await removeLeftoverRunners(context.deviceId, leftovers);
+        removed = leftovers;
+        continue;
+      }
+      const friendly = freeProfileLimitMessage(log, {
+        udid: context.deviceId,
+        logPath: runnerLog,
+        ownAppBundleId: runnerBundleId,
+        removed,
+      });
+      const failure = {
+        failure_stage: "launch_analysis_runner_test",
+        failure_area: "tool_server",
+        error_kind: commandFailureKind(error),
+        ...subprocessFailureMetadata(error, "xcodebuild"),
+      } as const;
+      if (friendly) {
+        throw new FailureError(
+          friendly,
+          { error_code: FAILURE_CODES.LAUNCH_ANALYSIS_FREE_PROFILE_LIMIT, ...failure },
+          { cause: error as Error }
+        );
+      }
+      throw wrapFailure(error, {
+        // The simulator runner is unsigned.
+        error_code:
+          !context.simulator && resolveSigningHint(log) !== null
+            ? FAILURE_CODES.LAUNCH_ANALYSIS_SIGNING_FAILED
+            : FAILURE_CODES.LAUNCH_ANALYSIS_RUNNER_TEST_FAILED,
+        ...failure,
+      });
     }
-    throw wrapFailure(error, {
-      // The simulator runner is unsigned.
-      error_code:
-        !context.simulator && resolveSigningHint(log) !== null
-          ? FAILURE_CODES.LAUNCH_ANALYSIS_SIGNING_FAILED
-          : FAILURE_CODES.LAUNCH_ANALYSIS_RUNNER_TEST_FAILED,
-      ...failure,
-    });
   }
   let stdout: string;
   try {

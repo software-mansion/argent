@@ -34,6 +34,8 @@ If your certificates come from several teams, set `ARGENT_IOS_TEAM_ID` in the [c
 
 With a free Personal Team, the signature expires after about 7 days, and Argent signs the app again at the next interaction.
 
+An iPhone holds only a few apps signed by free Personal Teams, and Argent Runner takes two of them. When Argent Runner does not fit, Argent removes the runners that other teams left on the iPhone and tries again. Argent does not remove any other app.
+
 ### What works on an iPhone {#what-works}
 
 - Launch, restart, reinstall, and uninstall apps, give launch arguments, and open URLs. A web URL opens in Safari unless the agent names your app.
@@ -56,13 +58,14 @@ On an iPhone, the agent works in one app at a time. Screen reads and gestures go
 
 ### Troubleshooting {#troubleshooting}
 
-| Symptom                                       | Action                                                                                                                                             |
-| --------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
-| The iPhone is missing from the device list    | Unlock it and check that Xcode shows it. After an Xcode update, see [After an Xcode update](/docs/fundamentals/installation#after-an-xcode-update) |
-| The iPhone does not connect over Wi-Fi        | Keep it unlocked and on the same network as the Mac, or connect the cable                                                                          |
-| Argent Runner does not start on the first run | Trust the developer: Settings > General > VPN & Device Management                                                                                  |
-| An app launch fails on an unlocked iPhone     | Close the system prompt on the iPhone screen that blocks the launch                                                                                |
-| Argent Runner stops twice in the same app     | Restart the app and try again                                                                                                                      |
+| Symptom                                              | Action                                                                                                                                             |
+| ---------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| The iPhone is missing from the device list           | Unlock it and check that Xcode shows it. After an Xcode update, see [After an Xcode update](/docs/fundamentals/installation#after-an-xcode-update) |
+| The iPhone does not connect over Wi-Fi               | Keep it unlocked and on the same network as the Mac, or connect the cable                                                                          |
+| Argent Runner does not start on the first run        | Trust the developer: Settings > General > VPN & Device Management                                                                                  |
+| An app launch fails on an unlocked iPhone            | Close the system prompt on the iPhone screen that blocks the launch                                                                                |
+| Argent Runner stops twice in the same app            | Restart the app and try again                                                                                                                      |
+| The free Personal Team has no room for Argent Runner | Delete an app from the iPhone, or sign under a paid team                                                                                           |
 
 ## Physical Android devices {#physical-android-devices}
 

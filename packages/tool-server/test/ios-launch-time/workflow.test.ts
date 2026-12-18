@@ -8,7 +8,6 @@ import {
   CommandExitError,
   commandFailureKind,
   CommandTimeoutError,
-  freeProfileLimitMessage,
   isCrash,
   runLogged,
   runnerBuildCacheDir,
@@ -69,58 +68,6 @@ it("marks a subprocess that runs past its timeout", async () => {
   }).catch((e: unknown) => e);
   expect(error).toBeInstanceOf(CommandTimeoutError);
   expect((error as CommandTimeoutError).timedOut).toBe(true);
-});
-
-describe("freeProfileLimitMessage", () => {
-  const cap =
-    "This device has reached the maximum number of installed apps using a free developer profile.";
-  // Trimmed from a real xcodebuild log: the installed IDs follow the cap line
-  // inside `{( ... )}`, each with its team prefix. The own runner of that run
-  // was com.argent.runner.t5dpz5ekad8; t5w6h93822s was a leftover of another team.
-  const xcodebuildLog = `Testing failed:
-\tUnable to Install “ArgentRunnerUITests-Runner”
-Recovery Suggestion: This device has reached the maximum number of installed apps using a free developer profile: {(
-    "5DPZ5EKAD8.com.maciekstosio.ttiledgerapp",
-    "2D63C2YCBH.org.reactjs.native.example.--PRODUCT-NAME-rfc1034identifier-oskar",
-    "5W6H93822S.com.argent.runner.t5w6h93822s.uitests.xctrunner"
-)}
-User Info: {
-    DVTErrorCreationDateKey = "2026-10-09 11:39:54 +0000";
-    IDERunOperationFailingWorker = IDEInstallCoreDeviceWorker;
-}
-    ARGENT_RUNNER_APP_BUNDLE_ID=com.argent.runner.t5dpz5ekad8
-** TEST FAILED **`;
-
-  const options = { logPath: "/l.log", ownBundleIdPrefix: "com.argent.runner.t5dpz5ekad8" };
-
-  it("ignores text without the free-profile cap", () => {
-    expect(freeProfileLimitMessage("No profiles for x", options)).toBeNull();
-  });
-
-  it("explains the cap and names the log", () => {
-    const message = freeProfileLimitMessage(cap, options);
-    expect(message).toContain("no slot for Argent's UI-test runner");
-    expect(message).toContain("Log: /l.log");
-    expect(message).not.toContain("leftover");
-  });
-
-  it("names a team-prefixed Argent runner of another team from the installed list", () => {
-    const message = freeProfileLimitMessage(xcodebuildLog, options);
-    expect(message).toContain(
-      "com.argent.runner.t5w6h93822s looks like a leftover Argent runner from a different team"
-    );
-    expect(message).not.toContain("t5dpz5ekad8");
-  });
-
-  it("does not call the own runner a leftover", () => {
-    const message = freeProfileLimitMessage(xcodebuildLog, {
-      logPath: "/l",
-      ownBundleIdPrefix: "com.argent.runner.T5W6H93822S",
-    });
-    expect(message).not.toContain("t5w6h93822s");
-    // The own runner's ID outside the installed list is not a leftover either.
-    expect(message).not.toContain("t5dpz5ekad8");
-  });
 });
 
 it("reports the free-profile cap from a failed logged command, not a signing hint", async () => {

@@ -55,7 +55,9 @@ lives in `packages/tool-server/src/utils/ios-device/`.
    system-assigned port on loopback for USB or on the CoreDevice tunnel address
    for a network connection. If launch fails because the profile has expired
    or does not list the phone, the tool-server rebuilds for that phone and
-   retries the launch once.
+   retries the launch once. If the phone's free developer profile has no room
+   and runners of other teams hold some of it, the tool-server uninstalls those
+   runners and retries the launch once.
 3. **Send commands.** The tool-server reads `ARGENT_RUNNER_LISTENING port=N`
    from the launch log before sending the first command. Each command uses
    one HTTP POST over usbmux for USB or over IPv6 TCP for a CoreDevice network
