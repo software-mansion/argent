@@ -242,7 +242,7 @@ describe("bootElectronApp", () => {
       failure_stage: "browser_port_in_use",
     });
     expect((err as Error).message).toBe(
-      "Browser boot: every free port picked was claimed by another boot still starting. Retry."
+      "Browser boot: every free port picked was held by another boot still starting or stopping. Retry."
     );
     expect(pickFreePort).toHaveBeenCalledTimes(3);
     expect(gone).toHaveBeenCalledTimes(1);
@@ -309,11 +309,19 @@ describe("bootElectronApp", () => {
     expect(spawnMock).toHaveBeenCalledTimes(2);
   });
 
-  it("waits for a dying child that has not bound its fixed port yet", async () => {
+  it.each([
+    ["a fixed port", true],
+    ["a port it picked", false],
+  ])("waits for a dying child that has not bound %s yet", async (_name, fixed) => {
     const port = await pickFreePort();
+    if (!fixed) vi.mocked(pickFreePort).mockResolvedValueOnce(port);
     const first = makeFakeChild();
     spawnMock.mockReturnValueOnce(first);
-    await bootElectronApp({ appPath: appBinary, port, readyTimeoutMs: 50 }).catch(() => {});
+    await bootElectronApp({
+      appPath: appBinary,
+      port: fixed ? port : undefined,
+      readyTimeoutMs: 50,
+    }).catch(() => {});
 
     spawnMock.mockReturnValueOnce(makeFakeChild());
     const retry = bootElectronApp({ appPath: appBinary, port, readyTimeoutMs: 50 }).catch(
@@ -327,6 +335,19 @@ describe("bootElectronApp", () => {
       FAILURE_CODES.CHROMIUM_ELECTRON_CDP_TIMEOUT
     );
     expect(spawnMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("picks again when the port it picked may still be bound by a failed boot's dying child", async () => {
+    const port = await pickFreePort();
+    vi.mocked(pickFreePort).mockResolvedValueOnce(port);
+    spawnMock.mockReturnValueOnce(makeFakeChild());
+    await bootElectronApp({ appPath: appBinary, readyTimeoutMs: 50 }).catch(() => {});
+
+    vi.mocked(pickFreePort).mockResolvedValueOnce(port);
+    spawnMock.mockReturnValueOnce(makeFakeChild());
+    readyMock.mockResolvedValue(undefined);
+    const retry = await bootElectronApp({ appPath: appBinary });
+    expect(retry.port).not.toBe(port);
   });
 
   it("stops waiting for a dying child once the call is aborted, and the next retry still waits", async () => {

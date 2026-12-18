@@ -358,7 +358,7 @@ const bootingPorts = new Set<number>();
 
 const PORT_PICK_ATTEMPTS = 3;
 
-/** The killed children of failed fixed-port boots, which hold the port until they are gone. */
+/** The killed children of failed boots, which may hold their port until they are gone. */
 const dyingChildren = new Map<number, ChildProcess>();
 
 /**
@@ -379,17 +379,17 @@ async function portHeld(port: number, label: string, signal?: AbortSignal): Prom
   return isLoopbackPortAnswering(port);
 }
 
-/** A port another boot claimed reads free until that boot's child binds it. */
+/** A port another boot claimed, or a failed boot's dying child, reads free until a child binds it. */
 async function claimFreePort(kind: LauncherKind): Promise<number> {
   for (let attempt = 0; attempt < PORT_PICK_ATTEMPTS; attempt++) {
     const port = await pickFreePort();
-    if (!bootingPorts.has(port)) {
+    if (!bootingPorts.has(port) && !dyingChildren.has(port)) {
       bootingPorts.add(port);
       return port;
     }
   }
   throw portInUseError(
-    `${LABELS[kind]} boot: every free port picked was claimed by another boot still starting. Retry.`,
+    `${LABELS[kind]} boot: every free port picked was held by another boot still starting or stopping. Retry.`,
     kind
   );
 }
@@ -619,7 +619,7 @@ async function bootOnce(
     detachBootListeners();
     readyPoll.abort();
     killChildEscalating(child);
-    if (options.port !== undefined && child.exitCode === null && child.signalCode === null) {
+    if (child.exitCode === null && child.signalCode === null) {
       dyingChildren.set(port, child);
       child.once("exit", () => {
         if (dyingChildren.get(port) === child) dyingChildren.delete(port);
