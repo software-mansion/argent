@@ -252,7 +252,23 @@ describe("bootElectronApp", () => {
     await fixed;
   });
 
-  it("fails the boot when confirm throws, and frees the fixed port", async () => {
+  it("tracks the port only once confirm resolves", async () => {
+    spawnMock.mockImplementation(() => makeFakeChild());
+    readyMock.mockResolvedValue(undefined);
+    let confirmed: (() => void) | undefined;
+    const boot = bootElectronApp({
+      appPath: appBinary,
+      kind: "browser",
+      confirm: () => new Promise<void>((resolve) => (confirmed = resolve)),
+    });
+    await vi.waitFor(() => expect(confirmed).toBeDefined());
+    expect(trackMock).not.toHaveBeenCalled();
+    confirmed!();
+    const { port } = await boot;
+    expect(trackMock.mock.calls).toEqual([[port]]);
+  });
+
+  it("fails the boot without tracking the port when confirm throws, and frees the fixed port", async () => {
     const port = await pickFreePort();
     spawnMock.mockImplementation(() => makeFakeChild());
     readyMock.mockResolvedValue(undefined);
@@ -263,6 +279,7 @@ describe("bootElectronApp", () => {
         confirm: () => Promise.reject(new Error("not ours")),
       })
     ).rejects.toThrow("not ours");
+    expect(trackMock).not.toHaveBeenCalled();
     await expect(bootElectronApp({ appPath: appBinary, port })).resolves.toMatchObject({ port });
   });
 

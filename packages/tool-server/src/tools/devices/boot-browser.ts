@@ -456,7 +456,6 @@ export async function bootBrowser(options: BootBrowserOptions): Promise<Electron
         }
       );
       if (ours) return;
-      // The port stays tracked: the browser holding it is still a device.
       await killChromiumByPortAndWait(result.port);
       throw new FailureError(
         `Browser boot: another browser took port ${result.port} on 127.0.0.1 while this one ` +

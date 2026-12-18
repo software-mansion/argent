@@ -412,6 +412,8 @@ export async function bootElectronApp(options: BootElectronOptions): Promise<Ele
   try {
     const result = await bootOnce(options, kind, port);
     await options.confirm?.(result);
+    // After confirm: a session claiming the instance during it would fail the caller's claim.
+    trackChromiumPort(port);
     return result;
   } finally {
     bootingPorts.delete(port);
@@ -654,8 +656,6 @@ async function bootOnce(
   child.once("exit", () => {
     if (liveChildren.get(port) === child) liveChildren.delete(port);
   });
-
-  trackChromiumPort(port);
 
   return {
     platform: "chromium",
