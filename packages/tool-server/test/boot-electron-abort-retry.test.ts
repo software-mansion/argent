@@ -4,6 +4,8 @@ import * as fs from "node:fs";
 import * as net from "node:net";
 import * as os from "node:os";
 import * as path from "node:path";
+import { setFlagsFromString } from "node:v8";
+import { runInNewContext } from "node:vm";
 import { FAILURE_CODES, getFailureSignal } from "@argent/registry";
 import { pickFreePort } from "../src/utils/free-port";
 
@@ -344,12 +346,14 @@ describe("bootElectronApp", () => {
     expect(spawnMock).toHaveBeenCalledTimes(2);
   });
 
-  it("stops waiting for a dying child that has not exited after 5 s", async () => {
+  it("stops waiting for a dying child that has not exited after 5 s, and its late exit leaves the next one waited for", async () => {
     const port = await pickFreePort();
-    spawnMock.mockReturnValueOnce(makeFakeChild());
+    const stuck = makeFakeChild();
+    spawnMock.mockReturnValueOnce(stuck);
     await bootElectronApp({ appPath: appBinary, port, readyTimeoutMs: 50 }).catch(() => {});
 
-    spawnMock.mockReturnValueOnce(makeFakeChild());
+    const next = makeFakeChild();
+    spawnMock.mockReturnValueOnce(next);
     vi.useFakeTimers({ toFake: ["Date"] });
     try {
       const retry = bootElectronApp({ appPath: appBinary, port, readyTimeoutMs: 50 }).catch(
@@ -365,6 +369,16 @@ describe("bootElectronApp", () => {
     } finally {
       vi.useRealTimers();
     }
+
+    stuck.exitCode = 0;
+    stuck.emit("exit", 0, null);
+    spawnMock.mockReturnValueOnce(makeFakeChild());
+    const third = bootElectronApp({ appPath: appBinary, port, readyTimeoutMs: 50 }).catch(() => {});
+    await new Promise((r) => setTimeout(r, 200));
+    expect(spawnMock).toHaveBeenCalledTimes(2);
+    next.signalCode = "SIGTERM";
+    await third;
+    expect(spawnMock).toHaveBeenCalledTimes(3);
   });
 
   it("refuses the fixed port when it is still held once the dying child has exited", async () => {
@@ -381,5 +395,38 @@ describe("bootElectronApp", () => {
     } finally {
       holder.close();
     }
+  });
+  it("lets go of a failed fixed-port boot's child once it exits", async () => {
+    setFlagsFromString("--expose-gc");
+    const gc = runInNewContext("gc") as () => void;
+    const failedBoot = async (exitsBeforeReady: boolean): Promise<WeakRef<FakeChild>> => {
+      // A vi.fn kill would keep the child alive as a recorded `this`.
+      const child = Object.assign(makeFakeChild(), { kill: () => true });
+      const exit = () => {
+        child.exitCode = 1;
+        child.emit("exit", 1, null);
+        child.stderr.emit("end");
+      };
+      spawnMock.mockReturnValueOnce(child);
+      const boot = bootElectronApp({
+        appPath: appBinary,
+        port: await pickFreePort(),
+        readyTimeoutMs: exitsBeforeReady ? undefined : 50,
+      });
+      if (exitsBeforeReady) {
+        await vi.waitFor(() => expect(readyMock).toHaveBeenCalled());
+        exit();
+      }
+      await boot.catch(() => {});
+      if (!exitsBeforeReady) exit();
+      return new WeakRef(child);
+    };
+
+    const refs = [await failedBoot(true), await failedBoot(false)];
+    spawnMock.mockReset();
+    // Outlasts killChildEscalating's SIGKILL timer, which holds the child.
+    await new Promise((r) => setTimeout(r, 2100));
+    gc();
+    expect(refs.map((ref) => ref.deref())).toEqual([undefined, undefined]);
   });
 });

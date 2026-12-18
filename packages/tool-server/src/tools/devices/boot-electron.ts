@@ -606,7 +606,12 @@ async function bootOnce(
     detachBootListeners();
     readyPoll.abort();
     killChildEscalating(child);
-    if (options.port !== undefined) dyingChildren.set(options.port, child);
+    if (options.port !== undefined && child.exitCode === null && child.signalCode === null) {
+      dyingChildren.set(port, child);
+      child.once("exit", () => {
+        if (dyingChildren.get(port) === child) dyingChildren.delete(port);
+      });
+    }
     if (!exitStatus) throw err;
     // 'exit' can fire before the last stderr chunk arrives.
     const stderr = child.stderr;
