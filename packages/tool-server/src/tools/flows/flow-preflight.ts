@@ -598,7 +598,8 @@ export async function leadingLaunch(
  * reaches its launch, so any hop it would error on stays `null` (give up)
  * here, never transparent. Anything unreadable is `null` too — a fragment the
  * client did not send included: the executor reports that when it executes
- * the step.
+ * the step. A leading `device:` block is read through, as its first steps run
+ * first.
  */
 async function scanLeadingLaunch(
   flow: FlowFile,
@@ -609,6 +610,16 @@ async function scanLeadingLaunch(
   const top = stack[stack.length - 1]!;
   for (const step of flow.steps) {
     if (precedesLeadingLaunch(step)) continue;
+    if (step.kind === "device") {
+      const inner = await scanLeadingLaunch(
+        { ...flow, steps: step.steps },
+        stack,
+        rootDisplay,
+        env
+      );
+      if (inner !== NO_EXECUTABLE_STEP) return inner;
+      continue;
+    }
     if (step.kind === "launch") return { app: step.app, flow: top.display };
     if (step.kind !== "run") return null;
     let nested: FlowFile;
@@ -704,15 +715,20 @@ export async function unrunnableScriptRefusal(
  * The refusal of the root e2e test `flowName` when a step references a var
  * that `vars`, the file's defaults under the run's own, does not set. Every
  * var is known before the first step, so this is an authoring mistake. With
- * no `platform`, a launch url var counts only when every entry needs it.
+ * no `platform`, a launch url var counts only when every entry needs it. A
+ * multi-device test gives the platform of each name in `devicePlatforms`.
  */
 export function unsetVarRefusal(
   flow: FlowFile,
   flowName: string,
   vars: FlowVars,
-  platform?: string
+  platform?: string,
+  devicePlatforms?: Readonly<Record<string, string>>
 ): PreflightRefusal | undefined {
-  const problem = unsetVarProblem([...flow.steps, ...(flow.shutdown ?? [])], vars, { platform });
+  const problem = unsetVarProblem([...flow.steps, ...(flow.shutdown ?? [])], vars, {
+    platform,
+    devicePlatforms,
+  });
   if (!problem) return undefined;
   return {
     code: FAILURE_CODES.FLOW_FILE_INVALID,
@@ -770,9 +786,11 @@ export async function leadingLaunchRefusal(
   // chromiumPinnable): the guard also fires for unpinned runs of every
   // platform and for pinned native ones, and sending the caller of an
   // android flow after a chromium id would only misdirect.
-  const pinRemedy = chromiumPinnable(leading.app, platform)
-    ? ` Or pin the run to a chromium instance you have already brought to that state (--device chromium-cdp-<port>), where the leading launch only attaches.`
-    : "";
+  // A multi-device test takes no plain device to pin.
+  const pinRemedy =
+    !flow.devices && chromiumPinnable(leading.app, platform)
+      ? ` Or pin the run to a chromium instance you have already brought to that state (--device chromium-cdp-<port>), where the leading launch only attaches.`
+      : "";
   return {
     code: FAILURE_CODES.FLOW_E2E_HAS_PREREQUISITE,
     message: `An e2e test whose leading run: chain reaches a launch step must not declare executionPrerequisite — it launches its own app and controls its start state. Drop the leading launch in "${leading.flow}" to make it a fragment, or drop executionPrerequisite from "${flowName}".${pinRemedy}`,

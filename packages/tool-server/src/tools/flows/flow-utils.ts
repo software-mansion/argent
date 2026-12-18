@@ -1122,13 +1122,18 @@ export function precedesLeadingLaunch(step: FlowStep): boolean {
 
 /**
  * A flow is standalone iff it BEGINS by launching an app — the first step a
- * launch cannot sit behind ({@link precedesLeadingLaunch}) is a `launch`. Such
- * a flow controls its own start state, so it must not declare an
- * `executionPrerequisite`. Everything else is a fragment.
+ * launch cannot sit behind ({@link precedesLeadingLaunch}) is a `launch`, also
+ * the first such step of a leading `device:` block. Such a flow controls its
+ * own start state, so it must not declare an `executionPrerequisite`.
+ * Everything else is a fragment.
  */
 function isE2eFlow(flow: FlowFile): boolean {
-  const first = flow.steps.find((s) => !precedesLeadingLaunch(s));
-  return first?.kind === "launch";
+  return leadsWithLaunch(flow.steps);
+}
+
+function leadsWithLaunch(steps: FlowStep[]): boolean {
+  const first = steps.find((s) => !precedesLeadingLaunch(s));
+  return first?.kind === "device" ? leadsWithLaunch(first.steps) : first?.kind === "launch";
 }
 
 /**
@@ -4683,7 +4688,8 @@ function stepReferenceProblem(step: FlowStep): string | undefined {
  *
  * A launch url needs its vars only on the platform whose device reads its
  * entry: with `platform`, only that entry counts; without, only a var every
- * entry of the map needs, which no platform can run without.
+ * entry of the map needs, which no platform can run without. In a `device:`
+ * block, the platform of the device `devicePlatforms` gives its name counts.
  */
 export function unsetVarProblem(
   steps: FlowStep[],
@@ -4692,7 +4698,13 @@ export function unsetVarProblem(
     label = "Step",
     trail = [],
     platform,
-  }: { label?: string; trail?: number[]; platform?: string } = {}
+    devicePlatforms,
+  }: {
+    label?: string;
+    trail?: number[];
+    platform?: string;
+    devicePlatforms?: Readonly<Record<string, string>>;
+  } = {}
 ): string | undefined {
   for (const [i, step] of steps.entries()) {
     const at = [...trail, i + 1];
@@ -4719,7 +4731,12 @@ export function unsetVarProblem(
     }
     const inner = blockSteps(step);
     const problem = inner
-      ? unsetVarProblem(inner, vars, { label, trail: at, platform })
+      ? unsetVarProblem(inner, vars, {
+          label,
+          trail: at,
+          platform: step.kind === "device" ? devicePlatforms?.[step.device] : platform,
+          devicePlatforms,
+        })
       : undefined;
     if (problem) return problem;
   }
@@ -5333,7 +5350,7 @@ export function validateFlow(flow: FlowFile): void {
   if (flow.shutdown) assertOutputReferences(flow.shutdown, [], "Shutdown step");
   if (isE2eFlow(flow) && flow.executionPrerequisite) {
     throw new FailureError(
-      "An e2e test whose first step other than `echo:`, `script:`, `system-settings:`, an output check, or a platform or output `when:` holding only those is a `launch` must not declare executionPrerequisite. It launches its own app and controls its start state. Drop that launch to make it a fragment, or drop executionPrerequisite.",
+      "An e2e test whose first step other than `echo:`, `script:`, `system-settings:`, an output check, or a platform or output `when:` holding only those is a `launch`, also in a leading `device:` block, must not declare executionPrerequisite. It launches its own app and controls its start state. Drop that launch to make it a fragment, or drop executionPrerequisite.",
       {
         error_code: FAILURE_CODES.FLOW_E2E_HAS_PREREQUISITE,
         failure_stage: "flow_file_validate",

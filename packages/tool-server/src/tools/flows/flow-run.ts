@@ -179,7 +179,12 @@ import { URL_LAUNCH_SUPPORTED, urlLaunchUnsupported } from "../../utils/launch-u
 import { describeVega } from "../describe/platforms/vega";
 import { isIosSimulatorAppleAppScheme, isWebScheme, urlScheme } from "../../utils/url-schemes";
 import { holdStatusBar, reassertStatusBar } from "../../utils/status-bar-pins";
-import { claimKey, claimPickedDevice, deviceClaims } from "../../utils/device-claims";
+import {
+  claimKey,
+  claimPickedDevice,
+  claimPickedDevices,
+  deviceClaims,
+} from "../../utils/device-claims";
 
 // A dual-source call (name + e2e_test_path) must be diagnosed by the schema's
 // exactly-one rule, not by whether either unused file happens to exist:
@@ -1275,7 +1280,10 @@ interface ExecState extends Omit<ActionEnv, "device"> {
    * {@link resolveRunDevice}, so that one is here before step 1.
    */
   owned: BootedChromium[];
-  /** Ends the session's claim on each device this run picked or booted, by device id. */
+  /**
+   * Ends the session's claim on each device this run picked or booted, by
+   * device id. The devices of a multi-device test share one entry, {@link LANE_CLAIMS}.
+   */
   endClaims: Map<string, () => void>;
   /**
    * Time the hoisted boot took before step 1. The first `launch` step settles
@@ -2297,18 +2305,35 @@ Fails before the first step if a recording of the test is still open (call \`e2e
         : undefined;
       const lanes = bound?.lanes;
       const laneBooted = bound?.booted ?? [];
+      // Each block's launch needs the vars of the entry its own device reads.
+      const unsetLaneVar =
+        lanes &&
+        unsetVarRefusal(
+          flow,
+          flowName,
+          runFileVars,
+          undefined,
+          Object.fromEntries([...lanes].map(([name, lane]) => [name, lane.device.platform]))
+        );
+      if (unsetLaneVar) {
+        for (const instance of laneBooted) await teardownBootedChromium(registry, instance);
+        throw preflightFailure(unsetLaneVar);
+      }
       const resolved = lanes
         ? { device: null, booted: null }
         : await resolveRunDevice(registry, ctx, flow, params, flowsDir, seed, viaUpload, project);
       // Every device of a multi-device test is claimed for the run, also one the
       // call binds: a nested run does not pass the claim gate of an HTTP call.
-      const laneClaims = new Map<string, () => void>();
+      // All at once, so a refused run keeps none of them.
+      let endLaneClaims: (() => void) | undefined;
       try {
-        for (const lane of lanes?.values() ?? []) {
-          laneClaims.set(lane.device.id, await claimPickedDevice(ctx?.session, lane.device.id));
-        }
+        endLaneClaims = lanes
+          ? await claimPickedDevices(
+              ctx?.session,
+              [...lanes.values()].map((lane) => lane.device.id)
+            )
+          : undefined;
       } catch (error) {
-        for (const end of laneClaims.values()) end();
         for (const instance of laneBooted) await teardownBootedChromium(registry, instance);
         throw error;
       }
@@ -2412,7 +2437,13 @@ Fails before the first step if a recording of the test is still open (call \`e2e
         reports: [],
         stopped: false,
         owned: resolved.booted ? [resolved.booted] : laneBooted,
-        endClaims: new Map(endClaim && device ? [[device.id, endClaim]] : laneClaims),
+        endClaims: new Map(
+          endClaim && device
+            ? [[device.id, endClaim]]
+            : endLaneClaims
+              ? [[LANE_CLAIMS, endLaneClaims]]
+              : []
+        ),
         ...(resolved.booted ? { hoistedBootMs: Date.now() - resolveStartedAt } : {}),
         chromiumLaunched: false,
         snapshotApps: new Map(),
@@ -3431,6 +3462,9 @@ function deferShutdown(
     }
   };
 }
+
+/** The {@link ExecState.endClaims} key of the claim on every device of a multi-device test. */
+const LANE_CLAIMS = "devices of the test";
 
 /** Kills the instances the run booted, newest first, then ends the run's claims. */
 async function teardownOwned(state: ExecState): Promise<void> {

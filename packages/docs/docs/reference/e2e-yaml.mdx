@@ -261,7 +261,7 @@ Argent refuses the run before step 1 if a bound name is not in `devices`, two na
 
 In a directory run, `--device <name>=<id>` applies to each multi-device test that declares the name. A plain `--device <id>` applies to the one-device tests. The run fails before the first test if no test in the directory declares a bound name, unless a test cannot be read. It also fails if it gives a plain `--device <id>` and every test is a multi-device test.
 
-<a id="multi-device-report" />
+#### Multi-device reports {#multi-device-report}
 
 The report of a multi-device test holds `devices`, which maps each name to its device ID. Each step of a block holds `device`, the name of its device. The plain output prints each block as a line such as `device alice (<UDID>)`, with the block's steps under it.
 

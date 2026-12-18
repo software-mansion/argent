@@ -25,7 +25,13 @@ const ANDROID = "emulator-5554";
 
 let tmpDir: string;
 
-type Listed = { platform: string; state: string; udid?: string; serial?: string };
+type Listed = {
+  platform: string;
+  state: string;
+  udid?: string;
+  serial?: string;
+  runtimeKind?: string;
+};
 const ios = (udid: string): Listed => ({ platform: "ios", state: "Booted", udid });
 const android = (serial: string): Listed => ({ platform: "android", state: "device", serial });
 
@@ -232,6 +238,17 @@ describe("binding with other sessions and launches", () => {
     }
   });
 
+  it("probes the kind of a device the listing leaves out, past one an earlier name took", async () => {
+    const MOBILE = "  alice: { runtimeKind: mobile }\n  bob: { runtimeKind: mobile }\n";
+    await writeTest("chat", chat(MOBILE));
+    const listed = { ...android("emulator-5556"), runtimeKind: "mobile" };
+    runtimeKinds.set("emulator-5558", "mobile");
+    const { registry, taps } = mockRegistry([listed, android("emulator-5558")]);
+    const result = await run(registry, "chat");
+    expect(result.devices).toEqual({ alice: "emulator-5556", bob: "emulator-5558" });
+    expect(taps()).toEqual(["emulator-5556", "emulator-5558"]);
+  });
+
   it("picks past a device another session holds for a run with no session", async () => {
     await writeTest("chat", chat(IOS_TWO));
     const { registry } = mockRegistry([ios(IOS_A), ios(IOS_B), ios(IOS_C)]);
@@ -246,7 +263,7 @@ describe("binding with other sessions and launches", () => {
   });
 
   // The HTTP gate claims an HTTP call's device_map; a nested run never passes it.
-  it("claims the devices of device_map, and refuses one another session holds", async () => {
+  it("claims the devices of device_map, and refuses one another session holds without keeping the others", async () => {
     await writeTest("chat", chat(IOS_TWO));
     const { registry, taps } = mockRegistry([ios(IOS_A), ios(IOS_B)]);
     const device_map = { alice: IOS_A, bob: IOS_B };
@@ -255,6 +272,8 @@ describe("binding with other sessions and launches", () => {
       const refused = await refusal(run(registry, "chat", { device_map }, "me"));
       expect(refused.code).toBe("DEVICE_IN_USE");
       expect(taps()).toEqual([]);
+      // The refused run keeps no claim on the free device it bound first.
+      expect(await deviceClaims.ownerOf(claimKey(IOS_A), "third")).toBeUndefined();
     } finally {
       if (held.ok) held.done(true);
       deviceClaims.release("other");
@@ -282,6 +301,68 @@ describe("binding with other sessions and launches", () => {
       const result = await run(registry, "mixed", { prerequisiteAcknowledged: true });
       expect(result.devices).toEqual({ mac: "macos-app-com.example.b", phone: IOS_A });
     });
+  });
+});
+
+describe("vars", () => {
+  const launchBlock =
+    "  - device: bob\n    steps:\n      - launch:\n" +
+    '          ios: { app: com.example.chat, url: "acme://{{var:IOSV}}" }\n' +
+    '          android: { app: com.example.chat, url: "acme://home" }\n';
+
+  it.each(["steps", "shutdown"])(
+    "refuses before step 1 a var that the entry of a block's own platform needs, in %s",
+    async (list) => {
+      const devices = "devices:\n  alice: { platform: android }\n  bob: { platform: ios }\n";
+      const yaml =
+        list === "steps"
+          ? `version: 3\n${devices}steps:\n${tapBlock("alice")}${launchBlock}`
+          : `version: 3\n${devices}steps:\n${tapBlock("alice")}shutdown:\n${launchBlock}`;
+      await writeTest("chat", yaml);
+      const { registry, taps } = mockRegistry([android(ANDROID), ios(IOS_A)]);
+      const refused = await refusal(
+        run(registry, "chat", { device_map: { alice: ANDROID, bob: IOS_A } })
+      );
+      expect(refused.code).toBe("FLOW_FILE_INVALID");
+      expect(refused.message).toContain("`launch.ios.url` takes {{var:IOSV}}");
+      expect(taps()).toEqual([]);
+    }
+  );
+});
+
+describe("executionPrerequisite", () => {
+  const prerequisite = "version: 3\nexecutionPrerequisite: The chat is open.\n";
+
+  it.each([
+    ["a launch", "      - launch: { chromium: /Applications/Chat.app }\n"],
+    ["a run: fragment that launches", "      - run: start\n"],
+  ])("refuses it when the leading device block starts with %s", async (_, first) => {
+    await writeTest(
+      "start",
+      "version: 3\nsteps:\n  - launch: { chromium: /Applications/Chat.app }\n"
+    );
+    await writeTest(
+      "chat",
+      `${prerequisite}devices:\n${ANY_TWO}steps:\n  - device: alice\n    steps:\n${first}` +
+        tapBlock("bob")
+    );
+    const { registry, invokeTool } = mockRegistry([ios(IOS_A), ios(IOS_B)]);
+    const refused = await refusal(
+      createRunFlowTool(registry).execute({}, { name: "chat", project_root: tmpDir })
+    );
+    expect(refused.code).toBe("FLOW_E2E_HAS_PREREQUISITE");
+    expect(refused.message).not.toContain("--device chromium-cdp");
+    expect(invokeTool.mock.calls.map(([id]) => id)).not.toContain("restart-app");
+  });
+
+  it("asks for it when the leading device block starts with a tap", async () => {
+    await writeTest("chat", `${prerequisite}devices:\n${ANY_TWO}steps:\n${tapBlock("alice")}`);
+    const { registry } = mockRegistry([ios(IOS_A), ios(IOS_B)]);
+    const result = await createRunFlowTool(registry).execute(
+      {},
+      { name: "chat", project_root: tmpDir }
+    );
+    expect(result).toMatchObject({ executionPrerequisite: "The chat is open." });
   });
 });
 

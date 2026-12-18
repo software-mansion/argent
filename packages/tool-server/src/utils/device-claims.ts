@@ -748,12 +748,21 @@ function duration(ms: number): string {
 }
 
 /** Claims a device a tool picked itself, after the HTTP gate saw no device in its arguments. */
-export async function claimPickedDevice(
+export function claimPickedDevice(
   session: string | undefined,
   deviceId: string
 ): Promise<() => void> {
-  if (!session) return deviceClaims.callWithoutSession([claimKey(deviceId)]);
-  const claim = await deviceClaims.claim(session, [claimKey(deviceId)]);
+  return claimPickedDevices(session, [deviceId]);
+}
+
+/** Claims all of `deviceIds` or, when another session holds one, none of them. */
+export async function claimPickedDevices(
+  session: string | undefined,
+  deviceIds: readonly string[]
+): Promise<() => void> {
+  const keys = deviceIds.map(claimKey);
+  if (!session) return deviceClaims.callWithoutSession(keys);
+  const claim = await deviceClaims.claim(session, keys);
   if (!claim.ok) {
     throw new DeviceInUseError(claim.device, session, claim.hold);
   }

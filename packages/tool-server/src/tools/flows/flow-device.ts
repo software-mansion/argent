@@ -329,12 +329,13 @@ export async function resolveFlowDevice(
  * The booted devices a run may pick by itself, in the order `list-devices`
  * gives them: `scoped` to `platform`, and `eligible` among those for
  * `requires`. A physical iPhone is never among them, and a Mac app only with
- * `platform`; see {@link isBooted}.
+ * `platform`; see {@link isBooted}. `taken` leaves out devices before their
+ * kinds count, so a taken device never stands in for a probe of the others.
  */
 async function eligibleFlowDevices(
   registry: Registry,
   ctx: ToolContext | undefined,
-  opts: { platform?: FlowPlatform; requires?: FlowRequires }
+  opts: { platform?: FlowPlatform; requires?: FlowRequires; taken?: (id: string) => boolean }
 ): Promise<{
   devices: RawDevice[];
   scoped: RawDevice[];
@@ -347,7 +348,11 @@ async function eligibleFlowDevices(
   const booted = devices.filter((d) => isBooted(d, opts.platform));
   const scoped = opts.platform ? booted.filter((d) => d.platform === opts.platform) : booted;
   const requires = opts.requires;
-  const candidates = requires ? scoped.filter((d) => platformMeets(d.platform, requires)) : scoped;
+  const candidates = scoped.filter((d) => {
+    const id = deviceEntryId(d);
+    if (id !== undefined && opts.taken?.(id)) return false;
+    return !requires || platformMeets(d.platform, requires);
+  });
   const kinds = new Map<RawDevice, FlowRuntimeKind | undefined>();
   if (requires?.runtimeKind) {
     const wanted = requires.runtimeKind;
@@ -447,12 +452,16 @@ export async function bindTestDevices(
         `Device ${name} of this e2e test`
       );
     }
-    const { eligible } = await eligibleFlowDevices(registry, ctx, { platform, requires });
+    const { eligible } = await eligibleFlowDevices(registry, ctx, {
+      platform,
+      requires,
+      taken: (id) => holder.has(claimKey(resolveDevice(id).id)),
+    });
     const free: string[] = [];
     const held: string[] = [];
     for (const entry of eligible) {
       const id = deviceEntryId(entry);
-      if (id === undefined || holder.has(claimKey(resolveDevice(id).id))) continue;
+      if (id === undefined) continue;
       // As list-devices reports it: a call with no session sees every claim as another's.
       if ((await deviceClaims.ownerOf(claimKey(id), ctx?.session)) === "another session") {
         held.push(id);
