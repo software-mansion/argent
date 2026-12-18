@@ -131,9 +131,10 @@ export async function captureScreenshot(
     }
   }
 
-  const stem = opts.id ?? `${Date.now()}-${process.pid}`;
+  const rawStem = opts.id ?? `${Date.now()}-${process.pid}`;
+  const safeStem = rawStem.replace(/[^A-Za-z0-9_-]/g, "_");
   const safeDeviceId = ctx.deviceId.replace(/[^A-Za-z0-9_-]/g, "_");
-  const filePath = path.join(mediaDir(), `argent-screenshot-${safeDeviceId}-${stem}.png`);
+  const filePath = path.join(mediaDir(), `argent-screenshot-${safeDeviceId}-${safeStem}.png`);
   fs.writeFileSync(filePath, bytes);
   return {
     url: `file://${filePath}`,

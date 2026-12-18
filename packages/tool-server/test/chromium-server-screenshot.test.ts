@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as fs from "node:fs";
+import * as path from "node:path";
+import { mediaDir } from "../src/chromium-server/cdp-session";
 import { __resetSharpCacheForTests, captureScreenshot } from "../src/chromium-server/screenshot";
 import type { CDPClient } from "../src/utils/debugger/cdp-client";
 
@@ -65,6 +67,18 @@ describe("chromium-server/screenshot", () => {
     const out = await captureScreenshot({ cdp, deviceId: "../../etc/passwd:bad" }, { id: "x" });
     filesToCleanup.push(out.path);
     expect(out.path).toMatch(/argent-screenshot-______etc_passwd_bad-x\.png/);
+  });
+
+  it("sanitizes id so path traversal segments cannot escape mediaDir", async () => {
+    const cdp = stubCdp();
+    const out = await captureScreenshot(
+      { cdp, deviceId: "test" },
+      { id: "/../../escaped-screenshot" }
+    );
+    filesToCleanup.push(out.path);
+    expect(path.dirname(out.path)).toBe(mediaDir());
+    expect(path.basename(out.path)).toBe("argent-screenshot-test-_______escaped-screenshot.png");
+    expect(fs.existsSync(out.path)).toBe(true);
   });
 
   it("emits a one-time stderr warning when sharp is missing and downscale was requested", async () => {
