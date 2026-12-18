@@ -18,7 +18,7 @@ Run `argent tools` to list them from the terminal, `argent tools describe <name>
 | Tool                         | Description                                                                                                                                                                                                                             |
 | ---------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `list-devices`               | List iOS simulators, Android emulators and devices, Chromium apps, Mac apps, Vega (Fire TV) devices, and, with the `harmonyos` flag, HarmonyOS phones and emulators                                                                     |
-| `boot-device`                | Boot a simulator, emulator, Vega Virtual Device, or, with the `harmonyos` flag, a HarmonyOS emulator, spawn an Electron app, or start a Mac app                                                                                         |
+| `boot-device`                | Boot a simulator, emulator, Vega Virtual Device, or, with the `harmonyos` flag, a HarmonyOS emulator, spawn an Electron app or web browser, or start a Mac app                                                                          |
 | `shutdown-device`            | Shut down an iOS simulator or Android emulator. Argent first stops the services that it runs for the device                                                                                                                             |
 | `release-device`             | End the [device claim](#device-claims) of the session                                                                                                                                                                                   |
 | `launch-app`                 | Open an app by bundle id (iOS) or package name (Android)                                                                                                                                                                                |
@@ -130,6 +130,18 @@ On a local iOS simulator, `boot-device`, `launch-app`, `restart-app`, `reinstall
 On Android, `launch-app` and `restart-app` start the app with `am start -W`. Android waits until the app draws its first screen. On most devices, Android stops waiting after 10 seconds. A slow cold start can take longer. Then Android prints `Status: timeout`. Android started the app, but the app can still show a blank or splash screen. In this case, the tool succeeds and returns a `note`. Wait for the screen of the app before the next action. The tool fails when Android does not start the app (for example, when the activity does not exist).
 
 On a local iOS simulator, `boot-device` fails if `simctl list` does not answer within 10 seconds, because Argent cannot read the state of the simulator. In that case, `list-devices` returns a note that says that the list can be incomplete.
+
+`boot-device` with `browser` starts an installed web browser, so that the agent can drive a web app. The values are `chrome`, `chromium`, `edge`, and `brave`. Argent looks for the browser in these locations:
+
+- macOS: `/Applications`, then `~/Applications`.
+- Windows: `Program Files`, `Program Files (x86)`, and `LocalAppData`.
+- Linux: the directories in `PATH`.
+
+Argent starts the browser on a new, empty profile. Argent deletes the profile when the browser exits. If Argent stops before the browser exits, the next `boot-device` with `browser` deletes the profile. The browser opens `about:blank` unless `electronArgs` contains a URL. `electronArgs` adds arguments to the command line of the browser. For a browser without a window, put `--headless=new` in `electronArgs`. The tool fails in these cases:
+
+- The browser is not installed. The message names the supported browsers that are installed.
+- `electronArgs` contains `--user-data-dir`.
+- `electronPort` names a port that is in use on `127.0.0.1`. Without `electronPort`, Argent uses a free port.
 
 For app selection and system prompts, see [Open a URL](#open-a-url).
 
@@ -486,7 +498,7 @@ A device claim prevents two sessions from using one device, also when they use d
 
 - Each MCP connection is one session. Subagents that use the MCP connection of their editor share its session.
 - A CLI or SDK process is a session when `ARGENT_SESSION` is set. Processes with the same value share one session. An SDK call can also name its session with the [`session` option](/docs/reference/node-client#client-options). This session is different from the session of an MCP connection.
-- A tool call that names a device claims the device for its session. `e2e-execute` without `device` and `native-profiler-launch-analysis` without `device_id` claim the device that they select. `e2e-execute` also claims each Chromium instance that it starts, until the run ends. `boot-device` claims the device that it starts, restarts or reuses, also when the call names an AVD, image or app path. By `avdName`, it claims the running emulator that it reuses or restarts before it does so.
+- A tool call that names a device claims the device for its session. `e2e-execute` without `device` and `native-profiler-launch-analysis` without `device_id` claim the device that they select. `e2e-execute` also claims each Chromium instance that it starts, until the run ends. `boot-device` claims the device that it starts, restarts or reuses, also when the call names an AVD, image, app path or browser. By `avdName`, it claims the running emulator that it reuses or restarts before it does so.
 - A call from a different session to a claimed device fails with `DEVICE_IN_USE`. When a session of the same tool-server claims the device, the error names that session, the time it claimed the device, whether it holds the device with `claim-device` and `hold` or through its tool calls, and when the claim ends. When a session waits for the device with `claim-device`, the error also names that session, which gets the device next. Two MCP connections (such as two editors or two agent CLIs) cannot use one device at the same time.
 - A call without a session claims no device and is never refused, also when it names a device. While it runs, a different tool-server does not take the device.
 - `list-devices` adds `claim: "this session"` or `claim: "another session"` to a claimed device. For a claim of another session of the same tool-server, it also adds `holder` with the `session`, the time it claimed the device (`since`), `hold` (`true` for a claim held with `claim-device` and `hold`, otherwise `false`), and the seconds until the claim ends without another call of that session (`endsInSeconds`, absent while a call of that session runs, unless the claim is held or a capture runs). A free device that another session of the same tool-server waits for with `claim-device` shows `claim: "another session"`.

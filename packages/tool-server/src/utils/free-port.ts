@@ -27,3 +27,22 @@ export async function pickFreePort(): Promise<number> {
     });
   });
 }
+
+/**
+ * Whether loopback `port` may be taken: anything but a refused connect counts,
+ * since a listener whose accept queue is full lets the connect time out.
+ * Windows before 10.0.16299 refuses a loopback connect only after 2 s.
+ */
+export function isLoopbackPortAnswering(port: number, timeoutMs = 3000): Promise<boolean> {
+  return new Promise<boolean>((resolve) => {
+    const socket = net.connect({ host: "127.0.0.1", port });
+    const settle = (answering: boolean) => {
+      socket.destroy();
+      resolve(answering);
+    };
+    // Deferred past the poll phase, so a result a stalled loop already queued lands first.
+    socket.setTimeout(timeoutMs, () => setImmediate(() => settle(true)));
+    socket.once("connect", () => settle(true));
+    socket.once("error", (err: NodeJS.ErrnoException) => settle(err.code !== "ECONNREFUSED"));
+  });
+}

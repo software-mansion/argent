@@ -10,6 +10,7 @@ const BOOT_TARGET_FIELDS = [
   "vvdImage",
   "harmonyInstance",
   "electronAppPath",
+  "browser",
   "macosAppPath",
 ] as const;
 

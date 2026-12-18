@@ -26,7 +26,7 @@ Your agent records the actions and checks as it uses the app. You can replay the
 
 ## Record an E2E test
 
-[Set up Argent](/docs/fundamentals/getting-started) and choose a [supported device](#platform-support). Install the app on the device before recording a native app test. Argent restarts the app without installing it or clearing its data. For Chromium or Electron, open the app before recording.
+[Set up Argent](/docs/fundamentals/getting-started) and choose a [supported device](#platform-support). Install the app on the device before recording a native app test. Argent restarts the app without installing it or clearing its data. For Chromium or Electron, open the app before recording. An E2E test cannot start a browser that the agent started for a web app. Open that browser before each replay.
 
 If several devices match, [specify the device](/docs/reference/e2e-yaml#the-argent-e2e-command). Always identify a physical iPhone explicitly. Choose a starting state you can restore. Use a test account if the task changes data.
 
