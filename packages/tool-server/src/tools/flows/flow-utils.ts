@@ -851,6 +851,14 @@ export type GestureTarget = { selector: FlowSelector } | { x: number; y: number 
 export type FlowSelector = Omit<Selector, "has" | "within" | "after" | "next"> & {
   loose?: boolean;
   any?: boolean;
+  /**
+   * Which of several matches the selector names: the position, from 0, in the
+   * list of matches it names equally well, in reading order (the list a
+   * recording prints when it refuses a step for several matches). Applied
+   * last, after the own fields, the scopes, and the states. A map selector's
+   * own key only, never inside a scope. Version 3 files only.
+   */
+  index?: number;
   has?: FlowSelector;
   within?: FlowSelector;
   after?: FlowSelector;
@@ -868,7 +876,7 @@ type SelectorState = (typeof SELECTOR_STATES)[number];
  * The selector keys that came with version 3. The iOS simulator runner of an
  * older file (`version-2/`) would drop them and match another element.
  */
-const VERSION_3_SELECTOR_KEYS = [...SELECTOR_STATES, "has", "text.equals"] as const;
+const VERSION_3_SELECTOR_KEYS = [...SELECTOR_STATES, "has", "text.equals", "index"] as const;
 type Version3SelectorKey = (typeof VERSION_3_SELECTOR_KEYS)[number];
 
 /**
@@ -1257,6 +1265,7 @@ type YamlSelector =
     > & {
       id?: string;
       any?: boolean;
+      index?: number;
       text?: string | { matches: string } | { equals: string };
       has?: YamlSelector;
       within?: YamlSelector;
@@ -1484,6 +1493,16 @@ export function selectorToYaml(sel: FlowSelector): YamlSelector {
     );
   }
 
+  // The parser takes a whole number from 0, on the outer selector only.
+  if (sel.index !== undefined && !isSelectorIndex(sel.index)) {
+    throw new Error("Cannot serialize e2e test selector: `index` must be a whole number from 0.");
+  }
+  if (SELECTOR_RELATIONS.some((relation) => sel[relation]?.index !== undefined)) {
+    throw new Error(
+      "Cannot serialize e2e test selector: `index` goes on the outer selector, not inside a scope."
+    );
+  }
+
   // Bare-string YAML is the only spelling that carries `loose`. A map is
   // necessarily strict, so a loose selector with any additional/alternative
   // field cannot round-trip.
@@ -1495,6 +1514,7 @@ export function selectorToYaml(sel: FlowSelector): YamlSelector {
       sel.identifier !== undefined ||
       sel.role !== undefined ||
       sel.any !== undefined ||
+      sel.index !== undefined ||
       SELECTOR_STATES.some((state) => sel[state] !== undefined) ||
       SELECTOR_RELATIONS.some((relation) => sel[relation] !== undefined))
   ) {
@@ -1504,6 +1524,7 @@ export function selectorToYaml(sel: FlowSelector): YamlSelector {
       sel.identifier !== undefined ? "identifier" : undefined,
       sel.role !== undefined ? "role" : undefined,
       sel.any !== undefined ? "any" : undefined,
+      sel.index !== undefined ? "index" : undefined,
       ...SELECTOR_STATES.map((state) => (sel[state] !== undefined ? state : undefined)),
       ...SELECTOR_RELATIONS.map((relation) => (sel[relation] !== undefined ? relation : undefined)),
     ].filter((field): field is string => field !== undefined);
@@ -1536,6 +1557,7 @@ export function selectorToYaml(sel: FlowSelector): YamlSelector {
     selected,
     checked,
     disabled,
+    index,
     has,
     within,
     after,
@@ -1552,6 +1574,7 @@ export function selectorToYaml(sel: FlowSelector): YamlSelector {
   for (const state of SELECTOR_STATES) {
     if (states[state] !== undefined) out[state] = states[state];
   }
+  if (index !== undefined) out.index = index;
   for (const relation of SELECTOR_RELATIONS) {
     const scope = scopes[relation];
     if (scope !== undefined) out[relation] = selectorToYaml(scope);
@@ -1592,7 +1615,19 @@ export function escapeInline(value: string): string {
 export function describeSelector(s: FlowSelector): string {
   // Split off the non-string members before Object.entries so the remaining
   // values are all strings; the scopes render separately below.
-  const { loose: _loose, any, selected, checked, disabled, has, within, after, next, ...rest } = s;
+  const {
+    loose: _loose,
+    any,
+    selected,
+    checked,
+    disabled,
+    index,
+    has,
+    within,
+    after,
+    next,
+    ...rest
+  } = s;
   const states = { selected, checked, disabled };
   const scopes = { has, within, after, next };
   const fields = Object.entries(rest)
@@ -1615,6 +1650,7 @@ export function describeSelector(s: FlowSelector): string {
   for (const state of SELECTOR_STATES) {
     if (states[state] !== undefined) parts.push(`${state}=${states[state]}`);
   }
+  if (index !== undefined) parts.push(`index=${index}`);
   // Each scope renders after the fields, parenthesized so a nested scope's own
   // fields can't be misread as the target's, and labelled with the YAML key.
   for (const relation of SELECTOR_RELATIONS) {
@@ -2011,6 +2047,10 @@ function toYamlStep(step: FlowStep): YamlStep {
     case "wait":
       return { wait: step.ms };
     case "scroll-to": {
+      // The parser refuses it: each swipe changes which match a number names.
+      if (step.target.index !== undefined) {
+        throw new Error("Cannot serialize e2e test step: scroll-to.target takes no `index`.");
+      }
       const target = selectorToYaml(step.target);
       // Sugar the common case back to a bare target: default direction, no container.
       if (typeof target === "string" && step.direction === "down" && !step.within && !step.from) {
@@ -2357,18 +2397,25 @@ function rejectUnknownKeys(
     /** The keys the message lists, when not `allowed`. */
     named?: readonly string[];
     /** Said after the list: always, or when an unknown key is one of `keys`. */
-    hint?: { keys?: readonly string[]; text: string };
+    hint?: KeyHint | readonly KeyHint[];
   } = {}
 ): void {
   const unknown = Object.keys(body).filter((k) => !allowed.includes(k));
   if (unknown.length === 0) return;
-  const hinted =
-    hint !== undefined && (hint.keys === undefined || unknown.some((k) => hint.keys!.includes(k)));
+  const hints = (hint === undefined ? [] : "text" in hint ? [hint] : hint).filter(
+    (h) => h.keys === undefined || unknown.some((k) => h.keys!.includes(k))
+  );
   badEntry(
     raw,
     `${where} has ${describeUnknownKeys(unknown, named)} — allowed keys: ${named.join(", ")}` +
-      (hinted ? `. ${hint.text}` : "")
+      hints.map((h) => `. ${h.text}`).join("")
   );
+}
+
+/** A sentence {@link rejectUnknownKeys} adds: always, or when an unknown key is one of `keys`. */
+interface KeyHint {
+  keys?: readonly string[];
+  text: string;
 }
 
 // Keys a selector map accepts: the schema fields plus the YAML `id` spelling
@@ -2381,6 +2428,7 @@ const SELECTOR_KEYS: readonly string[] = [
   "role",
   "any",
   ...SELECTOR_STATES,
+  "index",
   ...SELECTOR_RELATIONS,
 ];
 
@@ -2398,6 +2446,7 @@ const WRITABLE_SELECTOR_KEYS = Object.keys({
   selected: true,
   checked: true,
   disabled: true,
+  index: true,
   has: true,
   within: true,
   after: true,
@@ -2445,10 +2494,25 @@ const TEXT_FORM_HINT = {
   text: TEXT_MATCHER_FORMS,
 };
 
+// The keys an author writes for one of several matches.
+const INDEX_KEY_HINT = {
+  keys: ["nth", "first", "last", "position"],
+  text:
+    "To take one of several matches, add `index`: its position from 0 in reading order " +
+    "(index: 1 is the second)",
+};
+
+/** Whether `value` is an `index` the parser takes: a whole number from 0. */
+function isSelectorIndex(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 0;
+}
+
 function parseSelector(
   raw: unknown,
   where: string,
-  budget: { scopes: number } = { scopes: MAX_SELECTOR_SCOPES }
+  budget: { scopes: number } = { scopes: MAX_SELECTOR_SCOPES },
+  // A scope (`has`, `within`, `after`, `next`) of another selector, which takes no `index`.
+  scoped = false
 ): FlowSelector {
   if (budget.scopes < 0) {
     badEntry(
@@ -2468,7 +2532,7 @@ function parseSelector(
   // its accepted spellings.
   if (raw !== null && typeof raw === "object" && !Array.isArray(raw)) {
     rejectUnknownKeys(raw, raw as Record<string, unknown>, SELECTOR_KEYS, `${where}: selector`, {
-      hint: TEXT_FORM_HINT,
+      hint: [TEXT_FORM_HINT, INDEX_KEY_HINT],
     });
   }
   // Split off the relational scopes before field validation — each is a nested
@@ -2477,17 +2541,38 @@ function parseSelector(
   // fields, or the explicit `any: true` universal marker.
   const scopes: { [K in SelectorRelation]?: FlowSelector } = {};
   const states: { [K in SelectorState]?: boolean } = {};
+  let index: { index?: number } = {};
   let universal = false;
   let fieldsRaw = raw;
   if (raw !== null && typeof raw === "object" && !Array.isArray(raw)) {
     const restRaw = { ...(raw as Record<string, unknown>) };
+    // Like a state, `index` only picks among the matches: split off before the `any` rule.
+    if ("index" in restRaw) {
+      if (scoped) {
+        badEntry(
+          raw,
+          `${where}: \`index\` cannot go inside a scope (${SELECTOR_RELATIONS.join("/")}). ` +
+            "Put it on the outer selector"
+        );
+      }
+      if (!isSelectorIndex(restRaw.index)) {
+        badEntry(
+          raw,
+          `${where}: \`index\` takes a whole number from 0, the position of the match in ` +
+            "reading order (index: 1 is the second)"
+        );
+      }
+      index = { index: restRaw.index };
+      delete restRaw.index;
+      parsedVersion3Keys.add("index");
+    }
     const present = SELECTOR_RELATIONS.filter((relation) => relation in restRaw);
     for (const relation of present) {
       // One shared budget across the whole tree: sibling branches spend from it
       // too, so four-way nesting cannot multiply.
       budget.scopes--;
       if (relation === "has") parsedVersion3Keys.add("has");
-      scopes[relation] = parseSelector(restRaw[relation], `${where}.${relation}`, budget);
+      scopes[relation] = parseSelector(restRaw[relation], `${where}.${relation}`, budget, true);
       delete restRaw[relation];
     }
     // A state only narrows which match counts, like a scope: it is not a field
@@ -2535,7 +2620,12 @@ function parseSelector(
     }
     fieldsRaw = restRaw;
   }
-  const attachScopes = (sel: FlowSelector): FlowSelector => ({ ...sel, ...states, ...scopes });
+  const attachScopes = (sel: FlowSelector): FlowSelector => ({
+    ...sel,
+    ...states,
+    ...index,
+    ...scopes,
+  });
   if (universal) return attachScopes({ any: true });
   // Map form: `id` is the YAML spelling of the internal `identifier` field.
   // `identifier` still parses as an alias (existing flow files), but a map
@@ -4255,25 +4345,12 @@ interface StepField {
 }
 
 /** A selector's own string leaves, addressed by their YAML spellings. */
-// The plain `text` a selector had in the file, by the selector with its vars
-// and outputs filled in (see resolveStepReferences).
-const writtenSelectorTexts = new WeakMap<FlowSelector, string>();
-
-/** A selector's plain `text` as the file spells it: `{{var:NAME}}`, not its value. */
-export function writtenSelectorText(sel: FlowSelector): string | undefined {
-  return writtenSelectorTexts.get(sel) ?? sel.text;
-}
-
 function* selectorFields(sel: FlowSelector, where: string): Generator<StepField> {
   if (sel.text !== undefined) {
-    const written = sel.text;
     yield {
       where: `${where}.text`,
       value: sel.text,
-      set: (v) => {
-        writtenSelectorTexts.set(sel, written);
-        sel.text = v as string;
-      },
+      set: (v) => (sel.text = v as string),
       required: "visible",
     };
   }
@@ -4592,6 +4669,7 @@ export function resolveStepReferences<S extends FlowStep>(
     return step;
   }
   const copy = structuredClone(step);
+  linkCopy(step, copy);
   const fields = [...outputReferenceFields(copy)];
   // A launch entry for another platform does not run, so its references
   // need no value: a script before the launch may produce only this one.
@@ -4628,6 +4706,27 @@ export function resolveStepReferences<S extends FlowStep>(
     field.set(value);
   }
   return copy;
+}
+
+/** Each object of a copy {@link resolveStepReferences} made, to the object of the step it copied. */
+const referenceSources = new WeakMap<object, object>();
+
+/**
+ * The object of the step as written that `part` was copied from when the step
+ * resolved its references; `part` itself when it is no such copy. A recording
+ * changes the step it saves through it.
+ */
+export function referenceSource<T extends object>(part: T): T {
+  return (referenceSources.get(part) as T | undefined) ?? part;
+}
+
+function linkCopy(source: unknown, copy: unknown): void {
+  if (typeof source !== "object" || source === null) return;
+  if (typeof copy !== "object" || copy === null) return;
+  referenceSources.set(copy, referenceSource(source));
+  for (const [key, value] of Object.entries(source)) {
+    linkCopy(value, (copy as Record<string, unknown>)[key]);
+  }
 }
 
 function secretVarReason(where: string, name: string): string {
@@ -5116,6 +5215,15 @@ function fromYamlStep(
       target: parseSelector(b.target, "scroll-to.target"),
       direction: (b.direction as ScrollDirection | undefined) ?? "down",
     };
+    // Each swipe changes which match a number names.
+    if (step.target.index !== undefined) {
+      badEntry(
+        raw,
+        "scroll-to.target takes no `index`: scrolling changes which match each number names. " +
+          "Scroll with a `swipe` or a `scroll-to` to a unique element, then use `index` in the " +
+          "next step"
+      );
+    }
     if (b.within !== undefined) step.within = parseSelector(b.within, "scroll-to.within");
     if (b.from !== undefined) step.from = parseTarget(b.from, "scroll-to.from");
     return step;

@@ -149,13 +149,11 @@ export function touchRecordingDevice(holder: BindingHolder): void {
   clearTimeout(binding.lapse);
   binding.lapse = setTimeout(() => void releaseRecordingDevice(holder), CAPTURE_HOLD_MS);
   binding.lapse.unref?.();
-  if (binding.claimSession) {
-    deviceClaims.holdForRecording(
-      binding.claimSession,
-      binding.device.id,
-      Date.now() + CAPTURE_HOLD_MS
-    );
-  }
+  deviceClaims.holdForRecording(
+    binding.claimSession,
+    binding.device.id,
+    Date.now() + CAPTURE_HOLD_MS
+  );
 }
 
 /**
@@ -177,7 +175,7 @@ function releaseBinding(binding: DeviceBinding): Promise<void> {
   if (binding.owner?.binding === binding) delete binding.owner.binding;
   const deviceKey = claimKey(binding.device.id);
   if (bindings.get(deviceKey) === binding) bindings.delete(deviceKey);
-  if (binding.claimSession) deviceClaims.endRecordingHold(binding.device.id);
+  deviceClaims.endRecordingHold(binding.device.id);
   const pinned = binding.statusBar ?? Promise.resolve(null);
   return pinned.then((release) => release?.());
 }

@@ -79,6 +79,7 @@ import {
   CLAIM_DEVICE_TOOL_ID,
   DeviceInUseError,
   RELEASE_DEVICE_TOOL_ID,
+  type EndCall,
   claimKey,
   claimTargets,
   deviceClaims,
@@ -842,7 +843,9 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
   // Not activity, so a program that polls it keeps no tool-server alive.
   app.get("/device-usage", (_req: Request, res: Response) => {
     const { services } = registry.getSnapshot();
-    res.json({ devices: deviceUsage(services, deviceClaims.heldUntilRelease()) });
+    res.json({
+      devices: deviceUsage(services, deviceClaims.heldUntilRelease(), deviceClaims.used()),
+    });
   });
 
   // Not activity either, for the same reason.
@@ -1316,7 +1319,7 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
       const takeHandOverNote = (): string | undefined =>
         callerGone ? undefined : deviceClaims.handOverNote(def.id, claimTargets(parsedData));
 
-      let endClaim: ((succeeded: boolean, result: unknown) => void) | undefined;
+      let endClaim: EndCall | undefined;
       const managesClaims = def.id === RELEASE_DEVICE_TOOL_ID || def.id === CLAIM_DEVICE_TOOL_ID;
       if (session && !managesClaims) {
         const claim = await deviceClaims.claim(
@@ -1346,11 +1349,22 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
           return;
         }
         endClaim = claim.done;
-      } else if (!session) {
-        endClaim = await deviceClaims.callWithoutSession(claimTargets(parsedData));
+      } else if (!session && !managesClaims) {
+        endClaim = await deviceClaims.callWithoutSession(
+          claimTargets(parsedData),
+          def.id,
+          parsedData
+        );
       }
+      // Ends the claim if the setup below throws before the call's own `finally`
+      // does; express then answers 500 and closes the response.
+      let dispatched = false;
+      res.once("close", () => {
+        if (!dispatched) endClaim?.(false, undefined, false);
+      });
       if (callerGone) {
-        endClaim?.(false, undefined);
+        // Never dispatched, so the device was not used.
+        endClaim?.(false, undefined, false);
         return;
       }
 
@@ -1431,7 +1445,10 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
       if (invalidatesTree) invalidateSettledTree(invalidationTarget);
       let succeeded = false;
       let result: unknown;
+      /** The call failed because its device is not connected, so it did not use it. */
+      let deviceGone = false;
       const presenceDevice = presenceTarget(toolId, parsedData);
+      dispatched = true;
       try {
         const invoke = () =>
           registry.invokeTool(name, parsedData, {
@@ -1530,8 +1547,11 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
         const err = mayBeDeviceFault(caught)
           ? await asDeviceNotConnected(caught, presenceDevice, controller.signal)
           : caught;
-        if (err instanceof DeviceNotConnectedError && session) {
-          deviceClaims.release(session, claimKey(err.device), { keepHeld: true });
+        if (err instanceof DeviceNotConnectedError) {
+          deviceGone = true;
+          // What ran on a device that left is gone with it.
+          deviceClaims.endCaptures([err.device]);
+          if (session) deviceClaims.release(session, claimKey(err.device), { keepHeld: true });
         }
         /**
          * Attribution, applied once here rather than at ~30 throw sites. A
@@ -1644,7 +1664,8 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
         idleTimer.touch();
         if (keepAlive) clearInterval(keepAlive);
         releaseInvocationMeta?.();
-        endClaim?.(succeeded, result);
+        // Claiming or releasing a device does not use it, nor does a call on one that is not connected.
+        endClaim?.(succeeded, result, !managesClaims && !deviceGone);
       }
     }
   );

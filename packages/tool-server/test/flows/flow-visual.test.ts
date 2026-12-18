@@ -651,6 +651,24 @@ describe("runSnapshot cropOn", () => {
     expect(withHas.snapshotKey).not.toBe(scopedKey);
   });
 
+  it("keys crops that differ only in index apart, and keeps the key without one", async () => {
+    const keyOf = async (index?: number) =>
+      (
+        await runSnapshot(
+          env,
+          opts({
+            updateBaselines: true,
+            cropOn: { ...cropOn, ...(index === undefined ? {} : { index }) },
+          })
+        )
+      ).snapshotKey;
+
+    const keys = [await keyOf(), await keyOf(0), await keyOf(1)];
+
+    expect(keys[0]).toBe(cropKey);
+    expect(new Set(keys).size).toBe(3);
+  });
+
   it("keys crops of two exact texts apart", async () => {
     const follow = await runSnapshot(
       env,
