@@ -208,38 +208,44 @@ describe("boot-device browser", () => {
         }
       );
 
-      it(
-        `leaves the ${target} another boot put on its port alone when the call is cancelled during its claim`,
-        { timeout: 30_000 },
-        async () => {
-          const { port, params, pids } = await launches(target);
-          const { started, release, restore } = holdNextClaim();
-          const controller = new AbortController();
-          try {
-            const call = tool.execute!({}, params, {
-              session: "mine",
-              signal: controller.signal,
-            } as ToolContext).catch((e: unknown) => e);
-            await started;
-            // Its instance dies, and another session boots one on the same port.
-            process.kill(pids[0]!, "SIGKILL");
-            await vi.waitFor(async () => expect(await isLoopbackPortAnswering(port)).toBe(false));
-            await tool.execute!({}, params, { session: "theirs" } as ToolContext);
-            deviceClaims.release("theirs");
-            untrackMock.mockClear();
-            controller.abort();
-            release();
-            const err = await call;
+      for (const ending of ["cancelled", "refused"] as const) {
+        it(
+          `leaves the ${target} another boot put on its port alone when its claim is ${ending}`,
+          { timeout: 30_000 },
+          async () => {
+            const { port, params, pids } = await launches(target);
+            const { started, release, restore } = holdNextClaim();
+            const controller = new AbortController();
+            try {
+              const call = tool.execute!({}, params, {
+                session: "mine",
+                signal: controller.signal,
+              } as ToolContext).catch((e: unknown) => e);
+              await started;
+              // Its instance dies, and another session boots one on the same port.
+              process.kill(pids[0]!, "SIGKILL");
+              await vi.waitFor(async () => expect(await isLoopbackPortAnswering(port)).toBe(false));
+              await tool.execute!({}, params, { session: "theirs" } as ToolContext);
+              if (ending === "cancelled") {
+                deviceClaims.release("theirs");
+                controller.abort();
+              }
+              untrackMock.mockClear();
+              release();
+              const err = await call;
 
-            expect((err as Error).name).toBe("AbortError");
-            expect(await isLoopbackPortAnswering(port)).toBe(true);
-            expect(process.kill(pids[1]!, 0)).toBe(true);
-            expect(untrackMock).not.toHaveBeenCalled();
-          } finally {
-            restore();
+              if (ending === "cancelled") expect((err as Error).name).toBe("AbortError");
+              else expect(getFailureSignal(err)?.error_code).toBe(FAILURE_CODES.DEVICE_IN_USE);
+              expect(await isLoopbackPortAnswering(port)).toBe(true);
+              expect(process.kill(pids[1]!, 0)).toBe(true);
+              expect(untrackMock).not.toHaveBeenCalled();
+            } finally {
+              restore();
+              deviceClaims.release("theirs");
+            }
           }
-        }
-      );
+        );
+      }
     }
   });
 });
