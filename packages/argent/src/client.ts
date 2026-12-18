@@ -203,9 +203,11 @@ export function listFlags(): ArgentFlag[] {
 export interface DeviceUsage {
   /** The id `list-devices` shows. For a device a provider lends, its own udid or serial, not the `ext:` id. A UDID is upper case. */
   id: string;
+  /** The platform the shape of `id` names. Absent when the tool-server runs an older Argent version. */
+  platform?: "ios" | "ios-remote" | "android" | "chromium" | "vega" | "harmony" | "macos";
   /** When a tool call last used the device, in ms since epoch. While `busy`, the time of the request. */
   lastUsedAt: number;
-  /** A tool call is using the device now. */
+  /** A tool call is using the device now, or a capture runs on it. */
   busy: boolean;
   /**
    * The session that holds the device with `claim-device` and `hold`, and when
