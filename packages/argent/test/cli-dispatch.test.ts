@@ -331,4 +331,21 @@ describe.skipIf(process.platform === "win32")("cli dispatcher: Argent home", () 
       expect(fs.existsSync(home)).toBe(false);
     }
   });
+
+  it("creates a missing home for every other server subcommand", () => {
+    for (const args of [
+      ["server"],
+      ["server", "status"],
+      ["server", "start"],
+      ["server", "logs"],
+    ]) {
+      const home = path.join(stageRoot, "server-home", args.join("-"));
+      const result = spawnSync(process.execPath, [cliEntry, ...args], {
+        cwd: stageRoot,
+        env: { ...process.env, ARGENT_HOME_DIR: home, ARGENT_E2E_MARKER: freshMarker() },
+      });
+      expect(result.status).toBe(0);
+      expect(fs.statSync(home).mode & 0o777, args.join(" ")).toBe(0o700);
+    }
+  });
 });

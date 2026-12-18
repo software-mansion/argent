@@ -247,6 +247,22 @@ describe("readDeviceUsageReport", () => {
     });
   });
 
+  it("keeps the key order of GET /device-usage", async () => {
+    const device = {
+      id: "U1",
+      platform: "ios",
+      lastUsedAt: 1,
+      busy: false,
+      heldBy: { session: "a", until: 2 },
+    };
+    const a = await fakeServer(() => ({ status: 200, body: { devices: [device] } }));
+    await record("/a/tool-server.cjs", a.port);
+
+    const { devices } = await readDeviceUsageReport();
+
+    expect(JSON.stringify(devices)).toBe(JSON.stringify([device]));
+  });
+
   it("reports nothing to read when no tool-server runs", async () => {
     expect(await readDeviceUsageReport()).toEqual({ devices: [], unread: [] });
     expect(existsSync(launcher.STATE_PATHS.STATE_DIR)).toBe(false);

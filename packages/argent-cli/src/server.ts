@@ -17,7 +17,6 @@ import {
   readToolsServerState,
   readAllToolsServerStates,
   readDeviceUsageReport,
-  UnsafeArgentHomeError,
   writeToolsServerState,
   writeToolsServerStateSync,
   clearToolsServerState,
@@ -150,23 +149,17 @@ async function stopCmd(paths?: ToolsServerPaths): Promise<void> {
 /**
  * When Argent last used each device, from every tool-server in the Argent home,
  * like `getDeviceUsage()` of the SDK. Starts no tool-server and resets no idle
- * timer. Exits 1 when the home is refused or a running tool-server was not read.
+ * timer. Exits 1 when a running tool-server was not read. Throws
+ * `UnsafeArgentHomeError` for a refused home, as other commands do.
  */
 async function usageCmd(json: boolean): Promise<void> {
-  let report: Awaited<ReturnType<typeof readDeviceUsageReport>>;
-  try {
-    report = await readDeviceUsageReport();
-  } catch (err) {
-    if (!(err instanceof UnsafeArgentHomeError)) throw err;
-    console.error(`argent server usage: ${err.message}`);
-    process.exit(1);
-  }
-  const { devices, unread } = report;
+  const { devices, unread } = await readDeviceUsageReport();
   devices.sort((a, b) => b.lastUsedAt - a.lastUsedAt);
   if (json) {
     console.log(JSON.stringify({ devices, unread }, null, 2));
   } else if (devices.length === 0) {
-    console.log("No devices used by a running tool-server.");
+    // With a tool-server unread, the list is unknown, not empty.
+    if (unread.length === 0) console.log("No devices used by a running tool-server.");
   } else {
     const rows = [
       ["DEVICE", "PLATFORM", "LAST USED", "BUSY", "HELD BY"],

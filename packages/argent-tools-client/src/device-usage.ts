@@ -11,10 +11,10 @@ import {
 /** One entry of `GET /device-usage`. */
 export interface DeviceUsage {
   id: string;
-  lastUsedAt: number;
-  busy: boolean;
   /** The platform the shape of `id` names. Absent from older tool-servers. */
   platform?: Platform;
+  lastUsedAt: number;
+  busy: boolean;
   /** The session that holds the device with `claim-device` `hold`, and when that hold lapses (ms since epoch). */
   heldBy?: { session: string; until: number };
 }
@@ -68,11 +68,12 @@ export async function readDeviceUsageReport(homeDir?: string): Promise<DeviceUsa
     const seen = byId.get(key);
     const heldBy = seen?.heldBy ?? device.heldBy;
     const platform = seen?.platform ?? device.platform;
+    // The key order of `GET /device-usage`.
     byId.set(key, {
       id: seen && seen.lastUsedAt > device.lastUsedAt ? seen.id : device.id,
+      ...(platform ? { platform } : {}),
       lastUsedAt: Math.max(seen?.lastUsedAt ?? 0, device.lastUsedAt),
       busy: (seen?.busy ?? false) || device.busy,
-      ...(platform ? { platform } : {}),
       ...(heldBy ? { heldBy } : {}),
     });
   }

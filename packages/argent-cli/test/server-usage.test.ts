@@ -141,15 +141,81 @@ describe("argent server usage", () => {
     expect(output()).not.toContain("token-");
   });
 
+  it("prints no empty-list line in the table when a tool-server was not read", async () => {
+    const old = await recordedServer(404, {});
+
+    await server(["usage"]);
+
+    expect(process.exitCode).toBe(1);
+    expect(output()).toBe("");
+    expect(errors()).toContain(`could not read the devices of ${old.url} (HTTP 404)`);
+  });
+
+  it("prints the empty-list line in the table when every tool-server was read", async () => {
+    await recordedServer(200, { devices: [] });
+
+    await server(["usage"]);
+
+    expect(process.exitCode).toBeUndefined();
+    expect(output()).toBe("No devices used by a running tool-server.");
+  });
+
+  it("ignores ARGENT_TOOLS_URL and an `argent link`", async () => {
+    const elsewhere: string[] = [];
+    const listen = async (): Promise<string> => {
+      const s = createServer((req, res) => {
+        elsewhere.push(req.url ?? "");
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ devices: [{ id: "REMOTE", lastUsedAt: 9, busy: true }] }));
+      });
+      servers.push(s);
+      await new Promise<void>((r) => s.listen(0, "127.0.0.1", r));
+      return `http://127.0.0.1:${(s.address() as AddressInfo).port}`;
+    };
+    const linked = await listen();
+    const fromEnv = await listen();
+    await recordedServer(200, { devices: [{ id: "U1", lastUsedAt: 1, busy: false }] });
+    fs.writeFileSync(
+      path.join(home, "link.json"),
+      JSON.stringify({
+        url: linked,
+        host: "127.0.0.1",
+        port: Number(linked.split(":")[2]),
+        createdAt: "2026-12-18T00:00:00.000Z",
+      })
+    );
+    vi.stubEnv("ARGENT_TOOLS_URL", fromEnv);
+    vi.stubEnv("ARGENT_AUTH_TOKEN", "env-token");
+
+    try {
+      // Other commands would reach these.
+      const { getResolvedToolsUrl, readLinkConfig } = await import("@argent/tools-client");
+      expect(await readLinkConfig()).toMatchObject({ url: linked });
+      expect(await getResolvedToolsUrl()).toMatchObject({ url: fromEnv, source: "env" });
+
+      await server(["usage", "--json"]);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+
+    expect(JSON.parse(output())).toEqual({
+      devices: [{ id: "U1", lastUsedAt: 1, busy: false }],
+      unread: [],
+    });
+    expect(elsewhere).toEqual([]);
+  });
+
   it.skipIf(process.platform === "win32")(
-    "refuses a home that other users can write with exit 1",
+    "refuses a home that other users can write, for the dispatcher to report",
     async () => {
       fs.mkdirSync(home, { recursive: true });
       fs.chmodSync(home, 0o777);
 
-      await expect(server(["usage", "--json"])).rejects.toThrow("process.exit:1");
+      await expect(server(["usage", "--json"])).rejects.toMatchObject({
+        name: "UnsafeArgentHomeError",
+        message: expect.stringMatching(/writable by other users/),
+      });
 
-      expect(errors()).toMatch(/^argent server usage: .*writable by other users/);
       expect(output()).toBe("");
     }
   );

@@ -62,7 +62,7 @@ Commands:
   tools       List tools exposed by the tool-server
   run         Invoke a tool by name (use \`argent run <tool> --help\` for flags)
   e2e         Run an e2e test by name or YAML path (use \`argent e2e --help\` for options)
-  server      Manage the shared tool-server (start / status / stop / logs)
+  server      Manage the shared tool-server (start / status / usage / stop / logs)
   lens        Open Argent Lens bound to a fresh coding-agent session (macOS)
   link        Route client requests to a remote tool-server
   unlink      Remove the persisted remote tool-server link
@@ -111,6 +111,7 @@ function createPrivateArgentHome(): void {
   }
 }
 
+/** Commands, and "command subcommand" pairs, that must not create a missing Argent home. */
 const LEAVES_HOME_ALONE = new Set([
   "",
   "cloud",
@@ -121,7 +122,15 @@ const LEAVES_HOME_ALONE = new Set([
   "-h",
   "--version",
   "-v",
+  "server usage",
 ]);
+
+function leavesHomeAlone(command: string | undefined, rest: string[]): boolean {
+  return (
+    LEAVES_HOME_ALONE.has(command ?? "") ||
+    (rest[0] !== undefined && LEAVES_HOME_ALONE.has(`${command} ${rest[0]}`))
+  );
+}
 
 async function main(): Promise<void> {
   // The installers forward argv to side-effecting functions that ignore
@@ -135,9 +144,7 @@ async function main(): Promise<void> {
     return;
   }
 
-  // `server usage` reads the home and must not create one.
-  const readsHomeOnly = command === "server" && rest[0] === "usage";
-  if (!LEAVES_HOME_ALONE.has(command ?? "") && !readsHomeOnly) createPrivateArgentHome();
+  if (!leavesHomeAlone(command, rest)) createPrivateArgentHome();
 
   switch (command) {
     case "mcp": {
