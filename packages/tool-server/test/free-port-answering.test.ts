@@ -11,6 +11,7 @@ class FakeSocket extends EventEmitter {
     return this;
   }
 }
+const connectError = (code: string) => Object.assign(new Error(`connect ${code}`), { code });
 let socket: FakeSocket;
 let dialed: unknown;
 vi.mock("node:net", async () => ({
@@ -26,8 +27,22 @@ import { isLoopbackPortAnswering } from "../src/utils/free-port";
 describe("isLoopbackPortAnswering", () => {
   it.each([
     ["an accepted connect", (s: FakeSocket) => s.emit("connect"), true],
-    ["a refused connect", (s: FakeSocket) => s.emit("error", new Error("ECONNREFUSED")), false],
-    ["a connect that never settles", (s: FakeSocket) => s.onTimeout!(), false],
+    ["a refused connect", (s: FakeSocket) => s.emit("error", connectError("ECONNREFUSED")), false],
+    [
+      "a connect that fails otherwise",
+      (s: FakeSocket) => s.emit("error", connectError("ECONNRESET")),
+      true,
+    ],
+    // A listener whose accept queue is full drops the connect without refusing it.
+    ["a connect that never settles", (s: FakeSocket) => s.onTimeout!(), true],
+    [
+      "a refusal that lands in the loop turn the timeout fires in",
+      (s: FakeSocket) => {
+        s.onTimeout!();
+        s.emit("error", connectError("ECONNREFUSED"));
+      },
+      false,
+    ],
   ])("reports %s and closes the socket", async (_name, settle, answering) => {
     const verdict = isLoopbackPortAnswering(9333);
     settle(socket);

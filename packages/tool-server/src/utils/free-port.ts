@@ -29,8 +29,8 @@ export async function pickFreePort(): Promise<number> {
 }
 
 /**
- * Whether something already accepts TCP connections on loopback `port`. A
- * connect that is neither accepted nor refused within `timeoutMs` counts as free.
+ * Whether loopback `port` may be taken: anything but a refused connect counts,
+ * since a listener whose accept queue is full lets the connect time out.
  */
 export function isLoopbackPortAnswering(port: number, timeoutMs = 500): Promise<boolean> {
   return new Promise<boolean>((resolve) => {
@@ -39,8 +39,9 @@ export function isLoopbackPortAnswering(port: number, timeoutMs = 500): Promise<
       socket.destroy();
       resolve(answering);
     };
-    socket.setTimeout(timeoutMs, () => settle(false));
+    // Deferred past the poll phase, so a result a stalled loop already queued lands first.
+    socket.setTimeout(timeoutMs, () => setImmediate(() => settle(true)));
     socket.once("connect", () => settle(true));
-    socket.once("error", () => settle(false));
+    socket.once("error", (err: NodeJS.ErrnoException) => settle(err.code !== "ECONNREFUSED"));
   });
 }
