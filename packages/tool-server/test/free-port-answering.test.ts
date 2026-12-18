@@ -57,9 +57,9 @@ describe("isLoopbackPortAnswering", () => {
     socket.emit("connect");
   });
 
-  it("gives the connect 500 ms by default", () => {
+  it("gives the connect 3 s by default", () => {
     void isLoopbackPortAnswering(9333);
-    expect(socket.timeoutMs).toBe(500);
+    expect(socket.timeoutMs).toBe(3000);
     socket.emit("connect");
   });
 });

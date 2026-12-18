@@ -31,8 +31,9 @@ export async function pickFreePort(): Promise<number> {
 /**
  * Whether loopback `port` may be taken: anything but a refused connect counts,
  * since a listener whose accept queue is full lets the connect time out.
+ * Windows before 10.0.16299 refuses a loopback connect only after 2 s.
  */
-export function isLoopbackPortAnswering(port: number, timeoutMs = 500): Promise<boolean> {
+export function isLoopbackPortAnswering(port: number, timeoutMs = 3000): Promise<boolean> {
   return new Promise<boolean>((resolve) => {
     const socket = net.connect({ host: "127.0.0.1", port });
     const settle = (answering: boolean) => {
