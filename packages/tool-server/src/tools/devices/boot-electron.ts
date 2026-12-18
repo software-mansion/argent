@@ -354,11 +354,15 @@ const dyingChildren = new Map<number, ChildProcess>();
  * Whether something answers on loopback `port` once a failed boot's child there
  * has exited; until then it may still bind the port.
  */
-async function portHeld(port: number): Promise<boolean> {
+async function portHeld(port: number, label: string, signal?: AbortSignal): Promise<boolean> {
   const dying = dyingChildren.get(port);
   dyingChildren.delete(port);
   const deadline = Date.now() + EXIT_WAIT_TIMEOUT_MS;
   while (dying?.exitCode === null && dying.signalCode === null && Date.now() < deadline) {
+    if (signal?.aborted) {
+      dyingChildren.set(port, dying);
+      throw abortedBootError(label);
+    }
     await sleepUnref(EXIT_POLL_MS);
   }
   return isLoopbackPortAnswering(port);
@@ -423,7 +427,7 @@ async function bootOnce(
   const { signal } = options;
   let launcher: { command: string; args: string[] };
   try {
-    if (options.port !== undefined && (await portHeld(port))) {
+    if (options.port !== undefined && (await portHeld(port, label, signal))) {
       throw portInUseError(
         `${label} boot: port ${port} is already in use on 127.0.0.1. If an app or ` +
           `browser with remote debugging holds it, drive that one as ` +

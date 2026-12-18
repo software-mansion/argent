@@ -310,22 +310,38 @@ describe("bootElectronApp", () => {
     expect(spawnMock).toHaveBeenCalledTimes(2);
   });
 
-  it("spawns nothing when the call is aborted while it waits for a dying child", async () => {
+  it("stops waiting for a dying child once the call is aborted, and the next retry still waits", async () => {
     const port = await pickFreePort();
     const first = makeFakeChild();
     spawnMock.mockReturnValueOnce(first);
     await bootElectronApp({ appPath: appBinary, port, readyTimeoutMs: 50 }).catch(() => {});
 
     const controller = new AbortController();
-    const retry = bootElectronApp({ appPath: appBinary, port, signal: controller.signal }).catch(
-      (e: unknown) => e
-    );
+    const gone = vi.fn();
+    const retry = bootElectronApp({
+      appPath: appBinary,
+      port,
+      signal: controller.signal,
+      onProcessGone: gone,
+    }).catch((e: unknown) => e);
     await new Promise((r) => setTimeout(r, 100));
+    const abortedAt = Date.now();
     controller.abort();
-    first.signalCode = "SIGTERM";
 
     expect(((await retry) as Error).name).toBe("AbortError");
+    expect(Date.now() - abortedAt).toBeLessThan(500);
+    expect(gone).toHaveBeenCalledTimes(1);
     expect(spawnMock).toHaveBeenCalledTimes(1);
+
+    spawnMock.mockReturnValueOnce(makeFakeChild());
+    const next = bootElectronApp({ appPath: appBinary, port, readyTimeoutMs: 50 }).catch(
+      (e: unknown) => e
+    );
+    await new Promise((r) => setTimeout(r, 200));
+    expect(spawnMock).toHaveBeenCalledTimes(1);
+    first.signalCode = "SIGTERM";
+    await next;
+    expect(spawnMock).toHaveBeenCalledTimes(2);
   });
 
   it("stops waiting for a dying child that has not exited after 5 s", async () => {
