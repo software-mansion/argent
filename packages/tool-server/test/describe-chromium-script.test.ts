@@ -8739,20 +8739,26 @@ describe("DESCRIBE_DOM_SCRIPT runner read: text a check reads", () => {
   });
 
   // Documented in reference/e2e-yaml.mdx.
-  it("gives a toggle with a title the title, not the text inside it", () => {
-    const span = Object.assign(
-      el({ tag: "span", text: "Inbox", rect: { x: 0, y: 0, w: 100, h: 30 } }),
-      { nodeType: 1 }
-    );
-    const tab = el({
-      tag: "div",
-      attrs: { "role": "tab", "aria-selected": "true", "title": "Unread" },
-      rect: { x: 0, y: 0, w: 200, h: 30 },
-      children: [span],
-    }) as MockElement & Record<string, unknown>;
-    tab.childNodes = [span];
-    const flow = flowTree([tab]);
-    expect(findAll(flow, { role: "tab" }).map((n) => n.label)).toEqual(["Unread"]);
-    expect(findAll(flow, { text: "Inbox" }).map((n) => n.role)).toEqual(["span"]);
+  it("gives a toggle or a selected item with a title the title, not the text inside it", () => {
+    const titled = (y: number, attrs: Record<string, string>) => {
+      const span = Object.assign(
+        el({ tag: "span", text: "Inbox", rect: { x: 0, y, w: 100, h: 30 } }),
+        { nodeType: 1 }
+      );
+      const node = el({
+        tag: "div",
+        attrs: { ...attrs, title: "Unread" },
+        rect: { x: 0, y, w: 200, h: 30 },
+        children: [span],
+      }) as MockElement & Record<string, unknown>;
+      node.childNodes = [span];
+      return node;
+    };
+    const flow = flowTree([
+      titled(0, { "role": "tab", "aria-selected": "true" }),
+      titled(40, { "role": "switch", "aria-checked": "true" }),
+    ]);
+    expect(findAll(flow, { text: "Unread" }).map((n) => n.role)).toEqual(["tab", "switch"]);
+    expect(findAll(flow, { text: "Inbox" }).map((n) => n.role)).toEqual(["span", "span"]);
   });
 });
