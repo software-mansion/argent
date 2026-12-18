@@ -254,7 +254,7 @@ argent e2e run chat --device alice=<UDID> --device bob=<SERIAL>
 `e2e-execute` takes the same binding as `device_map: { alice: <UDID>, bob: <SERIAL> }`. Argent picks a device for each name that you do not bind:
 
 - If the first block of the name starts with a Chromium `launch`, Argent starts that app for the name. A Mac `launch` gives the name that Mac app.
-- Otherwise, Argent picks a booted device that satisfies the requirements of the name and that no other name has. It binds the names in the order of `devices`. It passes over devices that another session holds and never picks a physical iPhone.
+- Otherwise, Argent picks a booted device that satisfies the requirements of the name and that no other name has. It binds the names in the order of `devices`. It passes over devices that another session holds. If only such a device is left, a run with a session fails with `DEVICE_IN_USE`, and a run without one finds no device for the name. Argent never picks a physical iPhone.
 - `--platform` limits the pick for the names that you do not bind.
 
 Argent refuses the run before step 1 if a bound name is not in `devices`, two names share a device, or a bound device does not satisfy its name. A plain `--device <id>` or `device` does not apply to a multi-device test, and `--device <name>=<id>` or `device_map` does not apply to a one-device test. If no device is left for a name, a single test fails with `FLOW_REQUIREMENTS_UNMET`, and a directory run skips the test.

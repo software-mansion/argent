@@ -335,7 +335,11 @@ export async function resolveFlowDevice(
 async function eligibleFlowDevices(
   registry: Registry,
   ctx: ToolContext | undefined,
-  opts: { platform?: FlowPlatform; requires?: FlowRequires; taken?: (id: string) => boolean }
+  opts: {
+    platform?: FlowPlatform;
+    requires?: FlowRequires;
+    taken?: (id: string) => boolean | Promise<boolean>;
+  }
 ): Promise<{
   devices: RawDevice[];
   scoped: RawDevice[];
@@ -348,11 +352,13 @@ async function eligibleFlowDevices(
   const booted = devices.filter((d) => isBooted(d, opts.platform));
   const scoped = opts.platform ? booted.filter((d) => d.platform === opts.platform) : booted;
   const requires = opts.requires;
-  const candidates = scoped.filter((d) => {
+  const candidates: RawDevice[] = [];
+  for (const d of scoped) {
+    if (requires && !platformMeets(d.platform, requires)) continue;
     const id = deviceEntryId(d);
-    if (id !== undefined && opts.taken?.(id)) return false;
-    return !requires || platformMeets(d.platform, requires);
-  });
+    if (id !== undefined && (await opts.taken?.(id))) continue;
+    candidates.push(d);
+  }
   const kinds = new Map<RawDevice, FlowRuntimeKind | undefined>();
   if (requires?.runtimeKind) {
     const wanted = requires.runtimeKind;
@@ -388,7 +394,9 @@ async function eligibleFlowDevices(
  * in the order of `devices:`, takes the first booted device that meets its
  * requirements and that no name holds yet, so names with the same
  * requirements share the matching devices in order. A device that another
- * session holds goes last, so it is taken only when no other one is left.
+ * session holds is taken only by a run with a session, when no other one is
+ * left, so that the run is refused with DEVICE_IN_USE; a run without a
+ * session would drive it alongside that session.
  *
  * Throws FLOW_DEVICE_RESOLUTION for a call that cannot fit the file (an
  * unknown name, an empty id, one device for two names) and
@@ -441,6 +449,7 @@ export async function bindTestDevices(
     hold(name, device, !Object.hasOwn(given, name));
   }
   const unbound: string[] = [];
+  const heldMatches: string[] = [];
   for (const name of names) {
     if (bound.has(name) || opts.boots?.has(name)) continue;
     const requires = declared[name]!;
@@ -452,24 +461,23 @@ export async function bindTestDevices(
         `Device ${name} of this e2e test`
       );
     }
-    const { eligible } = await eligibleFlowDevices(registry, ctx, {
-      platform,
-      requires,
-      taken: (id) => holder.has(claimKey(resolveDevice(id).id)),
-    });
-    const free: string[] = [];
-    const held: string[] = [];
-    for (const entry of eligible) {
-      const id = deviceEntryId(entry);
-      if (id === undefined) continue;
-      // As list-devices reports it: a call with no session sees every claim as another's.
-      if ((await deviceClaims.ownerOf(claimKey(id), ctx?.session)) === "another session") {
-        held.push(id);
-      } else free.push(id);
-    }
-    const pick = free[0] ?? held[0];
-    if (pick === undefined) unbound.push(name);
-    else hold(name, resolveDevice(pick), true);
+    const takenByName = (id: string) => holder.has(claimKey(resolveDevice(id).id));
+    // As list-devices reports it: a call with no session sees every claim as another's.
+    const heldElsewhere = async (id: string) =>
+      (await deviceClaims.ownerOf(claimKey(id), ctx?.session)) === "another session";
+    // Held devices are left out before kinds count, so a held match never
+    // stands in for a probe of a free device.
+    const pickFrom = async (taken: (id: string) => boolean | Promise<boolean>) => {
+      const { eligible } = await eligibleFlowDevices(registry, ctx, { platform, requires, taken });
+      return eligible.map(deviceEntryId).find((id) => id !== undefined);
+    };
+    const free = await pickFrom(async (id) => takenByName(id) || (await heldElsewhere(id)));
+    const held = free === undefined ? await pickFrom(takenByName) : undefined;
+    const pick = free ?? (ctx?.session ? held : undefined);
+    if (pick === undefined) {
+      unbound.push(name);
+      if (held !== undefined) heldMatches.push(held);
+    } else hold(name, resolveDevice(pick), true);
   }
   if (unbound.length > 0) {
     const taken = [...bound].map(([name, { device }]) => `${name}: ${device.id}`).join(", ");
@@ -477,6 +485,9 @@ export async function bindTestDevices(
     throw requirementsError(
       `No booted device is left for ${wants.join(", ")}.` +
         (taken ? ` Bound so far: ${taken}.` : "") +
+        (heldMatches.length > 0
+          ? ` Other sessions hold ${heldMatches.join(", ")}, which a run without a session does not pick.`
+          : "") +
         ` Boot a device for each name, or bind it with --device <name>=<id>.`
     );
   }

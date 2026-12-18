@@ -262,6 +262,40 @@ describe("binding with other sessions and launches", () => {
     }
   });
 
+  it("leaves a name unbound, with no session, when another session holds its only match", async () => {
+    await writeTest("chat", chat(IOS_TWO));
+    const { registry, taps } = mockRegistry([ios(IOS_A), ios(IOS_B)]);
+    const held = await deviceClaims.claim("other", [IOS_B]);
+    try {
+      const refused = await refusal(run(registry, "chat"));
+      expect(refused.code).toBe("FLOW_REQUIREMENTS_UNMET");
+      expect(refused.message).toContain(`Other sessions hold ${IOS_B}`);
+      expect(taps()).toEqual([]);
+    } finally {
+      if (held.ok) held.done(true);
+      deviceClaims.release("other");
+    }
+  });
+
+  it("probes a free device of unknown kind when another session holds the listed match", async () => {
+    await writeTest("chat", chat("  alice: { runtimeKind: mobile }\n  bob: { platform: ios }\n"));
+    const listed = { ...android("emulator-5556"), runtimeKind: "mobile" };
+    runtimeKinds.set("emulator-5558", "mobile");
+    const { registry } = mockRegistry([listed, android("emulator-5558"), ios(IOS_A)]);
+    const held = await deviceClaims.claim("other", ["emulator-5556"]);
+    try {
+      for (const session of ["me", undefined]) {
+        const result = await run(registry, "chat", {}, session);
+        expect(result.devices).toEqual({ alice: "emulator-5558", bob: IOS_A });
+        deviceClaims.release("me");
+      }
+    } finally {
+      if (held.ok) held.done(true);
+      deviceClaims.release("other");
+      deviceClaims.release("me");
+    }
+  });
+
   // The HTTP gate claims an HTTP call's device_map; a nested run never passes it.
   it("claims the devices of device_map, and refuses one another session holds without keeping the others", async () => {
     await writeTest("chat", chat(IOS_TWO));
