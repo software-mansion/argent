@@ -54,6 +54,8 @@ const fakeHome = vi.hoisted(() => ({ dir: "" }));
 const fakeTmp = vi.hoisted(() => ({ dir: "" }));
 const failPidWrite = vi.hoisted(() => ({ on: false, made: [] as string[] }));
 const rmCalls = vi.hoisted(() => [] as string[]);
+// Paths that read as another user's.
+const foreignOwned = vi.hoisted(() => new Set<string>());
 const openFds = vi.hoisted(() => new Set<number>());
 vi.mock("node:os", async () => {
   const actual = await vi.importActual<typeof import("node:os")>("node:os");
@@ -103,6 +105,10 @@ vi.mock("node:fs", async () => {
       }
       return (actual.writeFileSync as (...a: unknown[]) => void)(file, ...rest);
     }) as typeof fs.writeFileSync,
+    lstatSync: ((p: fs.PathLike) => {
+      const stats = actual.lstatSync(p);
+      return foreignOwned.has(String(p)) ? Object.assign(stats, { uid: stats.uid + 1 }) : stats;
+    }) as typeof fs.lstatSync,
     statSync: ((p: fs.PathLike, opts?: fs.StatSyncOptions) => {
       const kind = installed.get(String(p));
       if (kind) return { isFile: () => kind !== "dir", isDirectory: () => kind === "dir" };
@@ -467,13 +473,14 @@ describe("bootBrowser", () => {
     // Older than the relaunch grace, which spares a profile its browser just left.
     const settle = () => {
       const past = new Date(Date.now() - 60_000);
-      for (const d of made) fs.utimesSync(d, past, past);
+      for (const d of made) fs.lutimesSync(d, past, past);
     };
     beforeEach(() => {
       fakeHome.dir = fs.mkdtempSync(path.join(os.tmpdir(), "sweephome-"));
     });
     afterEach(() => {
       Object.defineProperty(process, "platform", { value: platform });
+      foreignOwned.clear();
       for (const d of made.splice(0)) fs.rmSync(d, { recursive: true, force: true });
       fs.rmSync(fakeHome.dir, { recursive: true, force: true });
       fakeHome.dir = "";
@@ -541,6 +548,30 @@ describe("bootBrowser", () => {
       await vi.waitFor(() => expect(gone.filter((d) => fs.existsSync(d))).toEqual([]));
       const kept = [live, locked, browser, noPidFile, foreign, justLeft, leftLately, otherHost];
       expect(rmCalls.filter((d) => kept.includes(d))).toEqual([]);
+    });
+
+    it("trusts the files only of a real directory of this user's", async () => {
+      // In a shared /tmp another user can plant a profile linking to this user's files.
+      const planted = make("argent-browser-planted", DEAD_PID);
+      const plantedSocket = fs.mkdtempSync(path.join(os.tmpdir(), "com.google.Chrome."));
+      fs.symlinkSync(
+        path.join(plantedSocket, "SingletonSocket"),
+        path.join(planted, "SingletonSocket")
+      );
+      foreignOwned.add(planted);
+      const target = make("linked", DEAD_PID);
+      const linkedSocket = socketFor(target);
+      const link = path.join(os.tmpdir(), `argent-browser-link-${tag}`);
+      fs.symlinkSync(target, link);
+      made.push(link);
+      const own = make("argent-browser-own", DEAD_PID);
+      settle();
+      installed.set(chrome!, "exec");
+      await bootBrowser({ browser: "chrome" });
+      await vi.waitFor(() => expect(fs.existsSync(own)).toBe(false));
+      expect(
+        rmCalls.filter((d) => [planted, plantedSocket, link, linkedSocket].includes(d))
+      ).toEqual([]);
     });
 
     it("treats a Windows lockfile as held", async () => {

@@ -199,15 +199,17 @@ function removeStaleProfiles(): void {
   });
   for (const dir of dirs) {
     let pidFile: string;
-    let mtimeMs: number;
+    let stats: fs.Stats;
     try {
+      stats = fs.lstatSync(dir);
       pidFile = fs.readFileSync(path.join(dir, PID_FILE), "utf8");
-      ({ mtimeMs } = fs.statSync(dir));
     } catch {
       continue; // not ours, or already gone
     }
+    // Another user can plant a profile in a shared /tmp, linking to this user's files.
+    if (!stats.isDirectory() || (process.getuid && stats.uid !== process.getuid())) continue;
     // A browser exiting deletes its lock, so a fresh mtime may be a relaunch.
-    const settled = Date.now() - mtimeMs >= RELAUNCH_GRACE_MS;
+    const settled = Date.now() - stats.mtimeMs >= RELAUNCH_GRACE_MS;
     if (settled && !holderOf(dir, pidFile) && !profileLocked(dir)) removeProfile(dir);
   }
 }
