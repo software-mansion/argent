@@ -628,7 +628,7 @@ export class DeviceClaims implements LeaseHolder {
     return use;
   }
 
-  /** Drops uses older than {@link USAGE_TTL_MS}, then the least recent past {@link USAGE_MAX_DEVICES}. */
+  /** Drops uses older than {@link USAGE_TTL_MS}, then the least recent past {@link USAGE_MAX_DEVICES}, sparing running captures. */
   private sweepUses(): void {
     const now = this.now();
     for (const [key, use] of this.uses) {
@@ -636,9 +636,13 @@ export class DeviceClaims implements LeaseHolder {
       if (this.withoutSession.has(key) || this.capturing(use.captures, now)) continue;
       this.uses.delete(key);
     }
-    for (const key of this.uses.keys()) {
-      if (this.uses.size <= USAGE_MAX_DEVICES) break;
-      this.uses.delete(key);
+    // Past the cap, a device with a running capture goes only once no other is left.
+    for (const spareCaptures of [true, false]) {
+      for (const [key, use] of this.uses) {
+        if (this.uses.size <= USAGE_MAX_DEVICES) return;
+        if (spareCaptures && this.capturing(use.captures, now)) continue;
+        this.uses.delete(key);
+      }
     }
   }
 

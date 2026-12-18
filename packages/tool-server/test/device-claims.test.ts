@@ -792,6 +792,21 @@ describe("DeviceClaims use", () => {
     expect(devices).not.toContain("device-0");
     expect(devices).toContain(`device-${USAGE_MAX_DEVICES}`);
   });
+
+  it("keeps a device with a running capture past the cap, and evicts others first", async () => {
+    const time = clock();
+    const claims = new DeviceClaims(1_000, time.now, noBoot);
+    (await claims.callWithoutSession([SIM], "screen-recording-start"))(true, {});
+    for (let i = 0; i <= USAGE_MAX_DEVICES; i++) {
+      time.advance(1);
+      (await claims.callWithoutSession([`device-${i}`], "shake"))(true, {});
+    }
+
+    const used = claims.used();
+    expect(used).toHaveLength(USAGE_MAX_DEVICES);
+    expect(used).toContainEqual({ device: SIM, lastUsedAt: time.now(), busy: true });
+    expect(used.map((use) => use.device)).not.toContain("device-0");
+  });
 });
 
 describe("claimTargets", () => {
