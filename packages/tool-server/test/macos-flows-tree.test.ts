@@ -598,14 +598,19 @@ describe("macOS describe and flow trees of one read", () => {
   });
 
   // Documented in reference/e2e-yaml.mdx.
-  it("gives a container a text field's placeholder, unless the field is secure or identified", async () => {
+  it("gives a container a text field's placeholder, unless the field is secure or identified, and reads a labelled secure field as [password]", async () => {
     const tree = probeTree();
     const box = (identifier: string, y: number, field: Json) =>
       axNode("AXGroup", rect(0.6, y, 0.3, 0.03), { identifier }, [
         axNode("AXTextField", rect(0.61, y + 0.005, 0.28, 0.02), { value: "", ...field }),
       ]);
     (windowRoot(tree).children as Json[]).push(
-      box("login", 0.86, { subrole: "AXSecureTextField", placeholder: "Password", value: "•••" }),
+      box("login", 0.86, {
+        subrole: "AXSecureTextField",
+        title: "Secret",
+        placeholder: "Password",
+        value: "•••",
+      }),
       box("named", 0.9, { identifier: "email", placeholder: "Email" }),
       box("search", 0.94, { placeholder: "Search" })
     );
@@ -620,6 +625,8 @@ describe("macOS describe and flow trees of one read", () => {
     expect(emptyPasses("login")).toBe(true);
     expect(emptyPasses("named")).toBe(true);
     expect(emptyPasses("search")).toBe(false);
+    const [secure] = findAll(flow, { role: "AXTextField", within: { identifier: "login" } });
+    expect(assertText(secure!)).toBe("[password]");
   });
 
   it.each([

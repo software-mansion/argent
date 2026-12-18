@@ -306,7 +306,7 @@ describe("queryIosDeviceFlowTree: flow-contract adaptation", () => {
   // Documented in reference/e2e-yaml.mdx.
   it("reads an empty, unlabelled text, secure, search field or text view as empty, so '^$' passes", async () => {
     const types = ["TextField", "SecureTextField", "SearchField", "TextView"];
-    // The runner sends no value for an empty field.
+    // Empty fields without a placeholder: the runner sends them no value.
     const fields = [{}, { label: "Email" }, { value: "Rex" }].flatMap((own, row) =>
       types.map((type, col) =>
         node({

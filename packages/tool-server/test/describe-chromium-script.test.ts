@@ -3030,7 +3030,7 @@ describe("DESCRIBE_DOM_SCRIPT visibility rules", () => {
   });
 
   // Documented in reference/e2e-yaml.mdx.
-  it("reads a field's aria-label, aria-labelledby or placeholder and then its value, skips an aria-labelledby that names no element, reads an element's title, and reads a label once when its text is the same", () => {
+  it("reads a field's aria-label, aria-labelledby or placeholder and then its value (a date input only the label), skips an aria-labelledby that names no element, reads an element's title, and reads a label once when its shown text is the same", () => {
     const labelEl = el({ text: "Email", attrs: { id: "lbl" }, rect: BOX });
     const field = { type: "text", value: "abc", rect: BOX };
     const { tree } = run([
@@ -3051,6 +3051,18 @@ describe("DESCRIBE_DOM_SCRIPT visibility rules", () => {
       }),
       el({ text: "Hello", attrs: { id: "tip", title: "Tip" }, rect: BOX }),
       el({ text: "Close", attrs: { "id": "same", "aria-label": "Close" }, rect: BOX }),
+      el({
+        text: "Close",
+        attrs: { "id": "upper", "aria-label": "Close" },
+        style: { textTransform: "uppercase" },
+        rect: BOX,
+      }),
+      inputEl({
+        type: "date",
+        value: "2024-06-05",
+        attrs: { "id": "date", "aria-label": "Day" },
+        rect: BOX,
+      }),
     ]);
     expect(findById(tree, "aria")).toMatchObject({ label: "Name", value: "abc" });
     expect(findById(tree, "lb")).toMatchObject({ label: "Email", value: "abc" });
@@ -3062,6 +3074,9 @@ describe("DESCRIBE_DOM_SCRIPT visibility rules", () => {
     expect(findById(tree, "tip")).toMatchObject({ label: "Tip", value: "Hello" });
     expect(findById(tree, "same")).toMatchObject({ label: "Close" });
     expect(findById(tree, "same")?.value).toBeUndefined();
+    expect(findById(tree, "upper")).toMatchObject({ label: "Close", value: "CLOSE" });
+    expect(findById(tree, "date")).toMatchObject({ label: "Day" });
+    expect(findById(tree, "date")?.value).toBeUndefined();
   });
 
   // Documented in reference/e2e-yaml.mdx.
@@ -8660,9 +8675,10 @@ describe("DESCRIBE_DOM_SCRIPT runner read: text a check reads", () => {
     adaptChromiumTreeForFlows(withLimits(RUNNER, () => run(children)).tree as DescribeNode);
 
   // Documented in reference/e2e-yaml.mdx.
-  it("names a checkbox or radio only by a label or title, so '^$' passes on a bare one", () => {
+  it("names a checkbox or radio only by a label with text or a title, so '^$' passes on a bare one", () => {
     const at = (i: number) => ({ x: 0, y: i * 40, w: 200, h: 30 });
     const remember = el({ tag: "label", text: "Remember me", rect: at(4) });
+    const blank = el({ tag: "label", rect: at(7) });
     const check = (id: string, i: number, type: string, labels: MockElement[] = []) => {
       const node = inputEl({ type, value: "on", rect: at(i), attrs: { id } }) as MockElement &
         Record<string, unknown>;
@@ -8680,6 +8696,8 @@ describe("DESCRIBE_DOM_SCRIPT runner read: text a check reads", () => {
         placeheld,
         check("cb-label", 3, "checkbox", [remember]),
         remember,
+        check("cb-blank", 6, "checkbox", [blank]),
+        blank,
         inputEl({ type: "range", value: "50", attrs: { id: "rg" }, rect: at(5) }),
       ];
     };
@@ -8689,6 +8707,7 @@ describe("DESCRIBE_DOM_SCRIPT runner read: text a check reads", () => {
     expect(["cb", "rd", "cb-placeholder"].map(emptyPasses)).toEqual([true, true, true]);
     expect(findAll(flow, { identifier: "cb-label" })[0]!.label).toBe("Remember me");
     expect(emptyPasses("cb-label")).toBe(false);
+    expect(emptyPasses("cb-blank")).toBe(true);
     expect(findAll(flow, { identifier: "rg" })[0]!.label).toBe("50");
     // describe still reads the form value.
     expect(findById(run(page()).tree, "cb")!.label).toBe("on");
@@ -8717,5 +8736,23 @@ describe("DESCRIBE_DOM_SCRIPT runner read: text a check reads", () => {
     const wifi = findAll(flow, { text: "Wi-Fi" });
     expect(evaluateCondition("text", "Wi-Fi", wifi, "equals")).toBe(true);
     expect(evaluateCondition("text", "Wi-Fi On", wifi, "equals")).toBe(false);
+  });
+
+  // Documented in reference/e2e-yaml.mdx.
+  it("gives a toggle with a title the title, not the text inside it", () => {
+    const span = Object.assign(
+      el({ tag: "span", text: "Inbox", rect: { x: 0, y: 0, w: 100, h: 30 } }),
+      { nodeType: 1 }
+    );
+    const tab = el({
+      tag: "div",
+      attrs: { "role": "tab", "aria-selected": "true", "title": "Unread" },
+      rect: { x: 0, y: 0, w: 200, h: 30 },
+      children: [span],
+    }) as MockElement & Record<string, unknown>;
+    tab.childNodes = [span];
+    const flow = flowTree([tab]);
+    expect(findAll(flow, { role: "tab" }).map((n) => n.label)).toEqual(["Unread"]);
+    expect(findAll(flow, { text: "Inbox" }).map((n) => n.role)).toEqual(["span"]);
   });
 });

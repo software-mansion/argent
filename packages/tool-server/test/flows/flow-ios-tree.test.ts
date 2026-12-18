@@ -1028,6 +1028,16 @@ describe("iOS simulator flow tree projection", () => {
             elementType: 50,
             frame: frame(0.1, 0.32, 0.8, 0.05),
           },
+          {
+            index: 4,
+            parentIndex: 2,
+            placeholder: "Code",
+            value: "Code",
+            hintShowing: true,
+            traits: ["textEntry", "secureTextEntry"],
+            elementType: 50,
+            frame: frame(0.1, 0.4, 0.8, 0.05),
+          },
         ])
       )
     );
