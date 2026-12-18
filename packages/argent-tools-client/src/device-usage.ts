@@ -1,3 +1,4 @@
+import type { Platform } from "@argent/registry";
 import {
   argentHomeRefusal,
   formatToolsServerUrl,
@@ -12,8 +13,8 @@ export interface DeviceUsage {
   id: string;
   lastUsedAt: number;
   busy: boolean;
-  /** The device's platform, such as `ios` or `android`. Absent from older tool-servers. */
-  platform?: string;
+  /** The platform the shape of `id` names. Absent from older tool-servers. */
+  platform?: Platform;
   /** The session that holds the device with `claim-device` `hold`, and when that hold lapses (ms since epoch). */
   heldBy?: { session: string; until: number };
 }
