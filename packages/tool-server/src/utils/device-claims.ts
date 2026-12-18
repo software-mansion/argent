@@ -195,6 +195,8 @@ export class DeviceClaims implements LeaseHolder {
   private readonly taking = new Map<string, number>();
   /** Devices with a call without a session under way, which another tool-server may not take meanwhile. */
   private readonly withoutSession = new Map<string, number>();
+  /** How the latest call without a session under way spelled each of its devices. */
+  private readonly spelledInFlight = new Map<string, string>();
   /** When each device was handed over to another tool-server, until a call that reads captured data learns it. */
   private readonly handedOver = new Map<string, number>();
   /**
@@ -426,11 +428,12 @@ export class DeviceClaims implements LeaseHolder {
   ): Promise<EndCall> {
     const keys = devices.map(foldCase);
     this.count(this.withoutSession, keys, 1);
-    // Keeps the caller's spelling for a device whose first call is still in flight.
-    for (const device of devices) this.touchUse(device);
+    // Not a use yet: the call may still be refused or abandoned.
+    for (const device of devices) this.spelledInFlight.set(foldCase(device), device);
     if (keys.length > 0) await this.leases?.beVisible(keys);
     return (succeeded = false, result?: unknown, used = true) => {
       this.count(this.withoutSession, keys, -1);
+      for (const key of keys) if (!this.withoutSession.has(key)) this.spelledInFlight.delete(key);
       if (!used) return;
       for (const device of devices) this.recordUse(device, toolId, args, succeeded, result);
     };
@@ -464,7 +467,7 @@ export class DeviceClaims implements LeaseHolder {
       if (claim && claim.activeCalls > 0) add(claim.device, undefined, true);
     }
     for (const key of this.withoutSession.keys()) {
-      add(this.uses.get(key)?.device ?? key, undefined, true);
+      add(this.spelledInFlight.get(key) ?? key, undefined, true);
     }
     return [...byKey.values()];
   }
@@ -634,7 +637,7 @@ export class DeviceClaims implements LeaseHolder {
     const now = this.now();
     for (const [key, use] of this.uses) {
       if (now - use.touchedAt < USAGE_TTL_MS) break;
-      if (this.withoutSession.has(key) || this.capturing(use.captures, now)) continue;
+      if (this.capturing(use.captures, now)) continue;
       this.uses.delete(key);
     }
     // Past the cap, a device with a running capture goes only once no other is left.

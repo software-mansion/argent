@@ -1341,13 +1341,19 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
           return;
         }
         endClaim = claim.done;
-      } else if (!session) {
+      } else if (!session && !managesClaims) {
         endClaim = await deviceClaims.callWithoutSession(
           claimTargets(parsedData),
           def.id,
           parsedData
         );
       }
+      // Ends the claim if the setup below throws before the call's own `finally`
+      // does; express then answers 500 and closes the response.
+      let dispatched = false;
+      res.once("close", () => {
+        if (!dispatched) endClaim?.(false, undefined, false);
+      });
       if (callerGone) {
         // Never dispatched, so the device was not used.
         endClaim?.(false, undefined, false);
@@ -1434,6 +1440,7 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
       /** The call failed because its device is not connected, so it did not use it. */
       let deviceGone = false;
       const presenceDevice = presenceTarget(toolId, parsedData);
+      dispatched = true;
       try {
         const invoke = () =>
           registry.invokeTool(name, parsedData, {

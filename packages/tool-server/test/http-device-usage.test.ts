@@ -190,6 +190,41 @@ describe("GET /device-usage after tool calls", () => {
     }
   });
 
+  it("ends a call whose setup throws before its tool runs", async () => {
+    const registry = new Registry();
+    registry.registerTool({
+      id: "terminate-app",
+      zodSchema: z.object({ udid: z.string() }),
+      services: () => ({}),
+      async execute() {
+        return {};
+      },
+    });
+    const handle = createHttpApp(registry, {
+      recordInvocation: () => {
+        throw new Error("telemetry broke");
+      },
+    });
+    const serial = "emulator-5588";
+    // The AI client header makes the tool-server record the invocation.
+    await request(handle.app)
+      .post("/tools/terminate-app")
+      .set("x-argent-ai-client", "claude_code")
+      .send({ udid: serial })
+      .expect(500);
+    await request(handle.app)
+      .post("/tools/terminate-app")
+      .set("x-argent-ai-client", "claude_code")
+      .set("x-argent-session", "s1")
+      .send({ udid: serial })
+      .expect(500);
+    await vi.waitFor(async () => expect(await usageOf(handle, serial)).toBeUndefined());
+    // The session's claim has no call in flight left, so it lapses as usual.
+    expect(deviceClaims.holdOf(serial)?.until).toBe("idle");
+    deviceClaims.release("s1");
+    handle.dispose();
+  });
+
   it("keeps a device busy from a capture start without a session until its stop", async () => {
     const handle = app();
     const serial = "emulator-5590";

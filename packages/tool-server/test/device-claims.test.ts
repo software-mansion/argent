@@ -883,6 +883,16 @@ describe("DeviceClaims use across sessions", () => {
     expect(claims.used()).toEqual([{ device: SIM, lastUsedAt: 0, busy: false }]);
   });
 
+  it("keeps the age of a device's last use through calls that did not use it", async () => {
+    const time = clock();
+    const claims = new DeviceClaims(1_000, time.now, noBoot);
+    (await claims.callWithoutSession([SIM], "shake"))(true, {});
+    time.advance(USAGE_TTL_MS - 1_000);
+    (await claims.callWithoutSession([SIM], "shake"))(false, undefined, false);
+    time.advance(2_000);
+    expect(claims.used()).toEqual([]);
+  });
+
   it("records nothing for an aborted wait for a device", async () => {
     const claims = new DeviceClaims(1_000, clock(1_000).now, noBoot);
     const aborted = AbortSignal.abort();
