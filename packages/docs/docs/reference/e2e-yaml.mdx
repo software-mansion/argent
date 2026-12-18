@@ -237,7 +237,7 @@ The own text of these elements can hold the text of their children. A `text` sel
   - An element without block children, with text in a child such as `<b>`, `<strong>` or `<code>`
   - An editable element, or an element with the role `textbox`, `searchbox` or `combobox`
 
-A `text` condition reads the first visible match, which can then be such an element in place of the child. It reads the child in place of an element that takes the text inside it as its label. On a Mac app, the condition skips a text area when a text, heading or link in it also matches.
+A `text` condition reads the first visible match, which can then be such an element in place of the child. On Android and Chromium, it reads the child in place of an element without a label of its own that takes the text inside it as its label. On a Mac app, the condition skips a text area when a text, heading or link in it also matches.
 
 During recording, Argent lists ambiguous action targets. Narrow the selector until it identifies one control. A covered duplicate can become the target when the cover disappears. On replay and inside `run`, Argent chooses one match automatically. Use an ID or a [scope](#relational-scopes) to avoid acting on the wrong control.
 
@@ -633,7 +633,7 @@ In a `text` condition, the text of an element includes the text of its children.
 - A child that is off screen
 - On Android, iOS, Chromium and a Mac app, a child scrolled out of its scroll view
 - On Chromium, a child that a parent with `overflow: hidden` hides completely, and the content of a closed `details` other than its `summary`
-- A child that another element covers, such as a dialog or a sheet. The on-screen keyboard does not count as a cover
+- On Android, an iOS simulator, Chromium and a Mac app, a child that another element covers, such as a dialog or a sheet. The on-screen keyboard does not count as a cover
 - On Android, a child that Android reports as hidden from the user
 - On an iOS simulator and a Mac app, the state value of a switch or a checkbox, such as `1`
 
@@ -659,7 +659,7 @@ Argent reads text from these elements also when they are empty. So `'^$'` never 
 | iOS      | On an iOS simulator, a text field with a placeholder                                 | The placeholder                         |
 | Chromium | A password `input`                                                                   | `[password]`                            |
 | Chromium | An element with an `aria-label` or `aria-labelledby` label that has text             | The label                               |
-| Chromium | An `input` or `textarea` with a `placeholder`                                        | The placeholder                         |
+| Chromium | An `input` or `textarea` with a `placeholder`, other than a checkbox or radio        | The placeholder                         |
 | Chromium | An element with a `title`                                                            | The title                               |
 | Chromium | A range or color `input`                                                             | Its value, for example `50` for a range |
 | Chromium | A checkbox or radio `input` with a `<label>`                                         | The text of the `<label>`               |
