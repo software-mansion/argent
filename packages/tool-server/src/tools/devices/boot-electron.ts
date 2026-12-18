@@ -294,6 +294,17 @@ export async function killChromiumByPortAndWait(
   }
 }
 
+/**
+ * Terminate the instance `booted` names and wait until it is gone. Returns
+ * false, signalling nothing, once that instance has exited, since another boot
+ * may have taken its port since.
+ */
+export async function killBootedAndWait(booted: ElectronBootResult): Promise<boolean> {
+  if (liveChildren.get(booted.port)?.pid !== booted.pid) return false;
+  await killChromiumByPortAndWait(booted.port);
+  return true;
+}
+
 /** Delay that never holds the event loop open. */
 function sleepUnref(ms: number): Promise<void> {
   return new Promise((resolve) => {

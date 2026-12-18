@@ -132,7 +132,7 @@ import { untrackChromiumPort } from "../../utils/chromium-discovery";
 import {
   abortedBootError,
   bootElectronApp,
-  killChromiumByPortAndWait,
+  killBootedAndWait,
   type ElectronBootResult,
 } from "./boot-electron";
 import { BROWSER_NAMES, bootBrowser } from "./boot-browser";
@@ -203,8 +203,7 @@ async function claimChromiumBooted(
     if (ctx?.signal?.aborted) throw abortedBootError(label);
     return result;
   } catch (err) {
-    await killChromiumByPortAndWait(result.port);
-    untrackChromiumPort(result.port);
+    if (await killBootedAndWait(result)) untrackChromiumPort(result.port);
     throw err;
   }
 }

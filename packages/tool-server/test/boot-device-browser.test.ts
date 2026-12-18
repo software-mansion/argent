@@ -123,17 +123,38 @@ describe("boot-device browser", () => {
       const { bootElectronApp } = await vi.importActual<
         typeof import("../src/tools/devices/boot-electron")
       >("../src/tools/devices/boot-electron");
+      const pids: number[] = [];
+      const booting = async (opts: Parameters<typeof bootElectronApp>[0]) => {
+        const result = await bootElectronApp(opts);
+        pids.push(result.pid);
+        return result;
+      };
       bootBrowserMock.mockImplementation((opts: { port: number }) =>
-        bootElectronApp({ appPath: app, port: opts.port, kind: "browser" })
+        booting({ appPath: app, port: opts.port, kind: "browser" })
       );
-      bootElectronAppMock.mockImplementation(bootElectronApp);
+      bootElectronAppMock.mockImplementation(booting);
       const port = await pickFreePort();
       ports.push(port);
       const params =
         target === "browser"
           ? { browser: "chrome" as const, electronPort: port }
           : { electronAppPath: app, electronPort: port };
-      return { port, params };
+      return { port, params, pids };
+    };
+
+    /** Holds the next claim until the returned `release` is called. */
+    const holdNextClaim = () => {
+      const claim = deviceClaims.claim.bind(deviceClaims);
+      let claiming!: () => void;
+      const started = new Promise<void>((resolve) => (claiming = resolve));
+      let release!: () => void;
+      const released = new Promise<void>((resolve) => (release = resolve));
+      const spy = vi.spyOn(deviceClaims, "claim").mockImplementationOnce(async (...args) => {
+        claiming();
+        await released;
+        return claim(...args);
+      });
+      return { started, release, restore: () => spy.mockRestore() };
     };
 
     for (const target of ["browser", "Electron app"] as const) {
@@ -162,18 +183,7 @@ describe("boot-device browser", () => {
         { timeout: 30_000 },
         async () => {
           const { port, params } = await launches(target);
-          const claim = deviceClaims.claim.bind(deviceClaims);
-          let claiming!: () => void;
-          const started = new Promise<void>((resolve) => (claiming = resolve));
-          let release!: () => void;
-          const released = new Promise<void>((resolve) => (release = resolve));
-          const claimSpy = vi
-            .spyOn(deviceClaims, "claim")
-            .mockImplementationOnce(async (...args) => {
-              claiming();
-              await released;
-              return claim(...args);
-            });
+          const { started, release, restore } = holdNextClaim();
           untrackMock.mockClear();
           const controller = new AbortController();
           try {
@@ -193,7 +203,40 @@ describe("boot-device browser", () => {
             expect(await isLoopbackPortAnswering(port)).toBe(false);
             expect(untrackMock.mock.calls).toEqual([[port]]);
           } finally {
-            claimSpy.mockRestore();
+            restore();
+          }
+        }
+      );
+
+      it(
+        `leaves the ${target} another boot put on its port alone when the call is cancelled during its claim`,
+        { timeout: 30_000 },
+        async () => {
+          const { port, params, pids } = await launches(target);
+          const { started, release, restore } = holdNextClaim();
+          const controller = new AbortController();
+          try {
+            const call = tool.execute!({}, params, {
+              session: "mine",
+              signal: controller.signal,
+            } as ToolContext).catch((e: unknown) => e);
+            await started;
+            // Its instance dies, and another session boots one on the same port.
+            process.kill(pids[0]!, "SIGKILL");
+            await vi.waitFor(async () => expect(await isLoopbackPortAnswering(port)).toBe(false));
+            await tool.execute!({}, params, { session: "theirs" } as ToolContext);
+            deviceClaims.release("theirs");
+            untrackMock.mockClear();
+            controller.abort();
+            release();
+            const err = await call;
+
+            expect((err as Error).name).toBe("AbortError");
+            expect(await isLoopbackPortAnswering(port)).toBe(true);
+            expect(process.kill(pids[1]!, 0)).toBe(true);
+            expect(untrackMock).not.toHaveBeenCalled();
+          } finally {
+            restore();
           }
         }
       );
