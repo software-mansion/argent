@@ -87,9 +87,13 @@ Returns \`{ scrolled: true, timestampMs }\`. Fails if CDP is unreachable<flag:ma
     const vp = chromium.getViewport();
     // Whole pixels, in total and per event: a page keeps the fraction of a wheel
     // delta and adds it to its next scroll, so a fractional delta stops a pixel
-    // off depending on what was scrolled before.
-    const totalDx = Math.round((params.deltaX ?? 0) * vp.width);
-    const totalDy = Math.round((params.deltaY ?? 0) * vp.height);
+    // off depending on what was scrolled before. Split on the magnitude and sign
+    // each event: `Math.round` breaks half-pixel ties upward, so a split of the
+    // signed total leaves equal and opposite scrolls a pixel apart.
+    const signX = Math.sign(params.deltaX ?? 0);
+    const signY = Math.sign(params.deltaY ?? 0);
+    const totalDx = Math.round(Math.abs(params.deltaX ?? 0) * vp.width);
+    const totalDy = Math.round(Math.abs(params.deltaY ?? 0) * vp.height);
     const durationMs = params.durationMs ?? 300;
     // ~60fps chunks: one giant delta can skip virtualized-list rendering and
     // scroll-linked animations.
@@ -106,7 +110,7 @@ Returns \`{ scrolled: true, timestampMs }\`. Fails if CDP is unreachable<flag:ma
       const dy = Math.round((totalDy * (i + 1)) / steps) - sentDy;
       sentDx += dx;
       sentDy += dy;
-      await chromium.server.sendWheel(point, dx, dy);
+      await chromium.server.sendWheel(point, signX * dx, signY * dy);
     }
     return { scrolled: true, timestampMs };
   },

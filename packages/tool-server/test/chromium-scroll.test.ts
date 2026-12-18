@@ -79,6 +79,29 @@ describe("gesture-scroll", () => {
     expect(Math.max(...calls.map((c) => c[2] as number))).toBeLessThanOrEqual(11);
   });
 
+  it("scrolls back to the start on an equal and opposite delta", async () => {
+    // 0.5 of an odd size is a half-pixel tie, which must round away from zero
+    // both ways, or every back-and-forth pair drifts a pixel.
+    const sent = async (delta: number) => {
+      const api = fakeChromiumApi();
+      api.getViewport = () => ({ width: 1279, height: 713, devicePixelRatio: 2 });
+      await gestureScrollTool.execute(
+        { chromium: api } as never,
+        { udid: "chromium-cdp-19222", x: 0.5, y: 0.5, deltaX: delta, deltaY: delta } as never
+      );
+      return api.server.sendWheel.mock.calls.map(([, dx, dy]) => [dx as number, dy as number]);
+    };
+    const total = (events: number[][]) =>
+      events.reduce(([x, y], [dx, dy]) => [x! + dx!, y! + dy!], [0, 0]);
+    const forward = await sent(0.5);
+    const back = await sent(-0.5);
+    // 639.5px and 356.5px.
+    expect(total(forward)).toEqual([640, 357]);
+    expect(total(back)).toEqual([-640, -357]);
+    // Each event mirrors its forward one, so the way back passes the same offsets.
+    expect(back.map(([dx, dy]) => [-dx, -dy])).toEqual(forward);
+  });
+
   it("fails fast with an actionable error when the window is hidden", async () => {
     // A hidden window halts the input pipeline: wheel dispatches would stall
     // past the CDP timeout, so the tool must refuse before dispatching any.
