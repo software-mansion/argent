@@ -530,6 +530,18 @@ describe("a file run by another", () => {
     );
   });
 
+  it("refuses a fragment with an `index` on the runner from before version 3", async () => {
+    await writeFlow("new", 3, [assertVisible({ identifier: "vh-only", index: 0 })]);
+    await writeFlow("old-flow", 2, [runStep("new")]);
+
+    const result = await run(device(), LOCAL, "old-flow");
+
+    expect(statuses(result)).toEqual(["run:error"]);
+    expect(result.steps[0]!.reason).toBe(
+      "new.yaml uses a selector's `index`, so it needs `version: 3` at the top of the e2e test that runs it"
+    );
+  });
+
   it("refuses a fragment with `scroll-to.from` on the runner from before version 3", async () => {
     await writeFlow("new", 3, [
       {
