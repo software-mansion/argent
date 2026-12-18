@@ -542,6 +542,63 @@ steps:
     expect(step.reason).not.toContain("never held still");
   });
 
+  // The wedge above, as a slow device produces it without one: a fast first
+  // read, then a long frame on the app's main thread holds the next read past
+  // the end of the wait. That read comes back, so the source is answering and
+  // the screen was only not seen to settle.
+  it("waits out a slow read the wait ended on instead of calling the source wedged", async () => {
+    let reads = 0;
+    currentTree = () => {
+      reads += 1;
+      // Answer the first read at once, then take longer than the rest of the wait.
+      treeDelayMs = 4_000;
+      return screenWith("Home");
+    };
+    await writeFlow(
+      "ready",
+      `executionPrerequisite: ""
+steps:
+  - await: { idle: true, timeout: 3000, stableFor: 0 }
+  - echo: reached
+`
+    );
+    const started = Date.now();
+    const r = await run("ready");
+    const elapsed = Date.now() - started;
+
+    expect(reads).toBe(2);
+    expect(r.ok).toBe(true);
+    const step = r.steps.find((s) => s.kind === "idle")!;
+    expect(step.status).toBe("pass");
+    expect(`${step.reason ?? ""} ${step.warning ?? ""}`).not.toContain("answered and then stopped");
+    expect(step.warning).toContain("came back only after the 3000ms wait had ended");
+    expect(step.warning).not.toContain("never held still");
+    // It waited for the late read, not for a whole second `timeout:`.
+    expect(elapsed).toBeGreaterThanOrEqual(4_000);
+    expect(elapsed).toBeLessThan(5_000);
+    expect(r.steps.at(-1)).toMatchObject({ kind: "echo", status: "pass" });
+  });
+
+  // The same for a wait in which no read came back at all: the first read is
+  // still out at the end, and comes back a moment later.
+  it("waits out a first read that comes back just after the wait", async () => {
+    treeDelayMs = 1_200;
+    await writeFlow(
+      "ready",
+      `executionPrerequisite: ""
+steps:
+  - await: { idle: true, timeout: 800, stableFor: 0 }
+  - echo: reached
+`
+    );
+    const r = await run("ready");
+    expect(r.ok).toBe(true);
+    const step = r.steps.find((s) => s.kind === "idle")!;
+    expect(step.status).toBe("pass");
+    expect(step.warning).toContain("no UI tree read came back within the 800ms wait");
+    expect(r.steps.at(-1)).toMatchObject({ kind: "echo", status: "pass" });
+  });
+
   // ...and the other side of that split. Every read here is abandoned at the
   // deadline, so how much budget one had is a fact about the step's arithmetic
   // rather than about the source: on its own it cannot tell a wedge from a
