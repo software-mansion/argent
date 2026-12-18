@@ -202,4 +202,14 @@ describe("screen-recording-start on a cabled iPhone", () => {
       expect(mockStartCapture.mock.calls[0]![1].watermark).toBe(watermark);
     }
   );
+
+  it("records under the caller's session", async () => {
+    const tool = createScreenRecordingStartTool({ resolveService: vi.fn() } as unknown as Registry);
+    await tool.execute(
+      { session: await makeSession() } as never,
+      { udid: UDID, timeLimitSeconds: 30 },
+      { session: "agent-a" } as never
+    );
+    expect(mockStartCapture.mock.calls[0]![1].session).toBe("agent-a");
+  });
 });

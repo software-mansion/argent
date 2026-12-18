@@ -717,6 +717,14 @@ describe("durableSaveTarget", () => {
     expect(durableSaveTarget(recordingHandle())!.dir).toBe(join(home, "global-recordings"));
   });
 
+  it("reads the global config of a given Argent home in place of ~/.argent", async () => {
+    await writeScopedConfig(home, join(home, "global-recordings"));
+    const otherHome = join(home, "other-home");
+    await writeScopedConfig(otherHome, join(home, "other-recordings"));
+    const target = durableSaveTarget(recordingHandle(), join(otherHome, ".argent"))!;
+    expect(target.dir).toBe(join(home, "other-recordings"));
+  });
+
   it("expands a leading ~ to the user's home", async () => {
     await writeScopedConfig(projectRoot, "~/Movies/argent");
     expect(durableSaveTarget(recordingHandle())!.dir).toBe(join(home, "Movies", "argent"));

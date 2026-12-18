@@ -30,7 +30,7 @@ Your agent records the actions and checks as it uses the app. You can replay the
 
 If several devices match, [specify the device](/docs/reference/e2e-yaml#the-argent-e2e-command). Always identify a physical iPhone explicitly. Choose a starting state you can restore. Use a test account if the task changes data.
 
-Tell the agent where to start, what to do, and how to tell that the task succeeded.
+Tell the agent where to start, what to do, and how to tell that the task succeeded. A standalone E2E test can use a [deep link](/docs/reference/e2e-yaml#launch-with-a-deep-link) to open a specific screen at startup.
 
 > Record a test named team-favorite on the iOS simulator. Start the Team app and search for Grace Hopper. Add her to favorites. Check that her profile shows “In favorites” and take a snapshot. Remove her from favorites during cleanup.
 

@@ -22,6 +22,8 @@ import { isTvOsSimulator } from "../../utils/ios-devices";
 import { isAndroidTv } from "../../utils/adb";
 import { formatDescribeTree } from "./format-tree";
 import { consumeSettledTree } from "../../utils/settled-tree-cache";
+import { readableOnAndroid, readableOnIosSimulator } from "./unreadable";
+import { InvalidToolInputError } from "../../utils/capability";
 
 // Renders the adapter-internal `tree` to text and drops it, so the caller (LLM)
 // never pays for the JSON tree. Most pruning stays in the per-platform adapters.
@@ -50,6 +52,13 @@ const capability: ToolCapability = {
 
 interface ChromiumServices {
   chromium: ChromiumCdpApi;
+}
+
+function rejectBundleId(params: Params): void {
+  if (params.bundleId === undefined) return;
+  throw new InvalidToolInputError(
+    "`bundleId` works only on an iOS simulator. Call `describe` without it."
+  );
 }
 
 // The service type params are untyped because the iOS handler resolves AX /
@@ -97,19 +106,25 @@ function makeDescribeExecute(
           : withDescription(
               withBootCaveatOncePerDevice(
                 device.id,
-                tryCached(device.id, params, options) ??
-                  (await describeIos(registry, device, params, { isTvOs: false }))
+                await readableOnIosSimulator(
+                  device.id,
+                  async () =>
+                    tryCached(device.id, params, options) ??
+                    (await describeIos(registry, device, params, { isTvOs: false }))
+                )
               ),
               params.raw
             ),
     },
     iosDevice: {
       requires: iosRequires,
-      handler: async (_services, params, device, options) =>
-        withDescription(
+      handler: async (_services, params, device, options) => {
+        rejectBundleId(params);
+        return withDescription(
           tryCached(device.id, params, options) ?? (await describeIosDevice(registry, device)),
           params.raw
-        ),
+        );
+      },
     },
     iosRemote: {
       // Both the ax-service and native-devtools blueprints route through
@@ -128,16 +143,22 @@ function makeDescribeExecute(
     },
     android: {
       requires: androidRequires,
-      handler: async (_services, params, device, options) =>
+      handler: async (_services, params, device, options) => {
+        rejectBundleId(params);
         // Resolve the form factor once and thread the known `isTv: false`
         // through so describeAndroid doesn't re-probe.
-        (await isAndroidTv(device.id))
+        return (await isAndroidTv(device.id))
           ? describeTv(registry, device, params.raw)
           : withDescription(
-              tryCached(device.id, params, options) ??
-                (await describeAndroid(registry, params.udid, params.bundleId, false)),
+              await readableOnAndroid(
+                device.id,
+                async () =>
+                  tryCached(device.id, params, options) ??
+                  (await describeAndroid(registry, params.udid, undefined, false))
+              ),
               params.raw
-            ),
+            );
+      },
     },
     chromium: {
       handler: async (services, params, device, options) =>
@@ -178,7 +199,7 @@ const zodSchema = z.object({
     .string()
     .optional()
     .describe(
-      "iOS simulator only: fallback bundle id when AX-service returns empty (auto-detects frontmost if omitted)."
+      "iOS simulator only (Android and physical iOS reject it): fallback bundle id when AX-service returns empty (auto-detects frontmost if omitted)."
     ),
   raw: z
     .boolean()
@@ -197,7 +218,7 @@ export function createDescribeTool(registry: Registry): ToolDefinition<Params, D
     longRunning: true,
     description: `Read the accessibility / DOM element tree (or focused/focusable elements on TV; no screenshot—call \`screenshot\` for pixels). Physical iPhone: covers only the \`launch-app\` target (launch \`com.apple.springboard\` for system dialogs). Android: system UI shows only when the user opened it (notification shade, quick settings, lock screen).<flag:harmonyos> HarmonyOS (\`source: "harmony-uitest"\`): top-level children are windows keyed by bundle id; suspended display dumps last frame with \`hint\`.</flag:harmonyos><flag:macos-apps> Mac app: frames are fractions of the app window (expanded for sheets/menus).</flag:macos-apps>
 Use when no fresh tree covers the screen (interaction tools attach one after each action).
-Returns \`{ description, source, hint? }\`: normalized \`[0,1]\` tap points \`@(x,y)\` for routine controls and full \`(x,y,w,h)\` bounds for scrollables, sliders, dialogs, opaque surfaces, large images, wide switches without a resolved tap point, and clipped or off-viewport/zero-area nodes (use \`raw: true\` for all frames). Tap \`@(x,y)\` directly, or \`tap=(x,y)\` when shown, else frame center (for off-viewport or zero-area bounds, scroll into view if scrollable and re-check bounds before tapping). No occlusion info; call \`screenshot\` if a tap hits an overlay or a field shows its placeholder as value. Fails if the tree backend is unreachable. For UIKit views use \`native-find-views\`; for React Native components use \`debugger-component-tree\`.`,
+Returns \`{ description, source, hint? }\`: normalized \`[0,1]\` tap points \`@(x,y)\` for routine controls and full \`(x,y,w,h)\` bounds for scrollables, sliders, dialogs, opaque surfaces, large images, wide switches without a resolved tap point, and clipped or off-viewport/zero-area nodes (use \`raw: true\` for all frames). Tap \`@(x,y)\` directly, or \`tap=(x,y)\` when shown, else frame center (for off-viewport or zero-area bounds, scroll into view if scrollable and re-check bounds before tapping). No occlusion info; call \`screenshot\` if a tap hits an overlay or a field shows its placeholder as value. Fails if the tree backend is unreachable, with DESCRIBE_SCREEN_NOT_READY while a booting device shows an empty tree (call again), or with DEVICE_NOT_CONNECTED when an iOS simulator is shut down. For UIKit views use \`native-find-views\`; for React Native components use \`debugger-component-tree\`.`,
     zodSchema,
     alwaysLoad: true,
     searchHint:

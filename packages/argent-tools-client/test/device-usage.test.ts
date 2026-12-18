@@ -154,6 +154,25 @@ describe("fetchDeviceUsage", () => {
     expect(failure).not.toContain(`:${ok.port}`);
   });
 
+  it("reads the tool-servers of a home passed in, with the session that holds a device", async () => {
+    const other = mkdtempSync(join(TEST_HOME, "other-home-"));
+    const held = { id: "U1", lastUsedAt: 5, busy: false, heldBy: { session: "a", until: 9 } };
+    const server = await fakeServer(() => ({ status: 200, body: { devices: [held] } }));
+    await launcher.writeToolsServerState(
+      {
+        port: server.port,
+        pid: process.pid,
+        startedAt: "2026-12-09T00:00:00.000Z",
+        bundlePath: "/other/tool-server.cjs",
+        host: "127.0.0.1",
+      },
+      other
+    );
+
+    expect(await fetchDeviceUsage()).toEqual([]);
+    expect(await fetchDeviceUsage(other)).toEqual([held]);
+  });
+
   it("reads a tool-server that a stale record with an old token also names", async () => {
     const sent: Array<string | undefined> = [];
     const live = await fakeServer((req) => {

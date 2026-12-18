@@ -95,7 +95,7 @@ steps:
 Argent rejects an empty `requires` block. If you specify both fields, the target must satisfy both.
 
 - `platform` accepts `ios`, `android`, `chromium`, `vega`, or `macos`, individually or as a list.
-- Both local and remote iOS simulators use `ios` in YAML. Remote simulators do not support audio tools.
+- Both local and remote iOS simulators use `ios` in YAML.
 - `runtimeKind` accepts `mobile` or `tv`. Chromium counts as mobile. Mac apps match neither.
 
 Argent filters eligible devices before selection. An incompatible target fails a single test with `FLOW_REQUIREMENTS_UNMET`. A directory run skips that test. If Argent cannot determine a required runtime kind, device selection fails with `FLOW_DEVICE_RESOLUTION`. A fragment with unmet requirements fails its `run` step.
@@ -157,7 +157,7 @@ Argent resolves vars before [script output](#script-output). Both use the same [
 
 #### Secrets in vars
 
-Argent accepts secret variables only in `type` text, tool arguments, and script `env` values. It rejects them in selectors and expected text. Avoid literal credentials on the command line. Shell history and rerun commands can expose them.
+Argent accepts secret variables only in `type` text, tool arguments, [launch URLs](#launch-with-a-deep-link), and script `env` values. It rejects them in selectors and expected text. Avoid literal credentials on the command line. Shell history and rerun commands can expose them.
 
 #### Typed secrets in a report
 
@@ -346,7 +346,7 @@ Only `echo`, `script`, output assertions, and `system-settings` can precede a st
 
 #### Launch map
 
-Use a launch map for Chromium, different app IDs, or launch arguments. Argent selects the entry for the current platform.
+Use a launch map for Chromium, different app IDs, launch arguments, or [deep links](#launch-with-a-deep-link). Argent selects the entry for the current platform.
 
 ```yaml
 - launch:
@@ -356,13 +356,22 @@ Use a launch map for Chromium, different app IDs, or launch arguments. Argent se
     chromium: { path: ../../app, args: ["--demo"] }
 ```
 
-A platform key overrides `native`. A native launch fails if the map has neither a matching entry nor a `native` fallback.
+A platform entry replaces the entire `native` entry. The launch fails if no entry matches and there is no fallback.
 
-- `ios` and `macos` accept a bundle ID or `{ app, args }`.
-- `android` and `vega` take an app ID. For an Android activity other than the launcher, record `tool: restart-app` with `activity` in a fragment.
-- `chromium` accepts a path or `{ path, args }`. Argent resolves relative paths from the directory of the root test file, even for a `launch` inside a fragment. [Over a link](#e2e-tests-over-a-link), starting Chromium requires an absolute path on the tool-server.
+| Key        | Value                                                                |
+| ---------- | -------------------------------------------------------------------- |
+| `native`   | App ID or `{ app, url }`. Default for all platforms except Chromium. |
+| `ios`      | Bundle ID or `{ app, args, url }`                                    |
+| `android`  | Package name or `{ app, url }`                                       |
+| `vega`     | App ID                                                               |
+| `macos`    | [Mac app](/docs/features/mac-apps) bundle ID or `{ app, args }`      |
+| `chromium` | Relative or absolute app path or `{ path, args }`                    |
 
-Each item in `args` must be a string. Quote numbers and booleans.
+`args` and `url` are optional. On an iOS simulator, a physical iPhone, or a Mac app, Argent passes `args` to the app at startup. A Mac app receives no arguments if you omit `args`. Each item in `args` must be a string. Quote numbers and booleans.
+
+For an Android activity other than the launcher, record `tool: restart-app` with `activity` in a fragment.
+
+Argent resolves relative Chromium paths from the directory of the root test file, even for a `launch` inside a fragment. [Over a link](#e2e-tests-over-a-link), starting Chromium requires an absolute path on the tool-server.
 
 For Chromium and Electron, open the window before recording. Save its path and arguments in `launch`. Argent uses that window throughout the recording.
 
@@ -370,6 +379,55 @@ For Chromium and Electron, open the window before recording. Save its path and a
 - To start the app before setup scripts, omit `--device` and pass `--platform chromium`. This requires a leading `launch` with a `chromium` entry. Argent infers the platform if the launch or `requires` specifies only Chromium.
 
 Later launch steps can open a fresh window.
+
+`launch` and `tool: restart-app` show the tool’s `note` as a warning. On local Apple simulators and Android, `tool: launch-app` and `tool: open-url` with a target app do the same. On Mac apps and physical iPhones, these two tools keep the note in the step result.
+
+#### Launch with a deep link
+
+In any file version, add `url` to `ios`, `android`, or `native` to restart the app with a deep link. Use `await` to check that the destination screen appears.
+
+```yaml
+- launch:
+    native: { app: com.acme.app, url: "acme://orders/42" }
+- await: { visible: { id: order-42 } }
+```
+
+Include a scheme in the URL. You can use [vars](#variable-names-and-references), [script outputs](#script-output), and `{{secret:NAME}}` placeholders in `url`. Reports show the secret placeholder. Use literal values for `app` and `args`.
+
+Argent resolves references only in the URL for the current platform. It checks the scheme after substitution. Without a device, `argent e2e check` reports a missing launch variable only if every entry requires it.
+
+`url` works on local iOS and tvOS simulators, physical iPhones, and Android devices and emulators except apksim. On unsupported targets, Argent rejects the URL before it stops the app.
+
+- For Mac apps or Vega, override `native` with a platform entry that omits `url`. For HarmonyOS, omit `url` from `native`.
+- Argent Cloud simulators and apksim reject `url`. Use a local iOS simulator or an Android emulator.
+- On Apple simulators, combining `args` and `url` requires a custom scheme and the Argent launch helper. Otherwise, the step fails before it stops the app.
+- On Android, the link goes directly to the package. A successful launch does not confirm App Links verification.
+
+See [Deep links](/docs/reference/tools#deep-links) for scheme registration and troubleshooting.
+
+#### Send a link to the running app
+
+Wait for the app to start, then use `tool: open-url` to send a link without restarting it. For example, a running React Native app receives a `url` event. At startup, the app can read the link with `Linking.getInitialURL()`.
+
+```yaml
+- launch: com.acme.app
+- await: { visible: { id: home } }
+- tool: open-url
+  args: { url: "acme://orders/42" }
+- await: { visible: { id: order-42 } }
+```
+
+Set `bundleId` in `args` to target an app for this link only. Later steps still check the app that the test launched. Physical iPhones require `bundleId` for custom schemes.
+
+If you omit `bundleId` on Android or a local Apple simulator, Argent uses these rules.
+
+- For a custom scheme, Argent first tries the app from the last `launch`, `tool: launch-app`, or `tool: restart-app` step.
+- The system chooses the app if the test has not launched one. It also chooses if the app no longer exists or does not accept the link.
+- The system always handles HTTP and HTTPS links. On Apple simulators, it also handles `sms` and `maps` links.
+
+On Apple simulators, only version 3 tests select the last app automatically. Versions 1 and 2 pass the step to [`open-url`](/docs/reference/tools#open-a-url) as written. A fragment uses the calling test’s version and last launched app. Record the fragment after launching that app.
+
+On a local iOS simulator, an “Open in …?” prompt can leave the link unopened even when the step passes. Version 3 reports a warning. Check the app name. Use `tap: { text: Open }` to open the link or `tap: { text: Cancel }` to cancel. If the link opens another app, switch to that app with a `tool: launch-app` step before you check it. In versions 1 and 2, the runner does not see the prompt, so answer it with a `tool: alert` step.
 
 #### Launch a Mac app
 
@@ -785,11 +843,11 @@ A missing or `null` value fails the step unless you supply a fallback, such as `
 
 ##### Fields that take a reference
 
-Use references in tool arguments, selectors and scopes, `type` text, `equals` and `contains` comparisons, and script `env` values.
+Use references in tool arguments, selectors and scopes, `type` text, `equals` and `contains` comparisons, [launch URLs](#launch-with-a-deep-link), and script `env` values.
 
 - A tool argument with one output reference keeps its JSON type. Text fields accept scalar values. A var supplies a string unless its fallback has a different type.
-- Use literal values in `echo`, `launch`, `run`, `snapshot.cropOn`, and `matches` patterns. In `tool: e2e-execute`, only `vars` accepts references.
-- After substitution, selectors need a visible character. `type` text and `contains` cannot be empty.
+- Use literal values in `echo`, all `launch` fields except `url`, `run`, `snapshot.cropOn`, and `matches` patterns. In `tool: e2e-execute`, only `vars` accepts references.
+- After substitution, selectors need a visible character. `type` text and `contains` cannot be empty. A launch URL must include a scheme.
 
 ##### Check an output
 
