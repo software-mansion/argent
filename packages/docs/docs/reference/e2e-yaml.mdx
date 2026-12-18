@@ -513,6 +513,8 @@ Use exactly one of `direction`, `by`, or `to`. Travel must cover at least 0.03 o
 - `from` and `to` accept a selector or a point.
 - `duration` ranges from 150 to 10000 ms and defaults to 300 ms. Use `momentum: false` to suppress the fling.
 
+On a simulator, an emulator, and an Android device, a swipe that covers more than 0.06 of the screen starts with one short step and a pause. They add 100 ms to `duration`. A list then starts to scroll at the same point of the swipe on each run. With `momentum: false`, the list moves the same distance on each run. A swipe that flings does not stop at the same place on each run.
+
 <a id="scroll-to-a-control" />
 
 ### `scroll-to`

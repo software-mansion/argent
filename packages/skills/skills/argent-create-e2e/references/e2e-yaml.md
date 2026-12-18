@@ -117,7 +117,7 @@ Send one entry as a YAML string in `e2e-add-step.step`. The leading dash is opti
 - scroll-to: { target: { id: end }, from: { x: 0.5, y: 0.75 } }
 ```
 
-Specify exactly one of `direction`, `by` (signed screen fractions), or `to`. `momentum: false` suppresses the fling. `swipe` takes 150 to 10000 ms and settles the UI around the gesture. Use `tool: gesture-swipe` for shorter touch gestures or to bypass settling. On Chromium and Mac, swipes drag and two-finger gestures fail. Verify the resulting state, especially if a point gesture warns that the tree was unavailable.
+Specify exactly one of `direction`, `by` (signed screen fractions), or `to`. `momentum: false` suppresses the fling, so a list moves the same distance on each run. `swipe` takes 150 to 10000 ms and settles the UI around the gesture. Use `tool: gesture-swipe` for shorter touch gestures or to bypass settling. On Chromium and Mac, swipes drag and two-finger gestures fail. Verify the resulting state, especially if a point gesture warns that the tree was unavailable.
 
 ### Replace text in a field
 
