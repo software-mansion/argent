@@ -1624,31 +1624,48 @@ Load the CPU session with `profiler-load` in `load_native` mode, then use `profi
 
 ## E2E
 
-Each tool except `e2e-set-vars` and `e2e-tree` also answers to its old `flow-*` name (such as `flow-execute`). See [Argent E2E](/docs/features/e2e).
+See [Argent E2E](/docs/features/e2e) for the workflow and [Directives](/docs/reference/e2e-yaml#directives) for YAML examples.
 
-| Tool                   | Description                                                                                                                                                                                                                                                |
-| ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `e2e-start-recording`  | Start recording a new E2E test in `.argent/e2e/<name>.yaml` on the device `udid`. Replace a saved test only with `overwrite: true`. The recording holds the device and pins its status bar until the finish, or until 30 min pass without a recording call |
-| `e2e-add-step`         | Run one YAML step on the recording’s device. Argent saves a successful step. A failed step can change the device, but Argent does not save it. A `when` tag puts the step in a [`when:` block](/docs/reference/e2e-yaml#record-optional-steps)             |
-| `e2e-add-echo`         | Record an echo step that prints a message during replay. A `when` tag puts the step in a `when:` block                                                                                                                                                     |
-| `e2e-add-script`       | Run a local JavaScript or TypeScript file and add it to the open recording. A `when` tag puts the step in a `when:` block                                                                                                                                  |
-| `e2e-set-vars`         | Update the default vars of the E2E test in an active recording                                                                                                                                                                                             |
-| `e2e-finish-recording` | Finish the recording and write the E2E test to disk                                                                                                                                                                                                        |
-| `e2e-execute`          | Run a saved E2E test. Fails while a recording of the E2E test is open                                                                                                                                                                                      |
-| `e2e-tree`             | Read the tree that the E2E runner uses. Use it to write selectors for a recording or to diagnose a replay                                                                                                                                                  |
+| Tool                   | Description                                                                                                                                                       |
+| ---------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `e2e-start-recording`  | Start recording on `udid` before the first action. Restarting a live recording discards its steps and can run pending fragment cleanup.                           |
+| `e2e-tree`             | Read the elements and states that the runner uses to match selectors. Use `describe` for general inspection.                                                      |
+| `e2e-set-vars`         | Set or remove input defaults before recording steps that use them.                                                                                                |
+| `e2e-add-step`         | Run one YAML entry and save it on success. A failed step can still change the app.                                                                                |
+| `e2e-add-echo`         | Add a label to the replay report. A label does not check the app.                                                                                                 |
+| `e2e-add-script`       | Run and record a local JavaScript or TypeScript file. Argent refuses this call over a link.                                                                       |
+| `e2e-finish-recording` | Run pending cleanup, release the device, and return the file and step summary. Check `notRun` for untested platform blocks.                                       |
+| `e2e-execute`          | Replay a finished test by name or absolute path. Prepare a [fragment’s starting state](/docs/reference/e2e-yaml#executionprerequisite) before you acknowledge it. |
 
-When recording with `shutdown: true`, `stepCount` counts entries in the shutdown list. In `e2e-add-step` and `e2e-add-script`, `recorded` starts with `shutdown`. `e2e-finish-recording` reports the count as `shutdownSteps` when the list has entries. See [Record shutdown steps](/docs/reference/e2e-yaml#record-shutdown-steps).
+<details>
+<summary>Recording arguments and example call</summary>
 
-When no step of the E2E test checks anything, the `e2e-finish-recording` message says that a replay can pass even when the app shows a wrong result. These steps check, or can check:
+Start with a new `name` (letters, digits, `_`, or `-`), the absolute `project_root`, and the `udid` from `list-devices`. Omit the `.yaml` extension. Argent refuses to replace a saved local test with steps or an unreadable file unless you pass `overwrite: true`. This protection does not apply to a live recording or a [linked client](/docs/reference/e2e-yaml#e2e-tests-over-a-link).
 
-- `await` with a UI condition, `assert`, and `snapshot`.
-- `run:`, `script:`, and `tool:` steps.
+Starting a recording requires an available device, even for script-only tests. The recording reserves it. After 30 minutes without a recording call, Argent releases the device but keeps the recording open. The next step tries to reserve the device again.
 
-Argent also looks for these steps in `when:` blocks and in the `shutdown:` list.
+`e2e-add-step` requires the same `name`, `project_root`, and `udid`. Argent rejects steps sent to another device. Pass one YAML entry as a string.
 
-While a recording of an E2E test is open, `e2e-execute` of that E2E test fails with `FLOW_RECORDING_OPEN` before it uses a device. Call `e2e-finish-recording` first.
+```json
+{
+  "name": "team-favorite",
+  "project_root": "/Users/dev/Team",
+  "udid": "DEVICE_ID",
+  "step": "tap: { text: Grace Hopper }"
+}
+```
 
-When a recording call runs deferred fragment cleanup, `fragmentShutdown` contains the step reports and an `ok` indicator. If the call returns an error after running cleanup, the error can report that cleanup already ran.
+`recorded` confirms that Argent added the step to the recording. Check `savedTo` to verify the file write. Call `e2e-add-echo` and `e2e-add-script` directly. To finish, pass `name` and `project_root` to `e2e-finish-recording`.
+
+`e2e-execute` requires `project_root` and exactly one of `name` or `e2e_test_path`. Use `device` or `platform` to select a target. An open recording blocks replay with `FLOW_RECORDING_OPEN`.
+
+</details>
+
+The three `e2e-add-*` tools accept [`when` for optional steps](/docs/reference/e2e-yaml#record-optional-steps) and [`shutdown: true` for cleanup](/docs/reference/e2e-yaml#record-shutdown-steps). For cleanup, `stepCount` counts shutdown entries. The final summary gives that count in `shutdownSteps`. Check `fragmentShutdown` for cleanup that already ran.
+
+Argent warns when it finds no checks. A script, nested test, or tool call can suppress the warning, even in an optional block or cleanup. Verify that a required step checks the expected result.
+
+Except for `e2e-set-vars` and `e2e-tree`, these tools also accept their former `flow-*` names.
 
 ## Design variants
 

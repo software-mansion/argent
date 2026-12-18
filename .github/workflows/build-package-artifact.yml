@@ -73,7 +73,9 @@ jobs:
       - run: test -f packages/argent/dylibs/libNativeDevtoolsIos.dylib
       - run: test -f packages/argent/dylibs/libKeyboardPatch.dylib
       - run: test -f packages/argent/dylibs/libArgentInjectionBootstrap.dylib
-      # TODO: assert libArgentAudio.dylib once an argent-private release ships it.
+      # Simulator microphone mock: without it audio-input fails on a local iOS
+      # simulator.
+      - run: test -f packages/argent/dylibs/libArgentAudio.dylib
       # tvOS (Apple TV) binaries — fail the build if any is missing rather
       # than silently shipping a package where tv-* tools crash at runtime.
       - run: test -x packages/argent/bin/darwin/tvos-ax-service
