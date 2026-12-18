@@ -80,9 +80,7 @@ vi.mock("@swmansion/argent-cloud-sdk", () => {
   return { MoqDeviceSession: FakeSession, connectMoq: () => Promise.resolve({}) };
 });
 
-vi.mock("@swmansion/argent-cloud-sdk/node", () => ({
-  installNodeWebTransport: () => Promise.resolve({ available: true }),
-}));
+vi.mock("@moq/web-transport", () => ({ default: class {}, WebTransportError: Error }));
 
 vi.mock("../src/utils/sim-remote", () => ({ moqInfo: () => Promise.resolve({}) }));
 

@@ -600,10 +600,9 @@ export const PERFETTO_VERSION = "${version}";
 // `require("electron")` in preview-window.ts resolving against the installed
 // node_modules/electron with an intact __dirname.
 //
-// `@fails-components/webtransport` and its http3-quiche transport ship native
-// addons (quiche, prebuilt .node binaries) that can't be inlined either; they
-// are declared on @swmansion/argent, so external resolves them from
-// node_modules/ at runtime.
+// `@moq/web-transport` is inlined, but the native addon it loads is not: that is
+// a package per platform, an optionalDependency of @swmansion/argent. The loader
+// also names a `.node` next to itself, which is not shipped.
 //
 // `dtrace-provider` MUST stay external. It is an OPTIONAL dependency of bunyan
 // (the tool-server event-log logger), which hides it from bundlers with
@@ -628,8 +627,8 @@ const TOOL_SERVER_BUNDLE = {
     "tree-sitter",
     "tree-sitter-typescript",
     "electron",
-    "@fails-components/webtransport",
-    "@fails-components/webtransport-transport-http3-quiche",
+    "@moq/web-transport-*",
+    "*.node",
     "dtrace-provider",
     "sharp",
   ],

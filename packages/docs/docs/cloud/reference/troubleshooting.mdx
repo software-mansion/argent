@@ -43,7 +43,7 @@ For client errors, the CLI prints `error: <message>` on stderr and exits with co
 
 **`acquire` waits in the queue.** All of your team’s sessions are in use. Wait for a session. To limit the wait, run `argent cloud acquire --timeout <SECS>`. To exit immediately when no session is free, run `argent cloud acquire --no-wait`. Run `argent cloud list` to check whether you hold a session yourself.
 
-**An Argent tool fails with `MoQ connect to <URL> failed: WebTransportError: Opening handshake failed` or with `MoQ connect to <URL> failed: no transport available; WebTransport not supported and WebSocket is disabled`.** The usual cause is a missing native QUIC module: your package manager did not run the install script that downloads it. See [The QUIC module](/docs/cloud/integrations/argent#the-quic-module). If the module is installed and the message is `Opening handshake failed`, check that your network lets UDP out.
+**An Argent tool fails with `MoQ connect to <URL> failed`.** Argent could connect neither over QUIC nor over a WebSocket. If the message says `QUIC is unavailable`, the native QUIC module is missing or does not load on your computer. See [The QUIC module](/docs/cloud/integrations/argent#the-quic-module). Otherwise, check that your network lets UDP out.
 
 **A simulator that you booted earlier no longer appears.** The daemon switched to another session, or the session returned to your team and Argent Cloud rebuilt it. Run `argent cloud list` to see your sessions. To switch back to a session that you still hold, run `argent cloud attach <MACHINE_ID>`. After a release, boot the simulator again.
 
