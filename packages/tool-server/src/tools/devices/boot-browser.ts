@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { execFile } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -104,16 +104,27 @@ function holderAlive(pid: number): boolean {
   return pid > 0 && pidIsAlive(pid);
 }
 
+const PS_TIMEOUT_MS = 2000;
+
 /** Whether `pid` is a browser on `dir`; a dead browser's pid can pass to an unrelated process. */
-function browserOnProfile(pid: number, dir: string): boolean {
+async function browserOnProfile(pid: number, dir: string): Promise<boolean> {
   // Windows has no ps of its own (Git Bash's numbers its own pids); its lockfile tells instead.
   if (process.platform === "win32" || !holderAlive(pid)) return false;
-  const ps = spawnSync(PS_BIN, ["-ww", "-o", "command=", "-p", String(pid)], {
-    encoding: "utf8",
-    timeout: 2000,
+  return new Promise((resolve) => {
+    execFile(
+      PS_BIN,
+      ["-ww", "-o", "command=", "-p", String(pid)],
+      { timeout: PS_TIMEOUT_MS },
+      (err, stdout, stderr) =>
+        // A ps that cannot answer (none, hung, or busybox rejecting these flags) proves
+        // nothing; one that only exits non-zero found no such pid.
+        resolve(
+          (err !== null && typeof err.code !== "number") ||
+            stderr !== "" ||
+            stdout.includes(path.basename(dir))
+        )
+    );
   });
-  // A ps that cannot answer (none, or busybox rejecting these flags) proves nothing.
-  return ps.error !== undefined || ps.stderr !== "" || ps.stdout.includes(path.basename(dir));
 }
 
 /**
@@ -122,13 +133,14 @@ function browserOnProfile(pid: number, dir: string): boolean {
  * Windows a `lockfile` deleted when its holder exits. A lock from another host
  * counts as held, as it does for Chromium: its pid cannot be probed from here.
  */
-function profileLocked(dir: string): boolean {
+async function profileLocked(dir: string): Promise<boolean> {
   if (process.platform === "win32") return fs.existsSync(path.join(dir, "lockfile"));
   try {
     const owner = fs.readlinkSync(path.join(dir, "SingletonLock"));
     const dash = owner.lastIndexOf("-");
     return (
-      owner.slice(0, dash) !== os.hostname() || browserOnProfile(Number(owner.slice(dash + 1)), dir)
+      owner.slice(0, dash) !== os.hostname() ||
+      (await browserOnProfile(Number(owner.slice(dash + 1)), dir))
     );
   } catch {
     return false;
@@ -136,7 +148,7 @@ function profileLocked(dir: string): boolean {
 }
 
 /** Whether the pid in `dir`'s pid file is still booting it or running on it. */
-function holderOf(dir: string, pidFile: string): boolean {
+async function holderOf(dir: string, pidFile: string): Promise<boolean> {
   return pidFile.startsWith(BROWSER_PID_TAG)
     ? browserOnProfile(Number(pidFile.slice(BROWSER_PID_TAG.length)), dir)
     : holderAlive(Number(pidFile));
@@ -185,33 +197,49 @@ function profileRoots(): string[] {
   return [os.tmpdir(), ...names.map((n) => path.join(snaps, n, "common"))];
 }
 
-/** Deletes profiles nothing holds, e.g. left by a tool-server that exited first. */
-function removeStaleProfiles(): void {
-  const dirs = profileRoots().flatMap((root) => {
-    try {
-      return fs
-        .readdirSync(root)
-        .filter((n) => n.startsWith(PROFILE_PREFIX))
-        .map((n) => path.join(root, n));
-    } catch {
-      return [];
+const SWEEP_CONCURRENCY = 8;
+
+/**
+ * Deletes profiles nothing holds, e.g. left by a tool-server that exited first.
+ * Every browser boot waits for it, so it starts no check after one ps timeout;
+ * the profiles left wait for the next sweep.
+ */
+async function removeStaleProfiles(): Promise<void> {
+  const dirs = profileRoots()
+    .flatMap((root) => {
+      try {
+        return fs
+          .readdirSync(root)
+          .filter((n) => n.startsWith(PROFILE_PREFIX))
+          .map((n) => path.join(root, n));
+      } catch {
+        return [];
+      }
+    })
+    .values();
+  const deadline = Date.now() + PS_TIMEOUT_MS;
+  // The checkers share one iterator, so each profile is checked once.
+  const checker = async () => {
+    for (const dir of dirs) {
+      if (Date.now() >= deadline) return;
+      let pidFile: string;
+      let stats: fs.Stats;
+      try {
+        stats = fs.lstatSync(dir);
+        pidFile = fs.readFileSync(path.join(dir, PID_FILE), "utf8");
+      } catch {
+        continue; // not ours, or already gone
+      }
+      // Another user can plant a profile in a shared /tmp, linking to this user's files.
+      if (!stats.isDirectory() || (process.getuid && stats.uid !== process.getuid())) continue;
+      // A browser exiting deletes its lock, so a fresh mtime may be a relaunch.
+      const settled = Date.now() - stats.mtimeMs >= RELAUNCH_GRACE_MS;
+      if (settled && !(await holderOf(dir, pidFile)) && !(await profileLocked(dir))) {
+        removeProfile(dir);
+      }
     }
-  });
-  for (const dir of dirs) {
-    let pidFile: string;
-    let stats: fs.Stats;
-    try {
-      stats = fs.lstatSync(dir);
-      pidFile = fs.readFileSync(path.join(dir, PID_FILE), "utf8");
-    } catch {
-      continue; // not ours, or already gone
-    }
-    // Another user can plant a profile in a shared /tmp, linking to this user's files.
-    if (!stats.isDirectory() || (process.getuid && stats.uid !== process.getuid())) continue;
-    // A browser exiting deletes its lock, so a fresh mtime may be a relaunch.
-    const settled = Date.now() - stats.mtimeMs >= RELAUNCH_GRACE_MS;
-    if (settled && !holderOf(dir, pidFile) && !profileLocked(dir)) removeProfile(dir);
-  }
+  };
+  await Promise.all(Array.from({ length: SWEEP_CONCURRENCY }, checker));
 }
 
 /**
@@ -380,7 +408,7 @@ export async function bootBrowser(options: BootBrowserOptions): Promise<Electron
   const snap = snapName(executable);
   const root = snap ? path.join(os.homedir(), "snap", snap, "common") : os.tmpdir();
   fs.mkdirSync(root, { recursive: true });
-  removeStaleProfiles();
+  await removeStaleProfiles();
   const profileDir = fs.mkdtempSync(path.join(root, PROFILE_PREFIX));
   try {
     fs.writeFileSync(path.join(profileDir, PID_FILE), String(process.pid));
@@ -406,8 +434,8 @@ export async function bootBrowser(options: BootBrowserOptions): Promise<Electron
     ],
     onProcessGone: () => {
       markGone();
-      setTimeout(() => {
-        if (!profileLocked(profileDir)) removeProfile(profileDir);
+      setTimeout(async () => {
+        if (!(await profileLocked(profileDir))) removeProfile(profileDir);
       }, RELAUNCH_GRACE_MS).unref();
     },
     confirm: async (result) => {

@@ -624,6 +624,23 @@ describe("bootBrowser", () => {
       expect(rmCalls).not.toContain(browser);
     });
 
+    it("deletes a profile whose browser ps finds gone", async () => {
+      // procps ps exits 1 without output for a pid that is not there.
+      const emptyPs = path.join(fakeHome.dir, "empty-ps");
+      fs.writeFileSync(emptyPs, "#!/bin/sh\nexit 1\n");
+      fs.chmodSync(emptyPs, 0o755);
+      const gone = make("argent-browser-psgone", `browser ${process.pid}`);
+      settle();
+      psBin.path = emptyPs;
+      try {
+        installed.set(chrome!, "exec");
+        await bootBrowser({ browser: "chrome" });
+      } finally {
+        psBin.path = "";
+      }
+      expect(rmCalls).toContain(gone);
+    });
+
     describe("when ps cannot answer", () => {
       afterEach(() => {
         psBin.path = "";
@@ -638,18 +655,17 @@ describe("bootBrowser", () => {
         fs.chmodSync(script, 0o755);
         return script;
       };
+      const hungPs = () => {
+        const script = path.join(fakeHome.dir, "hung-ps");
+        // Logs each run to hung-ps.runs.
+        fs.writeFileSync(script, '#!/bin/sh\necho >> "$0.runs"\nexec sleep 10\n');
+        fs.chmodSync(script, 0o755);
+        return script;
+      };
       for (const [name, ps] of [
         ["rejects the flags", brokenPs],
         ["is missing", () => path.join(fakeHome.dir, "no-such-ps")],
-        [
-          "hangs",
-          () => {
-            const script = path.join(fakeHome.dir, "hung-ps");
-            fs.writeFileSync(script, "#!/bin/sh\nexec sleep 10\n");
-            fs.chmodSync(script, 0o755);
-            return script;
-          },
-        ],
+        ["hangs", hungPs],
       ] as const) {
         // A hung ps costs its 2 s timeout per live profile.
         it(`keeps a live browser's profile when ps ${name}`, { timeout: 15_000 }, async () => {
@@ -669,6 +685,36 @@ describe("bootBrowser", () => {
           expect(rmCalls.filter((d) => d === browser || d === locked)).toEqual([]);
         });
       }
+
+      it(
+        "checks 8 profiles at a time and starts none after one ps timeout, leaving the event loop free",
+        { timeout: 30_000 },
+        async () => {
+          // A live pid that only ps could tell apart from a browser on the profile.
+          const live = Array.from({ length: 12 }, (_, i) =>
+            make(`argent-browser-psbusy${i}`, `browser ${process.pid}`)
+          );
+          settle();
+          psBin.path = hungPs();
+          installed.set(chrome!, "exec");
+          let last = performance.now();
+          let longestStall = 0;
+          const tick = () => {
+            longestStall = Math.max(longestStall, performance.now() - last);
+            last = performance.now();
+          };
+          const ticker = setInterval(tick, 10);
+          try {
+            await bootBrowser({ browser: "chrome" });
+          } finally {
+            tick();
+            clearInterval(ticker);
+          }
+          expect(longestStall).toBeLessThan(1000);
+          expect(fs.readFileSync(`${psBin.path}.runs`, "utf8")).toBe("\n".repeat(8));
+          expect(rmCalls.filter((d) => live.includes(d))).toEqual([]);
+        }
+      );
     });
   });
 
