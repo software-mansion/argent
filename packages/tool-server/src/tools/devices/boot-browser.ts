@@ -339,15 +339,19 @@ async function answersOnProfile(
       );
     }, IDENTITY_CHECK_TIMEOUT_MS);
   });
+  let ours: boolean;
   try {
     // Raced rather than awaited: a wedged peer can hold a closing socket for 30 s.
-    return await Promise.race([check, timedOut]);
+    ours = await Promise.race([check, timedOut]);
   } finally {
     clearTimeout(timer);
     signal?.removeEventListener("abort", onAbort!);
     check.catch(() => {});
     await browser?.disconnect().catch(() => {});
   }
+  // An abort during the disconnect, which can take a second, reaches no listener.
+  if (signal?.aborted) throw abortedBootError("Browser");
+  return ours;
 }
 
 interface BootBrowserOptions {

@@ -942,6 +942,22 @@ describe("bootBrowser", () => {
     expect(signal!.aborted).toBe(true);
   });
 
+  it("kills its browser when the call aborts while the identity check disconnects", async () => {
+    installed.set(chrome!, "exec");
+    const controller = new AbortController();
+    let closed!: () => void;
+    cdpDisconnect.mockImplementation(() => new Promise<void>((resolve) => (closed = resolve)));
+    const boot = bootBrowser({ browser: "chrome", signal: controller.signal }).catch(
+      (e: unknown) => e
+    );
+    await vi.waitFor(() => expect(cdpDisconnect).toHaveBeenCalled());
+    controller.abort();
+    closed();
+    const err = await boot;
+    expect((err as Error).message).toBe("Browser boot was cancelled.");
+    expect(killMock).toHaveBeenCalledWith(9333);
+  });
+
   it("leaves no timer and no listener on the call's signal once it has booted", async () => {
     installed.set(chrome!, "exec");
     const controller = new AbortController();
