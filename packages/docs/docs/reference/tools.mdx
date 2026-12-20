@@ -1488,6 +1488,8 @@ For an iPhone attach, Argent defaults to Time Profiler with Leaks. Leak results 
 
 While stop is saving and exporting on the same target, a second stop joins the first. Start and analyze wait for it to finish. Retry `profiler-load` or `profiler-combined-report` after stop completes if the tool reports that the capture is still in progress.
 
+`native-profiler-analyze` saves the full report to a file and returns the file in `reportFile`. The response is a summary that lists every finding with a short function name. Only the file contains the call chains, the hang details, and the full function names. If Argent cannot save the file, the response contains the full report.
+
 Instruments reports exclude CPU time attributed to Argent and Instruments from app hotspots. Percentages still use all sampled CPU time with call stacks. Hang reports label suspect functions from either tool. If the report says the main thread likely waited, treat those functions as context for the wait.
 
 In the `top_functions` and `time_window` modes, `profiler-cpu-query` gives the self time of each call-tree node as a share of the sampled time. A function that runs on several call paths has one row for each path, and `top_n` counts rows. With `react_only`, `profiler-cpu-query` lists only the functions with a PascalCase name, which is the name format of a React component.

@@ -3,6 +3,7 @@ import * as path from "path";
 import bytesUtil from "bytes";
 import type { TraceProcessorUnavailableError } from "@argent/native-devtools-android";
 import { demangleSymbol } from "../profiler-shared/demangle";
+import { shortSymbolName } from "../profiler-shared/short-symbol";
 import { escapeMarkdownTableCell } from "../profiler-shared/format";
 import type {
   ProfilerPayload,
@@ -15,13 +16,12 @@ import type {
 } from "./types";
 import { summarizeHangBlocking } from "../profiler-shared/native-frame-class";
 
-const MAX_INLINE_HOTSPOTS = 5;
-const MAX_INLINE_HANGS = 3;
+type SymbolNamer = (name: string) => string;
 
 /** A function of a hang as the report shows it, marked when a tool's library holds it. */
-function hangFunctionName(hang: UiHang, fn: string): string {
+function hangFunctionName(hang: UiHang, fn: string, symbol: SymbolNamer = demangleSymbol): string {
   const label = hang.toolingLabels?.[fn];
-  return label ? `${demangleSymbol(fn)} (${label})` : demangleSymbol(fn);
+  return label ? `${symbol(fn)} (${label})` : symbol(fn);
 }
 
 /**
@@ -94,11 +94,6 @@ interface RenderInput {
   mayMissFindings?: boolean;
 }
 
-interface InlineCap {
-  hotspotLimit: number;
-  hangLimit: number;
-}
-
 /**
  * Renders both iOS and Android payloads despite the ios-profiler/ home,
  * branching on `b.platform`/`b.type` for Android-only rows (jank reason,
@@ -137,10 +132,7 @@ export async function renderNativeProfilerReport(
       : renderFullReport(
           payload,
           exportErrors,
-          {
-            hotspotLimit: Infinity,
-            hangLimit: Infinity,
-          },
+          false,
           freshnessNote,
           mallocStackLogging,
           cpuDiagnostic,
@@ -150,37 +142,29 @@ export async function renderNativeProfilerReport(
   const reportFile = traceFile ? deriveReportPath(traceFile) : null;
   const wroteFile = reportFile ? await writeReport(reportFile, fullReport) : false;
 
-  const inlineReport =
+  if (!wroteFile || !reportFile) {
+    return { report: fullReport, reportFile: null, bottlenecksTotal, status, exportErrors };
+  }
+
+  const summaryReport =
     bottlenecksTotal === 0
-      ? renderAllClear(
-          payload,
-          exportErrors,
-          freshnessNote,
-          cpuDiagnostic,
-          leaksRecorded,
-          mayMissFindings
-        )
+      ? fullReport
       : renderFullReport(
           payload,
           exportErrors,
-          {
-            hotspotLimit: MAX_INLINE_HOTSPOTS,
-            hangLimit: MAX_INLINE_HANGS,
-          },
+          true,
           freshnessNote,
           mallocStackLogging,
           cpuDiagnostic,
           leaksRecorded
         );
 
-  const shownHotspots = Math.min(MAX_INLINE_HOTSPOTS, cpuHotspotsCount);
-  const shownHangs = Math.min(MAX_INLINE_HANGS, uiHangsCount);
   // Name only the categories actually shown — "top 0 hangs" reads as a report
   // artifact. Both can be 0 at once (an RSS-growth-only trace still has
   // bottlenecks), hence the fallback.
   const shownParts = [
-    ...(shownHotspots > 0 ? [`top ${shownHotspots} CPU hotspots`] : []),
-    ...(shownHangs > 0 ? [`top ${shownHangs} hangs`] : []),
+    ...(cpuHotspotsCount > 0 ? [`top ${cpuHotspotsCount} CPU hotspots`] : []),
+    ...(uiHangsCount > 0 ? [`top ${uiHangsCount} hangs`] : []),
   ];
   const shownSummary =
     shownParts.length > 0 ? `showing ${shownParts.join(" and ")} inline` : `summary inline`;
@@ -188,14 +172,13 @@ export async function renderNativeProfilerReport(
   // as an artifact the client materializes locally, so the server path would
   // dangle when the tool-server runs remotely.
   const report =
-    wroteFile && reportFile
-      ? inlineReport +
-        `\n\n> Full report saved — ${bottlenecksTotal} bottleneck(s) total, ${shownSummary}. Use the Read tool on the \`reportFile\` path in this result to view all details.`
-      : inlineReport;
+    summaryReport +
+    `\n\n> Full report saved: ${bottlenecksTotal} bottleneck(s) total, ${shownSummary}, with short function names. ` +
+    `For call chains, hang details and full function names, use the Read tool on the \`reportFile\` path in this result.`;
 
   return {
     report,
-    reportFile: wroteFile ? reportFile : null,
+    reportFile,
     bottlenecksTotal,
     status,
     exportErrors,
@@ -301,8 +284,8 @@ function renderAllClear(
 
 function renderFullReport(
   payload: ProfilerPayload,
-  exportErrors?: Record<string, string>,
-  cap: InlineCap = { hotspotLimit: Infinity, hangLimit: Infinity },
+  exportErrors: Record<string, string> | undefined,
+  summary: boolean,
   freshnessNote?: string,
   mallocStackLogging?: boolean | null,
   cpuDiagnostic?: string,
@@ -311,6 +294,7 @@ function renderFullReport(
   const traceName = payload.metadata.traceFile
     ? `\`${path.basename(payload.metadata.traceFile)}\``
     : "unknown";
+  const symbol: SymbolNamer = summary ? shortSymbolName : demangleSymbol;
 
   const cpuHotspots = payload.bottlenecks.filter((b): b is CpuHotspot => b.type === "cpu_hotspot");
   const uiHangs = payload.bottlenecks.filter((b): b is UiHang => b.type === "ui_hang");
@@ -363,7 +347,7 @@ function renderFullReport(
     cpuHotspots.forEach((b, i) => {
       const hangFlag = b.duringHang ? "Yes" : "—";
       lines.push(
-        `| ${i + 1} | \`${escapeMarkdownTableCell(demangleSymbol(b.dominantFunction))}\` | ${escapeMarkdownTableCell(b.thread)} | ${b.totalWeightMs} | ${b.weightPercentage}% | ${b.sampleCount} | ${hangFlag} | ${severityEmoji(b.severity)} |`
+        `| ${i + 1} | \`${escapeMarkdownTableCell(symbol(b.dominantFunction))}\` | ${escapeMarkdownTableCell(b.thread)} | ${b.totalWeightMs} | ${b.weightPercentage}% | ${b.sampleCount} | ${hangFlag} | ${severityEmoji(b.severity)} |`
       );
     });
 
@@ -378,10 +362,8 @@ function renderFullReport(
       );
     }
 
-    const hotspotDetailSlice = isFinite(cap.hotspotLimit)
-      ? cpuHotspots.slice(0, cap.hotspotLimit)
-      : cpuHotspots;
-    for (const b of hotspotDetailSlice) {
+    const detailedHotspots = summary ? [] : cpuHotspots;
+    for (const b of detailedHotspots) {
       lines.push(``);
       lines.push(`### \`${demangleSymbol(b.dominantFunction)}\` (${b.thread})`);
       lines.push(``);
@@ -412,12 +394,6 @@ function renderFullReport(
         lines.push(``);
       }
     }
-    if (isFinite(cap.hotspotLimit) && cpuHotspots.length > cap.hotspotLimit) {
-      lines.push(
-        `> ... and ${cpuHotspots.length - cap.hotspotLimit} more hotspot(s). See full report for details.`,
-        ``
-      );
-    }
   }
 
   if (uiHangs.length > 0) {
@@ -442,8 +418,8 @@ function renderFullReport(
       });
     }
 
-    const hangDetailSlice = isFinite(cap.hangLimit) ? uiHangs.slice(0, cap.hangLimit) : uiHangs;
-    for (const hang of hangDetailSlice) {
+    const detailedHangs = summary ? [] : uiHangs;
+    for (const hang of detailedHangs) {
       const waitedNote = waitedToolHangNote(hang);
       const header =
         `**${hang.hangType} at ${hang.startTimeFormatted} (${hang.durationMs}ms${hangSuspendedNote(hang)})**` +
@@ -491,12 +467,6 @@ function renderFullReport(
         lines.push(header);
       }
     }
-    if (isFinite(cap.hangLimit) && uiHangs.length > cap.hangLimit) {
-      lines.push(
-        ``,
-        `> ... and ${uiHangs.length - cap.hangLimit} more hang(s). See full report for details.`
-      );
-    }
   }
 
   // Attributed leaks (a resolved responsible frame) are shown in full;
@@ -516,7 +486,7 @@ function renderFullReport(
       );
       attributedLeaks.forEach((b, i) => {
         lines.push(
-          `| ${i + 1} | \`${escapeMarkdownTableCell(b.objectType)}\` | ${b.count} | ${formatBytes(b.totalSizeBytes)} | \`${escapeMarkdownTableCell(demangleSymbol(b.responsibleFrame))}\` | ${escapeMarkdownTableCell(b.responsibleLibrary) || "—"} | ${severityEmoji(b.severity)} |`
+          `| ${i + 1} | \`${escapeMarkdownTableCell(b.objectType)}\` | ${b.count} | ${formatBytes(b.totalSizeBytes)} | \`${escapeMarkdownTableCell(symbol(b.responsibleFrame))}\` | ${escapeMarkdownTableCell(b.responsibleLibrary) || "—"} | ${severityEmoji(b.severity)} |`
         );
       });
     } else {
@@ -562,7 +532,7 @@ function renderFullReport(
           ? `Emulator/kernel overhead (GPU-transport pipe or syscall), not app code — it does not appear on a physical device, so it is not directly actionable. Re-profile on a real device to see the app's own CPU cost.`
           : `High CPU in this function — inspect what calls it with \`function_callers\`, then move the heavy work off the main thread or memoize/throttle it.`;
       lines.push(
-        `- ${severityEmoji(b.severity)} \`${demangleSymbol(b.dominantFunction)}\` on ${b.thread} (${b.weightPercentage}%): ${advice}`
+        `- ${severityEmoji(b.severity)} \`${symbol(b.dominantFunction)}\` on ${b.thread} (${b.weightPercentage}%): ${advice}`
       );
     }
     lines.push(``);
@@ -575,7 +545,7 @@ function renderFullReport(
       const funcNote = waitedNote
         ? ` ${waitedNote}`
         : b.suspectedFunctions.length > 0
-          ? ` Likely caused by: \`${hangFunctionName(b, b.suspectedFunctions[0]!)}\`.`
+          ? ` Likely caused by: \`${hangFunctionName(b, b.suspectedFunctions[0]!, symbol)}\`.`
           : "";
       const reasonNote = b.jankReason ? ` Reason: \`${b.jankReason}\`.` : "";
       lines.push(
@@ -590,7 +560,7 @@ function renderFullReport(
     lines.push(`### Memory Leaks`, ``);
     for (const b of attributedLeaks) {
       lines.push(
-        `- ${severityEmoji(b.severity)} \`${b.objectType}\` x${b.count} (${formatBytes(b.totalSizeBytes)}) via \`${demangleSymbol(b.responsibleFrame)}\`: Check for retain cycles or strong delegate references.`
+        `- ${severityEmoji(b.severity)} \`${b.objectType}\` x${b.count} (${formatBytes(b.totalSizeBytes)}) via \`${symbol(b.responsibleFrame)}\`: Check for retain cycles or strong delegate references.`
       );
     }
     lines.push(``);
