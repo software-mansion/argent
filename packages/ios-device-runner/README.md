@@ -13,7 +13,8 @@ ArgentRunner/
                               BrandRunner (runs brand-runner.sh).
   brand-runner.sh             Names the runner app "Argent Runner", gives it
                               the icon and re-seals its signature.
-  ArgentRunner/               Host app: a single black "Argent Runner" screen.
+  ArgentRunner/               Host app: XCUITest needs one, but sessions do not
+                              launch it.
   ArgentRunnerUITests/
     ArgentRunnerSession.swift            Entry test + dispatch, coalescing, busy gate
     ArgentRunnerSession+Commands.swift   Target resolution, exception guard,
@@ -31,7 +32,9 @@ ArgentRunner/
     ArgentExceptionGuard.{h,m}           @try/@catch shim for XCTest NSExceptions
     ArgentTouchSynthesizer.{h,m}         multi-finger event synthesis (private XCTest
                                          classes, resolved by name at runtime)
-    Assets.xcassets                      runner app icon
+    RunnerExplainer.swift                screen shown when someone opens Argent
+                                         Runner on the phone
+    Assets.xcassets                      runner app icon, and its copy for RunnerExplainer
 ```
 
 The tool-server code that builds the runner, connects to it, and sends commands
