@@ -37,7 +37,7 @@ sidebar_custom_props:
 | [`argent telemetry`](#argent-telemetry) | Manage telemetry: `status` / `enable` / `disable`                                                 |
 | [`argent cloud`](#argent-cloud)         | Run the Argent Cloud client that comes with Argent                                                |
 
-Run `argent --help` for the list of commands, and `argent <command> --help` for the options of one command. Run `argent --version` (`-v`) to print the installed version. An unknown command prints the list of commands and exits with code `1`.
+Run `argent --help` for the list of commands and a short guide for an agent that drives an app from a shell, and `argent <command> --help` for the options of one command. Run `argent --version` (`-v`) to print the installed version. An unknown command prints the list of commands and exits with code `1`.
 
 ## `argent init`
 
@@ -121,6 +121,19 @@ The command exits with code `1` when a check fails (`✖`). Warnings (`⚠`) do 
 | `--json`                | Print only the raw JSON result                                                                                                                      |
 | `--capture`             | After an interaction tool, wait for the screen to settle and print the screenshot path and the element tree on stderr                               |
 | `--out <path>`          | Save an image result at `<path>`, or the screen after an interaction tool. See [`out` of `screenshot`](/docs/reference/tools#inspecting-the-screen) |
+
+These short names call a tool with less typing. A step of `run-sequence` takes them too.
+
+| Short name                                                            | Calls                                                                            |
+| --------------------------------------------------------------------- | -------------------------------------------------------------------------------- |
+| `tap`                                                                 | `gesture-tap`                                                                    |
+| `swipe`                                                               | `gesture-swipe`                                                                  |
+| `type` (also `type-text`, `input-text`, `keyboard-type`, `press-key`) | `keyboard`                                                                       |
+| `long-press` (also `gesture-long-press`)                              | `gesture-custom`, with `--x`, `--y`, and `--durationMs` (default `800`) as flags |
+| `home`, `back`                                                        | `button`                                                                         |
+| `describe-ui`, `describe-screen`                                      | `describe`                                                                       |
+
+A tool name can also use underscores in place of hyphens. For a name that matches no tool, `argent run` suggests the closest tools and exits with code `1`. `argent tools describe` accepts the same names.
 
 By default, `argent run` returns the interaction result without waiting for the screen to settle, taking a screenshot, or reading the element tree. Call `await-ui-element` when the next step requires a particular element.
 

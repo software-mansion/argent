@@ -1,6 +1,7 @@
 import { createToolsClient, type ToolsServerPaths } from "@argent/tools-client";
 import { parseCommandArgs, UsageError, type OptionSpecs } from "./command-args.js";
 import { formatSchemaUsage, type JsonSchema } from "./flag-parser.js";
+import { findToolByName, toolNotFoundMessage } from "./short-names.js";
 
 export interface ToolsCommandOptions {
   paths: ToolsServerPaths;
@@ -41,16 +42,17 @@ export async function tools(argv: string[], options: ToolsCommandOptions): Promi
   }
 
   async function describeTool(name: string, json: boolean): Promise<void> {
-    const meta = await fetchTool(name);
-    if (!meta) {
-      console.error(`Tool "${name}" not found. Run \`argent tools\` to list available tools.`);
+    const named = await findToolByName(name, fetchTool);
+    if (!named) {
+      console.error(toolNotFoundMessage(name, await fetchTools()));
       process.exit(1);
     }
+    const { label, meta } = named;
     if (json) {
       console.log(JSON.stringify(meta, null, 2));
       return;
     }
-    console.log(`Tool: ${meta.name}\n`);
+    console.log(`Tool: ${label}\n`);
     if (meta.description) console.log(`${meta.description.trim()}\n`);
     console.log("Flags:");
     console.log(formatSchemaUsage(meta.inputSchema as JsonSchema));
