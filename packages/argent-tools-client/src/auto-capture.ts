@@ -679,6 +679,21 @@ export function getAutoScreenshotDelayMs(toolName: string): number {
 export function describedTree(result: unknown): string | undefined {
   const { description, hint } =
     (result as { description?: unknown; hint?: unknown } | null | undefined) ?? {};
+  return treeWithHint(description, hint);
+}
+
+/**
+ * {@link describedTree} in the compact form that a `describe` call with
+ * {@link COMPACT_TREE_HEADER} returns. A tool-server without it, or a TV, gives
+ * the full form.
+ */
+export function compactDescribedTree(result: unknown): string | undefined {
+  const { compact, hint } =
+    (result as { compact?: unknown; hint?: unknown } | null | undefined) ?? {};
+  return treeWithHint(compact, hint) ?? describedTree(result);
+}
+
+function treeWithHint(description: unknown, hint: unknown): string | undefined {
   if (typeof description !== "string" || description.length === 0) return undefined;
   // The agent reads this tree in place of describe, so it needs describe's warnings too
   // (the TV description already carries its hint).
@@ -773,6 +788,23 @@ export async function awaitScreenSettled(
   }
 }
 
+/**
+ * How long an unsettled Android screen must have looked the same to be read
+ * before it is photographed. A phone answers one or two tree reads within the
+ * wait, too few to settle. Transitions stand still for up to 420 ms on the way.
+ */
+const HELD_STILL_MS = 500;
+/** The longest wait for the rest of {@link HELD_STILL_MS}: about what a screenshot takes. */
+const MAX_REST_MS = 250;
+
+/** What is left of {@link HELD_STILL_MS}; undefined when a screenshot is the faster answer. */
+function restOfStillness({ settled, readiness }: ScreenSettledResult): number | undefined {
+  if (settled) return 0;
+  if (typeof readiness?.unchangedMs !== "number") return undefined;
+  const restMs = Math.max(0, HELD_STILL_MS - readiness.unchangedMs);
+  return restMs <= MAX_REST_MS ? restMs : undefined;
+}
+
 interface SettledCaptureOptions<T> {
   call: CaptureToolCall;
   udid: string;
@@ -785,9 +817,10 @@ interface SettledCaptureOptions<T> {
   /**
    * When provided and the screen settled with `tree` enabled, `tree` runs first
    * (usually a fast cache hit from `await-screen-idle`) and `screenshot` runs
-   * only if this predicate returns true. When the screen did not settle,
-   * `screenshot` still runs before `tree` so an unsettled read never blocks a
-   * concurrent physical-device read.
+   * only if this predicate returns true. The same holds for an unsettled screen
+   * that looked the same for {@link HELD_STILL_MS}, or nearly so. On any other
+   * unsettled screen `screenshot` still runs before `tree` so an unsettled read
+   * never blocks a concurrent physical-device read.
    */
   shouldCaptureScreenshotAfterTree?: () => boolean;
 }
@@ -801,8 +834,9 @@ export async function captureSettledScreen<T>(options: SettledCaptureOptions<T>)
   const { call, udid, toolName, signal, captureTimeoutMs } = options;
   const settledResult = await awaitScreenSettled(call, udid, toolName, signal, captureTimeoutMs);
   await options.onSettled?.(settledResult);
+  const restMs = restOfStillness(settledResult);
   if (
-    settledResult.settled &&
+    restMs !== undefined &&
     options.tree &&
     options.screenshot &&
     options.shouldCaptureScreenshotAfterTree
@@ -824,6 +858,7 @@ export async function captureSettledScreen<T>(options: SettledCaptureOptions<T>)
 
       let treeParts: T[];
       try {
+        if (restMs > 0) await sleep(restMs, undefined, { signal: captureSignal }).catch(() => {});
         treeParts = await options.tree!(captureSignal);
       } finally {
         clearReserve();

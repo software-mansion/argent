@@ -940,6 +940,9 @@ describe("startMcpServer screen capture after an interaction", () => {
   let screenshotStatus: number;
   let describeHint: string | undefined;
   let describeText: string;
+  let describeCompact: string | undefined;
+  let steady: boolean | undefined;
+  let unchangedMs: number | undefined;
   let waitResult: Record<string, unknown>;
   let waitFailure: string | undefined;
   // A hanging route never answers, as a read of a frozen device's tree.
@@ -969,6 +972,9 @@ describe("startMcpServer screen capture after an interaction", () => {
     screenshotStatus = 200;
     describeHint = undefined;
     describeText = "button Done (0.1,0.2,0.3,0.1)";
+    describeCompact = undefined;
+    steady = undefined;
+    unchangedMs = undefined;
     waitResult = { success: true, elapsed: 120 };
     waitFailure = undefined;
     idleHangs = false;
@@ -977,7 +983,12 @@ describe("startMcpServer screen capture after an interaction", () => {
     screenshotPng = PNG;
     const describeRoute = slow("describe", (res) =>
       send(res, 200, {
-        data: { description: describeText, hint: describeHint },
+        data: {
+          description: describeText,
+          compact: describeCompact,
+          hint: describeHint,
+          steady,
+        },
       })
     );
     stub = await startStub({
@@ -989,7 +1000,8 @@ describe("startMcpServer screen capture after an interaction", () => {
           send(res, 200, { data: waitResult, ...(waitFailure ? { failure: waitFailure } : {}) }),
         "/tools/await-screen-idle": (res) => {
           if (idleHangs) return;
-          if (idleStatus === 200) send(res, 200, { data: { settled, waitedMs: 1, polls: 1 } });
+          if (idleStatus === 200)
+            send(res, 200, { data: { settled, unchangedMs, waitedMs: 1, polls: 1 } });
           else send(res, idleStatus, { error: "await-screen-idle is not supported" });
         },
         "/tools/screenshot": slow("screenshot", (res) =>
@@ -1110,13 +1122,12 @@ describe("startMcpServer screen capture after an interaction", () => {
     expect(result.isError).toBeFalsy();
     const content = result.content as Array<{ type: string; text?: string }>;
     expect(content.map((c) => (c.type === "image" ? "image" : c.text!.split("\n")[0]))).toEqual([
-      '{"tapped":true}',
+      "ok",
       "--- Screen after action ---",
       "image",
       "Saved: /tmp/shot.png",
       "--- Elements after action (describe) ---",
     ]);
-    expect(content[0]!.text).toContain('"tapped":true');
     expect(content.at(-1)!.text).toContain("button Done");
   });
 
@@ -1561,6 +1572,14 @@ describe("startMcpServer screen capture after an interaction", () => {
     }
   });
 
+  const RICH_TREE = [
+    "Source: ax-service | Mode: flat | Coords: @(x,y) tap, (x,y,w,h) bounds [0,1]",
+    ...Array.from(
+      { length: 12 },
+      (_, i) => `  AXButton "Row ${i}" @(0.5,${(0.1 + i * 0.05).toFixed(2)})`
+    ),
+  ].join("\n");
+
   it("captures the tree after the screenshot when the screen did not settle", async () => {
     settled = false;
 
@@ -1587,6 +1606,57 @@ describe("startMcpServer screen capture after an interaction", () => {
     ]);
   });
 
+  it("sends no screenshot of an unsettled screen that held a rich tree and still shows it", async () => {
+    settled = false;
+    unchangedMs = 500;
+    steady = true;
+    describeText = RICH_TREE;
+
+    const result = await tap();
+
+    expect(textOf(result)).toContain("Row 2");
+    expect(toolCalls()).not.toContain("/tools/screenshot");
+  });
+
+  it("reads the tree of an unsettled screen only after it held longer than a transition can stand still", async () => {
+    settled = false;
+    unchangedMs = 300;
+    steady = true;
+    describeText = RICH_TREE;
+
+    const started = performance.now();
+    await tap();
+
+    expect(performance.now() - started).toBeGreaterThanOrEqual(195);
+    expect(toolCalls()).not.toContain("/tools/screenshot");
+  });
+
+  it.each([
+    ["has just changed", 249, true, RICH_TREE],
+    ["changed after the wait", 500, undefined, RICH_TREE],
+    ["has a sparse tree", 500, true, "button Done (0.1,0.2,0.3,0.1)"],
+  ])("sends the screenshot of an unsettled screen that %s", async (_label, held, same, tree) => {
+    settled = false;
+    unchangedMs = held;
+    steady = same;
+    describeText = tree;
+
+    expect(textOf(await tap())).toContain("--- Screen after action ---");
+  });
+
+  it("shows the compact tree but judges the full one when it decides on the screenshot", async () => {
+    describeText = RICH_TREE;
+    describeCompact = 'button "Row 0" @(0.5,0.10)';
+
+    const result = await tap();
+
+    expect(lastText(result)).toBe(fullTree(result, describeCompact));
+    expect(toolCalls()).not.toContain("/tools/screenshot");
+    expect((await describeScreen()).content).toEqual([
+      { type: "text", text: expect.stringMatching(/^button "Row 0" @\(0\.5,0\.10\)\nTree id: /) },
+    ]);
+  });
+
   it("keeps the tool result and the tree when the screenshot fails", async () => {
     screenshotStatus = 500;
 
@@ -1594,7 +1664,7 @@ describe("startMcpServer screen capture after an interaction", () => {
 
     expect(result.isError).toBeFalsy();
     const text = textOf(result);
-    expect(text).toContain('"tapped":true');
+    expect(text).toMatch(/^ok$/m);
     expect(text).not.toContain("--- Screen after action ---");
     expect(text).toContain("--- Elements after action (describe) ---");
   });
@@ -1642,7 +1712,7 @@ describe("startMcpServer screen capture after an interaction", () => {
     expect(result.isError).toBeFalsy();
     expect(toolCalls().filter((url) => url === "/tools/describe")).toHaveLength(1);
     const text = textOf(result);
-    expect(text).toContain('"tapped":true');
+    expect(text).toMatch(/^ok$/m);
     expect(text).toContain("--- Screen after action ---");
     expect(text).not.toContain(AUTO_DESCRIBE_HEADER);
   });

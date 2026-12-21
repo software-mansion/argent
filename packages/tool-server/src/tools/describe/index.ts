@@ -21,17 +21,24 @@ import { resolveDevice, harmonyConnectKey } from "../../utils/device-info";
 import { isTvOsSimulator } from "../../utils/ios-devices";
 import { isAndroidTv } from "../../utils/adb";
 import { formatDescribeTree } from "./format-tree";
-import { consumeSettledTree } from "../../utils/settled-tree-cache";
+import { consumeSettledTree, matchesUnsettledTree } from "../../utils/settled-tree-cache";
 import { readableOnAndroid, readableOnIosSimulator } from "./unreadable";
 import { InvalidToolInputError } from "../../utils/capability";
 
 // Renders the adapter-internal `tree` to text and drops it, so the caller (LLM)
 // never pays for the JSON tree. Most pruning stays in the per-platform adapters.
-function withDescription(data: DescribeTreeData, raw?: boolean): DescribeResult {
+function withDescription(
+  data: DescribeTreeData,
+  raw: boolean | undefined,
+  options: InvokeToolOptions | undefined
+): DescribeResult {
   const out: DescribeResult = {
     description: formatDescribeTree(data.tree, { source: data.source, raw }),
     source: data.source,
   };
+  if (options?.compactTree && !raw) {
+    out.compact = formatDescribeTree(data.tree, { source: data.source, compact: true });
+  }
   if (data.bundleId) out.bundleId = data.bundleId;
   if (data.should_restart) out.should_restart = data.should_restart;
   if (data.hint) out.hint = data.hint;
@@ -113,7 +120,8 @@ function makeDescribeExecute(
                     (await describeIos(registry, device, params, { isTvOs: false }))
                 )
               ),
-              params.raw
+              params.raw,
+              options
             ),
     },
     iosDevice: {
@@ -122,7 +130,8 @@ function makeDescribeExecute(
         rejectBundleId(params);
         return withDescription(
           tryCached(device.id, params, options) ?? (await describeIosDevice(registry, device)),
-          params.raw
+          params.raw,
+          options
         );
       },
     },
@@ -138,7 +147,8 @@ function makeDescribeExecute(
             tryCached(device.id, params, options) ??
               (await describeIos(registry, device, params, { isTvOs: false }))
           ),
-          params.raw
+          params.raw,
+          options
         ),
     },
     android: {
@@ -147,24 +157,25 @@ function makeDescribeExecute(
         rejectBundleId(params);
         // Resolve the form factor once and thread the known `isTv: false`
         // through so describeAndroid doesn't re-probe.
-        return (await isAndroidTv(device.id))
-          ? describeTv(registry, device, params.raw)
-          : withDescription(
-              await readableOnAndroid(
-                device.id,
-                async () =>
-                  tryCached(device.id, params, options) ??
-                  (await describeAndroid(registry, params.udid, undefined, false))
-              ),
-              params.raw
-            );
+        if (await isAndroidTv(device.id)) return describeTv(registry, device, params.raw);
+        const data = await readableOnAndroid(
+          device.id,
+          async () =>
+            tryCached(device.id, params, options) ??
+            (await describeAndroid(registry, params.udid, undefined, false))
+        );
+        const steady =
+          options?.reuseSettledTree === true && matchesUnsettledTree(device.id, data.tree);
+        const result = withDescription(data, params.raw, options);
+        return steady ? { ...result, steady } : result;
       },
     },
     chromium: {
       handler: async (services, params, device, options) =>
         withDescription(
           tryCached(device.id, params, options) ?? (await describeChromium(services.chromium)),
-          params.raw
+          params.raw,
+          options
         ),
     },
     vega: {
@@ -172,7 +183,8 @@ function makeDescribeExecute(
       handler: async (_services, params, device, options) =>
         withDescription(
           tryCached(device.id, params, options) ?? (await describeVega(params.udid)),
-          params.raw
+          params.raw,
+          options
         ),
     },
     harmony: {
@@ -181,14 +193,15 @@ function makeDescribeExecute(
         withDescription(
           tryCached(device.id, params, options) ??
             (await describeHarmony(harmonyConnectKey(device.id))),
-          params.raw
+          params.raw,
+          options
         ),
     },
     // The in-app library's connection resolves through the closed-over
     // registry, after the macos-apps flag check, as the iOS services do.
     macos: {
-      handler: async (_services, params, device) =>
-        withDescription(await describeMacos(registry, device), params.raw),
+      handler: async (_services, params, device, options) =>
+        withDescription(await describeMacos(registry, device), params.raw, options),
     },
   });
 }

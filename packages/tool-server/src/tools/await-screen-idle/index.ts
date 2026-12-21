@@ -14,7 +14,12 @@ import { adbShell, isAndroidTv } from "../../utils/adb";
 import { assertSupported } from "../../utils/capability";
 import { ensureDeps } from "../../utils/check-deps";
 import { pollDescribeTree } from "../../utils/poll-describe-tree";
-import { currentMutationToken, recordSettledTree } from "../../utils/settled-tree-cache";
+import {
+  currentMutationToken,
+  recordSettledTree,
+  recordUnsettledTree,
+  treeSignature,
+} from "../../utils/settled-tree-cache";
 import type { DescribeNode, DescribeTreeData } from "../describe/contract";
 import { describeIos, iosRequires } from "../describe/platforms/ios";
 import { describeIosDevice } from "../describe/platforms/ios-device";
@@ -54,6 +59,10 @@ const DARK_TAIL_MAX_MS = 2000;
 const TV_NO_CURSOR_NOTE = "no element holds focus on this screen, so a remote press may be lost";
 const LAUNCHING_NOTE = "an app is still launching: its splash screen is on screen";
 
+function showsProgress(node: DescribeNode): boolean {
+  return node.role === "ProgressBar" || node.children.some(showsProgress);
+}
+
 function darkTailLimitMs(pollIntervalMs: number, slowestReadMs: number): number {
   const pollsMs = DARK_TAIL_POLLS * pollIntervalMs;
   const readsMs = pollIntervalMs + DARK_TAIL_READS * slowestReadMs;
@@ -65,6 +74,8 @@ interface IdleResult {
   settled: boolean;
   /** Android: an app's splash screen was still on screen when the wait ended. */
   launching?: boolean;
+  /** Android, on an unsettled wait: for how long the last tree had been the same. */
+  unchangedMs?: number;
   waitedMs: number;
   polls: number;
   /**
@@ -83,23 +94,6 @@ const capability: ToolCapability = {
   harmony: { device: true },
   macos: { app: true, catalyst: true },
 };
-
-// Frames are normalized 0..1, so rounding to 0.01 tolerates sub-pixel jitter
-// while still catching real motion (a slide/fade animation). Focus and
-// selection count too: a TV remote press may move only the cursor.
-function treeSignature(root: DescribeNode): string {
-  const round = (n: number) => Math.round(n * 100) / 100;
-  const parts: string[] = [];
-  const walk = (node: DescribeNode): void => {
-    const f = node.frame;
-    parts.push(
-      `${node.role}|${node.label ?? ""}|${node.value ?? ""}|${round(f.x)},${round(f.y)},${round(f.width)},${round(f.height)}|${node.focused ? "F" : ""}${node.selected ? "S" : ""}`
-    );
-    for (const child of node.children) walk(child);
-  };
-  for (const child of root.children) walk(child);
-  return parts.join("\n");
-}
 
 /**
  * Explain an unsettled wait from whatever the last read reported. Mirrors the
@@ -221,7 +215,7 @@ export function createAwaitScreenIdleTool(registry: Registry): ToolDefinition<Pa
     id: AWAIT_SCREEN_IDLE_TOOL_ID,
     description: `Block until the screen has rendered content and held it for minStableMs, or the timeout elapses. It polls the same element tree as \`describe\`.
 Use when a launch or navigation must finish rendering before a screenshot or tap.
-Returns { settled, waitedMs, polls, launching?, note? }. If that is not seen before timeoutMs, it returns settled=false instead of failing. On Android, launching=true (and settled=false) means an app's splash screen was still showing.<flag:harmonyos> A note on settled=true means the screen it settled on is not live: a suspended HarmonyOS panel settles instantly on its last frame, and taps land nowhere until it is woken.</flag:harmonyos>`,
+Returns { settled, waitedMs, polls, launching?, unchangedMs?, note? }. If that is not seen before timeoutMs, it returns settled=false instead of failing. On Android, launching=true (and settled=false) means an app's splash screen was still showing.<flag:harmonyos> A note on settled=true means the screen it settled on is not live: a suspended HarmonyOS panel settles instantly on its last frame, and taps land nowhere until it is woken.</flag:harmonyos>`,
     zodSchema,
     searchHint:
       "wait until screen settles idle stable stops changing animation transition rendered ready before screenshot",
@@ -354,6 +348,21 @@ Returns { settled, waitedMs, polls, launching?, note? }. If that is not seen bef
         !poll.aborted &&
         device.platform === "android" &&
         (await splashScreenShowing(device.id));
+      // A screen that shows progress looks the same until its content arrives.
+      let unchangedMs: number | undefined;
+      if (
+        device.platform === "android" &&
+        !androidIsTv &&
+        !settled &&
+        !launching &&
+        !poll.aborted &&
+        stableSignature !== undefined &&
+        poll.lastData &&
+        !showsProgress(poll.lastData.tree)
+      ) {
+        unchangedMs = Date.now() - stableSince;
+        recordUnsettledTree(device.id, stableSignature, lastToken);
+      }
       // On settled, only a stale read needs a caveat. On unsettled, only an empty
       // or failed read has a diagnosis: a populated tree that kept changing has
       // none, and some hints (Android TV's) are standing advice, not a reason.
@@ -370,6 +379,7 @@ Returns { settled, waitedMs, polls, launching?, note? }. If that is not seen bef
       return {
         settled,
         ...(launching ? { launching } : {}),
+        ...(unchangedMs === undefined ? {} : { unchangedMs }),
         waitedMs: poll.elapsedMs,
         polls: poll.polls,
         ...(note || cursorNote ? { note: note ?? cursorNote } : {}),

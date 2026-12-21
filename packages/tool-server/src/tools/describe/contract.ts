@@ -322,12 +322,16 @@ export function asUiOrientation(v: unknown): UiOrientation | undefined {
 
 export interface DescribeResult {
   description: string;
+  /** The same tree in fewer characters, for a caller that asked with `x-argent-compact-tree`. */
+  compact?: string;
   source: DescribeSource;
   bundleId?: string;
   should_restart?: boolean;
   hint?: string;
   partial?: boolean;
   stale?: boolean;
+  /** Android, for the read after an unsettled wait: the tree is still the last one that wait saw. */
+  steady?: boolean;
 }
 
 export function parseDescribeResult(input: unknown): DescribeNode {
