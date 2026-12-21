@@ -34,7 +34,9 @@ describe("Genymotion SaaS run limit", () => {
 
   it("sends a 120-minute run limit when none is set, and reads the limit from the answer", async () => {
     let sent: unknown;
+    let path: string | undefined;
     server = createServer((req, res) => {
+      path = req.url;
       let body = "";
       req.on("data", (chunk: Buffer) => (body += chunk.toString()));
       req.on("end", () => {
@@ -53,11 +55,12 @@ describe("Genymotion SaaS run limit", () => {
     await new Promise<void>((resolve) => server!.listen(0, "127.0.0.1", resolve));
     const { port } = server.address() as AddressInfo;
     process.env.GENYMOTION_API_TOKEN = "token";
-    process.env.GM_PLATFORM_BASE_URL = `http://127.0.0.1:${port}`;
+    process.env.GM_PLATFORM_BASE_URL = `http://127.0.0.1:${port}/`;
     delete process.env.ARGENT_GENYMOTION_MAX_RUN_MINUTES;
     genymotion.capture();
     const instance = await startInstance(genymotionConfig()!, "recipe", "n");
     expect(sent).toMatchObject({ timeouts: { inactivity: 0, global: 120 } });
     expect(instance.maxRunMinutes).toBe(30);
+    expect(path).toBe("/v1/recipes/recipe/start-disposable");
   });
 });

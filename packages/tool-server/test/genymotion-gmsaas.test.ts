@@ -34,9 +34,9 @@ afterEach(() => {
 });
 
 describe("gmsaas", () => {
-  it("reads the serial", async () => {
+  it("asks the API that Argent asks, and reads the serial", async () => {
     fakeGmsaas(
-      `echo '{"instance": {"uuid": "u-1", "adb_serial": "localhost:50123", "state": "ONLINE"}, "exit_code": 0}'`
+      `[ "$GM_PLATFORM_BASE_URL" = "${config.baseUrl}" ] || exit 1; echo '{"instance": {"uuid": "u-1", "adb_serial": "localhost:50123", "state": "ONLINE"}, "exit_code": 0}'`
     );
     expect(await adbConnect(config, "u-1", AbortSignal.timeout(5_000))).toBe("localhost:50123");
   });
@@ -51,11 +51,11 @@ describe("gmsaas", () => {
   });
 
   it.each([
-    ["Authentication failed.", "refused", /gmsaas auth reset/, /pipx/],
-    ["Android SDK not configured.", "dependency_missing", /android-sdk-path/, /auth reset/],
-  ])("turns the doctor issue '%s' into its fix", async (issue, kind, fix, otherFix) => {
+    ["API returns unexpected code: 401.", "refused", /gmsaas auth reset/, /pipx/],
+    ["Error: no Android SDK path set.", "dependency_missing", /pipx upgrade/, /auth reset/],
+  ])("turns the error '%s' into its fix", async (issue, kind, fix, otherFix) => {
     fakeGmsaas(
-      `echo '{"error": {"message": "Error: gmsaas is not configured properly", "issues": ["${issue}"]}, "exit_code": 1}' >&2; exit 1`
+      `echo '{"error": {"message": "${issue}", "details": ""}, "exit_code": 1}' >&2; exit 1`
     );
     const err = (await checkGmsaas(config).catch((e: unknown) => e)) as RemoteAdbCloudError;
     expect(err.kind).toBe(kind);

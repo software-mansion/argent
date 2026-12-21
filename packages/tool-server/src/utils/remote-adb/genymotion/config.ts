@@ -1,7 +1,7 @@
 /** The variable gmsaas reads too, so a CI job that already uses gmsaas needs nothing new. */
 export const GENYMOTION_TOKEN_ENV = "GENYMOTION_API_TOKEN";
-/** gmsaas inherits it, so its tunnel always asks the same API as Argent. */
-const GENYMOTION_URL_ENV = "GM_PLATFORM_BASE_URL";
+/** The variable gmsaas reads for its API too. */
+export const GENYMOTION_URL_ENV = "GM_PLATFORM_BASE_URL";
 export const MAX_RUN_ENV = "ARGENT_GENYMOTION_MAX_RUN_MINUTES";
 const DEFAULT_URL = "https://api.geny.io/cloud";
 /** Also when unset, so a device Argent lost stops in an organization without a maximum run duration. */
@@ -44,7 +44,7 @@ export function captureGenymotionConfig(): void {
   captured = token
     ? {
         token,
-        baseUrl: process.env[GENYMOTION_URL_ENV] || DEFAULT_URL,
+        baseUrl: (process.env[GENYMOTION_URL_ENV] || DEFAULT_URL).replace(/\/+$/, ""),
         ...parseMaxRunMinutes(process.env[MAX_RUN_ENV]),
       }
     : null;

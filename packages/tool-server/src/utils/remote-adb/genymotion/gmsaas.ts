@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { commandOnPath } from "../../command-on-path";
 import { RemoteAdbCloudError } from "../adapter";
-import { GENYMOTION_TOKEN_ENV, type GenymotionConfig } from "./config";
+import { GENYMOTION_TOKEN_ENV, GENYMOTION_URL_ENV, type GenymotionConfig } from "./config";
 
 /**
  * The gmsaas CLI, for the one step the HTTP API does not offer: its ADB
@@ -14,7 +14,7 @@ const ADBDISCONNECT_TIMEOUT_MS = 10_000;
 const CHECK_TIMEOUT_MS = 20_000;
 
 const INSTALL_HINT =
-  "Install gmsaas 1.14.1 or newer (`pipx install gmsaas`, or `pipx upgrade gmsaas`) and point it at the Android SDK " +
+  "Install the latest gmsaas (`pipx install gmsaas`, or `pipx upgrade gmsaas`) and point it at the Android SDK " +
   "(`gmsaas config set android-sdk-path <sdk path>`), then call boot-device again.";
 
 const TOKEN_HINT =
@@ -42,13 +42,12 @@ function lastLine(text: string): string {
 function errorText(stdout: string, stderr: string): string {
   const out = jsonOf(stderr) ?? jsonOf(stdout);
   const error = isRecord(out?.error) ? out.error : {};
-  if (Array.isArray(error.issues) && error.issues.length > 0) return error.issues.join(" ");
   if (typeof error.message === "string" && error.message) return error.message;
   return lastLine(stderr) || lastLine(stdout) || "no output";
 }
 
 function withTokenHint(message: string): string {
-  return /Authentication failed|\b40[14]\b/.test(message) ? `${message} ${TOKEN_HINT}` : message;
+  return /\b40[14]\b/.test(message) ? `${message} ${TOKEN_HINT}` : message;
 }
 
 async function gmsaasBin(): Promise<string> {
@@ -73,7 +72,11 @@ async function gmsaas(
       bin,
       ["--format", "compactjson", ...args],
       {
-        env: { ...process.env, [GENYMOTION_TOKEN_ENV]: config.token },
+        env: {
+          ...process.env,
+          [GENYMOTION_TOKEN_ENV]: config.token,
+          [GENYMOTION_URL_ENV]: config.baseUrl,
+        },
         timeout: options.timeoutMs,
         ...(options.signal ? { signal: options.signal } : {}),
         encoding: "utf8",
@@ -92,15 +95,18 @@ async function gmsaas(
   });
 }
 
-/** Runs `gmsaas doctor`, so a setup problem shows before a billed device starts. */
+/**
+ * Shows a setup problem before a billed device starts. `instances list` runs
+ * the checks of `adbconnect` and uses the token; `gmsaas doctor` skips the
+ * tunnel's.
+ */
 export async function checkGmsaas(config: GenymotionConfig): Promise<void> {
   try {
-    await gmsaas(config, ["doctor"], { timeoutMs: CHECK_TIMEOUT_MS });
+    await gmsaas(config, ["instances", "list"], { timeoutMs: CHECK_TIMEOUT_MS });
   } catch (err) {
     const { kind, message } = err as RemoteAdbCloudError;
     if (kind === "dependency_missing") throw err;
-    const onlyAuthFailed = message.endsWith(TOKEN_HINT) && !message.includes("Android SDK");
-    if (onlyAuthFailed) throw new RemoteAdbCloudError(message, "refused");
+    if (message.endsWith(TOKEN_HINT)) throw new RemoteAdbCloudError(message, "refused");
     throw new RemoteAdbCloudError(`${message} ${INSTALL_HINT}`, "dependency_missing");
   }
 }
