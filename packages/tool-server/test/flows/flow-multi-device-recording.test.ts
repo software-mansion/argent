@@ -14,7 +14,12 @@ import { createFlowAddScriptTool } from "../../src/tools/flows/flow-add-script";
 import { createFlowInsertEchoTool } from "../../src/tools/flows/flow-insert-echo";
 import { flowFinishRecordingTool } from "../../src/tools/flows/flow-finish-recording";
 import { createRunFlowTool, type FlowRunResult } from "../../src/tools/flows/flow-run";
-import { __resetRecordingsForTesting, parseFlow } from "../../src/tools/flows/flow-utils";
+import {
+  __resetRecordingsForTesting,
+  getRecordingSession,
+  parseFlow,
+  recordingRunStateOn,
+} from "../../src/tools/flows/flow-utils";
 import { DeviceInUseError } from "../../src/utils/device-claims";
 
 vi.mock("../../src/utils/adb", async (importOriginal) => ({
@@ -166,6 +171,13 @@ describe("recording a multi-device test", () => {
     await finish();
     await start({ udid: BOB }, "other");
     await start({ udid: ALICE }, "third");
+  });
+
+  it("gives e2e-tree the run state of the device it reads", async () => {
+    await start({ device_map: { alice: ALICE, bob: BOB } });
+    const lanes = (await getRecordingSession(root, "chat"))!.lanes!;
+    expect(recordingRunStateOn(BOB)).toBe(lanes.get("bob")!.runner.state);
+    expect(recordingRunStateOn(ALICE)).toBe(lanes.get("alice")!.runner.state);
   });
 
   it("restarts on the same devices, taking their holds over", async () => {

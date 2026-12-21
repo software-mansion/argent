@@ -56,7 +56,7 @@ The example shows only the main steps. To replay it twice, add the [`shutdown` b
 
 ## Stop recording and replay
 
-After recording cleanup, ask your agent to finish the recording. `e2e-finish-recording` runs pending fragment cleanup and releases the device. Argent refuses to replay an open recording.
+After recording cleanup, ask your agent to finish the recording. `e2e-finish-recording` runs pending fragment cleanup and releases the devices of the recording. Argent refuses to replay an open recording.
 
 Review the [snapshot baseline](#snapshots), then ask for a replay or [run the E2E test from the CLI](#the-argent-e2e-command).
 
@@ -102,7 +102,7 @@ Argent filters eligible devices before selection. An incompatible target fails a
 
 A new recording replaces the entire file. To keep the restrictions, pass `requires` to `e2e-start-recording` again.
 
-A test that drives two or more devices declares the requirements of each device in [`devices`](#multi-device-e2e-tests) instead.
+A test that drives two or more devices declares the requirements of each device in [`devices`](#multi-device-e2e-tests) instead. A [multi-device recording](#record-a-multi-device-test) writes them.
 
 ### `executionPrerequisite`
 
@@ -236,6 +236,23 @@ steps:
 Declare at least two names. A name starts with a letter and can contain letters, digits, `_`, and `-`. Each name takes the fields of [`requires`](#requires). An empty map (`{}`) accepts any device. The file needs `version: 3` and cannot also have a top-level `requires`. A `run` fragment cannot declare `devices`. Older versions of Argent refuse the file.
 
 Use `await` with a `timeout` on the device that waits for a change from another device. In the example, bob waits up to 10 seconds for the message from alice.
+
+<a id="record-a-multi-device-test" />
+
+#### Record a multi-device test
+
+Pass `device_map` to `e2e-start-recording` instead of `udid`. The map gives each name a device ID, for example `{ alice: <UDID>, bob: <SERIAL> }`. The map needs two or more different devices.
+
+Argent writes `devices` with the platform and the runtime kind of each device, so a recording with `device_map` does not take `requires`. The recording holds every device until `e2e-finish-recording` releases them.
+
+Send each step to `e2e-add-step` with the `udid` of the device that the step acts on. Argent writes the `device` blocks:
+
+- A step for the device of the last block goes into that block.
+- A step for another device starts a new block.
+- `e2e-add-echo` and `e2e-add-script` with a `udid` save the step in the block of that device. Without a `udid`, Argent saves the step outside the blocks.
+- The [`when` argument](#record-optional-steps) works inside a block. On `e2e-add-echo` and `e2e-add-script`, it needs a `udid`.
+
+Argent refuses a step for a device that is not in the map and a step that contains a `device` block. Each answer names the block of the step, for example `Recorded step 2 of device block 3 (bob).`
 
 <a id="snapshots-on-two-devices" />
 
@@ -897,7 +914,7 @@ Argent copies test variables into `process.env`, except secrets, host variables 
       USER_NAME: "{{var:USER_NAME ?? guest}}"
 ```
 
-For device-dependent scripts, pass the recording device as `udid` to `e2e-add-script`. Starting a recording requires a device even for a script-only test. On replay, a script-only test can run without a device. Argent supplies the following defaults only when the script has a device.
+For device-dependent scripts, pass the recording device as `udid` to `e2e-add-script`. In a multi-device recording, Argent also saves the script in the block of that device. Starting a recording requires a device even for a script-only test. On replay, a script-only test can run without a device. Argent supplies the following defaults only when the script has a device.
 
 | Variable                 | Value                                                                     |
 | ------------------------ | ------------------------------------------------------------------------- |

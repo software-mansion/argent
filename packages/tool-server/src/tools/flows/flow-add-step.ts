@@ -56,7 +56,12 @@ const zodSchema = z.object({
         "Use `when` to guard one step. A full `when:` entry needs sibling `steps:`."
     ),
   when: whenTagSchema,
-  udid: z.string().min(1).describe("The device from `e2e-start-recording`."),
+  udid: z
+    .string()
+    .min(1)
+    .describe(
+      "The device the step acts on: the one from `e2e-start-recording`, or one of its `device_map`."
+    ),
   tree: z
     .boolean()
     .optional()

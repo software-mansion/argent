@@ -1614,16 +1614,16 @@ Load the CPU session with `profiler-load` in `load_native` mode, then use `profi
 
 See [Argent E2E](/docs/features/e2e) for the workflow and [Directives](/docs/reference/e2e-yaml#directives) for YAML examples.
 
-| Tool                   | Description                                                                                                                                                       |
-| ---------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `e2e-start-recording`  | Start recording on `udid` before the first action. Restarting a live recording discards its steps and can run pending fragment cleanup.                           |
-| `e2e-tree`             | Read the elements and states that the runner uses to match selectors. Use `describe` for general inspection.                                                      |
-| `e2e-set-vars`         | Set or remove input defaults before recording steps that use them.                                                                                                |
-| `e2e-add-step`         | Run one YAML entry and save it on success. A failed step can still change the app.                                                                                |
-| `e2e-add-echo`         | Add a label to the replay report. A label does not check the app.                                                                                                 |
-| `e2e-add-script`       | Run and record a local JavaScript or TypeScript file. Argent refuses this call over a link.                                                                       |
-| `e2e-finish-recording` | Run pending cleanup, release the device, and return the file and step summary. Check `notRun` for untested platform blocks.                                       |
-| `e2e-execute`          | Replay a finished test by name or absolute path. Prepare a [fragment’s starting state](/docs/reference/e2e-yaml#executionprerequisite) before you acknowledge it. |
+| Tool                   | Description                                                                                                                                                                 |
+| ---------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `e2e-start-recording`  | Start recording on `udid`, or on the devices of `device_map`, before the first action. Restarting a live recording discards its steps and can run pending fragment cleanup. |
+| `e2e-tree`             | Read the elements and states that the runner uses to match selectors. Use `describe` for general inspection.                                                                |
+| `e2e-set-vars`         | Set or remove input defaults before recording steps that use them.                                                                                                          |
+| `e2e-add-step`         | Run one YAML entry and save it on success. A failed step can still change the app.                                                                                          |
+| `e2e-add-echo`         | Add a label to the replay report. A label does not check the app.                                                                                                           |
+| `e2e-add-script`       | Run and record a local JavaScript or TypeScript file. Argent refuses this call over a link.                                                                                 |
+| `e2e-finish-recording` | Run pending cleanup, release the devices, and return the file and step summary. Check `notRun` for untested platform blocks.                                                |
+| `e2e-execute`          | Replay a finished test by name or absolute path. Prepare a [fragment’s starting state](/docs/reference/e2e-yaml#executionprerequisite) before you acknowledge it.           |
 
 <details>
 <summary>Recording arguments and example call</summary>
@@ -1633,6 +1633,8 @@ Start with a new `name` (letters, digits, `_`, or `-`), the absolute `project_ro
 Starting a recording requires an available device, even for script-only tests. The recording reserves it. After 30 minutes without a recording call, Argent releases the device but keeps the recording open. The next step tries to reserve the device again.
 
 `e2e-add-step` requires the same `name`, `project_root`, and `udid`. Argent rejects steps sent to another device. Pass one YAML entry as a string.
+
+For a test that drives two or more devices, pass `device_map` instead of `udid`, for example `{ "alice": "<UDID>", "bob": "<SERIAL>" }`. Then send each step with the `udid` of its device. See [Record a multi-device test](/docs/reference/e2e-yaml#record-a-multi-device-test).
 
 ```json
 {
