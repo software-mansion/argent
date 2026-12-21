@@ -7,11 +7,11 @@ A `platform: "webdriver"` entry is an Appium server (`kind: "hub"`, udid `webdri
 - `boot-device` with the hub udid opens a session. Pass `capabilities` (`platformName` `Android` or `iOS` is required) when the configured ones do not pick the device the user wants. Drive the returned `webdriver-...` udid.
 - An iOS session can take a minute to open: do not retry it.
 - Call `release-device` when done. An open session holds the device on the server, and on a cloud it costs the user minutes.
-- A not-found error after a tool-server restart means the session is gone: open it again with `boot-device`.
+- When a tool says no session is open, open one again with `boot-device`: it can be another device, and the app starts over.
 
 ## What runs
 
-`describe`, `screenshot`, `await-ui-element`, `await-screen-idle`, `gesture-tap`, `gesture-swipe`, `keyboard`, `button`, `launch-app`, `restart-app`, `open-url`, `run-sequence`, and e2e tests. Everything else is refused: logs, network capture, profiling, screen recording, debugger, pinch, rotate, `reinstall-app` (install with the `appium:app` capability instead).
+`describe`, `screenshot`, `await-ui-element`, `await-screen-idle`, `gesture-tap`, `gesture-swipe`, `keyboard`, `button`, `launch-app`, `restart-app`, `terminate-app`, `open-url`, `run-sequence`, and e2e tests. Everything else is refused: logs, network capture, profiling, screen recording, debugger, pinch, rotate, `reinstall-app` (install with the `appium:app` capability instead).
 
 ## Gotchas
 

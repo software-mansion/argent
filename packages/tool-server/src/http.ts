@@ -51,7 +51,6 @@ import { isUpdatingAutomatically } from "./tools/system/update-argent";
 import { buildUpdateNote } from "./update-utils";
 import { buildScreenRecordingNote, getScreenRecordingsOf } from "./utils/screen-recording-reminder";
 import { consumePendingSigningDetectionNote } from "./utils/ios-device/team-detect";
-import { takeWebDriverRestartNote } from "./utils/webdriver/sessions";
 import { createPreviewRouter } from "./preview";
 import { makeArtifactListRoute, makeArtifactRoute } from "./artifacts";
 import { FileInputError, resolveFileInputs, type UploadEntry } from "./file-inputs";
@@ -234,15 +233,10 @@ function extractDeviceArg(data: unknown): string | null {
  * target that way, and a session that only replays flows on the phone must
  * still be handed the signing note.
  */
-/** The device a call targets: its device arg, or a flow's `device`. */
-function targetedDeviceArg(data: unknown): string | null {
+function targetedIosPhysicalDevice(data: unknown): string | null {
   const record = data && typeof data === "object" ? (data as Record<string, unknown>) : null;
   const flowDevice = typeof record?.device === "string" ? record.device : null;
-  return extractDeviceArg(data) ?? flowDevice;
-}
-
-function targetedIosPhysicalDevice(data: unknown): string | null {
-  const deviceArg = targetedDeviceArg(data);
+  const deviceArg = extractDeviceArg(data) ?? flowDevice;
   if (deviceArg === null) return null;
   const device = resolveDevice(deviceArg);
   return isIosPhysicalDevice(device) ? device.id : null;
@@ -1534,9 +1528,6 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
         if (signingNote) {
           notes.push(signingNote);
         }
-        const targetedDevice = targetedDeviceArg(parsedData);
-        const restartNote = targetedDevice ? takeWebDriverRestartNote(targetedDevice) : null;
-        if (restartNote) notes.push(restartNote);
         const handOverNote = takeHandOverNote();
         if (handOverNote) notes.push(handOverNote);
         // A tool can raise a per-call note by returning this reserved key. It

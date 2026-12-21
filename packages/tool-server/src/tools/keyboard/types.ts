@@ -31,6 +31,6 @@ export interface KeyboardResult {
    * typed text. Absent when no such check ran.
    */
   verified?: boolean;
-  /** Why the field may not hold what was typed: set with `verified: false`, or when the text replaced the field's content. */
+  /** Set with `verified: false`: why the field may not hold what was typed. */
   warning?: string;
 }

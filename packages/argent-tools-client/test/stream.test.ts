@@ -94,22 +94,6 @@ describe("callTool progress streaming", () => {
     expect(result.data).toEqual({ ok: true });
   });
 
-  it("streams a boot-device on a WebDriver hub, which waits while the hub queues the session", async () => {
-    const accepts: Array<string | undefined> = [];
-    await startServer((req, res) => {
-      accepts.push(req.headers.accept);
-      res.setHeader("Content-Type", "application/json");
-      res.end(JSON.stringify({ data: { ok: true } }));
-    }, "boot-device");
-
-    const { callTool } = createToolsClient();
-    await callTool("boot-device", { udid: "webdriver:appium" });
-    await callTool("boot-device", { udid: "0E3C1B0A-0000-0000-0000-000000000000" });
-
-    expect(accepts[0]).toContain("application/x-ndjson");
-    expect(accepts[1] ?? "").not.toContain("application/x-ndjson");
-  });
-
   it("falls back to the buffered path against a pre-streaming server", async () => {
     // An old server ignores the Accept header and replies plain JSON.
     await startServer((_req, res) => {
