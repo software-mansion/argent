@@ -16,7 +16,7 @@ import {
 } from "./flow-utils";
 import { checksNothing, summarizeShutdownStep, summarizeSteps } from "./flow-step-definitions";
 import { blocksNotRun } from "./flow-when-tag";
-import { authoringPlatform, recordingDevices } from "./flow-utils";
+import { authoringPlatform, recordingDevices, type FlowStep } from "./flow-utils";
 
 const zodSchema = z.object({
   name: z.string().describe("E2E test name from `e2e-start-recording`."),
@@ -29,6 +29,7 @@ export const flowFinishRecordingTool: ToolDefinition<
     message: string;
     path: string;
     executionPrerequisite: string;
+    /** Top-level steps, with the steps of each `device:` block counted one by one. */
     steps: number;
     /** Steps in the `shutdown:` list, when it has any. */
     shutdownSteps?: number;
@@ -154,8 +155,8 @@ Returns the final \`e2eTestFile\`, \`savedTo\`, step summary, any \`fragmentShut
       // Name the counts in `message` as well. A caller that reads only
       // `message` would otherwise polish blind.
       message:
-        `Finished recording "${params.name}" e2e test (${flow.steps.length} steps` +
-        (flow.shutdown ? `, ${flow.shutdown.length} shutdown steps` : "") +
+        `Finished recording "${params.name}" e2e test (${stepsIn(flow.steps)} steps` +
+        (flow.shutdown ? `, ${stepsIn(flow.shutdown)} shutdown steps` : "") +
         `)` +
         // Only when no step checks: the one fact worth tokens on every finish
         // is that the test proves nothing. Worded as "can pass", not "passes
@@ -173,8 +174,8 @@ Returns the final \`e2eTestFile\`, \`savedTo\`, step summary, any \`fragmentShut
         (devices.length > 0 ? `. Released ${devices.join(", ")}` : ""),
       path: filePath,
       executionPrerequisite: flow.executionPrerequisite,
-      steps: flow.steps.length,
-      ...(flow.shutdown ? { shutdownSteps: flow.shutdown.length } : {}),
+      steps: stepsIn(flow.steps),
+      ...(flow.shutdown ? { shutdownSteps: stepsIn(flow.shutdown) } : {}),
       ...(ran ? { fragmentShutdown: ran } : {}),
       summary,
       ...(notRun.length > 0 ? { notRun } : {}),
@@ -184,3 +185,8 @@ Returns the final \`e2eTestFile\`, \`savedTo\`, step summary, any \`fragmentShut
     };
   },
 };
+
+/** The entries of `list`, with the steps of each `device:` block counted one by one. */
+function stepsIn(list: readonly FlowStep[]): number {
+  return list.reduce((n, step) => n + (step.kind === "device" ? step.steps.length : 1), 0);
+}

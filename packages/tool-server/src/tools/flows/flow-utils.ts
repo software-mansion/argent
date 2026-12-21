@@ -6189,7 +6189,7 @@ export function placeStep(
   flow: FlowFile,
   step: FlowStep,
   placement: StepPlacement
-): { flow: FlowFile; position: number[] } {
+): { flow: FlowFile; position: number[]; openedDevice: boolean } {
   const into = placement.into ?? [];
   const opens = placement.open?.[0];
   const listName = placement.block === "shutdown" ? "shutdown list" : "steps list";
@@ -6201,6 +6201,7 @@ export function placeStep(
       error_kind: "validation",
     });
   const position: number[] = [];
+  let openedDevice = false;
   const insert = (list: readonly FlowStep[], depth: number): FlowStep[] => {
     const last = list.at(-1);
     if (depth === into.length) {
@@ -6228,13 +6229,14 @@ export function placeStep(
       return [...list.slice(0, -1), { ...last, steps: insert(last.steps, 0) }];
     }
     position.push(list.length + 1);
+    openedDevice = true;
     return [...list, { kind: "device", device, steps: insert([], 0) }];
   };
   const next =
     placement.block === "shutdown"
       ? { ...flow, shutdown: inDevice(flow.shutdown ?? []) }
       : { ...flow, steps: inDevice(flow.steps) };
-  return { flow: next, position };
+  return { flow: next, position, openedDevice };
 }
 
 /**
@@ -6269,16 +6271,16 @@ async function appendStep(
   filePath: string,
   step: FlowStep,
   placement: StepPlacement
-): Promise<{ updated: string; position: number[] }> {
+): Promise<{ updated: string; position: number[]; openedDevice: boolean }> {
   const content = await fs.readFile(filePath, "utf8");
-  const { flow, position } = placeStep(parseFlow(content), step, placement);
+  const { flow, position, openedDevice } = placeStep(parseFlow(content), step, placement);
   // Re-validate with the new step: a leading `launch` recorded into a
   // prerequisite-bearing recording must error here (nothing written), not
   // produce a file that fails to validate at replay.
   validateFlow(flow);
   const updated = serializeFlow(flow);
   await writeFlowFile(filePath, updated);
-  return { updated, position };
+  return { updated, position, openedDevice };
 }
 
 export function clientFileDirective(filePath: string, content: string): ClientFileDirective {
@@ -6385,7 +6387,14 @@ export async function appendStepToFlow(
   step: FlowStep,
   block: RecordedBlock = "steps",
   tag?: Pick<StepPlacement, "into" | "open" | "device">
-): Promise<{ savedTo: FlowSavedTo; stepCount: number; position: number[]; flow: FlowFile }> {
+): Promise<{
+  savedTo: FlowSavedTo;
+  stepCount: number;
+  position: number[];
+  /** The step opened a new `device:` block. */
+  openedDevice: boolean;
+  flow: FlowFile;
+}> {
   const placement: StepPlacement = { block, ...tag };
   // The session's OWN key, not a fresh resolution of it: the lock this append
   // takes and the identity {@link assertSessionStillLive} checks must be the
@@ -6396,7 +6405,11 @@ export async function appendStepToFlow(
     assertSessionStillLive(session, step);
     session.lastTouchedSeq = touch();
     if (session.persist === "host") {
-      const { updated, position } = await appendStep(session.filePath, step, placement);
+      const { updated, position, openedDevice } = await appendStep(
+        session.filePath,
+        step,
+        placement
+      );
       session.flow = parseFlow(updated);
       // Count inside the lock, off the just-refreshed `session.flow`: a caller
       // reading `session.flow.steps.length` after this returns would be racing a
@@ -6406,6 +6419,7 @@ export async function appendStepToFlow(
         savedTo: session.filePath,
         stepCount: recordedCount(session.flow, block),
         position,
+        openedDevice,
         flow: session.flow,
       };
     }
@@ -6414,7 +6428,7 @@ export async function appendStepToFlow(
     // unrepresentable step, e.g. a tap with un-normalized coordinates)
     // rejects must leave it as it was, or it would poison every later append
     // and the finish itself.
-    const { flow, position } = placeStep(session.flow, step, placement);
+    const { flow, position, openedDevice } = placeStep(session.flow, step, placement);
     validateFlow(flow);
     const flowFile = serializeFlow(flow);
     session.flow = flow;
@@ -6422,6 +6436,7 @@ export async function appendStepToFlow(
       savedTo: clientFileDirective(session.filePath, flowFile),
       stepCount: recordedCount(flow, block),
       position,
+      openedDevice,
       flow,
     };
   });

@@ -467,13 +467,15 @@ function pinNote(
     devices.filter((_, i) => statusBars[i] === status).map((d) => d.id);
   const pinned = of("pinned");
   const failed = of("failed");
+  const bars = (ids: string[]) =>
+    ids.length === 1 ? `bar of ${ids[0]} is` : `bars of ${ids.join(", ")} are`;
+  const barsOf = (ids: string[]) =>
+    ids.length === 1 ? `bar of ${ids[0]}` : `bars of ${ids.join(", ")}`;
   return (
-    (pinned.length > 0
-      ? ` The status bar of ${pinned.join(", ")} is pinned until e2e-finish-recording.`
-      : "") +
+    (pinned.length > 0 ? ` The status ${bars(pinned)} pinned until e2e-finish-recording.` : "") +
     (failed.length > 0
-      ? ` The status bar of ${failed.join(", ")} could not be pinned, so a recorded snapshot ` +
-        "there sees the live clock. The next e2e-add-step `step` on it tries again."
+      ? ` The status ${barsOf(failed)} could not be pinned, so a recorded snapshot there sees ` +
+        "the live clock. The next e2e-add-step `step` on it tries again."
       : "")
   );
 }

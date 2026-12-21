@@ -678,6 +678,8 @@ export interface SavedStep {
   stepCount: number;
   /** The 1-based path of the saved entry ({@link placeStep}). */
   position: number[];
+  /** The step opened a new `device:` block. */
+  openedDevice: boolean;
   flow: FlowFile;
 }
 
@@ -724,7 +726,8 @@ function recordedFields(
 
 /**
  * Where a saved step landed: `Recorded step 2 of when block 4 (...)`, or
- * `Recorded step 3 of device block 2 (bob)`, with no period.
+ * `Recorded step 3 of device block 2 (bob)`, with no period. A step that
+ * opened its device block says so.
  */
 export function landedSentence(
   saved: SavedStep,
@@ -735,7 +738,8 @@ export function landedSentence(
   const at = sentAt(saved, plan);
   return device === undefined
     ? `Recorded ${what}${landedAt(at, tag?.at(-1))}`
-    : `Recorded ${what}${landedInDevice(at, device, tag?.at(-1))}`;
+    : `Recorded ${what}${landedInDevice(at, device, tag?.at(-1))}` +
+        (saved.openedDevice ? ", a new device block" : "");
 }
 
 /**
@@ -750,11 +754,7 @@ export function savedSentence(
   tag: readonly WhenCondition[] | undefined
 ): string {
   const { block, plan, device } = placement;
-  const landed = landedSentence(saved, placement, tag);
-  // The first entry of its device block: a step that joined a when block
-  // there has a longer path.
-  const newBlock = device !== undefined && saved.position.length === 2 && saved.position[1] === 1;
-  const where = newBlock ? `${landed}, a new device block` : landed;
+  const where = landedSentence(saved, placement, tag);
   if (!plan) {
     const list = placementList(saved.flow, block, device);
     const n = saved.position.at(-1)!;

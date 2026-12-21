@@ -1,3 +1,4 @@
+import { FAILURE_CODES, FailureError } from "@argent/registry";
 import {
   placementList,
   sameGuard,
@@ -39,6 +40,21 @@ export function planTag(
   guards: readonly WhenCondition[],
   device?: string
 ): TagPlan {
+  const platforms = device === undefined ? undefined : flow.devices?.[device]?.platform;
+  const never =
+    platforms && guards.find((g) => g.kind === "platform" && !platforms.includes(g.platform));
+  if (never) {
+    throw new FailureError(
+      `Nothing ran: devices: gives ${device} the platform ${platforms.join(", ")}, so the ` +
+        `guard ${guardLabel(never)} never holds in its block. Send the step without it.`,
+      {
+        error_code: FAILURE_CODES.TOOL_INPUT_INVALID,
+        failure_stage: "flow_when_tag_platform",
+        failure_area: "tool_server",
+        error_kind: "validation",
+      }
+    );
+  }
   const into: WhenCondition[] = [];
   let list = placementList(flow, block, device);
   for (const guard of guards) {

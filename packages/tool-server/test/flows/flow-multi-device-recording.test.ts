@@ -326,7 +326,7 @@ describe("recording a multi-device test", () => {
     );
   });
 
-  it("puts a when block inside the device block, and one for another platform does not run", async () => {
+  it("puts a when block inside the device block, and refuses a platform its device is not", async () => {
     const { registry, pokes } = mockRegistry();
     await start({ device_map: { alice: ALICE, bob: BOB } });
     await addStep(registry, ALICE, POKE);
@@ -340,15 +340,22 @@ describe("recording a multi-device test", () => {
       "Recorded step 2 of when block 1.2 (platform android) in device block 1 (alice). " +
         "It joined the block without a guard check."
     );
-    const other = await addStep(registry, BOB, POKE, { when: "platform: ios" });
-    expect(other.message).toBe(
-      "Recorded step 1 of when block 2.1 (platform ios) in device block 2 (bob). " +
-        "It did not run: see warning."
+    // `devices:` gives bob android: a block for ios could never run on it.
+    const never =
+      "Nothing ran: devices: gives bob the platform android, so the guard platform ios " +
+      "never holds in its block. Send the step without it.";
+    expect((await refusal(addStep(registry, BOB, POKE, { when: "platform: ios" }))).message).toBe(
+      never
+    );
+    expect((await refusal(echo("ios only", { udid: BOB, when: "platform: ios" }))).message).toBe(
+      never
     );
     expect(pokes()).toEqual([ALICE, ALICE, ALICE]);
 
     const finished = await finish();
-    expect(finished.notRun).toEqual(["2.1. when: platform ios (1 step)"]);
+    expect(finished.notRun).toBeUndefined();
+    // The when block counts as one step, as in a one-device recording.
+    expect(finished.message).toContain("(2 steps)");
     expect(parseFlow(await fs.readFile(file(), "utf8")).steps).toEqual([
       {
         kind: "device",
@@ -362,17 +369,6 @@ describe("recording a multi-device test", () => {
               { kind: "tool", name: "poke", args: {} },
               { kind: "tool", name: "poke", args: {} },
             ],
-          },
-        ],
-      },
-      {
-        kind: "device",
-        device: "bob",
-        steps: [
-          {
-            kind: "when",
-            condition: { kind: "platform", platform: "ios" },
-            steps: [{ kind: "tool", name: "poke", args: {} }],
           },
         ],
       },
