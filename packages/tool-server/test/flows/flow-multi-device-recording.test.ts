@@ -8,7 +8,10 @@ import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { getFailureSignal, type Registry } from "@argent/registry";
-import { flowStartRecordingTool } from "../../src/tools/flows/flow-start-recording";
+import {
+  createFlowStartRecordingTool,
+  flowStartRecordingTool,
+} from "../../src/tools/flows/flow-start-recording";
 import { createFlowAddStepTool } from "../../src/tools/flows/flow-add-step";
 import { createFlowAddScriptTool } from "../../src/tools/flows/flow-add-script";
 import { createFlowInsertEchoTool } from "../../src/tools/flows/flow-insert-echo";
@@ -347,6 +350,39 @@ describe("recording a multi-device test", () => {
     expect(pokes()).toEqual([ALICE]);
     await echo("bye", { shutdown: true, udid: ALICE });
     expect(pokes()).toEqual([ALICE, ALICE]);
+  });
+
+  it("refuses an id list-devices does not show, and one device under two spellings", async () => {
+    const { registry } = mockRegistry();
+    const tool = createFlowStartRecordingTool(registry);
+    const begin = (device_map: Record<string, string>) =>
+      tool.execute({}, { name: "chat", project_root: root, device_map });
+    expect((await refusal(begin({ alice: ALICE, bob: "nope-123" }))).message).toBe(
+      "device_map binds bob to nope-123, which list-devices does not show. Give each name a device id from list-devices."
+    );
+    expect((await refusal(begin({ alice: ALICE, bob: ALICE.toUpperCase() }))).message).toMatch(
+      /^device_map binds alice and bob to one device, emulator-5554\./
+    );
+    await expect(fs.access(file())).rejects.toThrow();
+    // An id in another case is the listed device.
+    await begin({ alice: ALICE, bob: BOB.toUpperCase() });
+    expect((await finish()).message).toContain(`Released ${ALICE}, ${BOB}`);
+  });
+
+  it("saves a tool step without its device id, and refuses one naming another device", async () => {
+    const { registry, invokeTool } = mockRegistry();
+    await start({ device_map: { alice: ALICE, bob: BOB } });
+    expect(
+      (await refusal(addStep(registry, ALICE, `{ tool: poke, args: { udid: ${BOB} } }`))).message
+    ).toBe(
+      "Nothing ran: args.udid of poke names bob, but a step acts on the device of its block, here alice. Send the step with the udid of bob."
+    );
+    await addStep(registry, ALICE, `{ tool: poke, args: { udid: ${ALICE}, n: 1 } }`);
+    expect(invokeTool.mock.calls.at(-1)?.slice(0, 2)).toEqual(["poke", { udid: ALICE, n: 1 }]);
+    await finish();
+    const yaml = await fs.readFile(file(), "utf8");
+    expect(yaml).toContain("      - tool: poke\n        args:\n          n: 1\n");
+    expect(yaml).not.toContain(ALICE);
   });
 
   it("keeps the cleanup of a fragment pending while another recording holds its device", async () => {

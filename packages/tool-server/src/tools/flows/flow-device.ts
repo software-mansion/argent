@@ -57,6 +57,17 @@ interface RawDevice {
   runtimeKind?: FlowRuntimeKind;
 }
 
+/** The id of each device `list-devices` shows. */
+export async function listedDeviceIds(
+  registry: Registry,
+  ctx: ToolContext | undefined
+): Promise<string[]> {
+  const { devices } = (await invokeSubTool(registry, ctx, "list-devices", {})) as {
+    devices: RawDevice[];
+  };
+  return devices.flatMap((d) => deviceEntryId(d) ?? []);
+}
+
 function deviceEntryId(d: RawDevice): string | undefined {
   // A remote row carries `udid` too (the `remote:`-prefixed id), not `serial`.
   // `harmony` is not auto-resolvable (`isBooted` has no arm) but may be named:

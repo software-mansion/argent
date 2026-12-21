@@ -168,7 +168,7 @@ Returns the final \`e2eTestFile\`, \`savedTo\`, step summary, any \`fragmentShut
         (notRun.length > 0
           ? `. ${notRun.length === 1 ? "1 when block" : `${notRun.length} when blocks`} did ` +
             `not run, since the guard names another platform than ` +
-            `${typeof platform === "string" ? platform : "its device's"} (see notRun). ` +
+            `${typeof platform === "string" ? platform : "the device of its block"} (see notRun). ` +
             `Replay the e2e test on a device of that platform before you call it done`
           : "") +
         (devices.length > 0 ? `. Released ${devices.join(", ")}` : ""),

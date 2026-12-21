@@ -63,7 +63,7 @@ export function createFlowInsertEchoTool(registry: Registry): ToolDefinition<Par
       id: "e2e-add-echo",
       description: `Record an echo step in the e2e test named by \`name\` + \`project_root\`. Echo steps print a message when the e2e test is replayed, useful as labels between tool calls.
 Use when you want to annotate a recorded e2e test with a human-readable label or checkpoint message; pass \`shutdown: true\` to label its shutdown steps.
-Returns { message, stepCount, savedTo }. Fails if that e2e test has no recording in progress, if \`udid\` names a device the recording does not hold, or if \`when\` opens a block whose guard does not hold.`,
+Returns { message, stepCount, savedTo }. Fails if that e2e test has no recording in progress, if \`udid\` names a device not in the recording, or if \`when\` opens a block whose guard does not hold.`,
       zodSchema,
       fileInputs: PROJECT_ROOT_INPUT,
       aliases: ["flow-add-echo"],

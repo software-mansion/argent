@@ -13,7 +13,7 @@ import {
 } from "@argent/registry";
 import type { DescribeTreeData } from "../describe/contract";
 import { withKeyedLock } from "../../utils/keyed-lock";
-import { deviceClaims, type EndCall } from "../../utils/device-claims";
+import { claimKey, deviceClaims, type EndCall } from "../../utils/device-claims";
 import { sleepOrAbort } from "../../utils/timing";
 import {
   MAX_BLOCK_DEPTH,
@@ -47,7 +47,8 @@ import {
   type WhenCondition,
 } from "./flow-utils";
 import { settleTree, type SelectorResolution } from "./flow-actions";
-import { assertDeviceMeetsRequires, resolveFlowDevice } from "./flow-device";
+import { assertDeviceMeetsRequires, resolveFlowDevice, stripDeviceKeys } from "./flow-device";
+import { DEVICE_BIND_KEYS } from "./flow-device-keys";
 import { walkSteps } from "./flow-preflight";
 import {
   assertUploadSelfContained,
@@ -338,6 +339,18 @@ function whenGuards(steps: readonly FlowStep[]): WhenCondition[] {
   );
 }
 
+/** The `tool:` steps of `step`, in its `when:` blocks too. */
+function toolSteps(step: FlowStep): Extract<FlowStep, { kind: "tool" }>[] {
+  if (step.kind === "tool") return [step];
+  return step.kind === "when" ? step.steps.flatMap(toolSteps) : [];
+}
+
+/** `step` without the device ids its `tool:` steps name: a replay binds the device of the block. */
+function withoutDeviceIds(step: FlowStep): FlowStep {
+  if (step.kind === "tool") return { ...step, args: stripDeviceKeys(step.args) };
+  return step.kind === "when" ? { ...step, steps: step.steps.map(withoutDeviceIds) } : step;
+}
+
 const NEEDS_UDID =
   "Nothing ran. A when tag in a multi-device recording needs the udid of the device whose block the step goes into.";
 
@@ -365,6 +378,25 @@ export async function checkRecorderCall(
   if (!session.lanes) return;
   const device = call.udid === undefined ? undefined : boundRun(session, call.udid);
   if (call.guards && !device?.name) throw refusedStep(NEEDS_UDID, "flow_when_tag_device");
+  for (const tool of call.step && device?.name ? toolSteps(call.step) : []) {
+    for (const key of DEVICE_BIND_KEYS) {
+      const id = tool.args[key];
+      const other =
+        typeof id === "string"
+          ? [...session.lanes.values()].find(
+              (lane) =>
+                lane !== device!.holder && claimKey(lane.runner.state.device.id) === claimKey(id)
+            )
+          : undefined;
+      if (other) {
+        throw refusedStep(
+          `Nothing ran: args.${key} of ${tool.name} names ${other.name}, but a step acts on the ` +
+            `device of its block, here ${device!.name}. Send the step with the udid of ${other.name}.`,
+          "flow_step_device_arg"
+        );
+      }
+    }
+  }
   // The guards of the tag, and of a `when:` block written in a step line.
   const guards = [...(call.guards ?? []), ...(call.step ? whenGuards([call.step]) : [])];
   if (device?.name && guards.length > 0) {
@@ -512,6 +544,8 @@ export async function addStepLine(
       guards: params.when,
       step: params.step,
     });
+    // The file names no device: a step acts on the device of its block.
+    const line = session.lanes ? withoutDeviceIds(params.step) : params.step;
     const platform = authoringPlatform(run.device.platform);
     // A tagged step reads its block off the file, where the step lines before
     // it left it.
@@ -520,13 +554,13 @@ export async function addStepLine(
     const at: Placement = { block, plan, device: name };
     // The step that runs and is saved: in the blocks it opens, whose guards
     // the run checks, as a replay does.
-    const step = plan ? wrapInBlocks(plan.open, [params.step])[0]! : params.step;
+    const step = plan ? wrapInBlocks(plan.open, [line])[0]! : line;
     // Before the step runs, against the file as the step lines before this
     // one left it: a launch that the file would refuse (an e2e test with an
     // executionPrerequisite) fails here, not after the app restarted.
     validateFlow(placeStep(flow, step, { block, ...plan, device: name }).flow);
     const otherGuard = plan && notRunGuard(plan, platform);
-    if (otherGuard) return saveNotRun(session, params.step, step, { ...at, plan }, platform);
+    if (otherGuard) return saveNotRun(session, line, step, { ...at, plan }, platform);
     await retakeDevices(session, holder, ctx);
     stepLineRan(holder);
 
@@ -667,7 +701,7 @@ export async function addStepLine(
     if (tree.note) message.push(tree.note);
     return {
       message: [...message, ...notes].join(" "),
-      ...(saved ? recordedFields(params.step, saved, at) : {}),
+      ...(saved ? recordedFields(line, saved, at) : {}),
       // What a `tool:` step's tool answered: a capture start says how long it holds the device.
       // Also for a step that failed: an unmet wait names its near misses.
       // The step's report follows the markers of the blocks its tag opened.
