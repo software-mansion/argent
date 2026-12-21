@@ -17,6 +17,16 @@ export interface WebDriverHubError {
   message: string;
 }
 
+/** A device a cloud holds for one session. */
+export interface WebDriverReservation {
+  /** Resolves to the device's own WebDriver endpoint once the device is ready. */
+  ready(signal: AbortSignal): Promise<WebDriverHub>;
+  /** Whether the cloud ended the reservation, e.g. after its idle timeout. */
+  ended(): Promise<boolean>;
+  /** Gives the device back, which also ends the session on it. */
+  release(): Promise<void>;
+}
+
 /**
  * One place that hands out devices over WebDriver: a self-hosted Appium server
  * or a device cloud. Everything else (sessions, keepalive, the tools) is
@@ -33,7 +43,10 @@ export interface WebDriverProvider {
   readonly name: string;
   /** What the user sets to use this provider, for the error when it is not set up. */
   readonly setupHint: string;
-  /** The hub URL and credentials from config and environment, or null when not set up. */
+  /**
+   * The hub URL and credentials from config and environment, or null when not set up.
+   * With `reserveDevice`, `url` only names the account or project: no command goes there.
+   */
   hub(): WebDriverHub | null;
   /**
    * The capabilities the user configured for every session, merged under the
@@ -87,6 +100,15 @@ export interface WebDriverProvider {
    * `invalid session id`. Argent then forgets the device, as for that error.
    */
   isSessionGone?(answer: WebDriverHubError): boolean;
+  /**
+   * For a cloud without a shared hub: reserves a device for the capabilities
+   * `prepareCapabilities` takes. Argent releases what this returns.
+   */
+  reserveDevice?(
+    hub: WebDriverHub,
+    capabilities: Capabilities,
+    signal: AbortSignal
+  ): Promise<WebDriverReservation>;
   /** Links to the session's page, video and logs, when the hub has them. */
   sessionLinks?(hub: WebDriverHub, sessionId: string): Promise<WebDriverSessionLinks>;
 }

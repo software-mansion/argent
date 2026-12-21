@@ -1,12 +1,12 @@
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { WebDriverProvider, WebDriverReservation } from "../src/utils/webdriver/provider";
 import {
+  listWebDriverDevices,
   openWebDriverSession,
   releaseAllWebDriverDevices,
   releaseWebDriverDevice,
   webDriverCommand,
 } from "../src/utils/webdriver/sessions";
-import type { Capabilities } from "../src/utils/webdriver/wire";
 
 const wire = vi.hoisted(() => ({
   newSession: vi.fn(),
@@ -17,94 +17,106 @@ vi.mock("../src/utils/webdriver/wire", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../src/utils/webdriver/wire")>()),
   newSession: wire.newSession,
   wireCommand: wire.wireCommand,
-  hubError: (err: unknown) => (err as { answer?: unknown }).answer ?? null,
 }));
 
-const API = { url: "http://cloud.test", headers: {} };
+const DEVICE_HUB = { url: "http://device.test/wd/hub", headers: {} };
 
-function reservation(
-  release: () => Promise<void>,
-  ended?: () => Promise<boolean>
-): WebDriverReservation {
+function reservation(overrides: Partial<WebDriverReservation> = {}) {
   return {
-    hub: { url: "http://device.test/wd/hub", headers: {} },
-    capabilities: { platformName: "Android" },
-    release,
-    ...(ended ? { ended } : {}),
+    ready: async () => DEVICE_HUB,
+    ended: async () => false,
+    release: vi.fn(async () => {}),
+    ...overrides,
   };
 }
 
-function cloud(reserveDevice: WebDriverProvider["reserveDevice"]): WebDriverProvider {
+function cloud(reserved: WebDriverReservation): WebDriverProvider {
   return {
     id: "cloud",
     name: "Test cloud",
     setupHint: "Set TEST_CLOUD_KEY.",
-    hub: () => API,
+    hub: () => ({ url: "project", headers: {} }),
     defaultCapabilities: () => ({ platformName: "Android" }),
-    prepareCapabilities: (capabilities: Capabilities) => capabilities,
+    prepareCapabilities: (capabilities) => capabilities,
     idleTimeoutSeconds: () => 300,
-    reserveDevice,
+    reserveDevice: async () => reserved,
   };
 }
 
-describe("WebDriver commands on a reserved device", () => {
-  it("asks the cloud whether the reservation ended only when the hub gave no W3C answer", async () => {
-    wire.newSession.mockResolvedValue({ sessionId: "open", capabilities: {} });
+function open(reserved: WebDriverReservation, signal?: AbortSignal) {
+  return openWebDriverSession({ provider: cloud(reserved), capabilities: {}, signal });
+}
+
+beforeEach(() => {
+  wire.newSession.mockReset().mockResolvedValue({ sessionId: "open", capabilities: {} });
+  wire.wireCommand.mockReset().mockResolvedValue(null);
+});
+
+describe("A failed command on a reserved device", () => {
+  it("forgets the device only when the cloud ended the reservation", async () => {
     const ended = vi.fn(async () => false);
-    const device = await openWebDriverSession({
-      provider: cloud(async () => reservation(async () => {}, ended)),
-      capabilities: {},
-    });
-    const answer = (status: number, error: string) => ({
-      answer: { status, error, message: error },
-    });
+    const device = await open(reservation({ ended }));
+    wire.wireCommand.mockRejectedValue(new Error("Forbidden"));
 
-    wire.wireCommand.mockRejectedValueOnce(answer(404, "no such element"));
-    await expect(webDriverCommand(device, "POST", "/element")).rejects.toBeDefined();
-    expect(ended).not.toHaveBeenCalled();
+    await expect(webDriverCommand(device, "GET", "/source")).rejects.toThrow("Forbidden");
+    expect(listWebDriverDevices()).toEqual([device]);
 
-    wire.wireCommand.mockRejectedValueOnce(answer(403, "http 403"));
-    await expect(webDriverCommand(device, "POST", "/element")).rejects.toBeDefined();
-    expect(ended).toHaveBeenCalledTimes(1);
-
-    await releaseWebDriverDevice(device.id);
+    ended.mockResolvedValue(true);
+    await expect(webDriverCommand(device, "GET", "/source")).rejects.toThrow(
+      /No WebDriver session is open/
+    );
+    expect(listWebDriverDevices()).toEqual([]);
   });
 });
 
-describe("WebDriver shutdown with reserved devices", () => {
-  it("gives back open and still preparing devices without waiting for the hub", async () => {
-    wire.newSession.mockResolvedValue({ sessionId: "open", capabilities: {} });
-    wire.wireCommand.mockReturnValue(new Promise(() => {}));
-    const releaseOpen = vi.fn(async () => {});
-    const releasePreparing = vi.fn(async () => {});
-    let preparing!: AbortSignal;
-    const reserveDevice = vi
-      .fn<NonNullable<WebDriverProvider["reserveDevice"]>>()
-      .mockResolvedValueOnce(reservation(releaseOpen))
-      .mockImplementationOnce(async (_hub, _capabilities, signal) => {
-        preparing = signal;
-        await new Promise((resolve) => signal.addEventListener("abort", resolve));
-        await releasePreparing();
-        throw new Error("canceled");
-      });
-    const provider = cloud(reserveDevice);
-    await openWebDriverSession({ provider, capabilities: {} });
-    const boot = openWebDriverSession({ provider, capabilities: {} });
-    await vi.waitFor(() => expect(reserveDevice).toHaveBeenCalledTimes(2));
+describe("Giving a reserved device back", () => {
+  it("on release-device", async () => {
+    const reserved = reservation();
+    const device = await open(reserved);
+
+    await releaseWebDriverDevice(device.id);
+
+    expect(reserved.release).toHaveBeenCalledTimes(1);
+  });
+
+  it("when the session does not open", async () => {
+    const reserved = reservation();
+    wire.newSession.mockRejectedValue(new Error("no automation server"));
+
+    await expect(open(reserved)).rejects.toThrow("no automation server");
+
+    expect(reserved.release).toHaveBeenCalledTimes(1);
+  });
+
+  it("when the call is canceled while the session opens, without waiting for the hub", async () => {
+    const reserved = reservation();
+    const controller = new AbortController();
+    wire.newSession.mockReturnValue(new Promise(() => {}));
+    const boot = open(reserved, controller.signal);
+    await vi.waitFor(() => expect(wire.newSession).toHaveBeenCalled());
+
+    controller.abort(new Error("canceled"));
+
+    await expect(boot).rejects.toThrow("canceled");
+    expect(reserved.release).toHaveBeenCalledTimes(1);
+  });
+
+  it("when the tool-server stops, open or still preparing", async () => {
+    const opened = reservation();
+    await open(opened);
+    const ready = vi.fn<WebDriverReservation["ready"]>(
+      (signal) =>
+        new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason)))
+    );
+    const preparing = reservation({ ready });
+    const boot = open(preparing);
+    await vi.waitFor(() => expect(ready).toHaveBeenCalled());
 
     const shutdown = releaseAllWebDriverDevices();
 
     await expect(boot).rejects.toThrow(/stopping/);
     await shutdown;
-    expect(preparing.aborted).toBe(true);
-    expect(releaseOpen).toHaveBeenCalled();
-    expect(releasePreparing).toHaveBeenCalled();
-    expect(wire.wireCommand).not.toHaveBeenCalledWith(
-      expect.anything(),
-      "DELETE",
-      expect.anything(),
-      undefined,
-      expect.anything()
-    );
+    expect(opened.release).toHaveBeenCalledTimes(1);
+    expect(preparing.release).toHaveBeenCalledTimes(1);
   });
 });

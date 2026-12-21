@@ -43,16 +43,22 @@ Ask the agent to open a device on AWS Device Farm, for example with these capabi
 }
 ```
 
-`appium:deviceName` is the device name that Device Farm shows. For an iPhone, use `"platformName": "iOS"` and `"appium:automationName": "XCUITest"`.
+`appium:deviceName` is the device name that Device Farm shows. Add `appium:platformVersion` to choose the version of the system. For an iPhone, use `"platformName": "iOS"` and `"appium:automationName": "XCUITest"`. Argent opens physical devices only.
 
 Device Farm can take several minutes to prepare the device. If your MCP client stops a tool call after a time limit, set the limit to 15 minutes. In Claude Code, set `MCP_TOOL_TIMEOUT=900000`.
 
 ## Use your app
 
-Set `appium:app` to the absolute path of an `.apk` file or a signed `.ipa` file on your computer. Argent uploads it to your project, and Device Farm installs it on the device.
+Set `appium:app` to the absolute path of an `.apk` file, or of an `.ipa` file built for real iPhones, on your computer. Argent uploads it to your project, and Device Farm installs it on the device.
 
 ## Limits
 
 The agent uses the same tools as on an [Appium server](/docs/integrations/appium#what-the-agent-can-do), with the same limits.
 
-Ask the agent to release the device, or stop the tool-server. Device Farm counts device minutes until then. If the tool-server stops without releasing the device, for example after a crash, Device Farm ends the session after 5 minutes without activity and counts those minutes. If `release-device` reports that Device Farm did not stop the session, stop it in the Device Farm console.
+Device Farm ends each session after 150 minutes. The agent must then open a device again.
+
+## Release the device
+
+Ask the agent to release the device, or stop the tool-server. Device Farm counts device minutes until then.
+
+If nobody releases the device, Device Farm ends the session about 20 minutes after the last tool call. After a crash of the tool-server, it ends the session after 5 minutes. If `release-device` reports a failure, run the command that the message shows.
