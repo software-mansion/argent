@@ -909,7 +909,8 @@ const APP_ENDED_NOTE =
 // Measured on two Mac apps that argent drove: each check held up taps and describe for about
 // 10 s, and the report showed hangs of 11 to 14 s where the app did no heavy work. The same
 // actions under the Time Profiler template showed no hang, and that template still found a
-// 1.5 s and a 2 s hang of the app. On an iOS 27.1 simulator, one check showed as a 3.1 s hang.
+// 1.5 s and a 2 s hang of the app. On an iOS 27.0 simulator, about half of the 45 s
+// recordings showed a check as a hang of 1 to 6 s, or stretched a real one.
 const LEAK_CHECK_HANG_NOTE =
   "Instruments pauses the app for up to several seconds while it checks for leaks, about " +
   "every 11 s. A hang, mainly one that began at a tap or a describe, can be this pause and not " +
@@ -962,9 +963,9 @@ function shortLeakRecordingNote(recordedMs: number): string {
 
 /**
  * Whether a leaks export holds the trace's Leaks detail, also when it has no row.
- * Measured on a Mac app with `template_path: "Time Profiler"`, which has no Leaks
- * instrument: the xctrace of Xcode 26.6 exports `<trace-query-result>` with no node
- * in it and exits 0. The xctrace of Xcode 27.2 fails that export.
+ * Measured with `template_path: "Time Profiler"`, which has no Leaks instrument: the
+ * xctrace of Xcode 26.6 (Mac app) and 27.1 (iOS simulator) exports `<trace-query-result>`
+ * with no node in it and exits 0. The xctrace of Xcode 27.2 fails that export.
  */
 async function leaksDetailExported(filePath: string): Promise<boolean> {
   try {
@@ -1044,13 +1045,11 @@ export async function analyzeNativeProfilerIos(
   // has the Leaks instrument exports an empty table when nothing leaked. The
   // all-processes fallback records the built-in Time Profiler template, which
   // has none. A leaks file that stop wrote but is now gone or unreadable is no
-  // leak data either. On a Mac app, so is a leaks export with no Leaks detail in it.
+  // leak data either, and so is a leaks export with no Leaks detail in it.
   const leaksRecorded =
     api.exportedFiles.leaks != null &&
     !leaksMissing &&
-    (api.platform !== "macos" ||
-      memoryLeaks.length > 0 ||
-      (await leaksDetailExported(api.exportedFiles.leaks)));
+    (memoryLeaks.length > 0 || (await leaksDetailExported(api.exportedFiles.leaks)));
 
   api.parsedData = {
     cpuSamples,

@@ -71,6 +71,7 @@ afterEach(async () => {
 const SESSION_ID = "20261030-120000";
 const EMPTY_HANGS_TABLE =
   '<trace-query-result><node><schema name="potential-hangs"/></node></trace-query-result>';
+const EMPTY_LEAKS_TABLE = "<trace-query-result><node></node></trace-query-result>";
 
 function leakStacks(api: NativeProfilerSessionApi): Promise<string> {
   return profilerStackQueryTool.execute({ session: api } as never, {
@@ -188,7 +189,7 @@ describe("iOS reports when no leak data was recorded", () => {
 
   it("analyze keeps the all-clear wording when the leaks table was exported", async () => {
     const leaks = path.join(dir, "raw_leaks.xml");
-    await fs.writeFile(leaks, "");
+    await fs.writeFile(leaks, EMPTY_LEAKS_TABLE);
     const api = await buildIosSession(leaks);
     const res = await analyzeNativeProfilerIos(api);
 
@@ -256,7 +257,7 @@ describe("iOS reports when no leak data was recorded", () => {
     expect(out).not.toContain("No memory leaks detected");
 
     const leaks = path.join(dir, "raw_leaks.xml");
-    await fs.writeFile(leaks, "");
+    await fs.writeFile(leaks, EMPTY_LEAKS_TABLE);
     const recorded = await buildIosSession(leaks);
     await analyzeNativeProfilerIos(recorded);
     expect(await leakStacks(recorded)).toContain("No memory leaks detected");
