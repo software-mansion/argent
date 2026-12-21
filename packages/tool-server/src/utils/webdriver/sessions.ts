@@ -14,6 +14,7 @@ import {
   hubError,
   isAuthRejected,
   isSessionGone,
+  networkReason,
   newSession,
   wireCommand,
   type Capabilities,
@@ -205,7 +206,7 @@ async function uploadApp(
     }
     if (err instanceof FailureError || signal?.aborted) throw err;
     throw failure(
-      `Uploading ${path} to ${provider.name} failed: ${errorMessage(err)}`,
+      `Uploading ${path} to ${provider.name} failed: ${networkReason(err)}`,
       FAILURE_CODES.WEBDRIVER_APP_UPLOAD_FAILED,
       "webdriver_app_upload"
     );
