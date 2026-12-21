@@ -243,16 +243,14 @@ export const CONFIG_SCHEMA: readonly ConfigDefinition[] = [
   {
     key: "browserstack.capabilities",
     description:
-      "Capabilities sent with every `webdriver:browserstack` session on BrowserStack App " +
-      "Automate, such as `platformName` and `bstack:options` with `deviceName` and " +
-      "`osVersion`. The capabilities `boot-device` passes win key by key, also inside " +
-      "`bstack:options`. Credentials come from `BROWSERSTACK_USERNAME` and " +
-      "`BROWSERSTACK_ACCESS_KEY` in the tool-server's environment.",
+      "Capabilities sent with every `webdriver:browserstack` session, such as `platformName`, " +
+      "`appium:deviceName`, and `appium:platformVersion`. The capabilities `boot-device` passes " +
+      "win key by key, also inside `bstack:options`.",
     scopes: ["project", "global"],
     parse: asPlainObject,
     expected: "a JSON object",
     merge: "prioritize-local",
-    example: '{"platformName":"Android","bstack:options":{"deviceName":"Google Pixel 8"}}',
+    example: '{"platformName":"Android","appium:deviceName":"Google Pixel 8"}',
   },
   {
     key: "recordings.directory",

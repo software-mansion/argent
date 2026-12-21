@@ -312,18 +312,6 @@ export function getAppiumCapabilities(
   return typeof value === "object" && value !== null ? (value as Record<string, unknown>) : null;
 }
 
-export interface BrowserStackCredentials {
-  userName: string;
-  accessKey: string;
-}
-
-/** `BROWSERSTACK_USERNAME` and `BROWSERSTACK_ACCESS_KEY`, or null when either is unset. */
-export function getBrowserStackCredentials(): BrowserStackCredentials | null {
-  const userName = process.env.BROWSERSTACK_USERNAME?.trim();
-  const accessKey = process.env.BROWSERSTACK_ACCESS_KEY?.trim();
-  return userName && accessKey ? { userName, accessKey } : null;
-}
-
 /** The `browserstack.capabilities` object, or null when unset. */
 export function getBrowserStackCapabilities(
   options: ConfigPathOptions = {}

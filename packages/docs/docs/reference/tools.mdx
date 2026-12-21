@@ -52,7 +52,7 @@ Run `argent tools` to list them from the terminal, `argent tools describe <name>
 - Without a catalog, `list-devices` shows one generic entry (`udid: "argent-cloud:android"`) while no hosted Android emulator runs.
 - A running Argent Cloud Android emulator has kind `device`, `cloud: true`, `instanceId`, optional `config`, and `foldable: true` when foldable.
 - A Chromium app has kind `app`. An iOS simulator, local or remote, has kind `simulator`.
-- An Appium server has platform `webdriver`, kind `hub`, and `udid` set to `webdriver:appium`. A device that `boot-device` opened on the server has platform `webdriver`, kind `device`, state `connected`, `os` (`android` or `ios`), and `sessionId`.
+- A WebDriver hub (an Appium server or a device cloud) has platform `webdriver`, kind `hub`, and `udid` set to `webdriver:<hub>`, such as `webdriver:appium`. A device that `boot-device` opened on the hub has platform `webdriver`, kind `device`, state `connected`, `os` (`android` or `ios`), and `sessionId`.
 
 `notes` is a list of short texts for the agent. Each note applies only to this call:
 
@@ -149,13 +149,13 @@ On Argent Cloud Android, `boot-device` reserves or reuses a hosted emulator when
 
 Argent keeps one hosted Android emulator per distinct configuration, up to your plan limit, and reports the resolved configuration in `cloud.config`. Passing `force: true` replaces only the matching emulator.
 
-On a WebDriver hub (an Appium server or a device cloud such as BrowserStack), `boot-device` opens a session when `udid` is the `webdriver:<hub>` entry of `list-devices`, for example `webdriver:appium`. It returns the device id (`webdriver-<hub>-<suffix>`) that the other tools take:
+On a WebDriver hub, `boot-device` opens a session when `udid` is `webdriver:<hub>`. It returns the device id (`webdriver-<hub>-<suffix>`) that the other tools take:
 
-| `boot-device` parameter | Description                                                                                                                                                                                                                                                                                                                                 |
-| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `capabilities`          | Appium capabilities for the session, as an object. A capability here replaces the capability with the same name in the configured capabilities of the hub, for example [`appium.capabilities`](/docs/reference/configuration#available-keys), also inside a `<vendor>:options` object. The session needs `platformName`, `Android` or `iOS` |
+| `boot-device` parameter | Description                                                                                                                                                                                                                                                                                              |
+| ----------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `capabilities`          | Appium capabilities for the session, as an object. A capability here replaces the capability with the same name in the [configured capabilities](/docs/reference/configuration#available-keys) of the hub, also inside a `<vendor>:options` object. The session needs `platformName`, `Android` or `iOS` |
 
-`boot-device` refuses `capabilities` for every other `udid`. See [Appium](/docs/integrations/appium) for the tools that work on these devices, and [BrowserStack](/docs/integrations/browserstack) for BrowserStack App Automate.
+`boot-device` refuses `capabilities` for every other `udid`. See [Appium](/docs/integrations/appium) for the tools that work on these devices.
 
 On Android, `boot-device` accepts two parameters that let several emulators run one AVD at the same time (for example, one emulator per agent):
 
