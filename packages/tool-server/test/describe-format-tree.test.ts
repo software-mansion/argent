@@ -2011,3 +2011,74 @@ describe("formatDescribeTree", () => {
     });
   });
 });
+
+describe("formatDescribeTree with an Android software keyboard", () => {
+  const key = (label: string, index: number, attrs = "") =>
+    `<node class="android.widget.FrameLayout" content-desc="${label}" clickable="true" ${attrs} bounds="[${index * 100},1700][${index * 100 + 100},1900]" />`;
+  const dump = (keyboardRoot: string, keys: string) => `<hierarchy rotation="0">
+  <node class="android.widget.FrameLayout" ${keyboardRoot} bounds="[0,1500][1080,2400]">${keys}</node>
+  <node class="android.widget.FrameLayout" package="com.example" window-type="1" bounds="[0,0][1080,2400]">
+    <node class="android.widget.EditText" package="com.example" text="Ada" focused="true" bounds="[0,200][1080,320]" />
+  </node>
+</hierarchy>`;
+  const letters = [..."qwertyuiop"].map((letter, i) => key(letter, i)).join("");
+  const render = (xml: string, raw?: boolean) =>
+    elementLines(
+      formatDescribeTree(parseUiAutomatorDump(xml, 1080, 2400), { source: "android-devtools", raw })
+    );
+
+  it("prints the input method window as one line and its action key", () => {
+    const action = key(
+      "Terminé",
+      8,
+      'resource-id="com.google.android.inputmethod.latin:id/key_pos_ime_action"'
+    );
+
+    expect(render(dump('package="com.example.ime" window-type="2"', letters + action))).toEqual([
+      "  [software keyboard visible (0,0.708,0.926,0.083) — use `keyboard` tool]",
+      '  FrameLayout "Terminé" id="com.google.android.inputmethod.latin:id/key_pos_ime_action" [clickable] @(0.787,0.75)',
+      '  TextField "Ada" [focused] @(0.5,0.108)',
+    ]);
+  });
+
+  it("finds the action key of another keyboard by its label", () => {
+    const out = render(
+      dump('package="com.example.ime" window-type="2"', letters + key("Search", 8))
+    );
+
+    expect(out).toContain('  FrameLayout "Search" [clickable] @(0.787,0.75)');
+    expect(out.join("\n")).not.toContain('"q"');
+  });
+
+  it.each([
+    ["an app window with a keyboard package", 'package="com.example.keyboard" window-type="1"'],
+    ["a window of unknown type", 'package="com.google.android.inputmethod.latin"'],
+  ])("prints every key of %s", (_name, root) => {
+    expect(render(dump(root, letters)).filter((l) => l.includes("[clickable]"))).toHaveLength(10);
+  });
+
+  it("folds a keyboard that reports a focused key beside the focused field, as Gboard does", () => {
+    const keys = key("Use voice typing", 9, 'focused="true"') + letters;
+    const out = render(dump('package="com.example.ime" window-type="2"', keys)).join("\n");
+
+    expect(out).toContain("software keyboard visible");
+    expect(out).not.toContain('"q"');
+  });
+
+  it("prints an input method that shows no character keys in full", () => {
+    const picker = key("Password for example.com", 0) + key("Open vault", 3);
+    const out = render(dump('package="com.example.passwords" window-type="2"', picker));
+
+    expect(out.join("\n")).toContain('"Password for example.com"');
+  });
+
+  it("prints every key with raw", () => {
+    const out = formatDescribeTree(
+      parseUiAutomatorDump(dump('package="com.example.ime" window-type="2"', letters), 1080, 2400),
+      { source: "android-devtools", raw: true }
+    );
+
+    expect(out).toContain('"q"');
+    expect(out).not.toContain("software keyboard visible");
+  });
+});

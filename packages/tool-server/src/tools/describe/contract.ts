@@ -106,6 +106,10 @@ export interface DescribeNode {
   // the e2e conditions do not see it. Set by the e2e runner's tree adapters only; the
   // describe tool leaves it unset.
   keyboard?: boolean;
+  // A top element of an Android input method window. The tree text prints a
+  // letter or number keyboard as one line; selectors still match every key.
+  // Set by the Android describe parser only.
+  inputMethodWindow?: boolean;
   // An element of a notification banner over the app (iOS simulator). An e2e
   // action takes an app element before it, also when it matches more exactly;
   // the e2e conditions see it. Set by the e2e runner's tree adapters only.
@@ -182,6 +186,7 @@ export const describeNodeSchema: z.ZodType<DescribeNode> = z.lazy(() =>
       selected: z.boolean().optional(),
       layer: z.number().int().nonnegative().optional(),
       keyboard: z.boolean().optional(),
+      inputMethodWindow: z.boolean().optional(),
       banner: z.boolean().optional(),
       cutInside: z.boolean().optional(),
       coveredBy: z.string().min(1).optional(),

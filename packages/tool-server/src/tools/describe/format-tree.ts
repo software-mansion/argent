@@ -517,6 +517,11 @@ function matchingKeyboardMarker(n: DescribeNode, markers: ReadonlySet<string>): 
   return idNorm && markers.has(idNorm) ? idNorm : undefined;
 }
 
+function keyboardSummaryLine(keys: readonly DescribeNode[]): string {
+  const frame = fmtFrame(unionFrame(keys.map((n) => n.frame)));
+  return `  [software keyboard visible ${frame} — use \`keyboard\` tool]`;
+}
+
 /**
  * Collapses the character and modifier keys of an iOS system software keyboard
  * (any script, plus the digit and symbol pages) into a single summary line with
@@ -631,13 +636,12 @@ function collapseSoftwareKeyboard(
     (isBandKey(n) && matchingKeyboardMarker(n, KEYBOARD_UTILITY_MARKERS) !== undefined);
 
   const collapsed = new Set(nodes.filter(isCollapsedKey));
-  const keyboardFrame = fmtFrame(unionFrame([...collapsed].map((n) => n.frame)));
   const lines: string[] = [];
   let insertedSummary = false;
   for (const n of nodes) {
     if (collapsed.has(n)) {
       if (!insertedSummary) {
-        lines.push(`  [software keyboard visible ${keyboardFrame} — use \`keyboard\` tool]`);
+        lines.push(keyboardSummaryLine([...collapsed]));
         insertedSummary = true;
       }
       continue;
@@ -645,6 +649,46 @@ function collapseSoftwareKeyboard(
     lines.push(formatNode(n));
   }
   return lines;
+}
+
+const ANDROID_MIN_CHARACTER_KEYS = 8;
+const GBOARD_ACTION_KEY_ID = /:id\/key_pos_ime_action$/;
+const ANDROID_ACTION_KEY_LABELS = new Set([
+  "enter",
+  "return",
+  "search",
+  "go",
+  "done",
+  "next",
+  "send",
+]);
+
+function flattenNodes(roots: readonly DescribeNode[]): DescribeNode[] {
+  const out: DescribeNode[] = [];
+  const stack = roots.slice().reverse();
+  while (stack.length > 0) {
+    const node = stack.pop()!;
+    out.push(node);
+    stack.push(...node.children.slice().reverse());
+  }
+  return out;
+}
+
+/**
+ * The summary line and action key that stand for an Android keyboard, or
+ * undefined to print the window in full: an input method without character keys
+ * (voice input, a password picker).
+ */
+function summarizeAndroidKeyboard(
+  windowRoots: readonly DescribeNode[]
+): { summary: string; actionKey: DescribeNode | undefined } | undefined {
+  const nodes = flattenNodes(windowRoots);
+  const characterKeys = nodes.filter((n) => n.label !== undefined && isSingleCharacter(n.label));
+  if (characterKeys.length < ANDROID_MIN_CHARACTER_KEYS) return undefined;
+  const actionKey =
+    nodes.find((n) => GBOARD_ACTION_KEY_ID.test(n.identifier ?? "")) ??
+    nodes.filter((n) => ANDROID_ACTION_KEY_LABELS.has(n.label?.trim().toLowerCase() ?? "")).at(-1);
+  return { summary: keyboardSummaryLine(nodes), actionKey };
 }
 
 const FLAT_CONTROL_ROLES = new Set(["AXButton", "AXLink", "AXTextField"]);
@@ -722,8 +766,17 @@ function renderNested(
   // Start at depth 1 so body lines keep their leading two-space indent.
   type Frame = { node: DescribeNode; depth: number; parent?: DescribeNode };
   const stack: Frame[] = [];
-  for (let i = root.children.length - 1; i >= 0; i--) {
-    stack.push({ node: root.children[i]!, depth: 1 });
+  const keyboardRoots = raw ? [] : root.children.filter((n) => n.inputMethodWindow);
+  const keyboard = summarizeAndroidKeyboard(keyboardRoots);
+  if (keyboard) {
+    lines.push(keyboard.summary);
+    if (keyboard.actionKey) {
+      lines.push(formatLine({ ...keyboard.actionKey, children: [] }, 1, source, raw));
+    }
+  }
+  const printed = keyboard ? root.children.filter((n) => !n.inputMethodWindow) : root.children;
+  for (let i = printed.length - 1; i >= 0; i--) {
+    stack.push({ node: printed[i]!, depth: 1 });
   }
   while (stack.length > 0) {
     const { node, depth, parent } = stack.pop()!;

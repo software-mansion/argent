@@ -11,6 +11,8 @@ import {
 import { findAll } from "../src/utils/ui-tree-match";
 import { __resetTypedSecretsForTesting, noteTypedSecrets } from "../src/utils/typed-secrets";
 import type { DescribeNode } from "../src/tools/describe/contract";
+import { formatDescribeTree } from "../src/tools/describe/format-tree";
+import { describeAndroid } from "../src/tools/describe/platforms/android";
 import { __primeDepCacheForTests, __resetDepCacheForTests } from "../src/utils/check-deps";
 import { useAutoAdvancingClock } from "./helpers/auto-clock";
 
@@ -554,6 +556,33 @@ describe("await-ui-element tool", () => {
   });
 
   // ── Android branch ───────────────────────────────────────────────────────
+
+  it("matches a key of the open keyboard that describe folds into one line", async () => {
+    const keys = [..."qwertyuiop"].map(
+      (letter, i) =>
+        `<node class="android.widget.FrameLayout" content-desc="${letter}" resource-id="com.example.ime:id/key_${letter}" clickable="true" bounds="[${i * 100},1700][${i * 100 + 100},1900]" />`
+    );
+    const xml = `<hierarchy rotation="0"><node class="android.widget.FrameLayout" package="com.example.ime" window-type="2" bounds="[0,1500][1080,2400]">${keys.join("")}</node></hierarchy>`;
+    const android = {
+      getHierarchy: async () => ({ xml }),
+      getScreenSize: async () => ({ width: 1080, height: 2400, rotation: 0 }),
+    } as unknown as AndroidDevtoolsApi;
+    const registry = makeMockRegistry({ android });
+    const waitForKey = createAwaitUiElementTool(registry).execute(
+      {},
+      {
+        udid: ANDROID_SERIAL,
+        condition: "visible",
+        selector: { identifier: "com.example.ime:id/key_q" },
+        timeoutMs: 2000,
+        pollIntervalMs: 10,
+      }
+    );
+
+    const { tree, source } = await describeAndroid(registry, ANDROID_SERIAL, undefined, false);
+    expect(formatDescribeTree(tree, { source })).not.toContain("key_q");
+    expect((await waitForKey).success).toBe(true);
+  });
 
   it("drives the Android devtools path and matches a node", async () => {
     const xml =
