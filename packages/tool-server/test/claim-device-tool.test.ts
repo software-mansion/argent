@@ -48,6 +48,7 @@ describe("claim-device", () => {
 
   it("refuses an Argent Cloud emulator", async () => {
     await expect(call({ udid: "argent-cloud:android" })).rejects.toThrow(/Argent Cloud emulator/);
+    await expect(call({ udid: "genymotion:recipe" })).rejects.toThrow(/not a running device/);
   });
 
   it("matches a listed device in any letter case and reports the hold it keeps", async () => {
