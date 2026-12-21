@@ -118,9 +118,11 @@ async function uploadApp(
   return poll(processed, "AWS Device Farm did not process the app within 15 minutes.", signal);
 }
 
-function matches(device: Device, name: unknown, version: unknown): boolean {
+type Wanted = string | number | undefined;
+
+function matches(device: Device, name: Wanted, version: Wanted): boolean {
   const sameName = !name || device.name?.toLowerCase() === String(name).toLowerCase();
-  return sameName && (!version || `${device.os}.`.startsWith(`${String(version)}.`));
+  return sameName && (!version || `${device.os}.`.startsWith(`${version}.`));
 }
 
 /** The ARN of a free real device for `appium:deviceName` and `appium:platformVersion`. */
@@ -149,8 +151,8 @@ async function pickDevice(
   const free = ["HIGHLY_AVAILABLE", "AVAILABLE"].flatMap((availability) =>
     devices.filter((device) => device.availability === availability)
   );
-  const name = capabilities[DEVICE_NAME];
-  const version = capabilities[PLATFORM_VERSION];
+  const name = capabilities[DEVICE_NAME] as Wanted;
+  const version = capabilities[PLATFORM_VERSION] as Wanted;
   const picked = free.find((device) => matches(device, name, version));
   if (picked) return picked.arn!;
   const names = [...new Set(free.map((device) => `${device.name} (${device.os})`))];

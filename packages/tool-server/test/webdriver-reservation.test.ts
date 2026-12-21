@@ -106,7 +106,9 @@ describe("Giving a reserved device back", () => {
     await open(opened);
     const ready = vi.fn<WebDriverReservation["ready"]>(
       (signal) =>
-        new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason)))
+        new Promise((_, reject) =>
+          signal.addEventListener("abort", () => reject(signal.reason as Error))
+        )
     );
     const preparing = reservation({ ready });
     const boot = open(preparing);
