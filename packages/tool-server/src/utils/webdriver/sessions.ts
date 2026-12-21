@@ -25,7 +25,7 @@ const DEFAULT_NEW_SESSION_TIMEOUT_S = 10 * 60;
 const COMMAND_TIMEOUT_MS = 90_000;
 const RELEASE_TIMEOUT_MS = 15_000;
 /** Past this long without a tool call, Argent stops keeping the session alive and the hub's idle timeout ends it. */
-const KEEP_ALIVE_LIMIT_MS = 30 * 60_000;
+const KEEP_ALIVE_LIMIT_MS = 15 * 60_000;
 
 export interface WebDriverDevice {
   id: string;
