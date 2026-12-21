@@ -13,6 +13,7 @@ import {
   parseWhenTag,
   recordPlain,
   recordTagged,
+  checkRecorderCall,
   recorderDevice,
   whenTagSchema,
 } from "./flow-step-line";
@@ -81,6 +82,7 @@ Returns { message, stepCount, savedTo }. Fails if that e2e test has no recording
         const guards = params.when === undefined ? undefined : parseWhenTag(params.when);
         const session = await requireRecordingSession(params.project_root, params.name);
         const device = recorderDevice(session, params.udid);
+        await checkRecorderCall(ctx, session, { udid: params.udid, guards });
         const block = params.shutdown ? "shutdown" : "steps";
         const step: FlowStep = { kind: "echo", message: params.message };
         const what = `${params.shutdown ? "Shutdown echo" : "Echo"} added to "${params.name}" e2e test`;
@@ -114,9 +116,12 @@ Returns { message, stepCount, savedTo }. Fails if that e2e test has no recording
         return { message: what, stepCount, savedTo };
       },
     },
-    // A device the recording does not hold runs nothing either.
-    async (session, params) => {
+    // A device the recording does not hold, or a tag it would refuse, runs
+    // nothing either.
+    async (session, params, ctx) => {
       if (params.udid !== undefined) recorderDevice(session, params.udid);
+      const guards = params.when === undefined ? undefined : parseWhenTag(params.when);
+      await checkRecorderCall(ctx, session, { udid: params.udid, guards });
     }
   );
   // The tag parses first, so a tag that does not parse runs nothing, not even

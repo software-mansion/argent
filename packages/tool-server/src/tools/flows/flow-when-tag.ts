@@ -40,7 +40,28 @@ export function planTag(
   guards: readonly WhenCondition[],
   device?: string
 ): TagPlan {
-  const platforms = device === undefined ? undefined : flow.devices?.[device]?.platform;
+  if (device !== undefined) assertGuardsCanHold(flow, device, guards);
+  const into: WhenCondition[] = [];
+  let list = placementList(flow, block, device);
+  for (const guard of guards) {
+    const last = list.at(-1);
+    if (last?.kind !== "when" || !sameGuard(last.condition, guard)) break;
+    into.push(guard);
+    list = last.steps;
+  }
+  return { into, open: guards.slice(into.length) };
+}
+
+/**
+ * Refuses a platform guard that the platform `devices:` gives `device` can
+ * never meet: its block would never run on that device.
+ */
+export function assertGuardsCanHold(
+  flow: FlowFile,
+  device: string,
+  guards: readonly WhenCondition[]
+): void {
+  const platforms = flow.devices?.[device]?.platform;
   const never =
     platforms && guards.find((g) => g.kind === "platform" && !platforms.includes(g.platform));
   if (never) {
@@ -55,15 +76,6 @@ export function planTag(
       }
     );
   }
-  const into: WhenCondition[] = [];
-  let list = placementList(flow, block, device);
-  for (const guard of guards) {
-    const last = list.at(-1);
-    if (last?.kind !== "when" || !sameGuard(last.condition, guard)) break;
-    into.push(guard);
-    list = last.steps;
-  }
-  return { into, open: guards.slice(into.length) };
 }
 
 /** `inner` inside a new block for each guard of `open`, outermost first. */

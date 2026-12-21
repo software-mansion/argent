@@ -6091,12 +6091,9 @@ export async function countStepsOnDisk(
 ): Promise<number | undefined> {
   try {
     const flow = parseFlow(await fs.readFile(filePath, "utf8"));
-    const shutdown = flow.shutdown?.length ?? 0;
-    return block === "steps"
-      ? flow.steps.length
-      : block === "shutdown"
-        ? shutdown
-        : flow.steps.length + shutdown;
+    const steps = countSteps(flow.steps);
+    const shutdown = countSteps(flow.shutdown ?? []);
+    return block === "steps" ? steps : block === "shutdown" ? shutdown : steps + shutdown;
   } catch {
     return undefined;
   }
@@ -6606,7 +6603,15 @@ export function deferredShutdownFirst<
   };
 }
 
-/** How many steps `block` of a flow holds. */
+/** How many steps `block` of a flow holds ({@link countSteps}). */
 export function recordedCount(flow: FlowFile, block: RecordedBlock): number {
-  return block === "shutdown" ? (flow.shutdown?.length ?? 0) : flow.steps.length;
+  return countSteps(block === "shutdown" ? (flow.shutdown ?? []) : flow.steps);
+}
+
+/**
+ * The steps of a list: its entries, with the steps of each `device:` block
+ * counted one by one. A `when:` block counts as one step.
+ */
+export function countSteps(list: readonly FlowStep[]): number {
+  return list.reduce((n, step) => n + (step.kind === "device" ? step.steps.length : 1), 0);
 }

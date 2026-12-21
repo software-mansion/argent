@@ -7,6 +7,7 @@ import {
 } from "./flow-utils";
 import {
   addStepLine,
+  checkRecorderCall,
   checkStepLine,
   parseStepLine,
   parseWhenTag,
@@ -134,7 +135,13 @@ Fails if no recording is open for this name and project. Without \`recorded\`, n
       },
     },
     async (session, params, ctx) => {
-      await checkStepLine(registry, ctx, session, lineOf(params));
+      const line = lineOf(params);
+      const { device } = await checkStepLine(registry, ctx, session, line);
+      await checkRecorderCall(ctx, session, {
+        udid: device.id,
+        guards: line.when,
+        step: line.step,
+      });
     }
   );
   // The step parses first, so a step that does not parse runs nothing, not

@@ -133,12 +133,13 @@ export function ownRecordingDevice(holder: BindingHolder): void {
 
 /**
  * Gives back a reservation whose start failed. One taken over from a restarted
- * take goes back to that take, which still records on it.
+ * take goes back to that take, while it still records (`replacedLive`): one
+ * dropped meanwhile releases the device.
  */
-export function cancelReservation(binding: DeviceBinding): void {
+export function cancelReservation(binding: DeviceBinding, replacedLive = false): void {
   if (binding.owner !== undefined) return;
   const from = binding.from;
-  if (!from || binding.released) {
+  if (!from || binding.released || !replacedLive) {
     void releaseBinding(binding);
     return;
   }

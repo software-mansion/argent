@@ -43,6 +43,7 @@ import {
   parseWhenTag,
   placeTaggedStep,
   recordedNumber,
+  checkRecorderCall,
   recorderDevice,
   savedSentence,
   whenTagSchema,
@@ -275,6 +276,7 @@ Returns \`{ status, reason?, outputJson?, stepCount, recorded? }\`. A failed scr
             ? undefined
             : recorderDevice(session, params.udid)
           : recorderDevice(session, undefined);
+        await checkRecorderCall(ctx, session, { udid: params.udid, guards });
         const placement = { block, device: session.lanes ? device?.name : undefined };
         // The block the script goes in, with the guards of a block it opens
         // checked before it runs: a guard that does not hold throws, and nothing ran.
@@ -426,11 +428,11 @@ Returns \`{ status, reason?, outputJson?, stepCount, recorded? }\`. A failed scr
         };
       },
     },
-    // A tag that does not parse, or a device the multi-device recording does
-    // not hold, runs nothing, not even the deferred fragment shutdown of a
+    // A tag that does not parse, or a call the multi-device recording would
+    // refuse, runs nothing, not even the deferred fragment shutdown of a
     // `shutdown: true` call.
-    async (session, params) => {
-      if (params.when !== undefined) parseWhenTag(params.when);
-      if (session.lanes && params.udid !== undefined) recorderDevice(session, params.udid);
+    async (session, params, ctx) => {
+      const guards = params.when === undefined ? undefined : parseWhenTag(params.when);
+      await checkRecorderCall(ctx, session, { udid: params.udid, guards });
     }
   );

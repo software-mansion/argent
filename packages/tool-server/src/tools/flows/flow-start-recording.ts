@@ -8,7 +8,9 @@ import {
   type ToolDefinition,
 } from "@argent/registry";
 import {
+  countSteps,
   countStepsOnDisk,
+  recordingSessionState,
   getFlowPath,
   getLegacyFlowPath,
   getRecordingSession,
@@ -256,7 +258,7 @@ Returns \`e2eTestFile\`, \`savedTo\`, and any restart or cleanup details. Fails 
               ? undefined
               : replaced.persist === "host"
                 ? await countStepsOnDisk(replaced.filePath, "both")
-                : replaced.flow.steps.length + (replaced.flow.shutdown?.length ?? 0);
+                : countSteps(replaced.flow.steps) + countSteps(replaced.flow.shutdown ?? []);
 
           // A saved test is not a live take: replacing it would silently destroy
           // a finished, possibly committed test. Only a live take that owns this
@@ -300,7 +302,10 @@ Returns \`e2eTestFile\`, \`savedTo\`, and any restart or cleanup details. Fails 
           });
           return { savedTo, replaced, discardedSteps, session };
         } catch (error) {
-          for (const binding of reserved) cancelReservation(binding);
+          // The take being replaced may have been dropped meanwhile: the cap
+          // evicts under another key's lock.
+          const replacedLive = replaced !== null && recordingSessionState(replaced) === "live";
+          for (const binding of reserved) cancelReservation(binding, replacedLive);
           throw error;
         }
       }

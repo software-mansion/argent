@@ -60,10 +60,12 @@ import { RECORDING_TOOL_IDS } from "./flow-add-step";
 import { ClientProjectAccess, clientBaselineDir, type StagedBaselineWrite } from "./project-access";
 import {
   holdRecordingDevice,
+  ownRecordingDevice,
   reserveRecordingDevice,
   touchRecordingDevice,
 } from "./recording-device";
 import {
+  assertGuardsCanHold,
   guardLabel,
   guardOutcome,
   landedAt,
@@ -321,6 +323,85 @@ export async function checkStepLine(
   return { device, ...(client && { client }) };
 }
 
+/** The guards of every `when:` block in `steps`, nested ones included. */
+function whenGuards(steps: readonly FlowStep[]): WhenCondition[] {
+  return steps.flatMap((step) =>
+    step.kind === "when" ? [step.condition, ...whenGuards(step.steps)] : []
+  );
+}
+
+const NEEDS_UDID =
+  "Nothing ran. A when tag in a multi-device recording needs the udid of the device whose block the step goes into.";
+
+/**
+ * The checks of a multi-device recorder call that need no device action, run
+ * before anything, the deferred fragment shutdown of a `shutdown: true` call
+ * included: the device `udid` names, a `when` tag's need for one, a platform
+ * guard that device can never meet, in the tag or in a `when:` block of
+ * `step`, and the depth of the blocks the tag opens in its device block. A device whose hold lapsed is taken back first, or the
+ * call is refused. A one-device recording checks nothing here.
+ */
+export async function checkRecorderCall(
+  ctx: ToolContext | undefined,
+  session: RecordingSession,
+  call: { udid?: string; guards?: readonly WhenCondition[]; step?: FlowStep }
+): Promise<void> {
+  if (!session.lanes) return;
+  const device = call.udid === undefined ? undefined : boundRun(session, call.udid);
+  if (call.guards && !device?.name) throw refusedStep(NEEDS_UDID, "flow_when_tag_device");
+  // The guards of the tag, and of a `when:` block written in a step line.
+  const guards = [...(call.guards ?? []), ...(call.step ? whenGuards([call.step]) : [])];
+  if (device?.name && guards.length > 0) {
+    assertGuardsCanHold(await recordedFlow(session), device.name, guards);
+  }
+  if (call.guards) {
+    // The device block is a level too, as the parser counts it.
+    if (call.guards.length >= MAX_BLOCK_DEPTH) {
+      throw refusedStep(
+        `Nothing ran: inside its device block, a when tag takes at most ${MAX_BLOCK_DEPTH - 1} guards.`,
+        "flow_when_tag_depth"
+      );
+    }
+  }
+  if (device) await retakeDevices(session, device.holder, ctx);
+}
+
+/**
+ * Takes back the devices whose holds lapsed after a long pause, unless another
+ * recording took one meanwhile: `holder`'s first, whose refusal refuses the
+ * call before any other device is taken, then in a multi-device recording
+ * every other one, since a later step on it needs it too. Each is owned at
+ * once, so the finish releases it. A take whose pin a cancelled call skipped
+ * pins now.
+ */
+export async function retakeDevices(
+  session: RecordingSession,
+  holder: RecordingDevice,
+  ctx: ToolContext | undefined
+): Promise<void> {
+  const retaken: RecordingDevice[] = [];
+  if (recordingSessionState(session) === "live") {
+    for (const d of [holder, ...recordingDevices(session).filter((d) => d !== holder)]) {
+      if (d.binding || !d.runner) continue;
+      try {
+        d.binding = reserveRecordingDevice(session.name, d.runner.state.device);
+      } catch (err) {
+        // Another device's step says so when it is sent.
+        if (d === holder) throw err;
+        continue;
+      }
+      ownRecordingDevice(d);
+      touchRecordingDevice(d);
+      retaken.push(d);
+    }
+  }
+  await Promise.all(
+    [holder, ...retaken]
+      .filter((d, i, all) => all.indexOf(d) === i && d.binding && !d.binding.statusBar)
+      .map((d) => holdRecordingDevice(d, { session: ctx?.session, signal: ctx?.signal }))
+  );
+}
+
 /** A device of a recording that a call names: its run state and, in a multi-device recording, its name. */
 export interface BoundDevice {
   holder: RecordingDevice;
@@ -378,6 +459,11 @@ export async function addStepLine(
 
   return withKeyedLock(stepLineLocks, session.key, async () => {
     const { holder, run, name } = boundRun(session, device.id);
+    await checkRecorderCall(ctx, session, {
+      udid: device.id,
+      guards: params.when,
+      step: params.step,
+    });
     const platform = authoringPlatform(run.device.platform);
     // A tagged step reads its block off the file, where the step lines before
     // it left it.
@@ -393,28 +479,7 @@ export async function addStepLine(
     validateFlow(placeStep(flow, step, { block, ...plan, device: name }).flow);
     const otherGuard = plan && notRunGuard(plan, platform);
     if (otherGuard) return saveNotRun(session, params.step, step, { ...at, plan }, platform);
-    // The holds lapsed after a long pause: take the devices again, unless
-    // another recording took one meanwhile. In a multi-device recording, all
-    // of them: a later step on another device needs its device too.
-    const retaken = new Set<RecordingDevice>();
-    if (recordingSessionState(session) === "live") {
-      for (const d of recordingDevices(session)) {
-        if (d.binding || !d.runner) continue;
-        try {
-          d.binding = reserveRecordingDevice(session.name, d.runner.state.device);
-          retaken.add(d);
-        } catch (err) {
-          // Another device's step says so when it is sent.
-          if (d === holder) throw err;
-        }
-      }
-    }
-    // A take whose pin a cancelled call skipped pins now.
-    await Promise.all(
-      [holder, ...retaken]
-        .filter((d, i, all) => all.indexOf(d) === i && d.binding && !d.binding.statusBar)
-        .map((d) => holdRecordingDevice(d, { session: ctx?.session, signal: ctx?.signal }))
-    );
+    await retakeDevices(session, holder, ctx);
     stepLineRan(holder);
 
     const resolutions = new Map<FlowSelector, SelectorResolution>();
@@ -1033,7 +1098,7 @@ async function checkTag(
   if (!device || !run) {
     throw refusedStep(
       session.lanes
-        ? "Nothing ran. A when tag in a multi-device recording needs the udid of the device whose block the step goes into."
+        ? NEEDS_UDID
         : "Nothing ran. This recording has no device to check the when guard on. Start it again with udid.",
       "flow_when_tag_device"
     );

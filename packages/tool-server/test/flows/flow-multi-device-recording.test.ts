@@ -21,7 +21,12 @@ import {
   recordingRunStateOn,
 } from "../../src/tools/flows/flow-utils";
 import { DeviceInUseError } from "../../src/utils/device-claims";
-import { releaseRecordingDevice } from "../../src/tools/flows/recording-device";
+import {
+  cancelReservation,
+  ownRecordingDevice,
+  releaseRecordingDevice,
+  reserveRecordingDevice,
+} from "../../src/tools/flows/recording-device";
 
 vi.mock("../../src/utils/adb", async (importOriginal) => ({
   ...(await importOriginal<object>()),
@@ -122,7 +127,8 @@ describe("recording a multi-device test", () => {
       'Echo added to "chat" e2e test. Recorded step 3.',
       "Recorded step 1 of device block 4 (alice), a new device block.",
     ]);
-    expect(answers[1]).toMatchObject({ recorded: "1.2. tool: poke {}", stepCount: 1 });
+    // stepCount counts the steps in device blocks, as the finish does.
+    expect(answers[1]).toMatchObject({ recorded: "1.2. tool: poke {}", stepCount: 2 });
     expect(pokes()).toEqual([ALICE, ALICE, BOB, ALICE]);
 
     const finished = await finish();
@@ -232,6 +238,54 @@ describe("recording a multi-device test", () => {
     expect((await finish()).message).toContain(`Released ${ALICE}, ${BOB}`);
   });
 
+  it("takes the step's own device back first, so a refused step leaves no device bound", async () => {
+    const { registry } = mockRegistry();
+    await start({ device_map: { alice: ALICE, bob: BOB } });
+    const session = (await getRecordingSession(root, "chat"))!;
+    for (const lane of session.lanes!.values()) await releaseRecordingDevice(lane);
+    await start({ udid: BOB }, "other");
+    // bob is the other recording's now: a step or an echo on it is refused.
+    for (const call of [() => addStep(registry, BOB, POKE), () => echo("on bob", { udid: BOB })]) {
+      expect((await refusal(call())).message).toMatch(/is bound to the live recording "other"/);
+    }
+    await finish();
+    await finish("other");
+    // Neither recording holds alice: another one takes it.
+    await start({ udid: ALICE }, "third");
+    await finish("third");
+  });
+
+  it("takes a lapsed device back for an echo with its udid", async () => {
+    await start({ device_map: { alice: ALICE, bob: BOB } });
+    const session = (await getRecordingSession(root, "chat"))!;
+    for (const lane of session.lanes!.values()) await releaseRecordingDevice(lane);
+    await echo("on bob", { udid: BOB });
+    expect((await refusal(start({ udid: BOB }, "other"))).message).toMatch(
+      /is bound to the live recording "chat"/
+    );
+    expect((await finish()).message).toContain(`Released ${ALICE}, ${BOB}`);
+  });
+
+  it("releases a device a failed restart took over when the take it replaced was dropped meanwhile", async () => {
+    const device = { id: CAROL, platform: "android" } as never;
+    for (const replacedLive of [true, false]) {
+      const old: { binding?: ReturnType<typeof reserveRecordingDevice> } = {};
+      old.binding = reserveRecordingDevice("old", device);
+      ownRecordingDevice(old);
+      const taken = reserveRecordingDevice("new", device, [old]);
+      cancelReservation(taken, replacedLive);
+      const other = () => reserveRecordingDevice("other", device);
+      if (replacedLive) {
+        // Given back to the live take, which still holds it.
+        expect(other).toThrow(/is bound to the live recording "old"/);
+        await releaseRecordingDevice(old);
+      }
+      const free: { binding?: ReturnType<typeof reserveRecordingDevice> } = { binding: other() };
+      ownRecordingDevice(free);
+      await releaseRecordingDevice(free);
+    }
+  });
+
   it("refuses a device it does not hold before a shutdown echo or script runs any cleanup", async () => {
     const { registry, pokes } = mockRegistry();
     await start({ device_map: { alice: ALICE, bob: BOB } });
@@ -243,16 +297,44 @@ describe("recording a multi-device test", () => {
     expect(pokes()).toEqual([ALICE]);
     const script = createFlowAddScriptTool(registry);
     for (const call of [
-      echo("bye", { shutdown: true, udid: CAROL }),
-      script.execute({}, {
-        name: "chat",
-        project_root: root,
-        path: "none.mjs",
-        shutdown: true,
-        udid: CAROL,
-      } as never),
+      () => echo("bye", { shutdown: true, udid: CAROL }),
+      () =>
+        script.execute({}, {
+          name: "chat",
+          project_root: root,
+          path: "none.mjs",
+          shutdown: true,
+          udid: CAROL,
+        } as never),
     ]) {
-      expect((await refusal(call)).message).toMatch(/^Nothing ran\. This recording runs on alice/);
+      expect((await refusal(call())).message).toMatch(
+        /^Nothing ran\. This recording runs on alice/
+      );
+    }
+    // Refusals the file and the tag decide, on each recorder tool.
+    const deep = Array.from({ length: 20 }, () => "platform: android");
+    for (const call of [
+      () => addStep(registry, ALICE, POKE, { shutdown: true, when: "platform: ios" }),
+      () =>
+        addStep(registry, ALICE, "{ when: { platform: ios }, steps: [{ tool: poke }] }", {
+          shutdown: true,
+        }),
+      () => addStep(registry, ALICE, POKE, { shutdown: true, when: deep }),
+      () => echo("bye", { shutdown: true, udid: ALICE, when: "platform: ios" }),
+      () => echo("bye", { shutdown: true, when: "platform: android" }),
+      () =>
+        script.execute({}, {
+          name: "chat",
+          project_root: root,
+          path: "none.mjs",
+          shutdown: true,
+          udid: ALICE,
+          when: "platform: ios",
+        } as never),
+    ]) {
+      const { message } = await refusal(call());
+      expect(message).toMatch(/^Nothing ran/);
+      expect(message).not.toMatch(/Separately/);
     }
     // The fragment's cleanup is still pending: it runs once, on alice.
     expect(pokes()).toEqual([ALICE]);
@@ -264,9 +346,23 @@ describe("recording a multi-device test", () => {
     const { registry, pokes } = mockRegistry();
     await start({ device_map: { alice: ALICE, bob: BOB } });
     const when = Array.from({ length: 20 }, () => "platform: android");
-    expect((await refusal(addStep(registry, ALICE, POKE, { when }))).message).toMatch(
-      /blocks would nest deeper than 20 levels \(with the `device:` block around them\)/
+    expect(await refusal(addStep(registry, ALICE, POKE, { when }))).toEqual({
+      code: "TOOL_INPUT_INVALID",
+      message: "Nothing ran: inside its device block, a when tag takes at most 19 guards.",
+    });
+    // A script refuses it before it runs.
+    await fs.mkdir(path.join(root, "scripts"), { recursive: true });
+    const marker = path.join(root, "ran");
+    await fs.writeFile(
+      path.join(root, "scripts", "mark.mjs"),
+      `import { writeFileSync } from "node:fs";\nwriteFileSync(${JSON.stringify(marker)}, "");\n`
     );
+    const script = createFlowAddScriptTool(registry).execute(
+      {},
+      { name: "chat", project_root: root, path: "../../scripts/mark.mjs", udid: ALICE, when }
+    );
+    expect((await refusal(script)).message).toMatch(/at most 19 guards/);
+    await expect(fs.access(marker)).rejects.toThrow();
     expect(pokes()).toEqual([]);
     await addStep(registry, ALICE, POKE, { when: when.slice(1) });
     expect(pokes()).toEqual([ALICE]);
@@ -373,6 +469,46 @@ describe("recording a multi-device test", () => {
         ],
       },
     ]);
+  });
+
+  it("refuses a when: block in the step line for a platform its device is not", async () => {
+    const { registry, pokes } = mockRegistry();
+    await start({ device_map: { alice: ALICE, bob: BOB } });
+    const step = "{ when: { platform: ios }, steps: [{ tool: poke }] }";
+    expect((await refusal(addStep(registry, ALICE, step))).message).toBe(
+      "Nothing ran: devices: gives alice the platform android, so the guard platform ios " +
+        "never holds in its block. Send the step without it."
+    );
+    expect(pokes()).toEqual([]);
+    await finish();
+  });
+
+  it("saves a step for another platform as not run when devices: gives the device none", async () => {
+    const { registry, pokes } = mockRegistry();
+    await start({ device_map: { alice: ALICE, bob: BOB } });
+    await addStep(registry, ALICE, POKE);
+    // A hand edit, or a HarmonyOS device, leaves bob without a platform.
+    const yaml = await fs.readFile(file(), "utf8");
+    await fs.writeFile(
+      file(),
+      yaml.replace(/(  bob:\n)    platform: android\n(    runtimeKind: \w+\n)?/, "$1    {}\n")
+    );
+    const other = await addStep(registry, BOB, POKE, { when: "platform: ios" });
+    expect(other.message).toBe(
+      "Recorded step 1 of when block 2.1 (platform ios) in device block 2 (bob), " +
+        "a new device block. It did not run: see warning."
+    );
+    expect(pokes()).toEqual([ALICE]);
+    expect((await finish()).notRun).toEqual(["2.1. when: platform ios (1 step)"]);
+  });
+
+  it("counts the shutdown steps in device blocks", async () => {
+    const { registry } = mockRegistry();
+    await start({ device_map: { alice: ALICE, bob: BOB } });
+    await addStep(registry, ALICE, POKE, { shutdown: true });
+    const second = await addStep(registry, ALICE, POKE, { shutdown: true });
+    expect(second.stepCount).toBe(2);
+    expect(await finish()).toMatchObject({ shutdownSteps: 2 });
   });
 
   it("saves an echo or a script in the block of its udid, and outside the blocks without one", async () => {

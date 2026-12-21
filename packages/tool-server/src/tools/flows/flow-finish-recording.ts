@@ -16,7 +16,7 @@ import {
 } from "./flow-utils";
 import { checksNothing, summarizeShutdownStep, summarizeSteps } from "./flow-step-definitions";
 import { blocksNotRun } from "./flow-when-tag";
-import { authoringPlatform, recordingDevices, type FlowStep } from "./flow-utils";
+import { authoringPlatform, countSteps, recordingDevices } from "./flow-utils";
 
 const zodSchema = z.object({
   name: z.string().describe("E2E test name from `e2e-start-recording`."),
@@ -155,8 +155,8 @@ Returns the final \`e2eTestFile\`, \`savedTo\`, step summary, any \`fragmentShut
       // Name the counts in `message` as well. A caller that reads only
       // `message` would otherwise polish blind.
       message:
-        `Finished recording "${params.name}" e2e test (${stepsIn(flow.steps)} steps` +
-        (flow.shutdown ? `, ${stepsIn(flow.shutdown)} shutdown steps` : "") +
+        `Finished recording "${params.name}" e2e test (${countSteps(flow.steps)} steps` +
+        (flow.shutdown ? `, ${countSteps(flow.shutdown)} shutdown steps` : "") +
         `)` +
         // Only when no step checks: the one fact worth tokens on every finish
         // is that the test proves nothing. Worded as "can pass", not "passes
@@ -174,8 +174,8 @@ Returns the final \`e2eTestFile\`, \`savedTo\`, step summary, any \`fragmentShut
         (devices.length > 0 ? `. Released ${devices.join(", ")}` : ""),
       path: filePath,
       executionPrerequisite: flow.executionPrerequisite,
-      steps: stepsIn(flow.steps),
-      ...(flow.shutdown ? { shutdownSteps: stepsIn(flow.shutdown) } : {}),
+      steps: countSteps(flow.steps),
+      ...(flow.shutdown ? { shutdownSteps: countSteps(flow.shutdown) } : {}),
       ...(ran ? { fragmentShutdown: ran } : {}),
       summary,
       ...(notRun.length > 0 ? { notRun } : {}),
@@ -185,8 +185,3 @@ Returns the final \`e2eTestFile\`, \`savedTo\`, step summary, any \`fragmentShut
     };
   },
 };
-
-/** The entries of `list`, with the steps of each `device:` block counted one by one. */
-function stepsIn(list: readonly FlowStep[]): number {
-  return list.reduce((n, step) => n + (step.kind === "device" ? step.steps.length : 1), 0);
-}

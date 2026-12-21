@@ -34,6 +34,7 @@ import type {
   ToolDefinition,
 } from "@argent/registry";
 import {
+  countSteps,
   appIdForPlatform,
   appLaunchArgs,
   appLaunchUrl,
@@ -420,7 +421,7 @@ export async function openRecordingRefusal(
   }
   const session = recordingOfFile(files);
   if (!session) return undefined;
-  const steps = session.flow.steps.length;
+  const steps = countSteps(session.flow.steps);
   return {
     code: FAILURE_CODES.FLOW_RECORDING_OPEN,
     message:
