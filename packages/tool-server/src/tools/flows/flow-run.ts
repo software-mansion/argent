@@ -2085,7 +2085,7 @@ const zodSchema = z
       .record(z.string(), z.string())
       .optional()
       .describe(
-        "Multi-device tests only: a device id from `list-devices` for each name in the test's `devices:`, in place of `device`. Bind every name. A name left out whose first block starts with a Chromium<flag:macos-apps> or Mac</flag:macos-apps> `launch` gets that app; any other takes the first booted device its requirements match, passing over devices other sessions hold."
+        "For a test with `devices:`, in place of `device`: maps each device name to a device id from `list-devices`. A name left out gets the app of a Chromium<flag:macos-apps> or Mac</flag:macos-apps> `launch` that opens its first block, else the first free booted device that meets its requirements."
       ),
     updateBaselines: z
       .boolean()

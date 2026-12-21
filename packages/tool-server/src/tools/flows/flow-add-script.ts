@@ -185,7 +185,7 @@ const zodSchema = z.object({
     .min(1)
     .optional()
     .describe(
-      "Recording device from `list-devices`, read by the script as ARGENT_DEVICE_ID/_PLATFORM/_KIND as on a replay. Omit for a test with no device. In a multi-device recording, the script goes into this device's block; omit to save it outside the device blocks."
+      "Recording device from `list-devices`, read by the script as ARGENT_DEVICE_ID/_PLATFORM/_KIND as on a replay. Omit for a test with no device. In a multi-device recording, the script goes into this device's block; omit to save it outside the device blocks. `when` needs it there."
     ),
   when: whenTagSchema,
 });

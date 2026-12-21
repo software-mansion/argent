@@ -1150,8 +1150,8 @@ export const whenTagSchema = z
   .describe(
     "YAML guard such as `visible: { text: Got it }`, or nested guards outermost first, e.g. " +
       '`["platform: ios", "visible: { text: Allow }"]`. Repeat on consecutive steps to join the same block ' +
-      "without rechecking. New guards must hold now. A guard for another platform saves the step without running it; " +
-      "multi-device: one for a platform the device's devices: entry lacks is refused. " +
+      "without rechecking. New guards must hold now. A guard for another platform saves the step without running it, " +
+      "unless `devices:` rules that platform out for the device. " +
       "Shorten the list to exit inner blocks or omit to exit all."
   );
 
