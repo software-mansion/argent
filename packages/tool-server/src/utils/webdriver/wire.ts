@@ -79,7 +79,7 @@ export function basicAuth(user: string, key: string): string {
  * fetch puts the useful part (`ECONNREFUSED 127.0.0.1:4723`) in `cause`, whose
  * message is empty when a host name has several addresses and all refuse.
  */
-function networkReason(err: unknown): string {
+export function networkReason(err: unknown): string {
   const reason = err instanceof Error && err.cause instanceof Error ? err.cause : err;
   if (!(reason instanceof Error)) return String(reason);
   return reason.message || (reason as NodeJS.ErrnoException).code || reason.name;
