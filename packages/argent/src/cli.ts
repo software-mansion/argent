@@ -58,7 +58,7 @@ Drive an app from a shell:
   argent run tap --x 0.5 --y 0.32 --capture
   argent run type --text "hello" --capture     Tap the field first. --clear empties it, --key enter submits
   argent run swipe --fromX 0.5 --fromY 0.8 --toX 0.5 --toY 0.3 --capture      Scrolls down
-  argent run back --capture                    Also: home, long-press --x --y
+  argent run home --capture                    Also: long-press --x --y, and back (iOS has no back button)
 
   --capture waits until the screen settles, then prints its element tree. Skip describe after it.
   Tap the @(x,y) that the tree shows next to an element. Do not guess points from a screenshot.

@@ -130,7 +130,7 @@ These short names call a tool with less typing. A step of `run-sequence` takes t
 | `swipe`                                                               | `gesture-swipe`                                                                  |
 | `type` (also `type-text`, `input-text`, `keyboard-type`, `press-key`) | `keyboard`                                                                       |
 | `long-press` (also `gesture-long-press`)                              | `gesture-custom`, with `--x`, `--y`, and `--durationMs` (default `800`) as flags |
-| `home`, `back`                                                        | `button`                                                                         |
+| `home`, `back`                                                        | `button`. iOS has no `back` button                                               |
 | `describe-ui`, `describe-screen`                                      | `describe`                                                                       |
 
 A tool name can also use underscores in place of hyphens. For a name that matches no tool, `argent run` suggests the closest tools and exits with code `1`. `argent tools describe` accepts the same names.
