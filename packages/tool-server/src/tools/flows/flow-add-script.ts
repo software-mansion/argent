@@ -426,9 +426,11 @@ Returns \`{ status, reason?, outputJson?, stepCount, recorded? }\`. A failed scr
         };
       },
     },
-    // A tag that does not parse runs nothing, not even the deferred fragment
-    // shutdown of a `shutdown: true` call.
-    async (_session, params) => {
+    // A tag that does not parse, or a device the multi-device recording does
+    // not hold, runs nothing, not even the deferred fragment shutdown of a
+    // `shutdown: true` call.
+    async (session, params) => {
       if (params.when !== undefined) parseWhenTag(params.when);
+      if (session.lanes && params.udid !== undefined) recorderDevice(session, params.udid);
     }
   );

@@ -232,6 +232,47 @@ describe("recording a multi-device test", () => {
     expect((await finish()).message).toContain(`Released ${ALICE}, ${BOB}`);
   });
 
+  it("refuses a device it does not hold before a shutdown echo or script runs any cleanup", async () => {
+    const { registry, pokes } = mockRegistry();
+    await start({ device_map: { alice: ALICE, bob: BOB } });
+    await fs.writeFile(
+      path.join(path.dirname(file()), "login.yaml"),
+      "steps:\n  - tool: poke\nshutdown:\n  - tool: poke\n"
+    );
+    await addStep(registry, ALICE, "run: login.yaml");
+    expect(pokes()).toEqual([ALICE]);
+    const script = createFlowAddScriptTool(registry);
+    for (const call of [
+      echo("bye", { shutdown: true, udid: CAROL }),
+      script.execute({}, {
+        name: "chat",
+        project_root: root,
+        path: "none.mjs",
+        shutdown: true,
+        udid: CAROL,
+      } as never),
+    ]) {
+      expect((await refusal(call)).message).toMatch(/^Nothing ran\. This recording runs on alice/);
+    }
+    // The fragment's cleanup is still pending: it runs once, on alice.
+    expect(pokes()).toEqual([ALICE]);
+    await echo("bye", { shutdown: true, udid: ALICE });
+    expect(pokes()).toEqual([ALICE, ALICE]);
+  });
+
+  it("refuses a when tag that would nest too deep with its device block before it runs", async () => {
+    const { registry, pokes } = mockRegistry();
+    await start({ device_map: { alice: ALICE, bob: BOB } });
+    const when = Array.from({ length: 20 }, () => "platform: android");
+    expect((await refusal(addStep(registry, ALICE, POKE, { when }))).message).toMatch(
+      /blocks would nest deeper than 20 levels \(with the `device:` block around them\)/
+    );
+    expect(pokes()).toEqual([]);
+    await addStep(registry, ALICE, POKE, { when: when.slice(1) });
+    expect(pokes()).toEqual([ALICE]);
+    await finish();
+  });
+
   it.each([
     ["udid and device_map", { udid: ALICE, device_map: { alice: ALICE, bob: BOB } }, /not both/],
     ["neither", {}, /Pass udid for a test on one device, or device_map/],

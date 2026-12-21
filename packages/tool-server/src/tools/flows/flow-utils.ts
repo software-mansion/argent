@@ -5520,13 +5520,15 @@ export function validateFlow(flow: FlowFile): void {
  * in code: a `when` tag nests blocks that no parse has seen, and a file past
  * the cap would be written and then fail to load.
  */
-function assertBlockNesting(steps: readonly FlowStep[], depth = 0): void {
+function assertBlockNesting(steps: readonly FlowStep[], depth = 0, inDevice = false): void {
   for (const step of steps) {
-    if (step.kind !== "when") continue;
+    if (step.kind !== "when" && step.kind !== "device") continue;
+    // A `device:` block is a level too, as the parser counts it.
     if (depth >= MAX_BLOCK_DEPTH) {
       throw new FailureError(
-        `\`when:\` blocks would nest deeper than ${MAX_BLOCK_DEPTH} levels, the most an e2e ` +
-          `test file allows.`,
+        `\`when:\` blocks would nest deeper than ${MAX_BLOCK_DEPTH} levels` +
+          (inDevice ? " (with the `device:` block around them)" : "") +
+          `, the most an e2e test file allows.`,
         {
           error_code: FAILURE_CODES.FLOW_FILE_INVALID,
           failure_stage: "flow_file_validate",
@@ -5535,7 +5537,7 @@ function assertBlockNesting(steps: readonly FlowStep[], depth = 0): void {
         }
       );
     }
-    assertBlockNesting(step.steps, depth + 1);
+    assertBlockNesting(step.steps, depth + 1, inDevice || step.kind === "device");
   }
 }
 
