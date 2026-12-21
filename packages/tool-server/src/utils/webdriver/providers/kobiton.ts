@@ -68,6 +68,7 @@ export const kobitonProvider: WebDriverProvider = {
   hub() {
     const credentials = getKobitonCredentials();
     if (!credentials) return null;
+    if (!credentials.portal.startsWith("http")) throw new Error("KOBITON_PORTAL needs https://.");
     return {
       url: `${credentials.portal}${HUB_PATH}`,
       headers: { Authorization: basicAuth(credentials.user, credentials.apiKey) },
