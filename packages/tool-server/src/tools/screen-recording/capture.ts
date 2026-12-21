@@ -417,6 +417,7 @@ export async function startCapture(
      * Called once, when the frame stream closes or the start fails.
      */
     releaseStreamSource?: () => void;
+    session?: string;
   }
 ): Promise<StartRecordingResult> {
   let released = false;
@@ -459,6 +460,7 @@ async function startCaptureLocked(
     pointer?: PointerControl;
     followPanel?: PanelFollow;
     releaseStreamSource?: () => void;
+    session?: string;
   }
 ): Promise<StartRecordingResult> {
   const ffmpeg = await requireFfmpeg();
@@ -549,7 +551,12 @@ async function startCaptureLocked(
   api.wallClockStartMs = Date.now();
   api.wallClockEndMs = null;
   api.timeLimitSeconds = params.timeLimitSeconds;
-  registerActiveScreenRecording(api.deviceId, api.wallClockStartMs, params.timeLimitSeconds);
+  registerActiveScreenRecording(
+    api.deviceId,
+    api.wallClockStartMs,
+    params.timeLimitSeconds,
+    params.session
+  );
   // This recording's own stop will succeed, so an earlier teardown breadcrumb
   // would never be consumed — and would later blame a genuine "no active
   // recording" on an unrelated teardown.

@@ -19,7 +19,7 @@ import { assertMacosAppsEnabled } from "../src/utils/macos-apps";
 import { createHttpApp } from "../src/http";
 import { createLaunchAppTool } from "../src/tools/launch-app";
 import { createRestartAppTool } from "../src/tools/restart-app";
-import { openUrlTool } from "../src/tools/open-url";
+import { createOpenUrlTool } from "../src/tools/open-url";
 import { reinstallAppTool } from "../src/tools/reinstall-app";
 import { buttonTool } from "../src/tools/button";
 import { createBootDeviceTool } from "../src/tools/devices/boot-device";
@@ -289,7 +289,7 @@ it("the lifecycle tools resolve only the Mac app channel for a Mac id, never a s
   for (const tool of [createLaunchAppTool(registry), createRestartAppTool(registry)]) {
     expect(tool.services(params)).toEqual(channel);
   }
-  expect(openUrlTool.services({ udid: MAC, url: "myapp://x" })).toEqual(channel);
+  expect(createOpenUrlTool(registry).services({ udid: MAC, url: "myapp://x" })).toEqual(channel);
 });
 
 describe("over HTTP", () => {
@@ -300,7 +300,7 @@ describe("over HTTP", () => {
     registry.registerTool(createBootDeviceTool(registry));
     registry.registerTool(reinstallAppTool);
     registry.registerTool(buttonTool);
-    registry.registerTool(openUrlTool);
+    registry.registerTool(createOpenUrlTool(registry));
     registry.registerTool(menuBarTool);
     return createHttpApp(registry).app;
   }

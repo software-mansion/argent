@@ -6,7 +6,6 @@ import { FAILURE_CODES } from "@argent/registry";
 import { InvalidToolInputError } from "../capability";
 import { scaleDecodedPng } from "../png-scale";
 import { webDriverCommand, type WebDriverDevice } from "./sessions";
-import { hubError } from "./wire";
 
 interface WindowRect {
   width: number;
@@ -39,7 +38,7 @@ function touchActions(id: string, steps: unknown[]): unknown {
 }
 
 async function performActions(device: WebDriverDevice, actions: unknown): Promise<void> {
-  await webDriverCommand(device, "POST", "/actions", { body: actions });
+  await webDriverCommand(device, "POST", "/actions", actions);
 }
 
 export async function webDriverScreenshotPng(
@@ -151,7 +150,8 @@ async function focusedFieldId(device: WebDriverDevice): Promise<string | null> {
   const lookup =
     device.os === "android"
       ? webDriverCommand(device, "POST", "/element", {
-          body: { using: "-android uiautomator", value: ANDROID_FOCUSED_FIELD },
+          using: "-android uiautomator",
+          value: ANDROID_FOCUSED_FIELD,
         })
       : webDriverCommand(device, "GET", "/element/active");
   try {
@@ -171,43 +171,21 @@ function noFocusedField(): InvalidToolInputError {
 
 async function setElementValue(device: WebDriverDevice, element: string, text: string) {
   await webDriverCommand(device, "POST", `/element/${element}/value`, {
-    body: { text, value: [...text] },
+    text,
+    value: [...text],
   });
-}
-
-/** UiAutomator2 drivers before 1.44.0 (Appium 1.16 and older) have no `mobile: type`. */
-function isUnknownCommand(err: unknown): boolean {
-  const answer = hubError(err);
-  return answer?.error === "unknown command" || answer?.error === "unknown method";
 }
 
 /**
  * Types at the cursor of the focused field. UiAutomator2 runs the element value
  * command as a replace of the whole text, and its key actions cannot type
  * non-ASCII characters. iOS (XCUITest) types only through the focused element.
- * Returns a warning when the text replaced the field's content.
  */
-export async function webDriverType(
-  device: WebDriverDevice,
-  text: string
-): Promise<string | undefined> {
+export async function webDriverType(device: WebDriverDevice, text: string): Promise<void> {
   const element = await focusedFieldId(device);
   if (!element) throw noFocusedField();
-  if (device.os === "ios") {
-    await setElementValue(device, element, text);
-    return undefined;
-  }
-  try {
-    await mobile(device, "type", { text });
-    return undefined;
-  } catch (err) {
-    if (!isUnknownCommand(err)) throw err;
-    await setElementValue(device, element, text);
-    return (
-      "The text replaced the field's content: the UiAutomator2 driver on the hub is older " +
-      "than 1.44.0 and cannot type at the cursor. To add text, type the whole new value."
-    );
-  }
+  if (device.os === "ios") await setElementValue(device, element, text);
+  else await mobile(device, "type", { text });
 }
 
 async function webDriverKeyActions(device: WebDriverDevice, values: string[]): Promise<void> {
@@ -228,7 +206,8 @@ export async function webDriverPressKey(device: WebDriverDevice, key: string): P
   const element = await focusedFieldId(device);
   if (!element) throw noFocusedField();
   await webDriverCommand(device, "POST", `/element/${element}/value`, {
-    body: { text: value, value: [value] },
+    text: value,
+    value: [value],
   });
 }
 
@@ -236,17 +215,27 @@ export async function webDriverPressKey(device: WebDriverDevice, key: string): P
 export async function webDriverClearFocused(device: WebDriverDevice): Promise<void> {
   const element = await focusedFieldId(device);
   if (!element) throw noFocusedField();
-  await webDriverCommand(device, "POST", `/element/${element}/clear`, { body: {} });
+  await webDriverCommand(device, "POST", `/element/${element}/clear`);
 }
 
 async function mobile(device: WebDriverDevice, script: string, args: unknown): Promise<unknown> {
   return webDriverCommand(device, "POST", "/execute/sync", {
-    body: { script: `mobile: ${script}`, args: [args] },
+    script: `mobile: ${script}`,
+    args: [args],
   });
 }
 
 function appArgs(device: WebDriverDevice, appId: string): Record<string, string> {
   return device.os === "android" ? { appId } : { bundleId: appId };
+}
+
+/** The hub's launch commands take only the app id: a launch without these would look like it worked. */
+export function refuseLaunchOptions(options: { activity?: string; launchArgs?: string[] }): void {
+  if (!options.activity && !options.launchArgs?.length) return;
+  throw new InvalidToolInputError(
+    "`activity` and `launchArgs` do not work on WebDriver devices. Launch without them.",
+    { failure_stage: "webdriver_launch_options", error_kind: "unsupported" }
+  );
 }
 
 export async function webDriverActivateApp(device: WebDriverDevice, appId: string): Promise<void> {

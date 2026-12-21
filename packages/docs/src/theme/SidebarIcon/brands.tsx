@@ -108,6 +108,14 @@ export const Detox = createBrandIcon({
   ),
 });
 
+/* The pixel "e" from the e2e favicon (e2e.com logo pack, `svg/e2e-favicon-pixel.svg`), without its tile. */
+export const E2e = createBrandIcon({
+  viewBox: "3 3 26 26",
+  children: (
+    <path d="M11 3h10v2H11zM9 6h4v2H9zM19 6h4v2h-4zM7 9h18v2H7zM8 12h4v2H8zM11 15h10v2H11zM8 18h4v2H8zM7 21h18v2H7zM9 24h4v2H9zM19 24h4v2h-4zM11 27h10v2H11z" />
+  ),
+});
+
 /* The metronome from the Patrol icon (leancodepl/patrol, `docs_app/assets/patrol_icon.svg`, Apache-2.0). */
 export const Patrol = createBrandIcon({
   viewBox: "-1.885 0 40 40",

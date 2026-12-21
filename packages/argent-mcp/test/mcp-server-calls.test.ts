@@ -948,7 +948,6 @@ describe("startMcpServer screen capture after an interaction", () => {
   // The screenshot answers with an artifact handle, which the adapter downloads.
   let shotAsArtifact: boolean;
   let screenshotPng: Buffer;
-  let screenshotNote: string | undefined;
 
   const send = (res: http.ServerResponse, status: number, payload: unknown) => {
     res.writeHead(status, { "Content-Type": "application/json" });
@@ -976,7 +975,6 @@ describe("startMcpServer screen capture after an interaction", () => {
     describeHangs = false;
     shotAsArtifact = false;
     screenshotPng = PNG;
-    screenshotNote = undefined;
     const describeRoute = slow("describe", (res) =>
       send(res, 200, {
         data: { description: describeText, hint: describeHint },
@@ -1007,10 +1005,7 @@ describe("startMcpServer screen capture after an interaction", () => {
                     size: PNG.length,
                   },
                 })
-              : send(res, 200, {
-                  data: { url: `${stub.url}/shot.png`, path: "/tmp/shot.png" },
-                  ...(screenshotNote ? { note: screenshotNote } : {}),
-                })
+              : send(res, 200, { data: { url: `${stub.url}/shot.png`, path: "/tmp/shot.png" } })
         ),
         "/tools/describe": (res) => (describeHangs ? undefined : describeRoute(res)),
         "/shot.png": (res) => {
@@ -1123,15 +1118,6 @@ describe("startMcpServer screen capture after an interaction", () => {
     ]);
     expect(content[0]!.text).toContain('"tapped":true');
     expect(content.at(-1)!.text).toContain("button Done");
-  });
-
-  it("shows a note that the screenshot after the action raised", async () => {
-    screenshotNote =
-      "The hub ended the session of webdriver-appium-abc123, so Argent opened a new one.";
-
-    const result = await tap();
-
-    expect((result.content as Array<{ text?: string }>)[0]!.text).toBe(screenshotNote);
   });
 
   it("appends the screenshot and the focus view after a TV remote press", async () => {

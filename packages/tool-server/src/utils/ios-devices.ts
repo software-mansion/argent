@@ -224,7 +224,7 @@ export async function findIosSimulator(udid: string): Promise<IosSimulator | und
  * {@link findIosSimulator}, plus whether a listing that could have held the
  * UDID timed out, so a miss is not evidence that the simulator is gone.
  */
-async function lookUpIosSimulator(
+export async function lookUpIosSimulator(
   udid: string
 ): Promise<{ found: IosSimulator | undefined; timedOut: boolean }> {
   /**

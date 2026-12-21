@@ -18,7 +18,7 @@ export const androidImpl: PlatformImpl<
     const out = (
       await adbShell(udid, `pm clear ${shellQuote(bundleId)} 2>&1 || true`, { timeoutMs: 30_000 })
     ).trim();
-    if (out !== "Success") {
+    if (!/^Success\r?$/m.test(out)) {
       throw new FailureError(
         `Failed to clear ${bundleId} on ${udid}: ${out || "no output"}. Check that the package is installed.`,
         {

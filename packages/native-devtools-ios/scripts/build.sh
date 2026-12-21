@@ -19,6 +19,7 @@
 #   PREBUILT_INJECTION_BOOTSTRAP_TVOS - tvOS-slice counterparts, copied to
 #     dylibs/tvos/; all three required together on the prebuilt path
 #   PREBUILT_TVOS_AX_SERVICE / PREBUILT_TVOS_HID_DAEMON - prebuilt tvOS daemon binaries
+#   PREBUILT_SIM_LAUNCHER         - prebuilt simulator launch helper (unix transport only)
 #   Release signing: set IDENTITY (or CODESIGN_IDENTITY), or for CI keychain import set
 #     CERTIFICATE, PRIVATE_KEY_BASE64, PRIVATE_KEY_PASSWORD, KEYCHAIN_PASSWORD, IDENTITY.
 
@@ -107,6 +108,11 @@ if [[ -n "${PREBUILT_NATIVE_DEVTOOLS_IOS:-}" ]] && [[ -n "${PREBUILT_KEYBOARD_PA
       echo "Using pre-built tvos-hid-daemon"
       mkdir -p "$BIN_DIR"
       cp "$PREBUILT_TVOS_HID_DAEMON" "${BIN_DIR}/tvos-hid-daemon"
+    fi
+    if [[ -n "${PREBUILT_SIM_LAUNCHER:-}" ]]; then
+      echo "Using pre-built sim-launcher"
+      mkdir -p "$BIN_DIR"
+      cp "$PREBUILT_SIM_LAUNCHER" "${BIN_DIR}/sim-launcher"
     fi
   fi
   exit 0
@@ -365,6 +371,31 @@ if [[ "$TRANSPORT" == "unix" ]]; then
   fi
 fi
 
+# The launch helper runs on the macOS host and starts an iOS or tvOS simulator
+# app with a URL. Optional: without it a launch with a URL uses simctl, so a
+# submodule from before the helper is skipped, and a helper from an earlier
+# build or download is removed so the bundle does not ship it with this build.
+SIM_LAUNCHER_SRC="${SUBMODULE_DIR}/Sources/SimLauncher/sim_launcher.m"
+SIM_LAUNCHER_DEST="${BIN_DIR}/sim-launcher"
+if [[ "$TRANSPORT" == "unix" ]]; then
+  if [[ -n "${PREBUILT_SIM_LAUNCHER:-}" ]]; then
+    cp "$PREBUILT_SIM_LAUNCHER" "$SIM_LAUNCHER_DEST"
+  elif [[ -f "${SIM_LAUNCHER_SRC}" ]]; then
+    echo "Building sim-launcher..."
+    clang \
+      -fobjc-arc \
+      ${EXTRA_CFLAGS[@]+"${EXTRA_CFLAGS[@]}"} \
+      -mmacosx-version-min=14.0 \
+      -arch arm64 \
+      -arch x86_64 \
+      -framework Foundation -framework AppKit \
+      -o "${SIM_LAUNCHER_DEST}" "${SIM_LAUNCHER_SRC}"
+  else
+    rm -f "${SIM_LAUNCHER_DEST}"
+    echo "Skipping sim-launcher: no ${SIM_LAUNCHER_SRC}" >&2
+  fi
+fi
+
 # Native Mac apps (unix transport only): the submodule's build-macos.sh builds
 # and signs the library, its bootstrap and argent-macos-helper into build/macos/,
 # on this volume, and each is renamed into place, so an app that has the old
@@ -415,6 +446,10 @@ if [[ "$MODE" == "release" ]]; then
       codesign --verify --verbose "${TVOS_AX_DEST}"
       codesign --force --options runtime --sign "$IDENTITY" "${TVOS_HID_DEST}"
       codesign --verify --verbose "${TVOS_HID_DEST}"
+      if [[ -f "${SIM_LAUNCHER_DEST}" ]]; then
+        codesign --force --options runtime --sign "$IDENTITY" "${SIM_LAUNCHER_DEST}"
+        codesign --verify --verbose "${SIM_LAUNCHER_DEST}"
+      fi
     fi
   fi
 fi

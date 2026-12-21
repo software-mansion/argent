@@ -50,7 +50,14 @@ const bootDevice = {
   name: "boot-device",
   inputSchema: {
     type: "object",
-    properties: { udid: { type: "string" }, avdName: { type: "string" } },
+    properties: {
+      ...Object.fromEntries(
+        ["udid", "avdName", "vvdImage", "harmonyInstance", "electronAppPath", "macosAppPath"].map(
+          (name) => [name, { type: "string" }]
+        )
+      ),
+      port: { type: "number" },
+    },
   },
 };
 
@@ -145,10 +152,40 @@ describe("ARGENT_UDID in argent run", () => {
     expect(toolsClientMock.callTool).toHaveBeenCalledWith("list-devices", {});
   });
 
-  it("leaves an optional device field alone", async () => {
+  it("boots the variable's device when boot-device gets no target", async () => {
     toolsClientMock.fetchTool.mockResolvedValue(bootDevice);
-    await invoke(["boot-device", "--avdName", "Pixel"]);
-    expect(toolsClientMock.callTool).toHaveBeenCalledWith("boot-device", { avdName: "Pixel" });
+    await invoke(["boot-device"]);
+    expect(toolsClientMock.callTool).toHaveBeenCalledWith("boot-device", { udid: "ENV-DEVICE" });
+  });
+
+  it.each(["udid", "avdName", "vvdImage", "harmonyInstance", "electronAppPath", "macosAppPath"])(
+    "leaves boot-device alone when the call passes %s",
+    async (field) => {
+      toolsClientMock.fetchTool.mockResolvedValue(bootDevice);
+      await invoke(["boot-device", "--args", JSON.stringify({ [field]: "X" })]);
+      expect(toolsClientMock.callTool).toHaveBeenCalledWith("boot-device", { [field]: "X" });
+    }
+  );
+
+  it("leaves boot-device alone when the call passes an Android emulator option", async () => {
+    toolsClientMock.fetchTool.mockResolvedValue(bootDevice);
+    await invoke(["boot-device", "--port", "5556"]);
+    expect(toolsClientMock.callTool).toHaveBeenCalledWith("boot-device", { port: 5556 });
+  });
+
+  it("leaves boot-device alone when the call has a stray argument", async () => {
+    toolsClientMock.fetchTool.mockResolvedValue(bootDevice);
+    await invoke(["boot-device", "Pixel"]);
+    expect(toolsClientMock.callTool).toHaveBeenCalledWith("boot-device", {});
+  });
+
+  it("leaves another tool's optional device field alone", async () => {
+    toolsClientMock.fetchTool.mockResolvedValue({
+      name: "optional-device",
+      inputSchema: { type: "object", properties: { udid: { type: "string" } } },
+    });
+    await invoke(["optional-device"]);
+    expect(toolsClientMock.callTool).toHaveBeenCalledWith("optional-device", {});
   });
 
   it("keeps the missing-flag error when the variable is empty", async () => {
@@ -216,19 +253,21 @@ describe("ARGENT_UDID in argent run", () => {
 describe("applyDeviceFromEnv", () => {
   it("does nothing when the variable is unset", () => {
     const payload = {};
-    applyDeviceFromEnv(payload, gestureTap.inputSchema, [], {});
+    applyDeviceFromEnv("gesture-tap", payload, gestureTap.inputSchema, [], {});
     expect(payload).toEqual({});
   });
 
   it("trims the value", () => {
     const payload: Record<string, unknown> = {};
-    applyDeviceFromEnv(payload, gestureTap.inputSchema, [], { ARGENT_UDID: " emulator-5554\n" });
+    applyDeviceFromEnv("gesture-tap", payload, gestureTap.inputSchema, [], {
+      ARGENT_UDID: " emulator-5554\n",
+    });
     expect(payload).toEqual({ udid: "emulator-5554" });
   });
 
   it("keeps a device field the call set to null", () => {
     const payload: Record<string, unknown> = { udid: null };
-    applyDeviceFromEnv(payload, gestureTap.inputSchema, [], { ARGENT_UDID: "X" });
+    applyDeviceFromEnv("gesture-tap", payload, gestureTap.inputSchema, [], { ARGENT_UDID: "X" });
     expect(payload).toEqual({ udid: null });
   });
 
@@ -239,7 +278,7 @@ describe("applyDeviceFromEnv", () => {
       properties: { udid: { not: {}, description: "Retired: use --device" } },
       required: ["udid"],
     };
-    applyDeviceFromEnv(payload, schema, [], { ARGENT_UDID: "X" });
+    applyDeviceFromEnv("gesture-tap", payload, schema, [], { ARGENT_UDID: "X" });
     expect(payload).toEqual({});
   });
 });
