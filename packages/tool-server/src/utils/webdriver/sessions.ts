@@ -1,13 +1,10 @@
 import { randomBytes } from "node:crypto";
-import { constants } from "node:fs";
-import { access, stat } from "node:fs/promises";
-import type { Stats } from "node:fs";
-import { homedir } from "node:os";
-import { basename, extname, isAbsolute, join, win32 } from "node:path";
+import { stat } from "node:fs/promises";
+import { basename, extname, isAbsolute, win32 } from "node:path";
 import { FAILURE_CODES, FailureError } from "@argent/registry";
 import { WEBDRIVER_ID_PREFIX } from "../device-info";
 import type { WebDriverOs, WebDriverProvider, WebDriverSessionLinks } from "./provider";
-import { fileChangedDuringUpload, uploadAuthRejected } from "./upload-body";
+import { uploadAuthRejected } from "./upload-body";
 import {
   hubError,
   isAuthRejected,
@@ -28,7 +25,7 @@ const DEFAULT_NEW_SESSION_TIMEOUT_S = 10 * 60;
 const COMMAND_TIMEOUT_MS = 90_000;
 const RELEASE_TIMEOUT_MS = 15_000;
 /** Past this long without a tool call, Argent stops keeping the session alive and the hub's idle timeout ends it. */
-const KEEP_ALIVE_LIMIT_MS = 30 * 60_000;
+const KEEP_ALIVE_LIMIT_MS = 15 * 60_000;
 
 export interface WebDriverDevice {
   id: string;
@@ -36,20 +33,14 @@ export interface WebDriverDevice {
   hub: WebDriverHub;
   os: WebDriverOs;
   name: string;
+  /** The device the session runs on, as requested or as the hub reported it. */
+  udid?: string;
   sessionId: string;
   /** The Argent session that opened the device. */
   openedBy?: string;
-  /** Sent again to open a new session when the hub loses this one. */
-  request: Capabilities;
-  capabilities: Capabilities;
   links?: WebDriverSessionLinks;
   lastUsedAt: number;
-  /** Sessions the hub lost that Argent replaced. */
-  recoveries: number;
-  /** Set when a replaced session has not been reported in a tool result yet. */
-  restartUnreported: boolean;
   keepAlive?: NodeJS.Timeout;
-  recovering: Promise<void> | null;
 }
 
 const devices = new Map<string, WebDriverDevice>();
@@ -160,165 +151,64 @@ function isAbsolutePath(app: string): boolean {
   return isAbsolute(app) || win32.isAbsolute(app);
 }
 
-/**
- * A file path, as opposed to a hub reference (`bs://<id>`, an http(s) URL) or
- * an app id some clouds take (`MyApp`, `user/MyApp`, `MyApp.apk`).
- */
-async function isAppPath(app: string): Promise<boolean> {
-  if (isAbsolutePath(app) || /^(~|\.\.?[/\\])/.test(app)) return true;
-  return (await stat(app).catch(() => null)) !== null;
-}
-
-function appPathFailure(message: string, kind: "not_found" | "validation"): FailureError {
-  return failure(message, FAILURE_CODES.WEBDRIVER_SESSION_START_FAILED, "webdriver_app_path", kind);
-}
-
-/**
- * `appium:app` with `~` expanded. A relative path is refused: one tool-server
- * serves every project, so it cannot tell which directory the path is relative to.
- */
-async function resolveAppPath(capabilities: Capabilities): Promise<Capabilities> {
-  const app = capabilities[APP_CAPABILITY];
-  if (typeof app !== "string" || isAbsolutePath(app) || !(await isAppPath(app))) {
-    return capabilities;
-  }
-  if (app === "~" || app.startsWith("~/")) {
-    return { ...capabilities, [APP_CAPABILITY]: join(homedir(), app.slice(1)) };
-  }
-  throw appPathFailure(
-    `\`${APP_CAPABILITY}\` is a relative path (${app}). Pass the absolute path of the app file.`,
+function appFailure(message: string): FailureError {
+  return failure(
+    message,
+    FAILURE_CODES.WEBDRIVER_SESSION_START_FAILED,
+    "webdriver_app_path",
     "validation"
+  );
+}
+
+/** One tool-server serves every project, so it cannot tell which directory a path is relative to. */
+function refuseRelativeApp(capabilities: Capabilities): void {
+  const app = capabilities[APP_CAPABILITY];
+  if (typeof app !== "string" || !/^(~|\.\.?[/\\])/.test(app)) return;
+  throw appFailure(
+    `\`${APP_CAPABILITY}\` is a relative path (${app}). Pass the absolute path of the app file.`
   );
 }
 
 const FILE_TYPE_LIST = new Intl.ListFormat("en", { type: "disjunction" });
 
-function withFileHint(provider: WebDriverProvider, message: string): string {
-  return provider.appFileHint ? `${message} ${provider.appFileHint}` : message;
-}
-
-function folderAdvice(provider: WebDriverProvider): string {
-  const accepted = provider.appFileTypes;
-  if (!provider.appFileHint && (!accepted || accepted.includes(".zip"))) {
-    return (
-      "Pass the `.ipa` file, a `.zip` of the `.app` folder where the hub takes simulator builds, " +
-      "or the id of an app already uploaded to the hub."
-    );
-  }
-  const file = accepted ? `a ${FILE_TYPE_LIST.format(accepted)} file` : "an app file";
-  return withFileHint(provider, `Pass ${file}, or the id of an app already uploaded to the hub.`);
-}
-
-/** Refuses what the provider cannot upload: a missing path, a folder, or an unreadable file. */
-async function uploadableFile(provider: WebDriverProvider, path: string): Promise<Stats> {
-  const info = await stat(path).catch(() => null);
-  if (!info) throw appPathFailure(`File not found: ${path} (\`${APP_CAPABILITY}\`).`, "not_found");
-  if (info.isDirectory()) {
-    throw appPathFailure(
-      `\`${APP_CAPABILITY}\` is a folder (${path}). ${folderAdvice(provider)}`,
-      "validation"
-    );
-  }
-  if (!info.isFile())
-    throw appPathFailure(`${path} is not a file (\`${APP_CAPABILITY}\`).`, "validation");
-  await access(path, constants.R_OK).catch((err: unknown) => {
-    throw appPathFailure(
-      `Cannot read ${path} (\`${APP_CAPABILITY}\`): ${errorMessage(err)}`,
-      "validation"
-    );
-  });
-  return info;
-}
-
-interface SharedUpload {
-  result: Promise<string>;
-  controller: AbortController;
-  waiting: number;
-}
-
-/**
- * Uploads by provider, hub, credentials, path, size, and mtime, so a retried
- * boot-device sends a file once.
- */
-const uploads = new Map<string, SharedUpload>();
-
-function uploadKey(
-  provider: WebDriverProvider,
-  hub: WebDriverHub,
-  path: string,
-  file: Stats
-): string {
-  return [provider.id, hub.url, JSON.stringify(hub.headers), path, file.size, file.mtimeMs].join(
-    "\0"
-  );
-}
-
-function forgetUpload(key: string, upload: SharedUpload): void {
-  if (uploads.get(key) === upload) uploads.delete(key);
-}
-
-function startUpload(key: string, upload: (signal: AbortSignal) => Promise<string>): SharedUpload {
-  const controller = new AbortController();
-  const shared: SharedUpload = {
-    controller,
-    waiting: 0,
-    result: upload(controller.signal).catch((err: unknown) => {
-      forgetUpload(key, shared);
-      throw err;
-    }),
-  };
-  shared.result.catch(() => {});
-  uploads.set(key, shared);
-  return shared;
-}
-
-function abortedWith(signal: AbortSignal | undefined): { promise: Promise<never>; stop(): void } {
-  if (!signal) return { promise: new Promise<never>(() => {}), stop: () => {} };
-  let onAbort = () => {};
-  const promise = new Promise<never>((_, reject) => {
-    onAbort = () => reject(signal.reason as Error);
-    signal.addEventListener("abort", onAbort, { once: true });
-  });
-  return { promise, stop: () => signal.removeEventListener("abort", onAbort) };
-}
-
-/** Waits for the shared upload; it is cancelled only once every caller waiting for it was. */
-async function uploadOnce(
-  key: string,
-  upload: (signal: AbortSignal) => Promise<string>,
-  signal?: AbortSignal
-): Promise<string> {
-  signal?.throwIfAborted();
-  const shared = uploads.get(key) ?? startUpload(key, upload);
-  const aborted = abortedWith(signal);
-  shared.waiting += 1;
-  try {
-    return await Promise.race([shared.result, aborted.promise]);
-  } finally {
-    aborted.stop();
-    shared.waiting -= 1;
-    if (shared.waiting === 0 && signal?.aborted) {
-      forgetUpload(key, shared);
-      shared.controller.abort(signal.reason);
-    }
-  }
-}
-
 function refuseFileType(provider: WebDriverProvider, path: string): void {
   const accepted = provider.appFileTypes;
   if (!accepted || accepted.includes(extname(path).toLowerCase())) return;
-  throw appPathFailure(
-    withFileHint(
-      provider,
-      `${provider.name} installs ${FILE_TYPE_LIST.format(accepted)} files, not ${basename(path)}.`
-    ),
-    "validation"
-  );
+  const refusal = `${provider.name} installs ${FILE_TYPE_LIST.format(accepted)} files, not ${basename(path)}.`;
+  throw appFailure(provider.appFileHint ? `${refusal} ${provider.appFileHint}` : refusal);
+}
+
+/**
+ * The hub's id of each uploaded app, by provider, hub, credentials, path, size,
+ * and mtime, so the next boot-device with the same file does not send it again.
+ */
+const uploads = new Map<string, string>();
+
+async function uploadApp(
+  provider: WebDriverProvider,
+  hub: WebDriverHub,
+  path: string,
+  signal: AbortSignal | undefined
+): Promise<string> {
+  try {
+    return await provider.uploadApp!(hub, path, signal);
+  } catch (err) {
+    const rejected = uploadAuthRejected(err);
+    if (rejected) {
+      throw credentialsRejected(provider, rejected.message, "webdriver_app_upload_auth");
+    }
+    if (err instanceof FailureError || signal?.aborted) throw err;
+    throw failure(
+      `Uploading ${path} to ${provider.name} failed: ${errorMessage(err)}`,
+      FAILURE_CODES.WEBDRIVER_APP_UPLOAD_FAILED,
+      "webdriver_app_upload"
+    );
+  }
 }
 
 interface LocalApp {
   capabilities: Capabilities;
-  /** Set when `appium:app` is an upload this tool-server may reuse. */
+  /** The key in {@link uploads} when `appium:app` is an uploaded file. */
   uploadKey?: string;
 }
 
@@ -329,41 +219,17 @@ async function uploadLocalApp(
   signal?: AbortSignal
 ): Promise<LocalApp> {
   const app = capabilities[APP_CAPABILITY];
-  const uploadApp = provider.uploadApp?.bind(provider);
-  if (!uploadApp || typeof app !== "string" || !isAbsolutePath(app)) return { capabilities };
-  const file = await uploadableFile(provider, app);
+  if (!provider.uploadApp || typeof app !== "string" || !isAbsolutePath(app)) {
+    return { capabilities };
+  }
   refuseFileType(provider, app);
-  const key = uploadKey(provider, hub, app, file);
-  const uploaded = await uploadOnce(
-    key,
-    (uploadSignal) =>
-      uploadApp(hub, app, uploadSignal).catch((err: unknown) => {
-        const changed = fileChangedDuringUpload(err);
-        if (changed) throw appPathFailure(changed.message, "validation");
-        const rejected = uploadAuthRejected(err);
-        if (rejected)
-          throw credentialsRejected(provider, rejected.message, "webdriver_app_upload_auth");
-        if (err instanceof FailureError || uploadSignal.aborted) throw err;
-        throw failure(
-          `Uploading ${app} to ${provider.name} failed: ${errorMessage(err)}`,
-          FAILURE_CODES.WEBDRIVER_SESSION_START_FAILED,
-          "webdriver_app_upload"
-        );
-      }),
-    signal
-  );
-  return { capabilities: { ...capabilities, [APP_CAPABILITY]: uploaded }, uploadKey: key };
-}
-
-/**
- * The device a session runs on: the requested one, or the one the hub reported
- * (XCUITest reports `udid`, UiAutomator2 `deviceUDID`).
- */
-function sessionUdid(device: WebDriverDevice): string | undefined {
-  return (
-    stringCapability(device.request, UDID_CAPABILITY) ??
-    stringCapability(device.capabilities, UDID_CAPABILITY, "udid", "deviceUDID")
-  );
+  const file = await stat(app).catch((err: unknown) => {
+    throw appFailure(`Cannot read \`${APP_CAPABILITY}\`: ${errorMessage(err)}`);
+  });
+  const uploadKey = JSON.stringify([provider.id, hub, app, file.size, file.mtimeMs]);
+  const uploaded = uploads.get(uploadKey) ?? (await uploadApp(provider, hub, app, signal));
+  uploads.set(uploadKey, uploaded);
+  return { capabilities: { ...capabilities, [APP_CAPABILITY]: uploaded }, uploadKey };
 }
 
 function deviceBusy(message: string): FailureError {
@@ -394,7 +260,7 @@ function refuseBusyDevice(
   session: string | undefined
 ): void {
   const open = [...devices.values()].find(
-    (device) => device.provider.id === provider.id && sessionUdid(device) === udid
+    (device) => device.provider.id === provider.id && device.udid === udid
   );
   if (open && open.openedBy !== session) {
     throw deviceBusy(
@@ -484,14 +350,16 @@ function keepAliveIntervalMs(provider: WebDriverProvider, capabilities: Capabili
 
 function startKeepAlive(device: WebDriverDevice, intervalMs: number): NodeJS.Timeout {
   const timer = setInterval(() => {
-    if (Date.now() - device.lastUsedAt > KEEP_ALIVE_LIMIT_MS || device.recovering) return;
+    if (Date.now() - device.lastUsedAt > KEEP_ALIVE_LIMIT_MS) return;
     wireCommand(
       device.hub,
       "GET",
       `/session/${device.sessionId}/timeouts`,
       undefined,
       COMMAND_TIMEOUT_MS
-    ).catch(() => {});
+    ).catch((err: unknown) => {
+      if (sessionGone(device, err)) void releaseWebDriverDevice(device.id);
+    });
   }, intervalMs);
   timer.unref();
   return timer;
@@ -521,12 +389,11 @@ export async function openWebDriverSession({
       "validation"
     );
   }
-  const merged = await resolveAppPath(
-    mergeCapabilities(provider.defaultCapabilities?.() ?? {}, capabilities, [
-      APP_CAPABILITY,
-      ...(provider.appCapabilities ?? []),
-    ])
-  );
+  const merged = mergeCapabilities(provider.defaultCapabilities?.() ?? {}, capabilities, [
+    APP_CAPABILITY,
+    ...(provider.appCapabilities ?? []),
+  ]);
+  refuseRelativeApp(merged);
   if (!osOf(merged)) {
     throw failure(
       'The session needs the `platformName` capability, "Android" or "iOS". Pass it in ' +
@@ -582,21 +449,6 @@ function credentialsRejected(
   );
 }
 
-/**
- * Whether the provider recognizes the refusal as a missing app, or the hub's
- * refusal names the uploaded app (its reference, its id, or an app
- * capability): the hub may have deleted the upload or let it expire.
- */
-function refusesApp(provider: WebDriverProvider, app: Capabilities, err: unknown): boolean {
-  if (provider.isAppRefused?.(errorMessage(err))) return true;
-  const message = hubError(err)?.message;
-  if (!message) return false;
-  const uploaded = stringCapability(app, APP_CAPABILITY);
-  const uploadId = uploaded?.replace(/^[a-z][a-z0-9+.-]*:(\/\/)?/i, "");
-  const names = [uploaded, uploadId, APP_CAPABILITY, ...(provider.appCapabilities ?? [])];
-  return names.some((name) => name && message.includes(name));
-}
-
 async function startSession(
   provider: WebDriverProvider,
   hub: WebDriverHub,
@@ -607,12 +459,11 @@ async function startSession(
   const request = provider.prepareCapabilities(app.capabilities);
   // Not aborted with the call: the hub opens the session anyway, and only its answer has the id to end it.
   const session = await requestSession(provider, hub, request).catch((err: unknown) => {
-    if (app.uploadKey && refusesApp(provider, app.capabilities, err)) uploads.delete(app.uploadKey);
+    // The hub may have deleted the uploaded app: the next boot-device sends it again.
+    if (app.uploadKey) uploads.delete(app.uploadKey);
     throw err;
   });
-  const links = await provider
-    .sessionLinks?.(hub, session.sessionId, session.capabilities)
-    .catch(() => undefined);
+  const links = await provider.sessionLinks?.(hub, session.sessionId).catch(() => undefined);
   if (signal?.aborted || stopping) {
     await endSession(hub, session.sessionId).catch(() => {});
     signal?.throwIfAborted();
@@ -627,14 +478,10 @@ async function startSession(
     hub,
     os,
     name: deviceName(os, effective),
+    udid: sessionUdid(request, effective),
     sessionId: session.sessionId,
-    ...(openedBy ? { openedBy } : {}),
-    request,
-    capabilities: effective,
+    openedBy,
     lastUsedAt: Date.now(),
-    recoveries: 0,
-    restartUnreported: false,
-    recovering: null,
     links,
   };
   device.keepAlive = startKeepAlive(device, keepAliveIntervalMs(provider, request));
@@ -642,58 +489,37 @@ async function startSession(
   return device;
 }
 
+/** XCUITest reports the device it picked as `udid`, UiAutomator2 as `deviceUDID`. */
+function sessionUdid(request: Capabilities, effective: Capabilities): string | undefined {
+  return (
+    stringCapability(request, UDID_CAPABILITY) ??
+    stringCapability(effective, UDID_CAPABILITY, "udid", "deviceUDID")
+  );
+}
+
 export function listWebDriverDevices(): WebDriverDevice[] {
   return [...devices.values()];
+}
+
+export function findWebDriverDevice(id: string): WebDriverDevice | undefined {
+  return devices.get(id);
 }
 
 /** The device behind `id`, or a not-found error that says how to get a new one. */
 export function requireWebDriverDevice(id: string): WebDriverDevice {
   const device = devices.get(id);
   if (device) return device;
+  throw sessionNotOpen(id);
+}
+
+function sessionNotOpen(id: string): FailureError {
   const provider = id.slice(WEBDRIVER_ID_PREFIX.length).split("-", 1)[0] ?? "";
-  throw failure(
-    `No WebDriver session is open for ${id}: it was released, or the tool-server restarted. ` +
+  return failure(
+    `No WebDriver session is open for ${id}: its hub ended it, it was released, or the tool-server restarted. ` +
       `Open a new one with boot-device \`${WEBDRIVER_BOOT_PREFIX}${provider}\`.`,
     FAILURE_CODES.WEBDRIVER_SESSION_NOT_FOUND,
     "webdriver_device_lookup",
     "not_found"
-  );
-}
-
-async function reopen(device: WebDriverDevice): Promise<void> {
-  const session = await newSession(
-    device.hub,
-    device.request,
-    newSessionTimeoutMs(device.provider)
-  );
-  device.sessionId = session.sessionId;
-  device.capabilities = { ...device.request, ...session.capabilities };
-  device.recoveries += 1;
-  device.restartUnreported = true;
-  device.links = await device.provider
-    .sessionLinks?.(device.hub, session.sessionId, session.capabilities)
-    .catch(() => undefined);
-  process.stderr.write(`[webdriver] ${device.id}: the hub lost the session, opened a new one\n`);
-}
-
-function recover(device: WebDriverDevice): Promise<void> {
-  device.recovering ??= reopen(device).finally(() => {
-    device.recovering = null;
-  });
-  return device.recovering;
-}
-
-/**
- * The note for the first tool result after the hub lost the session of
- * `deviceId` and Argent opened a new one, or null. Reported once.
- */
-export function takeWebDriverRestartNote(deviceId: string): string | null {
-  const device = devices.get(deviceId);
-  if (!device?.restartUnreported) return null;
-  device.restartUnreported = false;
-  return (
-    `The hub ended the session of ${device.id}, so Argent opened a new one. ` +
-    "The app may have restarted and lost its state: describe the screen before you continue."
   );
 }
 
@@ -703,41 +529,31 @@ function sessionGone(device: WebDriverDevice, err: unknown): boolean {
   return answer !== null && device.provider.isSessionGone?.(answer) === true;
 }
 
-export interface CommandOptions {
-  body?: unknown;
-  timeoutMs?: number;
-  signal?: AbortSignal;
-}
-
 /**
  * Sends a command on the device's session. `path` is relative to the session
- * (`/screenshot`). When the hub no longer knows the session (its idle timeout
- * ended it, or the device crashed), opens a new one with the same capabilities
- * and sends the command again once.
+ * (`/screenshot`). When the hub ended the session, the device is gone too: a
+ * new session could start on another device or lose the app's state, and on a
+ * cloud it costs money, so the caller decides whether to open one.
  */
 export async function webDriverCommand(
   device: WebDriverDevice,
   method: "GET" | "POST" | "DELETE",
   path: string,
-  options: CommandOptions = {}
+  body?: unknown
 ): Promise<unknown> {
   device.lastUsedAt = Date.now();
-  if (device.recovering) await device.recovering;
-  const send = () =>
-    wireCommand(
+  try {
+    return await wireCommand(
       device.hub,
       method,
       `/session/${device.sessionId}${path}`,
-      options.body,
-      options.timeoutMs ?? COMMAND_TIMEOUT_MS,
-      options.signal
+      body,
+      COMMAND_TIMEOUT_MS
     );
-  try {
-    return await send();
   } catch (err) {
-    if (!sessionGone(device, err) || !devices.has(device.id)) throw err;
-    await recover(device);
-    return send();
+    if (!sessionGone(device, err)) throw err;
+    await releaseWebDriverDevice(device.id);
+    throw sessionNotOpen(device.id);
   }
 }
 
@@ -753,20 +569,17 @@ export async function releaseWebDriverDevice(id: string): Promise<WebDriverRelea
   if (!device) return null;
   devices.delete(id);
   clearInterval(device.keepAlive);
-  await device.recovering?.catch(() => {});
-  const errors: string[] = [];
-  await device.provider
-    .beforeRelease?.(device.hub, device.sessionId)
-    .catch((err: unknown) => errors.push(errorMessage(err)));
-  await endSession(device.hub, device.sessionId).catch((err: unknown) => {
-    if (!sessionGone(device, err)) errors.push(errorMessage(err));
-  });
-  if (errors.length === 0) return { id };
-  const problem =
-    `Ending session ${device.sessionId} of ${id} on ${device.provider.name} failed: ` +
-    `${errors.join("; ")}. It may keep the device until the hub's idle timeout ends it.`;
-  process.stderr.write(`[webdriver] ${problem}\n`);
-  return { id, problem };
+  try {
+    await endSession(device.hub, device.sessionId);
+    return { id };
+  } catch (err) {
+    if (sessionGone(device, err)) return { id };
+    const problem =
+      `Ending session ${device.sessionId} of ${id} on ${device.provider.name} failed: ` +
+      `${errorMessage(err)}. It may keep the device until the hub's idle timeout ends it.`;
+    process.stderr.write(`[webdriver] ${problem}\n`);
+    return { id, problem };
+  }
 }
 
 function waitAtMost(promise: Promise<unknown>, ms: number): Promise<unknown> {

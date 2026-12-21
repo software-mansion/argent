@@ -12,6 +12,7 @@ import {
   isUnexpandedPath,
   LEGACY_E2E_DIRS,
   e2eDirFor,
+  type DeviceInfo,
   type Registry,
 } from "@argent/registry";
 import {
@@ -52,10 +53,12 @@ import { settingsSchema } from "../system-settings/schema";
 // match engine defines it.
 export { SELECTOR_RELATIONS };
 import { SECRET_PLACEHOLDER_MARKER } from "../../utils/secrets";
+import { writtenUrlScheme } from "../../utils/url-schemes";
 import { MACOS_APPS_FLAG, isFlagOffered, isToolExposed } from "../../utils/capability";
 import { MACOS_MODIFIERS, type MacosModifier } from "../../utils/macos-modifiers";
 import { withKeyedLock } from "../../utils/keyed-lock";
 import { claimKey } from "../../utils/device-claims";
+import { findWebDriverDevice } from "../../utils/webdriver/sessions";
 import type { RecordingRunState } from "./flow-run";
 import {
   __resetRecordingDevicesForTesting,
@@ -779,27 +782,30 @@ export function __flowFileLockCountForTesting(): number {
 type ChromiumLaunch = string | { path: string; args?: string[] };
 
 /**
- * An ios or macos `launch` target: a bundle id (bare string) or a bundle id
- * plus the arguments passed to the app process at launch, on a simulator, a
- * physical iPhone or a Mac.
+ * An installed-app `launch` target: an app id (bare string) or the app id in
+ * `app` with what it starts with. `args` are the arguments passed to the app
+ * process at launch (`ios` and `macos`). `url` is the deep link the app starts
+ * with, as its launch URL (`ios`, `android` and `native`). The parser allows
+ * each field only under those keys ({@link APP_LAUNCH_FIELDS}).
  */
-type AppLaunch = string | { app: string; args?: string[] };
+type AppLaunch = string | { app: string; args?: string[]; url?: string };
 
 /**
  * The app a `launch` step starts from scratch. A bare string applies to every
  * platform; the map targets a specific id per platform (chromium takes a path —
- * see {@link ChromiumLaunch}), and `ios` and `macos` may carry launch args
- * ({@link AppLaunch}).
+ * see {@link ChromiumLaunch}), and `ios`, `android`, `native` and `macos` may
+ * carry launch args or a URL ({@link AppLaunch}).
  * `native` is a shared id for the installed-app platforms (ios/android/vega/macos),
- * overridden by a specific `ios`/`android`/`vega`/`macos` key. A flow that BEGINS
- * with a `launch` step is standalone; one that doesn't is a fragment.
+ * overridden by a specific `ios`/`android`/`vega`/`macos` key as a whole entry:
+ * nothing of the `native` entry carries over. A flow that BEGINS with a `launch`
+ * step is standalone; one that doesn't is a fragment.
  */
 export type Launch =
   | string
   | {
-      native?: string;
+      native?: AppLaunch;
       ios?: AppLaunch;
-      android?: string;
+      android?: AppLaunch;
       vega?: string;
       macos?: AppLaunch;
       chromium?: ChromiumLaunch;
@@ -847,6 +853,14 @@ export type GestureTarget = { selector: FlowSelector } | { x: number; y: number 
 export type FlowSelector = Omit<Selector, "has" | "within" | "after" | "next"> & {
   loose?: boolean;
   any?: boolean;
+  /**
+   * Which of several matches the selector names: the position, from 0, in the
+   * list of matches it names equally well, in reading order (the list a
+   * recording prints when it refuses a step for several matches). Applied
+   * last, after the own fields, the scopes, and the states. A map selector's
+   * own key only, never inside a scope. Version 3 files only.
+   */
+  index?: number;
   has?: FlowSelector;
   within?: FlowSelector;
   after?: FlowSelector;
@@ -864,7 +878,7 @@ type SelectorState = (typeof SELECTOR_STATES)[number];
  * The selector keys that came with version 3. The iOS simulator runner of an
  * older file (`version-2/`) would drop them and match another element.
  */
-const VERSION_3_SELECTOR_KEYS = [...SELECTOR_STATES, "has", "text.equals"] as const;
+const VERSION_3_SELECTOR_KEYS = [...SELECTOR_STATES, "has", "text.equals", "index"] as const;
 type Version3SelectorKey = (typeof VERSION_3_SELECTOR_KEYS)[number];
 
 /**
@@ -1134,14 +1148,38 @@ export function appIdForPlatform(launch: Launch | undefined, platform: string): 
     if (c === undefined) return null;
     return typeof c === "string" ? c : c.path;
   }
+  const entry = appLaunchEntry(launch, platform);
+  if (entry === undefined) return null;
+  return typeof entry === "string" ? entry : entry.app;
+}
+
+/**
+ * The installed-app entry a launch map holds for a device platform: its own
+ * key, else `native`, as a whole.
+ */
+function appLaunchEntry(launch: Exclude<Launch, string>, platform: string): AppLaunch | undefined {
+  const key = launchEntryKey(launch, platform);
+  return key === undefined ? undefined : (launch as Record<string, AppLaunch | undefined>)[key];
+}
+
+/** The key of the entry {@link appLaunchEntry} picks, or undefined for Chromium. */
+function launchEntryKey(launch: Exclude<Launch, string>, platform: string): string | undefined {
   const key = authoringPlatform(platform);
-  if (key === "ios" || key === "macos") {
-    const entry = launch[key];
-    if (entry !== undefined) return typeof entry === "string" ? entry : entry.app;
-    return launch.native ?? null;
-  }
-  const v = (launch as Record<string, string | undefined>)[key];
-  return v ?? launch.native ?? null;
+  if (key === "chromium") return undefined;
+  const own = Object.hasOwn(launch, key)
+    ? (launch as Record<string, AppLaunch | undefined>)[key]
+    : undefined;
+  return own !== undefined ? key : "native";
+}
+
+/**
+ * The deep link the entry {@link appIdForPlatform} picks for `platform` starts
+ * the app with, or undefined when it declares none.
+ */
+export function appLaunchUrl(launch: Launch | undefined, platform: string): string | undefined {
+  if (launch === undefined || typeof launch === "string") return undefined;
+  const entry = appLaunchEntry(launch, platform);
+  return entry !== undefined && typeof entry !== "string" ? entry.url : undefined;
 }
 
 /**
@@ -1214,6 +1252,7 @@ type YamlSelector =
     > & {
       id?: string;
       any?: boolean;
+      index?: number;
       text?: string | { matches: string } | { equals: string };
       has?: YamlSelector;
       within?: YamlSelector;
@@ -1436,6 +1475,16 @@ export function selectorToYaml(sel: FlowSelector): YamlSelector {
     );
   }
 
+  // The parser takes a whole number from 0, on the outer selector only.
+  if (sel.index !== undefined && !isSelectorIndex(sel.index)) {
+    throw new Error("Cannot serialize e2e test selector: `index` must be a whole number from 0.");
+  }
+  if (SELECTOR_RELATIONS.some((relation) => sel[relation]?.index !== undefined)) {
+    throw new Error(
+      "Cannot serialize e2e test selector: `index` goes on the outer selector, not inside a scope."
+    );
+  }
+
   // Bare-string YAML is the only spelling that carries `loose`. A map is
   // necessarily strict, so a loose selector with any additional/alternative
   // field cannot round-trip.
@@ -1447,6 +1496,7 @@ export function selectorToYaml(sel: FlowSelector): YamlSelector {
       sel.identifier !== undefined ||
       sel.role !== undefined ||
       sel.any !== undefined ||
+      sel.index !== undefined ||
       SELECTOR_STATES.some((state) => sel[state] !== undefined) ||
       SELECTOR_RELATIONS.some((relation) => sel[relation] !== undefined))
   ) {
@@ -1456,6 +1506,7 @@ export function selectorToYaml(sel: FlowSelector): YamlSelector {
       sel.identifier !== undefined ? "identifier" : undefined,
       sel.role !== undefined ? "role" : undefined,
       sel.any !== undefined ? "any" : undefined,
+      sel.index !== undefined ? "index" : undefined,
       ...SELECTOR_STATES.map((state) => (sel[state] !== undefined ? state : undefined)),
       ...SELECTOR_RELATIONS.map((relation) => (sel[relation] !== undefined ? relation : undefined)),
     ].filter((field): field is string => field !== undefined);
@@ -1488,6 +1539,7 @@ export function selectorToYaml(sel: FlowSelector): YamlSelector {
     selected,
     checked,
     disabled,
+    index,
     has,
     within,
     after,
@@ -1504,6 +1556,7 @@ export function selectorToYaml(sel: FlowSelector): YamlSelector {
   for (const state of SELECTOR_STATES) {
     if (states[state] !== undefined) out[state] = states[state];
   }
+  if (index !== undefined) out.index = index;
   for (const relation of SELECTOR_RELATIONS) {
     const scope = scopes[relation];
     if (scope !== undefined) out[relation] = selectorToYaml(scope);
@@ -1544,7 +1597,19 @@ export function escapeInline(value: string): string {
 export function describeSelector(s: FlowSelector): string {
   // Split off the non-string members before Object.entries so the remaining
   // values are all strings; the scopes render separately below.
-  const { loose: _loose, any, selected, checked, disabled, has, within, after, next, ...rest } = s;
+  const {
+    loose: _loose,
+    any,
+    selected,
+    checked,
+    disabled,
+    index,
+    has,
+    within,
+    after,
+    next,
+    ...rest
+  } = s;
   const states = { selected, checked, disabled };
   const scopes = { has, within, after, next };
   const fields = Object.entries(rest)
@@ -1567,6 +1632,7 @@ export function describeSelector(s: FlowSelector): string {
   for (const state of SELECTOR_STATES) {
     if (states[state] !== undefined) parts.push(`${state}=${states[state]}`);
   }
+  if (index !== undefined) parts.push(`index=${index}`);
   // Each scope renders after the fields, parenthesized so a nested scope's own
   // fields can't be misread as the target's, and labelled with the YAML key.
   for (const relation of SELECTOR_RELATIONS) {
@@ -1961,6 +2027,10 @@ function toYamlStep(step: FlowStep): YamlStep {
     case "wait":
       return { wait: step.ms };
     case "scroll-to": {
+      // The parser refuses it: each swipe changes which match a number names.
+      if (step.target.index !== undefined) {
+        throw new Error("Cannot serialize e2e test step: scroll-to.target takes no `index`.");
+      }
       const target = selectorToYaml(step.target);
       // Sugar the common case back to a bare target: default direction, no container.
       if (typeof target === "string" && step.direction === "down" && !step.within && !step.from) {
@@ -2307,18 +2377,25 @@ function rejectUnknownKeys(
     /** The keys the message lists, when not `allowed`. */
     named?: readonly string[];
     /** Said after the list: always, or when an unknown key is one of `keys`. */
-    hint?: { keys?: readonly string[]; text: string };
+    hint?: KeyHint | readonly KeyHint[];
   } = {}
 ): void {
   const unknown = Object.keys(body).filter((k) => !allowed.includes(k));
   if (unknown.length === 0) return;
-  const hinted =
-    hint !== undefined && (hint.keys === undefined || unknown.some((k) => hint.keys!.includes(k)));
+  const hints = (hint === undefined ? [] : "text" in hint ? [hint] : hint).filter(
+    (h) => h.keys === undefined || unknown.some((k) => h.keys!.includes(k))
+  );
   badEntry(
     raw,
     `${where} has ${describeUnknownKeys(unknown, named)} — allowed keys: ${named.join(", ")}` +
-      (hinted ? `. ${hint.text}` : "")
+      hints.map((h) => `. ${h.text}`).join("")
   );
+}
+
+/** A sentence {@link rejectUnknownKeys} adds: always, or when an unknown key is one of `keys`. */
+interface KeyHint {
+  keys?: readonly string[];
+  text: string;
 }
 
 // Keys a selector map accepts: the schema fields plus the YAML `id` spelling
@@ -2331,6 +2408,7 @@ const SELECTOR_KEYS: readonly string[] = [
   "role",
   "any",
   ...SELECTOR_STATES,
+  "index",
   ...SELECTOR_RELATIONS,
 ];
 
@@ -2348,6 +2426,7 @@ const WRITABLE_SELECTOR_KEYS = Object.keys({
   selected: true,
   checked: true,
   disabled: true,
+  index: true,
   has: true,
   within: true,
   after: true,
@@ -2395,10 +2474,25 @@ const TEXT_FORM_HINT = {
   text: TEXT_MATCHER_FORMS,
 };
 
+// The keys an author writes for one of several matches.
+const INDEX_KEY_HINT = {
+  keys: ["nth", "first", "last", "position"],
+  text:
+    "To take one of several matches, add `index`: its position from 0 in reading order " +
+    "(index: 1 is the second)",
+};
+
+/** Whether `value` is an `index` the parser takes: a whole number from 0. */
+function isSelectorIndex(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 0;
+}
+
 function parseSelector(
   raw: unknown,
   where: string,
-  budget: { scopes: number } = { scopes: MAX_SELECTOR_SCOPES }
+  budget: { scopes: number } = { scopes: MAX_SELECTOR_SCOPES },
+  // A scope (`has`, `within`, `after`, `next`) of another selector, which takes no `index`.
+  scoped = false
 ): FlowSelector {
   if (budget.scopes < 0) {
     badEntry(
@@ -2418,7 +2512,7 @@ function parseSelector(
   // its accepted spellings.
   if (raw !== null && typeof raw === "object" && !Array.isArray(raw)) {
     rejectUnknownKeys(raw, raw as Record<string, unknown>, SELECTOR_KEYS, `${where}: selector`, {
-      hint: TEXT_FORM_HINT,
+      hint: [TEXT_FORM_HINT, INDEX_KEY_HINT],
     });
   }
   // Split off the relational scopes before field validation — each is a nested
@@ -2427,17 +2521,38 @@ function parseSelector(
   // fields, or the explicit `any: true` universal marker.
   const scopes: { [K in SelectorRelation]?: FlowSelector } = {};
   const states: { [K in SelectorState]?: boolean } = {};
+  let index: { index?: number } = {};
   let universal = false;
   let fieldsRaw = raw;
   if (raw !== null && typeof raw === "object" && !Array.isArray(raw)) {
     const restRaw = { ...(raw as Record<string, unknown>) };
+    // Like a state, `index` only picks among the matches: split off before the `any` rule.
+    if ("index" in restRaw) {
+      if (scoped) {
+        badEntry(
+          raw,
+          `${where}: \`index\` cannot go inside a scope (${SELECTOR_RELATIONS.join("/")}). ` +
+            "Put it on the outer selector"
+        );
+      }
+      if (!isSelectorIndex(restRaw.index)) {
+        badEntry(
+          raw,
+          `${where}: \`index\` takes a whole number from 0, the position of the match in ` +
+            "reading order (index: 1 is the second)"
+        );
+      }
+      index = { index: restRaw.index };
+      delete restRaw.index;
+      parsedVersion3Keys.add("index");
+    }
     const present = SELECTOR_RELATIONS.filter((relation) => relation in restRaw);
     for (const relation of present) {
       // One shared budget across the whole tree: sibling branches spend from it
       // too, so four-way nesting cannot multiply.
       budget.scopes--;
       if (relation === "has") parsedVersion3Keys.add("has");
-      scopes[relation] = parseSelector(restRaw[relation], `${where}.${relation}`, budget);
+      scopes[relation] = parseSelector(restRaw[relation], `${where}.${relation}`, budget, true);
       delete restRaw[relation];
     }
     // A state only narrows which match counts, like a scope: it is not a field
@@ -2485,7 +2600,12 @@ function parseSelector(
     }
     fieldsRaw = restRaw;
   }
-  const attachScopes = (sel: FlowSelector): FlowSelector => ({ ...sel, ...states, ...scopes });
+  const attachScopes = (sel: FlowSelector): FlowSelector => ({
+    ...sel,
+    ...states,
+    ...index,
+    ...scopes,
+  });
   if (universal) return attachScopes({ any: true });
   // Map form: `id` is the YAML spelling of the internal `identifier` field.
   // `identifier` still parses as an alias (existing flow files), but a map
@@ -2883,6 +3003,12 @@ export function authoringPlatform(platform: string): string {
   return platform === "ios-remote" ? "ios" : platform;
 }
 
+/** {@link authoringPlatform} of a device. A WebDriver device counts as the system it runs. */
+export function authoringPlatformOf(device: DeviceInfo): string {
+  if (device.platform !== "webdriver") return authoringPlatform(device.platform);
+  return findWebDriverDevice(device.id)?.os ?? device.platform;
+}
+
 // Keys a launch map accepts: the platforms plus the `native` shared-id shorthand.
 const LAUNCH_MAP_KEYS = ["native", ...LAUNCH_PLATFORMS] as const;
 
@@ -2959,21 +3085,60 @@ function parseChromiumLaunch(raw: unknown): ChromiumLaunch | null {
   return null;
 }
 
+/** The fields the object form of each installed-app launch key takes. */
+const APP_LAUNCH_FIELDS = {
+  ios: ["app", "args", "url"],
+  android: ["app", "url"],
+  native: ["app", "url"],
+  macos: ["app", "args"],
+} as const;
+type AppLaunchKey = keyof typeof APP_LAUNCH_FIELDS;
+
 /**
- * Parse an ios or macos launch value: a bundle id (bare string) or `{ app, args? }`.
- * Returns null when the shape is invalid (caller reports the launch error).
+ * Why a launch `url` cannot start an app, or undefined. A URL needs a scheme.
+ * When the scheme itself comes from a `{{secret:NAME}}` placeholder, the tool
+ * checks it once it substitutes the value.
  */
-function parseAppLaunch(raw: unknown, key: "ios" | "macos"): AppLaunch | null {
+function launchUrlProblem(where: string, url: string): string | undefined {
+  const known = url.split(SECRET_PLACEHOLDER_MARKER)[0]!;
+  if (known.length < url.length && !known.includes(":")) return undefined;
+  if (writtenUrlScheme(url) !== undefined) return undefined;
+  return `\`${where}\` is ${JSON.stringify(url)}, which has no scheme: a URL needs one, such as myapp://path`;
+}
+
+/**
+ * Parse an installed-app launch value: an app id (bare string) or the object
+ * form with the fields {@link APP_LAUNCH_FIELDS} allows for `key`. Returns null
+ * when the shape is invalid (caller reports the launch error).
+ */
+function parseAppLaunch(raw: unknown, key: AppLaunchKey): AppLaunch | null {
   if (typeof raw === "string" && raw.length > 0) return raw;
   if (raw !== null && typeof raw === "object" && !Array.isArray(raw)) {
     const b = raw as Record<string, unknown>;
-    rejectUnknownKeys({ launch: { [key]: raw } }, b, ["app", "args"], `launch.${key}`);
+    const where = `launch.${key}`;
+    rejectUnknownKeys({ launch: { [key]: raw } }, b, APP_LAUNCH_FIELDS[key], where);
     if (typeof b.app !== "string" || b.app.length === 0) return null;
-    if (b.args === undefined) return { app: b.app };
-    if (Array.isArray(b.args))
-      rejectUnquotedLaunchArg({ launch: { [key]: raw } }, b.args, `launch.${key}`);
-    if (!Array.isArray(b.args) || !b.args.every((a) => typeof a === "string")) return null;
-    return { app: b.app, args: b.args as string[] };
+    const entry: { app: string; args?: string[]; url?: string } = { app: b.app };
+    if (b.args !== undefined) {
+      if (Array.isArray(b.args)) rejectUnquotedLaunchArg({ launch: { [key]: raw } }, b.args, where);
+      if (!Array.isArray(b.args) || !b.args.every((a) => typeof a === "string")) return null;
+      entry.args = b.args as string[];
+    }
+    if (b.url !== undefined) {
+      if (typeof b.url !== "string" || b.url.length === 0) {
+        badEntry(
+          { launch: { [key]: raw } },
+          `${where}.url takes a URL as a non-empty string, such as myapp://path`
+        );
+      }
+      // A reference is checked once it resolves (resolveStepReferences).
+      const problem = holdsReferenceMarker(b.url)
+        ? undefined
+        : launchUrlProblem(`${where}.url`, b.url);
+      if (problem) badEntry({ launch: { [key]: raw } }, problem);
+      entry.url = b.url;
+    }
+    return entry;
   }
   return null;
 }
@@ -2990,14 +3155,7 @@ function parseLaunch(raw: unknown): Launch {
     });
     const keys = Object.keys(b);
     if (keys.length > 0) {
-      const out: {
-        native?: string;
-        ios?: AppLaunch;
-        android?: string;
-        vega?: string;
-        macos?: AppLaunch;
-        chromium?: ChromiumLaunch;
-      } = {};
+      const out: Exclude<Launch, string> = {};
       let valid = true;
       for (const k of keys) {
         if (k === "chromium") {
@@ -3007,13 +3165,14 @@ function parseLaunch(raw: unknown): Launch {
             break;
           }
           out.chromium = c;
-        } else if (k === "ios" || k === "macos") {
-          const entry = parseAppLaunch(b[k], k);
+        } else if (Object.hasOwn(APP_LAUNCH_FIELDS, k)) {
+          const key = k as AppLaunchKey;
+          const entry = parseAppLaunch(b[k], key);
           if (entry === null) {
             valid = false;
             break;
           }
-          out[k] = entry;
+          out[key] = entry;
         } else if (typeof b[k] === "string" && (b[k] as string).length > 0) {
           (out as Record<string, string>)[k] = b[k] as string;
         } else {
@@ -3030,7 +3189,8 @@ function parseLaunch(raw: unknown): Launch {
       `({ native | ${namedLaunchPlatforms()
         .filter((p) => p !== "chromium")
         .join(" | ")}: <app id>, ` +
-      `ios${isFlagOffered(MACOS_APPS_FLAG) ? " | macos" : ""}: { app, args }, ` +
+      `ios: { app, args, url }, android | native: { app, url }, ` +
+      `${isFlagOffered(MACOS_APPS_FLAG) ? "macos: { app, args }, " : ""}` +
       `chromium: <app path> | { path, args } })`
   );
 }
@@ -4028,38 +4188,27 @@ interface StepField {
    * What the parser asks of the field as written, asked again of the resolved
    * value: `visible` for a selector, which an empty or blank value would let
    * match any element, `nonEmpty` for text a check compares with or a step
-   * types.
+   * types, `url` for a launch URL, which needs a scheme.
    */
-  required?: "visible" | "nonEmpty";
+  required?: "visible" | "nonEmpty" | "url";
+  /** The launch-map key of the entry the field belongs to: a run resolves only the entry its device reads. */
+  launchEntry?: string;
   /**
    * Takes a var that holds a `{{secret:NAME}}` placeholder: text a step types,
-   * and a tool's arguments, where the tool resolves the placeholder as it would
-   * one spelled in the file. Anywhere else the placeholder would be compared
-   * as literal text that is never on screen.
+   * a tool's arguments and a launch URL, where the tool resolves the
+   * placeholder as it would one spelled in the file. Anywhere else the
+   * placeholder would be compared as literal text that is never on screen.
    */
   secretOk?: boolean;
 }
 
 /** A selector's own string leaves, addressed by their YAML spellings. */
-// The plain `text` a selector had in the file, by the selector with its vars
-// and outputs filled in (see resolveStepReferences).
-const writtenSelectorTexts = new WeakMap<FlowSelector, string>();
-
-/** A selector's plain `text` as the file spells it: `{{var:NAME}}`, not its value. */
-export function writtenSelectorText(sel: FlowSelector): string | undefined {
-  return writtenSelectorTexts.get(sel) ?? sel.text;
-}
-
 function* selectorFields(sel: FlowSelector, where: string): Generator<StepField> {
   if (sel.text !== undefined) {
-    const written = sel.text;
     yield {
       where: `${where}.text`,
       value: sel.text,
-      set: (v) => {
-        writtenSelectorTexts.set(sel, written);
-        sel.text = v as string;
-      },
+      set: (v) => (sel.text = v as string),
       required: "visible",
     };
   }
@@ -4309,10 +4458,33 @@ function* outputReferenceFields(step: FlowStep): Generator<StepField> {
         }
       }
       return;
-    // Which app and which test a step starts are spelled in the file.
-    case "launch":
-      yield* argFields(step.app, "launch", undefined);
+    // Which app and which test a step starts are spelled in the file. The
+    // link a launch starts the app with is not.
+    case "launch": {
+      const app = step.app;
+      if (typeof app === "string") {
+        yield { where: "launch", value: app };
+        return;
+      }
+      for (const [key, entry] of Object.entries(app)) {
+        if (typeof entry !== "object" || entry === null || !("url" in entry)) {
+          yield* argFields(entry, `launch.${key}`, undefined);
+          continue;
+        }
+        const { url, ...rest } = entry;
+        yield* argFields(rest, `launch.${key}`, undefined);
+        if (url === undefined) continue;
+        yield {
+          where: `launch.${key}.url`,
+          value: url,
+          set: (v) => (entry.url = v as string),
+          required: "url",
+          secretOk: true,
+          launchEntry: key,
+        };
+      }
       return;
+    }
     case "run":
       yield { where: "run", value: step.flow };
       return;
@@ -4341,20 +4513,32 @@ export function holdsReferenceMarker(text: string): boolean {
  * `step` with each var and output reference in its own fields resolved, as a
  * copy; the steps a block holds resolve when they run. Vars resolve first: a
  * var's value holds no reference, and an output's value is never read for one.
- * Throws a {@link StepReferenceError}.
+ * With `platform`, a launch resolves only the entry that platform's device
+ * reads. Throws a {@link StepReferenceError}.
  */
 export function resolveStepReferences<S extends FlowStep>(
   step: S,
   output: FlowOutput,
-  vars: FlowVars
+  vars: FlowVars,
+  platform?: string
 ): S {
   if (![...outputReferenceFields(step)].some((field) => holdsReferenceMarker(field.value))) {
     return step;
   }
   const copy = structuredClone(step);
+  linkCopy(step, copy);
   const fields = [...outputReferenceFields(copy)];
+  // A launch entry for another platform does not run, so its references
+  // need no value: a script before the launch may produce only this one.
+  const runs =
+    platform !== undefined && copy.kind === "launch" && typeof copy.app !== "string"
+      ? launchEntryKey(copy.app, platform)
+      : undefined;
   for (const field of fields) {
     if (!field.set || !holdsReferenceMarker(field.value)) continue;
+    if (platform !== undefined && field.launchEntry !== undefined && field.launchEntry !== runs) {
+      continue;
+    }
     let value: unknown = field.value;
     if (holdsVarMarker(field.value)) {
       const secret = field.secretOk ? undefined : secretVarNames(field.value, vars)[0];
@@ -4372,15 +4556,40 @@ export function resolveStepReferences<S extends FlowStep>(
     if (field.required === "nonEmpty" && value === "") {
       throw new StepReferenceError(`\`${field.where}\` resolved to an empty value`);
     }
+    if (field.required === "url") {
+      const problem = launchUrlProblem(field.where, value as string);
+      if (problem) throw new StepReferenceError(problem);
+    }
     field.set(value);
   }
   return copy;
 }
 
+/** Each object of a copy {@link resolveStepReferences} made, to the object of the step it copied. */
+const referenceSources = new WeakMap<object, object>();
+
+/**
+ * The object of the step as written that `part` was copied from when the step
+ * resolved its references; `part` itself when it is no such copy. A recording
+ * changes the step it saves through it.
+ */
+export function referenceSource<T extends object>(part: T): T {
+  return (referenceSources.get(part) as T | undefined) ?? part;
+}
+
+function linkCopy(source: unknown, copy: unknown): void {
+  if (typeof source !== "object" || source === null) return;
+  if (typeof copy !== "object" || copy === null) return;
+  referenceSources.set(copy, referenceSource(source));
+  for (const [key, value] of Object.entries(source)) {
+    linkCopy(value, (copy as Record<string, unknown>)[key]);
+  }
+}
+
 function secretVarReason(where: string, name: string): string {
   return (
     `\`${where}\` takes {{var:${name}}}, whose value is a {{secret:...}} placeholder. ` +
-    "A secret resolves only in text a step types, a tool's arguments and a script's env; " +
+    "A secret resolves only in text a step types, a tool's arguments, a launch url, and a script's env; " +
     "here it would be compared as literal text that is never on screen"
   );
 }
@@ -4432,23 +4641,34 @@ function stepReferenceProblem(step: FlowStep): string | undefined {
  * Why a step of `steps` (blocks included) references a var that `vars` does
  * not set and gives no fallback, or undefined. A run asks it before the first
  * step, and of a `run:` fragment when it loads, since every var is known then.
+ *
+ * A launch url needs its vars only on the platform whose device reads its
+ * entry: with `platform`, only that entry counts; without, only a var every
+ * entry of the map needs, which no platform can run without.
  */
 export function unsetVarProblem(
   steps: FlowStep[],
   vars: FlowVars,
-  label = "Step",
-  trail: number[] = []
+  {
+    label = "Step",
+    trail = [],
+    platform,
+  }: { label?: string; trail?: number[]; platform?: string } = {}
 ): string | undefined {
   for (const [i, step] of steps.entries()) {
     const at = [...trail, i + 1];
-    const fields: Array<{ where: string; value: string }> = [...outputReferenceFields(step)];
+    const fields: Array<{ where: string; value: string; launchEntry?: string }> = [
+      ...outputReferenceFields(step),
+    ];
     if (step.kind === "script" && step.env) {
       for (const [name, value] of Object.entries(step.env)) {
         fields.push({ where: `script.env.${name}`, value });
       }
     }
+    const needed = step.kind === "launch" ? launchVarFilter(step.app, platform) : undefined;
     for (const field of fields) {
       for (const name of requiredVarNames(field.value)) {
+        if (field.launchEntry !== undefined && needed && !needed(field.launchEntry, name)) continue;
         if (!varIsSet(vars, name)) {
           return (
             `${label} ${at.join(".")} (\`${step.kind}\`): \`${field.where}\` takes {{var:${name}}}, ` +
@@ -4459,10 +4679,33 @@ export function unsetVarProblem(
       }
     }
     const inner = blockSteps(step);
-    const problem = inner ? unsetVarProblem(inner, vars, label, at) : undefined;
+    const problem = inner
+      ? unsetVarProblem(inner, vars, { label, trail: at, platform })
+      : undefined;
     if (problem) return problem;
   }
   return undefined;
+}
+
+/**
+ * Whether a run on `platform` needs var `name` of a launch entry: only in the
+ * entry that platform reads, or, with no platform, when every entry needs it.
+ */
+function launchVarFilter(
+  app: Launch,
+  platform: string | undefined
+): ((entry: string, name: string) => boolean) | undefined {
+  if (typeof app === "string") return undefined;
+  if (platform !== undefined) {
+    const runs = launchEntryKey(app, platform);
+    return (entry) => entry === runs;
+  }
+  const needs = Object.values(app).map((entry) =>
+    typeof entry === "object" && entry !== null && "url" in entry && entry.url !== undefined
+      ? new Set(requiredVarNames(entry.url))
+      : new Set<string>()
+  );
+  return (_entry, name) => needs.every((names) => names.has(name));
 }
 
 function assertOutputReferences(steps: FlowStep[], trail: number[] = [], label = "Step"): void {
@@ -4816,6 +5059,15 @@ function fromYamlStep(
       target: parseSelector(b.target, "scroll-to.target"),
       direction: (b.direction as ScrollDirection | undefined) ?? "down",
     };
+    // Each swipe changes which match a number names.
+    if (step.target.index !== undefined) {
+      badEntry(
+        raw,
+        "scroll-to.target takes no `index`: scrolling changes which match each number names. " +
+          "Scroll with a `swipe` or a `scroll-to` to a unique element, then use `index` in the " +
+          "next step"
+      );
+    }
     if (b.within !== undefined) step.within = parseSelector(b.within, "scroll-to.within");
     if (b.from !== undefined) step.from = parseTarget(b.from, "scroll-to.from");
     return step;

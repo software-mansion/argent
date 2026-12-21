@@ -10,7 +10,7 @@ import { readUiOrientation } from "../../utils/ios-ui-orientation";
 import { nativePointToUi } from "../../utils/ui-orientation";
 import { settleTree, invokeOnDevice, waitForFrame, type ActionEnv } from "./flow-actions";
 import {
-  authoringPlatform,
+  authoringPlatformOf,
   describeSelector,
   SELECTOR_RELATIONS,
   SELECTOR_STATES,
@@ -80,7 +80,8 @@ async function pngDimensions(file: string): Promise<{ w: number; h: number }> {
  * only by a scope select different elements and key apart; a relation-free
  * selector keeps the flat five-field tuple, so baselines committed for
  * unscoped crops keep their filenames. `has` joins the key only when present,
- * so the names of scoped baselines from before it stay as they were.
+ * so the names of scoped baselines from before it stay as they were, and so
+ * does `index`.
  */
 function cropIdentityParts(s: FlowSelector): unknown[] {
   const own: unknown[] = [
@@ -99,6 +100,8 @@ function cropIdentityParts(s: FlowSelector): unknown[] {
   if (states.length > 0) own.push(states);
   // So does an exact text, which came after them.
   if (s.textEquals !== undefined) own.push(["equals", s.textEquals]);
+  // And an index, which came after that.
+  if (s.index !== undefined) own.push(["index", s.index]);
   const scopes = SELECTOR_RELATIONS.filter((relation) => relation !== "has").map((relation) => {
     const nested = s[relation];
     return nested === undefined ? null : cropIdentityParts(nested);
@@ -312,7 +315,7 @@ export async function runSnapshot(
   // demand a second copy that can drift. `WxH` still separates genuinely
   // different device classes, which is the check the key exists for.
   const keyFor = (width: number, height: number) =>
-    `${opts.name}__${authoringPlatform(env.device.platform)}-${width}x${height}${cropSuffix}`;
+    `${opts.name}__${authoringPlatformOf(env.device)}-${width}x${height}${cropSuffix}`;
   const onClient = opts.project.mode === "client";
   const baselineFor = (file: string) =>
     onClient ? path.posix.join(opts.baselineDir, file) : path.join(opts.baselineDir, file);

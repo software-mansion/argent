@@ -240,6 +240,13 @@ export function tvosHidDaemonBinaryPath(): string {
   return requireBinIn(platformBinDir(), "tvos-hid-daemon");
 }
 
+// sim-launcher runs on the host and starts an app on an iOS or tvOS simulator
+// with a URL. Optional: a launch falls back to simctl when it is missing.
+export function simLauncherBinaryPath(): string {
+  requireDarwin("sim-launcher");
+  return requireBinIn(platformBinDir(), "sim-launcher");
+}
+
 // Native Mac apps. The macOS bootstrap shares its basename with the iOS one, so
 // both dylibs live in dylibs/macos/, where the bootstrap loads the library from
 // its own directory; the helper is a host binary in bin/darwin/.

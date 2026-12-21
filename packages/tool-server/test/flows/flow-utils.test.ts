@@ -24,6 +24,9 @@ import {
   authoringPlatform,
   chromiumLaunchSpec,
   appLaunchArgs,
+  appLaunchUrl,
+  resolveStepReferences,
+  secretVarProblem,
   writeNewFlowFile,
   blockSteps,
   BLOCK_DIRECTIVE_KEYS,
@@ -1523,6 +1526,10 @@ describe("output references", () => {
       "a script env value",
       'steps:\n  - script: { path: a.mjs, env: { USER: "{{output:user.id ?? anon}}" } }\n',
     ],
+    [
+      "a launch url",
+      'steps:\n  - launch: { ios: { app: com.acme.app, url: "acme://u/{{output:user.id}}" } }\n',
+    ],
   ];
 
   it.each(ACCEPTED)("keeps one in %s as written", (_label, yaml) => {
@@ -1550,6 +1557,11 @@ describe("output references", () => {
       "a launch",
       'launch: { chromium: { path: ./app, args: ["--seed={{output:order.id}}"] } }',
       "launch.chromium.args[0]",
+    ],
+    [
+      "the app a launch with a url starts",
+      'launch: { android: { app: "{{output:x}}", url: "acme://home" } }',
+      "launch.android.app",
     ],
     [
       "the test a nested run starts",
@@ -2082,6 +2094,104 @@ describe("native launch shorthand", () => {
   it("native never applies to chromium (chromium takes a path, not an id)", async () => {
     expect(appIdForPlatform({ native: "com.acme.app" }, "chromium")).toBeNull();
     expect(chromiumLaunchSpec({ native: "com.acme.app" })).toBeNull();
+  });
+});
+
+// ── launch url ───────────────────────────────────────────────────────
+
+describe("launch url", () => {
+  const launchOf = (yaml: string) => parseFlow(`steps:\n  - launch: ${yaml}\n`).steps[0];
+
+  it.each(["ios", "android", "native"])("parses a url in a %s entry and writes it back", (key) => {
+    const flow = parseFlow(
+      `steps:\n  - launch:\n      ${key}:\n        app: com.acme.app\n        url: "acme://scenario/split?a=1&b=2#x"\n`
+    );
+    expect(flow.steps).toEqual([
+      {
+        kind: "launch",
+        app: { [key]: { app: "com.acme.app", url: "acme://scenario/split?a=1&b=2#x" } },
+      },
+    ]);
+    expect(parseFlow(serializeFlow(flow))).toEqual(flow);
+  });
+
+  it("parses ios args next to a url", () => {
+    expect(launchOf("{ ios: { app: com.acme.app, args: [-Flag], url: acme://home } }")).toEqual({
+      kind: "launch",
+      app: { ios: { app: "com.acme.app", args: ["-Flag"], url: "acme://home" } },
+    });
+  });
+
+  it("refuses a url in a macos, vega or chromium entry", () => {
+    expect(() => launchOf("{ macos: { app: com.acme.app, url: acme://home } }")).toThrow(
+      /launch.macos has unknown key `url`/
+    );
+    expect(() => launchOf("{ chromium: { path: ./app, url: acme://home } }")).toThrow(
+      /launch.chromium has unknown key `url`/
+    );
+    expect(() => launchOf("{ vega: { app: com.acme.app, url: acme://home } }")).toThrow(
+      /launch needs/
+    );
+  });
+
+  it.each([
+    ['""', "launch.ios.url takes a URL as a non-empty string"],
+    ["[acme://home]", "launch.ios.url takes a URL as a non-empty string"],
+    ["home/screen", '`launch.ios.url` is "home/screen", which has no scheme'],
+    ['"://home"', '`launch.ios.url` is "://home", which has no scheme'],
+  ])("refuses the url %s", (url, message) => {
+    expect(() => launchOf(`{ ios: { app: com.acme.app, url: ${url} } }`)).toThrow(message);
+  });
+
+  it("reads the app and the url of the entry the platform picks, never merging native", () => {
+    const app = {
+      native: { app: "com.acme.native", url: "acme://native" },
+      ios: "com.acme.ios",
+      android: { app: "com.acme.android", url: "acme://android" },
+    };
+    expect(appIdForPlatform(app, "android")).toBe("com.acme.android");
+    expect(appLaunchUrl(app, "android")).toBe("acme://android");
+    // A bare ios id wins over native as a whole: the native url does not carry over.
+    expect(appIdForPlatform(app, "ios-remote")).toBe("com.acme.ios");
+    expect(appLaunchUrl(app, "ios-remote")).toBeUndefined();
+    expect(appIdForPlatform(app, "vega")).toBe("com.acme.native");
+    expect(appLaunchUrl(app, "vega")).toBe("acme://native");
+    expect(appLaunchUrl(app, "chromium")).toBeUndefined();
+    expect(appLaunchUrl("com.acme.app", "ios")).toBeUndefined();
+  });
+
+  it("resolves a var and an output in the url and checks the resolved scheme", () => {
+    const step = launchOf(
+      '{ ios: { app: com.acme.app, url: "{{var:SCHEME}}://u/{{output:user.id}}" } }'
+    );
+    expect(resolveStepReferences(step, { user: { id: 7 } }, { SCHEME: "acme" })).toEqual({
+      kind: "launch",
+      app: { ios: { app: "com.acme.app", url: "acme://u/7" } },
+    });
+    expect(() => resolveStepReferences(step, { user: { id: 7 } }, { SCHEME: "" })).toThrow(
+      '`launch.ios.url` is "://u/7", which has no scheme'
+    );
+  });
+
+  it("takes a var that holds a secret placeholder and leaves the placeholder for the tool", () => {
+    const step = launchOf('{ android: { app: com.acme.app, url: "{{var:LINK}}" } }');
+    const vars = { LINK: "acme://login?token={{secret:TOKEN}}" };
+    expect(secretVarProblem(step, vars)).toBeUndefined();
+    expect(resolveStepReferences(step, {}, vars)).toEqual({
+      kind: "launch",
+      app: { android: { app: "com.acme.app", url: "acme://login?token={{secret:TOKEN}}" } },
+    });
+    // A scheme that only the secret holds is the tool's to check.
+    expect(resolveStepReferences(step, {}, { LINK: "{{secret:LINK}}" })).toMatchObject({
+      app: { android: { url: "{{secret:LINK}}" } },
+    });
+  });
+
+  it("parses a secret placeholder in the url as written", () => {
+    expect(launchOf('{ native: { app: com.acme.app, url: "{{secret:MAGIC_LINK}}" } }')).toEqual({
+      kind: "launch",
+      app: { native: { app: "com.acme.app", url: "{{secret:MAGIC_LINK}}" } },
+    });
   });
 });
 

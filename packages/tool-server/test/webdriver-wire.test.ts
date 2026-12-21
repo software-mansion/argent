@@ -1,12 +1,22 @@
 import { createServer, type Server } from "node:http";
 import { afterEach, describe, expect, it } from "vitest";
-import { newSession } from "../src/utils/webdriver/wire";
+import { newSession, wireCommand } from "../src/utils/webdriver/wire";
 
 let server: Server | undefined;
 
 afterEach(() => {
   server?.closeAllConnections();
   server?.close();
+});
+
+describe("WebDriver hub that is down", () => {
+  it("names the reason for a host name with several addresses, such as localhost", async () => {
+    const hub = { url: "http://localhost:59999", headers: {} };
+
+    await expect(wireCommand(hub, "GET", "/status", undefined, 5_000)).rejects.toThrow(
+      /Cannot reach the WebDriver hub at localhost:59999: .*ECONNREFUSED/
+    );
+  });
 });
 
 describe("WebDriver new session", () => {

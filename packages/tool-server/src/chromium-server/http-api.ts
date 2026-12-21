@@ -24,7 +24,6 @@ export function createChromiumServerRouter(server: ChromiumServer): Router {
         rotation: body.rotation as Rotation | undefined,
         scale: typeof body.scale === "number" ? body.scale : undefined,
         downscaler: body.downscaler,
-        id: typeof body.id === "string" ? body.id : undefined,
       });
       res.json(out);
     } catch (err) {

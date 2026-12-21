@@ -1,6 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as fs from "node:fs";
+import * as path from "node:path";
+import express from "express";
+import request from "supertest";
+import { mediaDir } from "../src/chromium-server/cdp-session";
+import { createChromiumServerRouter } from "../src/chromium-server/http-api";
 import { __resetSharpCacheForTests, captureScreenshot } from "../src/chromium-server/screenshot";
+import type { ChromiumServer } from "../src/chromium-server/types";
 import type { CDPClient } from "../src/utils/debugger/cdp-client";
 
 // 1×1 transparent PNG — small enough to embed inline, valid IHDR so the
@@ -51,20 +57,33 @@ describe("chromium-server/screenshot", () => {
     });
   });
 
-  it("uses the provided id in the filename", async () => {
+  it("POST /api/screenshot ignores a body id, so a caller cannot choose the file path", async () => {
     const cdp = stubCdp();
-    const out = await captureScreenshot({ cdp, deviceId: "test" }, { id: "demo-123" });
-    filesToCleanup.push(out.path);
-    expect(out.path).toMatch(/demo-123\.png$/);
+    const server = {
+      captureScreenshot: (opts?: Parameters<ChromiumServer["captureScreenshot"]>[0]) =>
+        captureScreenshot({ cdp, deviceId: "test" }, opts),
+    } as unknown as ChromiumServer;
+    const app = express();
+    app.use(express.json());
+    app.use(createChromiumServerRouter(server));
+
+    const res = await request(app)
+      .post("/api/screenshot")
+      .send({ id: "/../../escaped-screenshot" });
+    if (typeof res.body?.path === "string") filesToCleanup.push(res.body.path);
+
+    expect(res.status).toBe(200);
+    expect(path.dirname(res.body.path)).toBe(mediaDir());
+    expect(path.basename(res.body.path)).not.toContain("escaped");
   });
 
   it("sanitizes deviceId for use in the filename", async () => {
     const cdp = stubCdp();
     // Slashes and colons would break the file path; the sanitizer replaces
     // them with underscores so a malformed id can't escape the media dir.
-    const out = await captureScreenshot({ cdp, deviceId: "../../etc/passwd:bad" }, { id: "x" });
+    const out = await captureScreenshot({ cdp, deviceId: "../../etc/passwd:bad" });
     filesToCleanup.push(out.path);
-    expect(out.path).toMatch(/argent-screenshot-______etc_passwd_bad-x\.png/);
+    expect(out.path).toMatch(/argent-screenshot-______etc_passwd_bad-\d+-\d+\.png$/);
   });
 
   it("emits a one-time stderr warning when sharp is missing and downscale was requested", async () => {

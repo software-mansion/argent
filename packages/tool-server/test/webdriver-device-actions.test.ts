@@ -13,10 +13,6 @@ vi.mock("../src/utils/webdriver/sessions", () => ({
   requireWebDriverDevice: (id: string) => ({ id, os: "ios" }),
 }));
 
-vi.mock("../src/utils/webdriver/wire", () => ({
-  hubError: (err: unknown) => (err as { answer?: unknown }).answer ?? null,
-}));
-
 const IOS = { id: "webdriver-appium-abc123", os: "ios" } as WebDriverDevice;
 
 function screenshotBase64(): string {
@@ -56,7 +52,8 @@ describe("WebDriver iOS home button", () => {
 
     expect(command).toHaveBeenCalledTimes(1);
     expect(command).toHaveBeenCalledWith(IOS, "POST", "/execute/sync", {
-      body: { script: "mobile: activateApp", args: [{ bundleId: "com.apple.springboard" }] },
+      script: "mobile: activateApp",
+      args: [{ bundleId: "com.apple.springboard" }],
     });
   });
 });
@@ -66,8 +63,8 @@ describe("WebDriver Android typing", () => {
   const FIELD = { "element-6066-11e4-a52e-4f735466cecf": "field-1" };
 
   function hub(answers: Record<string, () => unknown>) {
-    command.mockImplementation(async (_device, _method, path: string, options) => {
-      const key = options?.body?.script ?? path;
+    command.mockImplementation(async (_device, _method, path: string, body) => {
+      const key = body?.script ?? path;
       const answer = answers[key];
       if (!answer) throw new Error(`unexpected ${key}`);
       return answer();
@@ -80,7 +77,8 @@ describe("WebDriver Android typing", () => {
     await webDriverType(android, "zażółć");
 
     expect(command).toHaveBeenCalledWith(android, "POST", "/execute/sync", {
-      body: { script: "mobile: type", args: [{ text: "zażółć" }] },
+      script: "mobile: type",
+      args: [{ text: "zażółć" }],
     });
   });
 
@@ -94,22 +92,5 @@ describe("WebDriver Android typing", () => {
 
     await expect(webDriverType(android, "lost")).rejects.toThrow(/No text field has focus/);
     expect(command).toHaveBeenCalledTimes(1);
-  });
-
-  it("types through the focused element on a driver without mobile: type, and says it replaced the text", async () => {
-    hub({
-      "/element": () => FIELD,
-      "mobile: type": () => {
-        throw Object.assign(new Error("Unknown mobile command"), {
-          answer: { status: 404, error: "unknown command", message: "Unknown mobile command" },
-        });
-      },
-      "/element/field-1/value": () => null,
-    });
-
-    expect(await webDriverType(android, "hi")).toMatch(/replaced the field's content/);
-    expect(command).toHaveBeenLastCalledWith(android, "POST", "/element/field-1/value", {
-      body: { text: "hi", value: ["h", "i"] },
-    });
   });
 });

@@ -1,146 +1,41 @@
 import { basename } from "node:path";
-import { setTimeout as delay } from "node:timers/promises";
 import { getKobitonCapabilities, getKobitonCredentials } from "@argent/configuration-core";
-import { FAILURE_CODES, FailureError } from "@argent/registry";
-import type { WebDriverHubError, WebDriverProvider } from "../provider";
-import { UploadAuthRejectedError, uploadFile, type UploadResponse } from "../upload-body";
-import { basicAuth, type Capabilities, type WebDriverHub } from "../wire";
+import { sleepOrAbort } from "../../timing";
+import type { WebDriverProvider } from "../provider";
+import { UploadAuthRejectedError, uploadFile } from "../upload-body";
+import { basicAuth, networkReason, type WebDriverHub } from "../wire";
 
 const HUB_PATH = "/wd/hub";
-const PUBLIC_API_HOST = "api.kobiton.com";
-const PUBLIC_PORTAL = "https://portal.kobiton.com";
-const PORTAL_ENV = "KOBITON_PORTAL";
-const APPIUM_APP = "appium:app";
-const KOBITON_APP = "kobiton:app";
 const NEW_COMMAND_TIMEOUT = "appium:newCommandTimeout";
-/** Appium's own default. Kobiton also ends a session after 10 minutes without a request. */
-const DEFAULT_NEW_COMMAND_TIMEOUT_S = 60;
+const NEW_COMMAND_TIMEOUT_S = 120;
 const REQUEST_TIMEOUT_MS = 60_000;
-const UPLOAD_TIMEOUT_MS = 15 * 60_000;
-/** Inside the 10 minutes the backend gives a new session, so this message reaches the agent. */
-const APP_READY_TIMEOUT_MS = 5 * 60_000;
-const APP_POLL_INTERVAL_MS = 3_000;
-const APP_POLL_RETRIES = 3;
+/** Kobiton stops processing an app after 10 minutes. */
+const PROCESSING_TIMEOUT_MS = 11 * 60_000;
+const POLL_INTERVAL_MS = 3_000;
 
 const AUTOMATION_NAMES: Record<string, string> = { android: "UiAutomator2", ios: "XCUITest" };
 
-class UploadFailure extends FailureError {
-  /**
-   * @param transient A network error or a 5xx answer: the same request may work a moment later.
-   */
-  constructor(
-    message: string,
-    readonly transient = false,
-    cause?: unknown
-  ) {
-    super(
-      `Kobiton app upload failed: ${message}`,
-      {
-        error_code: FAILURE_CODES.WEBDRIVER_APP_UPLOAD_FAILED,
-        failure_stage: "webdriver_app_upload",
-        failure_area: "tool_server",
-        error_kind: "unknown",
-      },
-      cause instanceof Error ? { cause } : undefined
-    );
-  }
-}
-
-function apiUrl(hub: WebDriverHub, path: string): string {
-  return `${hub.url.slice(0, -HUB_PATH.length)}${path}`;
-}
-
-function withTimeout(ms: number, signal?: AbortSignal): AbortSignal {
-  const timeout = AbortSignal.timeout(ms);
-  return signal ? AbortSignal.any([signal, timeout]) : timeout;
-}
-
-function reasonOf(err: unknown): string {
-  const cause = (err as Error).cause;
-  return cause instanceof Error ? cause.message : String(err);
-}
-
-async function send(url: string, init: RequestInit, label: string): Promise<Response> {
-  let response: Response;
-  try {
-    response = await fetch(url, init);
-  } catch (err) {
-    throw new UploadFailure(`${label}: ${reasonOf(err)}`, true, err);
-  }
-  if (!response.ok) {
-    const text = await response.text().catch(() => "");
-    if (response.status === 401 || response.status === 403) {
-      throw new UploadAuthRejectedError(response.status, text);
-    }
-    throw new UploadFailure(
-      `${label} answered ${response.status}: ${text.slice(0, 200)}`,
-      response.status >= 500
-    );
-  }
-  return response;
-}
-
 async function kobitonApi<T>(
   hub: WebDriverHub,
-  method: "GET" | "POST",
   path: string,
-  body: unknown,
-  signal?: AbortSignal
+  signal: AbortSignal | undefined,
+  body?: Record<string, string>
 ): Promise<T> {
-  const response = await send(
-    apiUrl(hub, path),
-    {
-      method,
-      headers: { ...hub.headers, "Content-Type": "application/json" },
-      body: body === undefined ? undefined : JSON.stringify(body),
-      signal: withTimeout(REQUEST_TIMEOUT_MS, signal),
-    },
-    `${method} ${path}`
-  );
+  const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
+  const response = await fetch(`${hub.url.slice(0, -HUB_PATH.length)}/v2/apps${path}`, {
+    method: body ? "POST" : "GET",
+    headers: { ...hub.headers, "Content-Type": "application/json" },
+    body: body && JSON.stringify(body),
+    signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+  }).catch((err: unknown) => {
+    throw new Error(networkReason(err), { cause: err });
+  });
+  if (response.ok) return (await response.json()) as T;
   const text = await response.text();
-  try {
-    return JSON.parse(text) as T;
-  } catch {
-    throw new UploadFailure(
-      `${method} ${path} answered with a body that is not JSON: ${text.slice(0, 200)}. ` +
-        `Check that ${PORTAL_ENV} is the API address of your Kobiton host.`
-    );
+  if (response.status === 401 || response.status === 403) {
+    throw new UploadAuthRejectedError(response.status, text);
   }
-}
-
-async function putFile(url: string, localPath: string, signal?: AbortSignal): Promise<void> {
-  const label = "PUT to the upload URL";
-  let response: UploadResponse;
-  try {
-    response = await uploadFile(url, localPath, {
-      method: "PUT",
-      headers: { "x-amz-tagging": "unsaved=true" },
-      signal: withTimeout(UPLOAD_TIMEOUT_MS, signal),
-    });
-  } catch (err) {
-    throw new UploadFailure(`${label}: ${reasonOf(err)}`, true, err);
-  }
-  if (response.status < 200 || response.status >= 300) {
-    throw new UploadFailure(
-      `${label} answered ${response.status}: ${response.text.slice(0, 200)}`,
-      response.status >= 500
-    );
-  }
-}
-
-async function appState(
-  hub: WebDriverHub,
-  versionId: number,
-  signal?: AbortSignal
-): Promise<string | undefined> {
-  const { state } = await kobitonApi<{ state?: string }>(
-    hub,
-    "GET",
-    `/v1/app/versions/${versionId}`,
-    undefined,
-    signal
-  );
-  return state;
+  throw new Error(`HTTP ${response.status}: ${text.slice(0, 200)}`);
 }
 
 async function waitUntilProcessed(
@@ -148,60 +43,19 @@ async function waitUntilProcessed(
   versionId: number,
   signal?: AbortSignal
 ): Promise<void> {
-  const deadline = Date.now() + APP_READY_TIMEOUT_MS;
-  let failedPolls = 0;
+  const deadline = Date.now() + PROCESSING_TIMEOUT_MS;
   while (Date.now() < deadline) {
-    let state: string | undefined;
-    try {
-      state = await appState(hub, versionId, signal);
-      failedPolls = 0;
-    } catch (err) {
-      const transient = err instanceof UploadFailure && err.transient;
-      if (!transient || ++failedPolls >= APP_POLL_RETRIES) throw err;
-    }
+    const { state } = await kobitonApi<{ state: string }>(
+      hub,
+      `/parsing-status?appVersionId=${versionId}`,
+      signal
+    );
     if (state === "OK") return;
-    if (state?.startsWith("FAILURE")) {
-      throw new UploadFailure(`Kobiton could not process the app (${state}).`);
-    }
-    await delay(APP_POLL_INTERVAL_MS, undefined, { signal });
+    if (state !== "PARSING") throw new Error(`Kobiton could not process the app (${state}).`);
+    await sleepOrAbort(POLL_INTERVAL_MS, signal);
+    signal?.throwIfAborted();
   }
-  throw new UploadFailure(
-    `Kobiton did not finish processing the app within ${APP_READY_TIMEOUT_MS / 60_000} minutes. ` +
-      `When the Kobiton portal shows it as ready, pass \`kobiton-store:v${versionId}\` as \`appium:app\`.`
-  );
-}
-
-function portalFailure(portal: string): FailureError {
-  return new FailureError(
-    `${PORTAL_ENV} is "${portal}". Set it to the address of your Kobiton API host without a ` +
-      "path, such as https://example.kobiton.com:3000 for a standalone installation. Do not " +
-      "add /wd/hub, and do not use the address of the Kobiton portal. Then run " +
-      "`argent server stop` so the next call starts a tool-server that has it.",
-    {
-      error_code: FAILURE_CODES.WEBDRIVER_NOT_CONFIGURED,
-      failure_stage: "webdriver_hub_config",
-      failure_area: "tool_server",
-      error_kind: "validation",
-    }
-  );
-}
-
-/** The API origin in `KOBITON_PORTAL`, or a failure that names the setting. */
-function apiOrigin(portal: string): string {
-  let url: URL;
-  try {
-    url = new URL(portal);
-  } catch {
-    throw portalFailure(portal);
-  }
-  const http = url.protocol === "http:" || url.protocol === "https:";
-  const pathless = url.pathname === "/" && !url.search && !url.hash;
-  if (!http || !pathless || url.hostname.startsWith("portal.")) throw portalFailure(portal);
-  return url.origin;
-}
-
-function isKobitonSessionGone({ status, error, message }: WebDriverHubError): boolean {
-  return status === 404 && error === "unknown error" && /is not running on Kobiton/i.test(message);
+  throw new Error("Kobiton did not finish processing the app.");
 }
 
 /** Real Android phones and iPhones in Kobiton's cloud or the team's own Kobiton devices. */
@@ -209,67 +63,53 @@ export const kobitonProvider: WebDriverProvider = {
   id: "kobiton",
   name: "Kobiton",
   setupHint:
-    "Set KOBITON_USER and KOBITON_API_KEY (and KOBITON_PORTAL for a standalone " +
-    "installation) in the tool-server's environment.",
+    "Set KOBITON_USER and KOBITON_API_KEY (and KOBITON_PORTAL for a custom domain or a " +
+    "standalone installation) in the tool-server's environment.",
   hub() {
     const credentials = getKobitonCredentials();
     if (!credentials) return null;
     return {
-      url: `${apiOrigin(credentials.portal)}${HUB_PATH}`,
+      url: `${credentials.portal}${HUB_PATH}`,
       headers: { Authorization: basicAuth(credentials.user, credentials.apiKey) },
     };
   },
   defaultCapabilities() {
     return getKobitonCapabilities() ?? {};
   },
-  appCapabilities: [KOBITON_APP],
+  appCapabilities: ["kobiton:app"],
   appFileTypes: [".apk", ".aab", ".ipa", ".zip"],
-  appFileHint:
-    "Kobiton installs an `.ipa` or a `.zip` of an `.app` built for real iPhones (not a simulator build).",
-  prepareCapabilities(capabilities: Capabilities) {
-    const os = String(capabilities.platformName).toLowerCase();
-    const { [APPIUM_APP]: app, ...rest } = capabilities;
+  appFileHint: "For an iPhone, pass an `.ipa`, or a `.zip` of an `.app` built for real iPhones.",
+  prepareCapabilities({ "appium:app": app, ...capabilities }) {
     return {
       "kobiton:runtime": "appium",
       "kobiton:sessionName": "Argent",
-      ...(AUTOMATION_NAMES[os] ? { "appium:automationName": AUTOMATION_NAMES[os] } : {}),
-      ...rest,
-      ...(app === undefined ? {} : { [KOBITON_APP]: app }),
+      "appium:automationName": AUTOMATION_NAMES[String(capabilities.platformName).toLowerCase()],
+      [NEW_COMMAND_TIMEOUT]: NEW_COMMAND_TIMEOUT_S,
+      ...capabilities,
+      ...(app === undefined ? {} : { "kobiton:app": app }),
     };
   },
+  idleTimeoutSeconds: (capabilities) =>
+    Number(capabilities[NEW_COMMAND_TIMEOUT]) || NEW_COMMAND_TIMEOUT_S,
   async uploadApp(hub, localPath, signal) {
-    const filename = basename(localPath);
-    const target = await kobitonApi<{ appPath: string; url: string }>(
-      hub,
-      "POST",
-      "/v1/apps/uploadUrl",
-      { filename },
-      signal
-    );
-    await putFile(target.url, localPath, signal);
-    const app = await kobitonApi<{ appId: number; versionId: number }>(
-      hub,
-      "POST",
-      "/v1/apps",
-      { filename, appPath: target.appPath },
-      signal
-    );
-    await waitUntilProcessed(hub, app.versionId, signal);
-    return `kobiton-store:v${app.versionId}`;
-  },
-  isSessionGone: isKobitonSessionGone,
-  idleTimeoutSeconds(capabilities: Capabilities) {
-    const value = capabilities[NEW_COMMAND_TIMEOUT];
-    return typeof value === "number" && value > 0 ? value : DEFAULT_NEW_COMMAND_TIMEOUT_S;
-  },
-  async sessionLinks(hub, _sessionId, capabilities) {
-    const id = capabilities.kobitonSessionId;
-    if (
-      (typeof id !== "number" && typeof id !== "string") ||
-      new URL(hub.url).host !== PUBLIC_API_HOST
-    ) {
-      return {};
+    const fileName = basename(localPath);
+    const target = await kobitonApi<{ app_path: string; url: string }>(hub, "/upload-url", signal, {
+      file_name: fileName,
+    });
+    const response = await uploadFile(target.url, localPath, {
+      method: "PUT",
+      headers: { "x-amz-tagging": "unsaved=true" },
+      signal,
+    });
+    if (response.status !== 200) {
+      throw new Error(`HTTP ${response.status}: ${response.text.slice(0, 200)}`);
     }
-    return { dashboard: `${PUBLIC_PORTAL}/sessions/${id}` };
+    const app = await kobitonApi<{ version_id: number }>(hub, "", signal, {
+      file_name: fileName,
+      app_path: target.app_path,
+    });
+    await waitUntilProcessed(hub, app.version_id, signal);
+    return `kobiton-store:v${app.version_id}`;
   },
+  isSessionGone: ({ message }) => message.includes("is not running on Kobiton"),
 };

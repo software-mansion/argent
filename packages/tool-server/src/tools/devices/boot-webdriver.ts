@@ -21,14 +21,11 @@ const NOTE =
   "Release the device with release-device when you are done: the session holds it on the hub " +
   "until then. Logs, network capture, profiling, and app debugging are not available on it.";
 
-/** A line on a streamed call at least this often keeps the caller's fetch from giving up. */
-const WAITING_PROGRESS_MS = 60_000;
-
 /** Opens a session on the provider that `webdriver:<providerId>` names. */
 export async function bootWebDriver(
   providerId: string,
   capabilities: Capabilities | undefined,
-  ctx?: Pick<ToolContext, "signal" | "emitProgress" | "session">
+  ctx?: Pick<ToolContext, "signal" | "session">
 ): Promise<WebDriverBootResult> {
   const provider = findWebDriverProvider(providerId);
   if (!provider) {
@@ -41,23 +38,12 @@ export async function bootWebDriver(
       }
     );
   }
-  const emitProgress = ctx?.emitProgress;
-  const waiting = emitProgress
-    ? setInterval(
-        () =>
-          emitProgress({
-            type: "device-action",
-            message: `Waiting for ${provider.name} to start a session`,
-          }),
-        WAITING_PROGRESS_MS
-      )
-    : undefined;
   const device = await openWebDriverSession({
     provider,
     capabilities: capabilities ?? {},
     signal: ctx?.signal,
     session: ctx?.session,
-  }).finally(() => clearInterval(waiting));
+  });
   return {
     platform: "webdriver",
     udid: device.id,

@@ -9,6 +9,7 @@ import { getRemoteSimulatorRuntimeKind } from "../../utils/sim-remote";
 import { invokeSubTool } from "../../utils/sub-invoke";
 import {
   authoringPlatform,
+  authoringPlatformOf,
   blockSteps,
   type FlowRequires,
   type FlowRuntimeKind,
@@ -40,7 +41,7 @@ export type FlowPlatform = SelectablePlatform;
 const DEVICE_ARG_KEYS = DEVICE_BIND_KEYS;
 
 interface RawDevice {
-  platform: FlowPlatform | "harmony";
+  platform: FlowPlatform | "harmony" | "webdriver";
   state?: string;
   udid?: string;
   serial?: string;
@@ -54,7 +55,7 @@ function deviceEntryId(d: RawDevice): string | undefined {
   // A remote row carries `udid` too (the `remote:`-prefixed id), not `serial`.
   // `harmony` is not auto-resolvable (`isBooted` has no arm) but may be named:
   // coordinate steps and `snapshot` run there.
-  if (d.platform === "ios" || d.platform === "ios-remote" || d.platform === "harmony") {
+  if (["ios", "ios-remote", "harmony", "webdriver"].includes(d.platform)) {
     return d.udid;
   }
   // A Mac app row carries its `macos-app-<bundle id>` id, as a Chromium row does.
@@ -169,6 +170,7 @@ const CONSTANT_RUNTIME_KIND: Partial<Record<Platform, FlowRuntimeKind>> = {
   chromium: "mobile",
   harmony: "mobile",
   vega: "tv",
+  webdriver: "mobile",
 };
 
 function platformMeets(platform: Platform, requires: FlowRequires): boolean {
@@ -218,7 +220,7 @@ export async function assertDeviceMeetsRequires(
 ): Promise<void> {
   if (!requires) return;
   assertPlatformMeetsRequires(
-    device.platform,
+    device.platform === "webdriver" ? (authoringPlatformOf(device) as Platform) : device.platform,
     requires,
     `device ${device.id} (${device.platform})`,
     subject
