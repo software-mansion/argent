@@ -12,7 +12,6 @@ import {
   type ToolContext,
 } from "@argent/registry";
 import type { DescribeTreeData } from "../describe/contract";
-import { claimKey } from "../../utils/device-claims";
 import { withKeyedLock } from "../../utils/keyed-lock";
 import { sleepOrAbort } from "../../utils/timing";
 import {
