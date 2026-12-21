@@ -5,7 +5,7 @@ import type { IosCaptureStrategy, RecordArgsInput, CaptureTarget } from "./types
  * recording to the target process, so no post-export filtering is needed.
  *
  * Correct on Xcode versions where the `--device` recording handshake works
- * (≤ 26.3); 26.4 and later deadlock at startup — see ./all-processes and ./select.
+ * (≤ 26.3, 27.1 and later); 26.4 to 27.0 deadlock at startup (see ./all-processes and ./select).
  */
 export const deviceStrategy: IosCaptureStrategy = {
   name: "device",

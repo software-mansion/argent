@@ -7,7 +7,7 @@ import { allProcessesStrategy } from "./all-processes";
  * Pick the iOS capture strategy, in precedence order:
  *  1. `ARGENT_IOS_CAPTURE` ("device" | "all-processes") — an explicit escape hatch
  *     in both directions.
- *  2. Xcode 26.4 and later deadlock in the `--device` recording handshake, so they
+ *  2. Xcode 26.4 to 27.0 deadlock in the `--device` recording handshake, so they
  *     take the all-processes fallback.
  *  3. Unknown version → device strategy, preserving the original behaviour.
  */
@@ -85,13 +85,11 @@ function readActiveXcodeVersion(): XcodeVersion | null {
 
 /**
  * True for Xcode versions where `xctrace record --device <sim>` deadlocks at the
- * recording-start handshake: every 26.x from 26.4 up, plus all of 27+ assumed broken
- * for want of a known upper bound. Narrow this when Apple fixes it; until then a
- * known-good version needs ARGENT_IOS_CAPTURE=device.
+ * recording-start handshake: 26.4 to 27.0. Xcode 27.1 records with `--device`.
  */
 function isDegraded({ major, minor }: XcodeVersion): boolean {
   if (major === 26) return minor >= 4;
-  return major >= 27;
+  return major === 27 && minor === 0;
 }
 
 /**

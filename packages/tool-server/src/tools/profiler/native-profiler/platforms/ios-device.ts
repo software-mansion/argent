@@ -30,7 +30,7 @@ import {
  * which simctl does on a simulator.
  *
  * The simulator's capture strategies do not apply: the `--device` recording-start
- * deadlock of Xcode 26.4 and later is in the simulator's handshake, and the
+ * deadlock of Xcode 26.4 to 27.0 is in the simulator's handshake, and the
  * all-processes fallback would record the Mac.
  */
 

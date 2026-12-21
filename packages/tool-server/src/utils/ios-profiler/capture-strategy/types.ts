@@ -1,7 +1,7 @@
 // Capture-strategy abstraction for the iOS native profiler.
 //
 // `xctrace record --device <sim>` deadlocks in the recording-start handshake on
-// Xcode 26.4 and later (host-side xctrace regression: the in-sim DTServiceHub
+// Xcode 26.4 to 27.0 (host-side xctrace regression: the in-sim DTServiceHub
 // waits forever for a "recording-started" reply the regressed xctrace never
 // sends), so nothing is captured. The hang-free fallback profiles the HOST with
 // `--all-processes` — simulator apps are host processes, so they're sampled too

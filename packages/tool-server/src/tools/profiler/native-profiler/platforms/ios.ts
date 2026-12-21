@@ -410,7 +410,7 @@ function mallocNonDeviceStrategyError(reason: CaptureStrategyReason): FailureErr
     reason.kind === "degraded-xcode" ? `Xcode ${reason.major}.${reason.minor}` : "the active Xcode";
   return new FailureError(
     `malloc_stack_logging needs to cold-launch the app under \`xctrace --device\`, but ` +
-      `${versionNote} has the --device recording-start deadlock (Xcode 26.4 and later), so it would ` +
+      `${versionNote} has the --device recording-start deadlock (Xcode 26.4 to 27.0), so it would ` +
       `terminate your app and then capture an empty trace. Re-run without malloc_stack_logging, or set ` +
       `ARGENT_IOS_CAPTURE=device to force the device path if you know it works on your host.`,
     {
@@ -472,7 +472,7 @@ export async function startNativeProfilerIos(
 
   if (useMallocStackLogging) {
     // Only `--launch` honours `--env MallocStackLogging=1`, and it needs `--device`,
-    // whose recording-start handshake is broken on Xcode 26.4 and later (see
+    // whose recording-start handshake is broken on Xcode 26.4 to 27.0 (see
     // capture-strategy) — so this would terminate the running app and capture an empty
     // trace, surfaced only as a downstream "Analysis failed". Refuse BEFORE touching
     // the app. The SIDE-EFFECT-FREE resolver keeps selectIosCaptureStrategy()'s "using
@@ -521,7 +521,7 @@ export async function startNativeProfilerIos(
 
     // On Xcode versions where `xctrace --device` works this is the device/attach path
     // (attaching by PID — immune to Xcode 26.5's display-name `--attach` matching); on
-    // the 26.4-and-later deadlock it is the host-wide --all-processes fallback,
+    // the 26.4 to 27.0 deadlock it is the host-wide --all-processes fallback,
     // filtered to the app PID. See capture-strategy.
     strategy = selectIosCaptureStrategy();
     // The all-processes fallback isolates the app by PID, so it needs a live target.

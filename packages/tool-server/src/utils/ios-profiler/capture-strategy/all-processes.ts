@@ -1,7 +1,7 @@
 import type { IosCaptureStrategy, RecordArgsInput, CaptureTarget } from "./types";
 
 /**
- * Fallback for Xcode 26.4 and later, where `xctrace record --device <sim>` deadlocks
+ * Fallback for Xcode 26.4 to 27.0, where `xctrace record --device <sim>` deadlocks
  * at the recording-start handshake. Records the HOST with `--all-processes` (no
  * `--device`, so no handshake): simulator apps are ordinary host processes, so the
  * target app's threads are sampled too. Capture is system-wide, so the exported
