@@ -87,31 +87,29 @@ const capability: ToolCapability = {
 };
 
 const zodSchema = z.object({
-  udid: z.string().describe("Target device id from `list-devices`, shared across all steps."),
+  udid: z.string().describe("Id from `list-devices`, for all steps."),
   steps: z
     .array(
       z
         .object({
-          tool: z.string().describe("Allowed tool name (see description)."),
-          args: z
-            .record(z.string(), z.unknown())
-            .describe("Tool arguments (omit `udid`, injected automatically)."),
+          tool: z.string().describe("A tool listed above."),
+          args: z.record(z.string(), z.unknown()).describe("Its arguments, without `udid`."),
           delayMs: z
             .number()
             .optional()
             .describe(
-              `Extra pause in ms after the step and its settle (default ${DEFAULT_INTER_STEP_DELAY_MS} after a step with no settle; 0 after a settle, a keyboard step, or the last step).`
+              `Extra pause in ms. Default ${DEFAULT_INTER_STEP_DELAY_MS} after a step that does not settle, such as a swipe or a paste, else 0.`
             ),
         })
         .strict()
     )
     .min(1)
-    .describe("Ordered steps to execute."),
+    .describe("In order."),
   settle: z
     .boolean()
     .optional()
     .describe(
-      `Wait up to ${SETTLE_TIMEOUT_MS}ms for tree settle between screen-changing steps (default true).`
+      `false: do not wait (up to ${SETTLE_TIMEOUT_MS} ms) for the screen to settle between steps.`
     ),
 });
 
@@ -178,10 +176,10 @@ export function createRunSequenceTool(
 ): ToolDefinition<Params, RunSequenceResult> {
   return {
     id: "run-sequence",
-    description: `Run multiple interaction steps in one call, with one post-action capture after the last step.
-Use when every consecutive step is known in advance (scroll sweeps, type + enter, form fill). Stops at the first error or unmet wait (\`success=false\`) and returns \`{ completed, total, steps }\` normally; compare \`completed\` with \`total\` to check for partial failure. Any \`{{secret:...}}\` skips the final capture, so type + submit secrets in one sequence.
+    description: `Run steps in one call and get the final screen once.
+Use when you know every step in advance: focus + type + enter, a form, a scroll. Stops at the first error or unmet wait; \`completed\` below \`total\` tells that. Returns { completed, total, steps }. After a \`{{secret:NAME}}\` the final screen is not returned, so type and submit it in one sequence.
 
-Allowed tools (coords are [0,1] screen fractions; ? = optional):
+Steps (0-1 coordinates, ? = optional):
   gesture-tap: x, y, clickCount?<flag:macos-apps>, button?, modifiers?</flag:macos-apps>
   gesture-swipe: fromX, fromY, toX, toY, durationMs?, momentum?
   gesture-scroll: x, y, deltaX?, deltaY?, durationMs?  [chromium<flag:macos-apps>/macos</flag:macos-apps>]
@@ -191,14 +189,14 @@ Allowed tools (coords are [0,1] screen fractions; ? = optional):
   gesture-pinch: centerX, centerY, startDistance, endDistance, endCenterX?, endCenterY?, angle?, durationMs?
   gesture-rotate: centerX, centerY, startAngle, endAngle, radius (or radiusX+radiusY), durationMs?
   button: button ("home"|"back"|"power"|"volumeUp"|"volumeDown"|"appSwitch"|"actionButton")<flag:harmonyos>  [harmony: home/back/power]</flag:harmonyos>
-  keyboard: text? or key? (one per step), clear?, repeat?, delayMs?
-  paste: text (real paste flows only)
+  keyboard: text? or key?, clear?, repeat?, delayMs?
+  paste: text
   rotate: orientation ("Portrait"|"LandscapeLeft"|"LandscapeRight"|"PortraitUpsideDown")
   shake: count?
-  fold: posture? ("closed"|"half-open"|"open") or angle? (0–180)
+  fold: posture? ("closed"|"half-open"|"open") or angle? (0-180)
   tv-remote: button (string or string[]), repeat?
-  await-ui-element: condition ("exists"|"visible"|"hidden"|"text"), selector, expectedText?, textMatch?, timeoutMs?, pollIntervalMs?
-  await-network-request: bundleId, url, plus optional args (start capture first)`,
+  await-ui-element: as that tool
+  await-network-request: bundleId, url, ... (start capture first)`,
     zodSchema,
     alwaysLoad: true,
     searchHint: "batch sequence multiple gesture steps sequentially",

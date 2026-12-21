@@ -247,45 +247,33 @@ function timeoutNote(
 
 const zodSchema = z
   .object({
-    udid: z.string().min(1).describe("Target device id from `list-devices`."),
+    udid: z.string().min(1).describe("Id from `list-devices`."),
     condition: z
       .enum(["exists", "visible", "hidden", "text"])
       .describe(
-        "`exists`: in tree; `visible`: non-zero on-screen frame; `hidden`: absent or zero-area; " +
-          "`text`: first visible match in reading order matches `expectedText`.<flag:macos-apps> On a Mac app, open menus match before alerts/sheets and the window.</flag:macos-apps>"
+        "`exists`: in the tree; `visible`: on screen; `hidden`: absent or with no area; `text`: the first visible match shows `expectedText`.<flag:macos-apps> On a Mac app, open menus match before alerts/sheets and the window.</flag:macos-apps>"
       ),
-    selector: selectorSchema.describe(
-      "Element matcher (at least one field; all given fields must match)."
-    ),
-    expectedText: z
-      .string()
-      .min(1)
-      .optional()
-      .describe("Required for `text`: expected substring or full string (see `textMatch`)."),
+    selector: selectorSchema.describe("At least one field; all must match."),
+    expectedText: z.string().min(1).optional().describe("For `text`."),
     textMatch: z
       .enum(["contains", "equals"])
       .optional()
-      .describe(
-        "`condition: text` only. Compare `expectedText` case-insensitively (default `contains`)."
-      ),
-    bundleId: z
-      .string()
-      .optional()
-      .describe("iOS simulator only: fallback bundle id for `describe`."),
+      .describe("For `text`, ignores case. Default `contains`."),
+    bundleId: z.string().optional().describe("As for `describe`."),
     timeoutMs: z
       .number()
       .int()
       .positive()
       .max(120_000)
       .optional()
-      .describe(`Timeout in ms (default ${DEFAULT_TIMEOUT_MS}).`),
+      .describe(`Default ${DEFAULT_TIMEOUT_MS}.`),
     pollIntervalMs: z
       .number()
       .int()
       .min(50)
       .max(5000)
       .optional()
-      .describe(`Poll interval in ms (default ${DEFAULT_POLL_INTERVAL_MS}).`),
+      .describe(`Default ${DEFAULT_POLL_INTERVAL_MS}.`),
   })
   .strict()
   .refine((p) => p.condition !== "text" || p.expectedText !== undefined, {
@@ -351,8 +339,9 @@ export function createAwaitUiElementTool(registry: Registry): ToolDefinition<Par
 
   return {
     id: AWAIT_UI_ELEMENT_TOOL_ID,
-    description: `Block server-side until a UI element matches \`condition\` on the \`describe\` tree or times out (never poll screenshot/describe manually).
-Use when waiting for UI to appear, disappear, or update after an action. Returns { success, elapsed, note?, cause? }. On timeout (\`success: false\`), \`cause\` is \`unmet\` (live tree read and condition false; \`note\` says what was seen), \`unreadable\` (blind/failed read), or \`cancelled\`; only \`unmet\` licenses rewriting the check.<flag:harmonyos> A \`note\` on success=true can also say the tree was read off a suspended HarmonyOS panel, which is not the live screen.</flag:harmonyos> Fails if the target backend is unreachable.`,
+    description: `Wait until an element that you name appears, disappears, or shows a text.
+Use when the next step depends on something still loading. Actions already wait for the screen to settle, so do not use it as a pause or to look at the screen, and name only an element you have seen or know exists: a guess runs to the timeout.
+Returns { success, elapsed, note?, cause? }. \`cause: 'unmet'\` means that the condition was false and \`note\` says what was there; \`unreadable\` means that the screen could not be read, so the selector may be right.<flag:harmonyos> A \`note\` on success can say that a suspended HarmonyOS panel was read, which is not the live screen.</flag:harmonyos>`,
     zodSchema,
     alwaysLoad: true,
     searchHint:

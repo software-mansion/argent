@@ -92,23 +92,23 @@ const capability: ToolCapability = {
 
 const zodSchema = z
   .object({
-    udid: z.string().describe("Target device id from `list-devices`."),
-    fromX: z.number().min(0).max(1).describe("Start x [0,1]."),
-    fromY: z.number().min(0).max(1).describe("Start y [0,1]."),
-    toX: z.number().min(0).max(1).describe("End x [0,1]."),
-    toY: z.number().min(0).max(1).describe("End y [0,1]."),
+    udid: z.string().describe("Id from `list-devices`."),
+    fromX: z.number().min(0).max(1).describe("0-1."),
+    fromY: z.number().min(0).max(1).describe("0-1."),
+    toX: z.number().min(0).max(1).describe("0-1."),
+    toY: z.number().min(0).max(1).describe("0-1."),
     durationMs: z
       .number()
       .max(MAX_DURATION_MS, {
         message: `durationMs must be at most ${MAX_DURATION_MS} (10s): every frame is a real 16ms sleep with the finger held down, so a larger value is that many milliseconds of wall clock spent holding a touch the device cannot shake off.`,
       })
       .optional()
-      .describe("Travel time in ms (default 300), after a 100ms slow start."),
+      .describe("Default 300."),
     momentum: z
       .boolean()
       .optional()
       .describe(
-        `Default true (flinging swipe). Set false to ease out with no fling for deterministic scroll distance (requires durationMs >= ${MOMENTUM_FREE_MIN_DURATION_MS}).`
+        `false: stop without a fling, for an exact scroll distance (durationMs >= ${MOMENTUM_FREE_MIN_DURATION_MS}).`
       ),
     // `momentum`'s shipped spelling, with the opposite polarity. Declared so this
     // non-strict object refuses it instead of stripping it and flinging - the exact
@@ -139,9 +139,9 @@ export const gestureSwipeTool: ToolDefinition<Params, Result> = {
   id: "gesture-swipe",
   // Never interpolate into this description: extract-tools scans it statically,
   // so a `${}` in it drops the tool out of the scan.
-  description: `Execute a swipe/drag between two normalized [0,1] points on touch devices (swipe up, fromY > toY, to scroll down).
-Use when scrolling a list, dismissing a modal, or swiping between pages (not Chromium<flag:macos-apps>/Mac</flag:macos-apps>: use \`gesture-scroll\` / \`gesture-drag\`). Returns { swiped: true, timestampMs, reactivated?, warning? }. Fails if the touch backend is unreachable.
-Physical iOS: an edge gesture (back-swipe) needs \`fromX: 0\` exactly; \`durationMs\` sets drag speed, not time; \`momentum: false\` only rests 300ms at the end and does not damp.<flag:harmonyos> HarmonyOS: \`durationMs\` sets drag speed, clamped to 200–40000 px/s.</flag:harmonyos>`,
+  description: `Swipe between two 0-1 points on a touch device. fromY > toY scrolls down.
+Use when scrolling a list, dismissing a sheet, or changing pages. For Chromium<flag:macos-apps> and Mac</flag:macos-apps>, use \`gesture-scroll\` or \`gesture-drag\`. Returns { swiped, timestampMs, reactivated?, warning? }.
+Physical iPhone: a back-swipe needs \`fromX: 0\`, \`durationMs\` sets the speed, and \`momentum: false\` does not damp the fling.<flag:harmonyos> HarmonyOS: \`durationMs\` sets the speed.</flag:harmonyos>`,
   zodSchema,
   alwaysLoad: true,
   // A physical iPhone's first call waits out the runner build, past the MCP fetch timeout,

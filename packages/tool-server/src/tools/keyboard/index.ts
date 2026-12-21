@@ -41,35 +41,27 @@ const REPEAT_WITHOUT_KEY =
 
 const zodSchema = z
   .object({
-    udid: z.string().describe("Target device id from `list-devices`."),
+    udid: z.string().describe("Id from `list-devices`."),
     text: z
       .string()
       .optional()
       .describe(
-        "Text to type. Cannot be combined with `key` (use `run-sequence`). " +
-          "Supports `{{secret:NAME}}` (first match wins, read fresh from the MCP server's working dir: `ARGENT_SECRET_NAME` env, `NAME` in `.argent/secrets.env`, `ARGENT_SECRET_NAME` in `.env.local`/`.env`, `NAME` in `~/.argent/secrets.env`; ask user to configure missing secrets without sharing values; skips auto-screenshot)."
+        "Text to type. Cannot be combined with `key` (use `run-sequence`). For a credential use `{{secret:NAME}}`, read from the env var `ARGENT_SECRET_NAME`, `NAME` in `.argent/secrets.env`, `ARGENT_SECRET_NAME` in `.env.local` or `.env`, or `NAME` in `~/.argent/secrets.env`. Ask the user to add a missing one, never for its value."
       ),
     key: z
       .string()
       .optional()
       .describe(
-        "Named key. Cannot be combined with `text` or `clear` (use `run-sequence`): enter, escape, backspace, tab, space, arrow-up/down/left/right, f1-f12. " +
-          "Not for Apple/Android TV (use `tv-remote`). Physical iOS: enter/backspace only.<flag:harmonyos> HarmonyOS: enter, backspace, space, arrow-left/right.</flag:harmonyos><flag:macos-apps> Mac: also delete (forward delete), home, end, page-up/down, command+a.</flag:macos-apps>"
+        "Cannot be combined with `text` or `clear` (use `run-sequence`). One of enter, escape, backspace, tab, space, arrow-up/down/left/right, f1-f12. Physical iPhone: enter and backspace only.<flag:harmonyos> HarmonyOS: enter, backspace, space, arrow-left/right.</flag:harmonyos><flag:macos-apps> Mac: also delete, home, end, page-up/down, command+a.</flag:macos-apps>"
       ),
     clear: z
       .boolean()
       .optional()
       .describe(
-        "Wait for focus first. Clears the focused field before optional `text`. Fails without editable focus or with `key`.<flag:macos-apps> Mac apps verify the field is empty.</flag:macos-apps> Physical iPhone deletes up to 100 characters before the caret, unverified. Unsupported on TV<flag:harmonyos>, HarmonyOS,</flag:harmonyos> or Vega."
+        "Empty the focused field first. Physical iPhone: up to 100 characters before the caret, unverified. Not on TV<flag:harmonyos>, HarmonyOS,</flag:harmonyos> or Vega."
       ),
-    repeat: z
-      .number()
-      .int()
-      .min(1)
-      .max(100)
-      .optional()
-      .describe('Repeat `key` N times (e.g. `{ key: "backspace", repeat: 12 }`). Only with `key`.'),
-    delayMs: z.number().optional().describe("Delay in ms between keys (default 50)."),
+    repeat: z.number().int().min(1).max(100).optional().describe("Press `key` this many times."),
+    delayMs: z.number().optional().describe("Between keys, default 50."),
   })
   // A call that asks for nothing typed nothing and still reported success, so
   // an e2e step recorded from it passed while doing nothing. A refine, not an
@@ -118,9 +110,9 @@ export function createKeyboardTool(registry: Registry): ToolDefinition<Params, K
   });
   return {
     id: "keyboard",
-    description: `Type text or press a named key on the focused field (tap/focus first).
-Use when entering text or pressing named keys (enter, escape, backspace, arrows).
-Returns { typed, keys, cleared?, verified?, warning?, reactivated? }. Fails with KEYBOARD_INPUT_NOT_FOCUSED when \`text\` has no focused field on iOS or Android (named keys still press, except on a physical iPhone; on Android a focused web page still gets the keys), or if a key/character is unsupported or the input backend is unreachable (partial typing is not rolled back; re-read before retrying). On iOS sim, typing into an empty field verifies readback (\`verified: false\` warns). React Native: a tap outside may only dismiss the keyboard; on fields that submit on return, \`key: "enter"\` submits without an extra tap.`,
+    description: `Type \`text\` into the focused field, or press a \`key\`.
+Use when entering text (tap the field first) or pressing enter, which submits many forms without a tap. For Apple TV and Android TV keys, use \`tv-remote\`.
+Returns { typed, keys, cleared?, verified?, warning?, reactivated? }. \`verified: false\` means that the field may not hold the text. Fails with KEYBOARD_INPUT_NOT_FOCUSED when no field has focus. After a failure, read the field before you retry: some of the text can be in it.`,
     zodSchema,
     alwaysLoad: true,
     searchHint:

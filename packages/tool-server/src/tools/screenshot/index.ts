@@ -255,32 +255,28 @@ export async function downscalePngInPlace(
 }
 
 const zodSchema = z.object({
-  udid: z.string().describe("Target device id from `list-devices`."),
+  udid: z.string().describe("Id from `list-devices`."),
   rotation: z
     .enum(["Portrait", "LandscapeLeft", "LandscapeRight", "PortraitUpsideDown"])
     .optional()
     .describe(
-      "Orientation override (rarely needed; captures already follow UI orientation).<flag:harmonyos> Rejected on HarmonyOS (captures display in current orientation).</flag:harmonyos> Ignored on physical iPhones."
+      "Rarely needed: a capture follows the UI orientation.<flag:harmonyos> Rejected on HarmonyOS.</flag:harmonyos>"
     ),
   scale: z
     .number()
     .min(0.01)
     .max(1.0)
     .optional()
-    .describe(
-      "Scale factor (default 0.25 on iOS/Android<flag:harmonyos>/HarmonyOS</flag:harmonyos> or `ARGENT_SCREENSHOT_SCALE`, 576px long side on TV, 1.0 on Chromium<flag:macos-apps>, <=768px on Mac</flag:macos-apps>)."
-    ),
+    .describe("1 = full size. The default is small: 0.25 on a phone."),
   includeImageInContext: z
     .boolean()
     .optional()
     .default(true)
-    .describe(
-      "Set false only when saving a full-res (`scale: 1.0`) baseline/current for `screenshot-diff`."
-    ),
+    .describe("false: only save the file, e.g. a `scale: 1` baseline for `screenshot-diff`."),
   downscaler: z
     .enum(["lanczos3", "box", "bilinear", "nearest"])
     .optional()
-    .describe("Chromium only: downscaler when scale < 1 (default lanczos3)."),
+    .describe("Chromium: used when scale < 1."),
   // Written by argent-mcp and argent-cli, not by this tool.
   out: z
     .string()
@@ -288,9 +284,7 @@ const zodSchema = z.object({
     // win32 also accepts POSIX-absolute paths, and the client may run on either OS.
     .refine((p) => path.win32.isAbsolute(p), "must be an absolute path")
     .optional()
-    .describe(
-      "Over MCP or `argent run`, also save the PNG at this absolute path on your machine, creating missing directories and replacing an existing file. An e2e test step and the Node client write nothing."
-    ),
+    .describe("Absolute path on your machine to also save the PNG at. Replaces an existing file."),
 });
 
 type Params = z.infer<typeof zodSchema>;
@@ -298,8 +292,8 @@ type Params = z.infer<typeof zodSchema>;
 export function createScreenshotTool(registry: Registry): ToolDefinition<Params, Result> {
   return {
     id: "screenshot",
-    description: `Capture a PNG screenshot of the device screen.
-Use when you need a baseline image, visual verification, or the screen state after a delay (interaction tools attach a screenshot adaptively when visual inspection is needed). Returns { image }. Fails if the capture backend is unreachable.`,
+    description: `Take a picture of the screen.
+Use when the element tree cannot tell: colors, layout, images, charts, or a baseline. Actions attach one when the screen needs it. Returns { image }.`,
     zodSchema,
     alwaysLoad: true,
     searchHint: "device simulator emulator chromium screen image capture baseline tvos apple tv",

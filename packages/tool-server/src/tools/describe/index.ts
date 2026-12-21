@@ -194,19 +194,15 @@ function makeDescribeExecute(
 }
 
 const zodSchema = z.object({
-  udid: z.string().min(1).describe("Target device id from `list-devices`."),
+  udid: z.string().min(1).describe("Id from `list-devices`."),
   bundleId: z
     .string()
     .optional()
-    .describe(
-      "iOS simulator only (Android and physical iOS reject it): fallback bundle id when AX-service returns empty (auto-detects frontmost if omitted)."
-    ),
+    .describe("iOS simulator: the app to read when the tree comes back empty."),
   raw: z
     .boolean()
     .optional()
-    .describe(
-      "Return the unpruned tree with full `(x,y,w,h)` frames on every node, keeping wrapper containers, duplicate child labels, and software keyboard keys."
-    ),
+    .describe("Keep wrappers, repeated labels, and keyboard keys, with a frame on every node."),
 });
 
 type Params = z.infer<typeof zodSchema>;
@@ -216,9 +212,9 @@ export function createDescribeTool(registry: Registry): ToolDefinition<Params, D
     id: "describe",
     // Android's device probes plus the tree dump can outlast the 30s MCP fetch timeout.
     longRunning: true,
-    description: `Read the accessibility / DOM element tree (or focused/focusable elements on TV; no screenshot—call \`screenshot\` for pixels). Physical iPhone: covers only the \`launch-app\` target (launch \`com.apple.springboard\` for system dialogs). Android: system UI shows only when the user opened it (notification shade, quick settings, lock screen).<flag:harmonyos> HarmonyOS (\`source: "harmony-uitest"\`): top-level children are windows keyed by bundle id; suspended display dumps last frame with \`hint\`.</flag:harmonyos><flag:macos-apps> Mac app: frames are fractions of the app window (expanded for sheets/menus).</flag:macos-apps>
-Use when no fresh tree covers the screen (interaction tools attach one after each action).
-Returns \`{ description, source, hint? }\`: normalized \`[0,1]\` tap points \`@(x,y)\` for routine controls and full \`(x,y,w,h)\` bounds for scrollables, sliders, dialogs, opaque surfaces, large images, wide switches without a resolved tap point, and clipped or off-viewport/zero-area nodes (use \`raw: true\` for all frames). Tap \`@(x,y)\` directly, or \`tap=(x,y)\` when shown, else frame center (for off-viewport or zero-area bounds, scroll into view if scrollable and re-check bounds before tapping). No occlusion info; call \`screenshot\` if a tap hits an overlay or a field shows its placeholder as value. Fails if the tree backend is unreachable, with DESCRIBE_SCREEN_NOT_READY while a booting device shows an empty tree (call again), or with DEVICE_NOT_CONNECTED when an iOS simulator is shut down. For UIKit views use \`native-find-views\`; for React Native components use \`debugger-component-tree\`.`,
+    description: `Read the elements on screen (on a TV, the focused and focusable ones). Physical iPhone: only the app last opened with \`launch-app\` (\`com.apple.springboard\` for a system dialog).<flag:harmonyos> HarmonyOS: top-level children are windows keyed by bundle id; a suspended display gives its last frame with a \`hint\`.</flag:harmonyos><flag:macos-apps> Mac app: frames are fractions of the app window.</flag:macos-apps>
+Use when you have no fresh tree: every action already returns one.
+Returns { description, source, hint? }. Coordinates are 0-1. Tap \`@(x,y)\` or \`tap=(x,y)\` as given, or the center of \`(x,y,w,h)\` bounds; scroll first when bounds are off screen or have no area. The tree does not tell what covers an element: take a \`screenshot\` when a tap hits something else. Fails with DESCRIBE_SCREEN_NOT_READY while a device still boots; call it again. For UIKit views use \`native-find-views\`, for React components \`debugger-component-tree\`.`,
     zodSchema,
     alwaysLoad: true,
     searchHint:

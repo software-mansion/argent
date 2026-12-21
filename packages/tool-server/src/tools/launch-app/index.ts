@@ -39,31 +39,29 @@ const capability: ToolCapability = {
 };
 
 const zodSchema = z.object({
-  udid: z.string().min(1).describe("Target device id from `list-devices`."),
+  udid: z.string().min(1).describe("Id from `list-devices`."),
   bundleId: z
     .string()
     .regex(BUNDLE_ID_PATTERN, BUNDLE_ID_MESSAGE)
     .describe(
-      "App identifier (iOS<flag:macos-apps>/Mac app</flag:macos-apps> bundle id, Android package name, Vega interactive component app id from manifest.toml e.g. `com.example.app.main`,<flag:harmonyos> HarmonyOS bundle name from `bm dump -a`,</flag:harmonyos> or Chromium tag)."
+      "iOS<flag:macos-apps> or Mac</flag:macos-apps> bundle id, Android package,<flag:harmonyos> HarmonyOS bundle name (`bm dump -a`),</flag:harmonyos> Vega component id (e.g. `com.example.app.main`), or Chromium tag."
     ),
   activity: z
     .string()
     .regex(ACTIVITY_PATTERN, "activity may only contain letters, digits, '.', '_', '-' and '/'")
     .optional()
-    .describe("Android only: Activity name (default: launcher activity)."),
+    .describe("Android: activity, if not the launcher one."),
   launchArgs: z
     .array(z.string())
     .optional()
-    .describe(
-      'Apple targets only: process launch args, e.g. `["-FeatureFlag", "YES"]`. Relaunches running simulators/phones to apply.'
-    ),
+    .describe('Apple: launch arguments, e.g. `["-FeatureFlag", "YES"]`. Relaunches a running app.'),
   url: z
     .string()
     .trim()
     .min(1)
     .optional()
     .describe(
-      "Deep link such as acme://orders/42. Use instead of `open-url` with `bundleId` when you need `launchArgs` or Android `activity`. Supports {{secret:NAME}}. Use on local iOS/tvOS simulators, physical iPhones, or Android except apksim. On simulators, launchArgs requires a custom scheme and the Argent launch helper."
+      "Deep link to open the app at, e.g. acme://orders/42. Takes {{secret:NAME}}. iOS, tvOS, and Android. Use `open-url` unless you also need `launchArgs` or `activity`."
     ),
 });
 
@@ -80,11 +78,10 @@ export function createLaunchAppTool(registry: Registry): ToolDefinition<Params, 
     id: "launch-app",
     // Android's device probes plus `am start -W` can outlast the 30s MCP fetch timeout.
     longRunning: true,
-    description: `Open an installed app, or refresh a Chromium target (use \`open-url\` to navigate Chromium).<flag:macos-apps> On a Mac app, starts it in the background if stopped.</flag:macos-apps> Also prepares native-devtools injection on iOS/tvOS and registers the active app on physical iPhones (\`com.apple.springboard\` registers without launching so \`describe\` can read system dialogs).
-Use when starting an app; prefer this over tapping home-screen icons.
-Returns { launched, bundleId, <flag:macos-apps>kind?, appPath?, args?, </flag:macos-apps>note?, networkCapture? }. Fails if the app is not installed.
-Common iOS ids: com.apple.Preferences, com.apple.mobilesafari, com.apple.MobileSMS, com.apple.Maps, com.apple.mobileslideshow, com.apple.MobileAddressBook.
-Common Android packages: com.android.settings, com.android.chrome, com.google.android.apps.maps.`,
+    description: `Open an installed app, or refresh a Chromium target.<flag:macos-apps> A Mac app starts in the background.</flag:macos-apps>
+Use when starting an app; never tap a home-screen icon. On a physical iPhone, \`describe\` reads only the app launched here; launch \`com.apple.springboard\` to read a system dialog.
+Returns { launched, bundleId, <flag:macos-apps>kind?, appPath?, args?, </flag:macos-apps>note?, networkCapture? }.
+iOS ids: com.apple.Preferences, com.apple.mobilesafari, com.apple.MobileSMS, com.apple.Maps, com.apple.mobileslideshow, com.apple.MobileAddressBook. Android: com.android.settings, com.android.chrome.`,
     zodSchema,
     alwaysLoad: true,
     searchHint:

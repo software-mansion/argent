@@ -42,21 +42,15 @@ export const selectorFieldsSchema = z
           "zero-width characters render as nothing) — select by identifier or role instead",
       })
       .optional()
-      .describe("Case-insensitive substring of the element's visible label or value."),
+      .describe("Part of the label or value, ignores case."),
     identifier: z
       .string()
       .min(1)
       .optional()
       .describe(
-        "The element's identifier (accessibilityIdentifier / resource-id / testid), matched case-insensitively as the exact identifier or the unqualified resource-id name ('submit' matches 'com.example.app:id/submit')."
+        "Whole id (accessibilityIdentifier, resource-id, or testid), ignores case. `submit` matches `com.example.app:id/submit`."
       ),
-    role: z
-      .string()
-      .min(1)
-      .optional()
-      .describe(
-        "Case-insensitive substring of the element's role (e.g. AXButton, button, TextView)."
-      ),
+    role: z.string().min(1).optional().describe("Part of the role, ignores case, e.g. button."),
   })
   .strict();
 

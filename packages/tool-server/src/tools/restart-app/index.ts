@@ -35,31 +35,24 @@ const capability: ToolCapability = {
 };
 
 const zodSchema = z.object({
-  udid: z.string().min(1).describe("Target device id from `list-devices`."),
+  udid: z.string().min(1).describe("Id from `list-devices`."),
   bundleId: z
     .string()
     .min(1)
     .regex(BUNDLE_ID_PATTERN, BUNDLE_ID_MESSAGE)
-    .describe(
-      "App identifier (iOS<flag:macos-apps>/Mac app</flag:macos-apps> bundle id, Android package name, Vega interactive component app id<flag:harmonyos>, or HarmonyOS bundle name</flag:harmonyos>)."
-    ),
+    .describe("App id, as for `launch-app`."),
   activity: z
     .string()
     .regex(ACTIVITY_PATTERN, "activity may only contain letters, digits, '.', '_', '-' and '/'")
     .optional()
-    .describe("Android only: Activity name to relaunch (default: launcher activity)."),
-  launchArgs: z
-    .array(z.string())
-    .optional()
-    .describe('Apple targets only: process launch args, e.g. `["-FeatureFlag", "YES"]`.'),
+    .describe("Android: activity, if not the launcher one."),
+  launchArgs: z.array(z.string()).optional().describe("Apple: launch arguments."),
   url: z
     .string()
     .trim()
     .min(1)
     .optional()
-    .describe(
-      "Deep link to open at startup, such as acme://orders/42. Supports {{secret:NAME}}. Use on local iOS/tvOS simulators, physical iPhones, or Android except apksim. On simulators, launchArgs requires a custom scheme and the Argent launch helper."
-    ),
+    .describe("Deep link to open the app at. Takes {{secret:NAME}}. iOS, tvOS, and Android."),
 });
 
 type Params = z.infer<typeof zodSchema>;
@@ -72,8 +65,8 @@ export function createRestartAppTool(registry: Registry): ToolDefinition<Params,
     id: "restart-app",
     // Android's device probes, force-stop and `am start -W` can outlast the 30s MCP fetch timeout.
     longRunning: true,
-    description: `Terminate and relaunch an app (also refreshes native-devtools injection on iOS/tvOS).<flag:macos-apps> On a Mac app, quits and restarts the same .app in the background.</flag:macos-apps>
-Use when you need a clean in-memory app state without reinstalling. Returns { restarted, bundleId, <flag:macos-apps>kind?, appPath?, args?, </flag:macos-apps>note?, networkCapture? }. Fails if the app is not installed or fails to terminate.`,
+    description: `Stop an app and open it again. Its saved data stays.<flag:macos-apps> A Mac app restarts in the background.</flag:macos-apps>
+Use when you need a clean in-memory state. Returns { restarted, bundleId, <flag:macos-apps>kind?, appPath?, args?, </flag:macos-apps>note?, networkCapture? }.`,
     zodSchema,
     alwaysLoad: true,
     searchHint:

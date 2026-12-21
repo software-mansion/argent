@@ -2939,18 +2939,10 @@ const zodSchema = z.object({
     .string()
     .optional()
     .describe(
-      "iOS simulator UDID or Argent Cloud Android id (`argent-cloud:android` or `argent-cloud:android:<preset>`) from `list-devices`.<flag:macos-apps> Or Mac app id (`macos-app-<bundle id>`) to relaunch from its last path.</flag:macos-apps>"
+      "iOS simulator UDID or Argent Cloud Android id (`argent-cloud:android[:<preset>]`).<flag:macos-apps> Or a Mac app id (`macos-app-<bundle id>`), to relaunch it.</flag:macos-apps>"
     ),
-  avdName: z
-    .string()
-    .optional()
-    .describe(
-      "Android AVD name (`kind: 'avd'` from `list-devices`). Reuses a compatible running emulator."
-    ),
-  vvdImage: z
-    .string()
-    .optional()
-    .describe("Vega (Fire TV) VVD image name from `list-devices` (e.g. `tv`)."),
+  avdName: z.string().optional().describe("Android AVD name (`kind: 'avd'`)."),
+  vvdImage: z.string().optional().describe("Vega (Fire TV) image name, e.g. `tv`."),
   harmonyInstance: z
     .string()
     .optional()
@@ -2965,42 +2957,35 @@ const zodSchema = z.object({
     .max(900_000)
     .optional()
     .describe(
-      "Boot timeout in ms (Android default 480000, Vega 120000<flag:harmonyos>, HarmonyOS 180000</flag:harmonyos>)."
+      "Default 480000 on Android, 120000 on Vega<flag:harmonyos>, 180000 on HarmonyOS</flag:harmonyos>."
     ),
   force: z
     .boolean()
     .optional()
     .describe(
-      "Reboot even if running.<flag:harmonyos> HarmonyOS: also binds running instance to its `hdc` key.</flag:harmonyos><flag:macos-apps> Mac app: quits and restarts the .app (loses unsaved changes).</flag:macos-apps> Ignored for Electron."
+      "Reboot a running device.<flag:harmonyos> HarmonyOS: also binds running instance to its `hdc` key.</flag:harmonyos><flag:macos-apps> Mac app: loses unsaved changes.</flag:macos-apps>"
     ),
-  sound: z
-    .boolean()
-    .optional()
-    .describe("Android: enable audio (default false; pair with `force` to toggle)."),
+  sound: z.boolean().optional().describe("Android: audio. Change with `force`."),
   guestVulkan: z
     .boolean()
     .optional()
     .describe(
-      "Android on a macOS host: enable guest Vulkan (default false; needed for WebGPU, may crash Chrome GPU; pair with `force` to toggle)."
+      "Android on a macOS host: guest Vulkan, for WebGPU. Can crash Chrome. Change with `force`."
     ),
   readOnly: z
     .boolean()
     .optional()
-    .describe("Android: boot `-read-only` for concurrent instances of one AVD (default false)."),
+    .describe("Android: `-read-only`, to run one AVD more than once."),
   // The range is checked on the Android path only (`androidPortError`): off
   // Android the key is ignored, so an agent echoing a Chromium `port` such as
   // 9222 must not fail validation.
-  port: z
-    .number()
-    .int()
-    .optional()
-    .describe("Android: even console port 5554–5584 (default: first free)."),
+  port: z.number().int().optional().describe("Android: even console port 5554-5584."),
   androidApiLevel: z
     .number()
     .int()
     .positive()
     .optional()
-    .describe("Argent Cloud Android: Android API level (e.g. `34`, `35`, `36`)."),
+    .describe("Argent Cloud Android: API level, e.g. 36."),
   androidScreen: z
     .object({
       width: z.number().int().positive(),
@@ -3010,34 +2995,22 @@ const zodSchema = z.object({
     .strict()
     .optional()
     .describe(
-      "Argent Cloud Android: custom display size in pixels (`width`, `height`, optional `density` in DPI; even dimensions only; unsupported on foldables)."
+      "Argent Cloud Android: display size in even pixels, density in DPI. Not for foldables."
     ),
   prepareOnly: z
     .boolean()
     .optional()
     .describe(
-      "Local iOS sim: apply accessibility prefs to a Shutdown sim without booting (cannot combine with `force`)."
+      "iOS simulator: set the accessibility preferences of a shut-down simulator and do not boot it."
     ),
-  headless: z
-    .boolean()
-    .optional()
-    .describe("iOS: boot without Simulator.app (`ARGENT_SIMULATOR_NO_WINDOW=1` forces host-wide)."),
-  electronAppPath: z
-    .string()
-    .optional()
-    .describe("Electron: path to `.app`, binary, or project dir."),
-  electronPort: z
-    .number()
-    .int()
-    .min(1024)
-    .max(65535)
-    .optional()
-    .describe("Electron: CDP port (default: free port)."),
-  electronArgs: z.array(z.string()).optional().describe("Electron: extra CLI args."),
+  headless: z.boolean().optional().describe("iOS: no Simulator.app window."),
+  electronAppPath: z.string().optional().describe("Electron `.app`, binary, or project directory."),
+  electronPort: z.number().int().min(1024).max(65535).optional().describe("Electron: CDP port."),
+  electronArgs: z.array(z.string()).optional().describe("Electron: CLI arguments."),
   macosAppPath: z
     .string()
     .optional()
-    .describe("Mac app: path to `.app` bundle.")
+    .describe("Mac `.app` path.")
     .meta({ [FLAG_META_KEY]: MACOS_APPS_FLAG }),
   macosAppArgs: z
     .array(z.string())
@@ -3055,9 +3028,9 @@ export function createBootDeviceTool(
     id: "boot-device",
     // Boots routinely run past the 30s MCP fetch timeout.
     longRunning: true,
-    description: `Start a target device or app and wait until ready: iOS simulator, Android emulator, Vega VVD, <flag:harmonyos>HarmonyOS emulator, </flag:harmonyos><flag:macos-apps>Mac app, </flag:macos-apps>or Electron app.
-Use when starting a stopped target; pass exactly one target key (\`udid\`, \`avdName\`, \`vvdImage\`, <flag:harmonyos>\`harmonyInstance\`, </flag:harmonyos><flag:macos-apps>\`macosAppPath\`, </flag:macos-apps>or \`electronAppPath\`). For TV, physical iPhone, <flag:macos-apps>Mac, </flag:macos-apps><flag:harmonyos>HarmonyOS, </flag:harmonyos>foldables, or boot/AVD/SDK issues, load skill \`argent-targets\` (or call \`get-skill\`) first.
-Returns a platform-tagged payload with the target id (\`udid\` / \`serial\` / \`id\`), \`booted\`, and optional \`note\`.<flag:harmonyos> HarmonyOS starts the instance via DevEco Studio's Emulator manager and waits for its \`hdc\` connect key as \`udid\` (images are served only in mainland China; \`note\` explains any unproven key/readiness).</flag:harmonyos> Fails if the target is missing or cannot boot (failed Android/Electron spawns are cleaned up automatically).`,
+    description: `Start a stopped device or app and wait until it is ready.
+Pass exactly one target: \`udid\`, \`avdName\`, \`vvdImage\`, <flag:harmonyos>\`harmonyInstance\`, </flag:harmonyos><flag:macos-apps>\`macosAppPath\`, </flag:macos-apps>or \`electronAppPath\`. For TV, physical iPhone, <flag:macos-apps>Mac, </flag:macos-apps><flag:harmonyos>HarmonyOS, </flag:harmonyos>foldables, or a boot problem, load skill \`argent-targets\` (or call \`get-skill\`) first.
+Returns the id for other tools (\`udid\`, \`serial\`, or \`id\`), \`booted\`, and \`note?\`.<flag:harmonyos> HarmonyOS images are served only in mainland China; \`note\` explains any unproven key/readiness.</flag:harmonyos>`,
     zodSchema,
     alwaysLoad: true,
     searchHint:

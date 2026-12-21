@@ -134,9 +134,9 @@ async function tapHarmony(
 }
 
 const zodSchema = z.object({
-  udid: z.string().describe("Target device id from `list-devices`."),
-  x: z.number().min(0).max(1).describe("Horizontal screen fraction [0,1]."),
-  y: z.number().min(0).max(1).describe("Vertical screen fraction [0,1]."),
+  udid: z.string().describe("Id from `list-devices`."),
+  x: z.number().min(0).max(1).describe("From the left, 0-1."),
+  y: z.number().min(0).max(1).describe("From the top, 0-1."),
   clickCount: z
     .number()
     .int()
@@ -144,18 +144,18 @@ const zodSchema = z.object({
     .max(10)
     .optional()
     .describe(
-      "Tap/click count as one OS gesture (2 = double-tap; default 1). On physical iOS, higher counts loop single taps, which a double-tap recognizer may pair."
+      "2 = double-tap. On a physical iPhone, higher counts loop single taps, which a double-tap recognizer may pair."
     ),
   button: z
     .enum(["left", "right"])
     .optional()
-    .describe('Mac app only: mouse button ("left" default, or "right").')
+    .describe("Mac app: mouse button.")
     .meta({ [FLAG_META_KEY]: MACOS_APPS_FLAG }),
   modifiers: z
     .array(z.enum(MACOS_MODIFIERS))
     .max(MACOS_MODIFIERS.length)
     .optional()
-    .describe("Mac app only: modifier keys held during click.")
+    .describe("Mac app: keys held during the click.")
     .meta({ [FLAG_META_KEY]: MACOS_APPS_FLAG }),
 });
 
@@ -163,8 +163,8 @@ type Params = z.infer<typeof zodSchema>;
 
 export const gestureTapTool: ToolDefinition<Params, Result> = {
   id: "gesture-tap",
-  description: `Press (tap, or click on Chromium<flag:macos-apps>/Mac</flag:macos-apps>) at normalized [0,1] coordinates taken from \`describe\`.
-Use when tapping a button, link, or control. Returns { tapped: true, timestampMs, reactivated?, warning? } (on physical iOS, \`reactivated: true\` means re-fronted; re-describe). Fails if the device backend is unreachable.`,
+  description: `Tap (click on Chromium<flag:macos-apps> and Mac</flag:macos-apps>) at a 0-1 point from the element tree.
+Use when pressing a button, link, or control. Returns { tapped, timestampMs, reactivated?, warning? }. \`reactivated: true\` (physical iPhone) means that the app was brought back to the front; read the screen again.`,
   zodSchema,
   alwaysLoad: true,
   // A physical iPhone's first call waits out the runner build, past the MCP fetch timeout,
