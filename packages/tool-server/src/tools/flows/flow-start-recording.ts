@@ -441,7 +441,7 @@ function recordingLanes(
   const lanes = new Map<string, RecordingLane>();
   let shared: ReturnType<typeof newRecordingRunState> | undefined;
   for (const [i, { name, device }] of named.entries()) {
-    const state = newRecordingRunState(device, flow);
+    const state = { ...newRecordingRunState(device, flow), lane: name };
     shared ??= state;
     state.snapshotApps = shared.snapshotApps;
     state.networkCaptureNoted = shared.networkCaptureNoted;

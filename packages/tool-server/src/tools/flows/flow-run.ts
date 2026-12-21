@@ -1533,6 +1533,8 @@ export interface RecordingRunState {
   chromiumLaunched: boolean;
   attachedAppPath?: string;
   appStarted: boolean;
+  /** In a multi-device recording, the device's name: a replay's lane. */
+  lane?: string;
 }
 
 /**
@@ -1750,6 +1752,8 @@ export async function runRecordingStep(
     inShutdown: false,
     appStarted: run.appStarted,
     recordingLine: true,
+    // A snapshot's identity and each step report name the device, as in a replay.
+    ...(run.lane !== undefined ? { activeLane: run.lane } : {}),
   };
   const scope: StepScope = {
     runStack: [...(ctx?.flowStack ?? []), { canonical: canonicalPath, display: input.display }],
