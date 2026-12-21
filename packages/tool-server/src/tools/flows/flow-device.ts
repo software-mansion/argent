@@ -1,5 +1,10 @@
 import type { DeviceInfo, FailureCode, Platform, Registry, ToolContext } from "@argent/registry";
-import { FAILURE_CODES, FailureError, type SelectablePlatform } from "@argent/registry";
+import {
+  FAILURE_CODES,
+  FailureError,
+  LAUNCH_PLATFORMS,
+  type SelectablePlatform,
+} from "@argent/registry";
 import { getAndroidRuntimeKind } from "../../utils/adb";
 import { MACOS_APPS_FLAG_OFF_REASON, macosAppsUnavailableReason } from "../../utils/capability";
 import { isIosPhysicalDevice, resolveDevice } from "../../utils/device-info";
@@ -210,6 +215,21 @@ async function probeRuntimeKind(device: DeviceInfo): Promise<FlowRuntimeKind | u
     default:
       return undefined;
   }
+}
+
+/**
+ * What a multi-device recording writes under `devices:` for `device`: its
+ * platform, as a file spells it, and its runtime kind when it can be told. A
+ * platform no file can name (HarmonyOS) is left out.
+ */
+export async function recordedRequirements(device: DeviceInfo): Promise<FlowRequires> {
+  const platform = authoringPlatform(device.platform);
+  const named = (LAUNCH_PLATFORMS as readonly string[]).includes(platform);
+  const runtimeKind = device.platform === "macos" ? undefined : await probeRuntimeKind(device);
+  return {
+    ...(named ? { platform: [platform as NonNullable<FlowRequires["platform"]>[number]] } : {}),
+    ...(runtimeKind ? { runtimeKind } : {}),
+  };
 }
 
 /** Throw unless a resolved device satisfies the flow's requirements. */

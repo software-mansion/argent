@@ -474,8 +474,52 @@ export interface RecordingSession {
    * lapsed, and the next step line takes the device again.
    */
   binding?: DeviceBinding;
+  /**
+   * A multi-device recording (`device_map` at the start): each device by its
+   * name under `devices:`, with its own run state and hold. Such a session has
+   * no {@link runner} or {@link binding} of its own.
+   */
+  lanes?: Map<string, RecordingLane>;
   /** LRU order for the eviction backstop. See {@link touch}. */
   lastTouchedSeq: number;
+}
+
+/** One device of a multi-device recording: what a one-device session holds for its device. */
+export interface RecordingLane {
+  /** The device's name under `devices:`. */
+  name: string;
+  runner: NonNullable<RecordingSession["runner"]>;
+  binding?: DeviceBinding;
+}
+
+/** What runs a recording's step lines on one device: the session itself, or one of its lanes. */
+export type RecordingDevice = Pick<RecordingSession, "runner" | "binding">;
+
+/** Every device of a recording: its lanes, or the session for a one-device recording. */
+export function recordingDevices(session: RecordingSession): RecordingDevice[] {
+  return session.lanes ? [...session.lanes.values()] : [session];
+}
+
+/**
+ * The device of `session` that `deviceId` names, with its name for a
+ * multi-device recording, or undefined when the recording does not run on it.
+ */
+export function recordingDeviceOf(
+  session: RecordingSession,
+  deviceId: string
+): { device: RecordingDevice; name?: string } | undefined {
+  const key = claimKey(deviceId);
+  for (const [name, lane] of session.lanes ?? []) {
+    if (claimKey(lane.runner.state.device.id) === key) return { device: lane, name };
+  }
+  if (session.lanes) return undefined;
+  const run = session.runner?.state;
+  return run && claimKey(run.device.id) === key ? { device: session } : undefined;
+}
+
+/** Ends the hold of every device of `session`; settles when each status bar is restored. */
+function releaseRecordingDevices(session: RecordingSession): Promise<void> {
+  return Promise.all(recordingDevices(session).map(releaseRecordingDevice)).then(() => {});
 }
 
 /**
@@ -572,7 +616,7 @@ function evictIfOverCapacity(): void {
     }
     if (oldestKey === undefined) return;
     // The device is free at once; its status bar is restored in the background.
-    void releaseRecordingDevice(recordings.get(oldestKey)!);
+    void releaseRecordingDevices(recordings.get(oldestKey)!);
     recordings.delete(oldestKey);
   }
 }
@@ -585,6 +629,7 @@ interface RecordingSessionInit {
   flow: FlowFile;
   runner?: RecordingSession["runner"];
   binding?: DeviceBinding;
+  lanes?: RecordingSession["lanes"];
 }
 
 /**
@@ -595,8 +640,8 @@ export async function startRecordingSession(init: RecordingSessionInit): Promise
   const key = await resolveFlowKey(init.projectRoot, init.name);
   const session: RecordingSession = { ...init, key, lastTouchedSeq: touch() };
   recordings.set(key, session);
-  // Before the eviction below can drop it: from here on, the session releases its device.
-  ownRecordingDevice(session);
+  // Before the eviction below can drop it: from here on, the session releases its devices.
+  for (const device of recordingDevices(session)) ownRecordingDevice(device);
   evictIfOverCapacity();
   return session;
 }
@@ -712,7 +757,7 @@ export async function requireRecordingSession(
     );
   }
   session.lastTouchedSeq = touch();
-  touchRecordingDevice(session);
+  for (const device of recordingDevices(session)) touchRecordingDevice(device);
   return session;
 }
 
@@ -727,12 +772,12 @@ export async function requireRecordingSession(
  */
 export function clearRecordingSession(session: RecordingSession): Promise<void> {
   recordings.delete(session.key);
-  return releaseRecordingDevice(session);
+  return releaseRecordingDevices(session);
 }
 
-/** Mark a step line of `session` as the last one run, by any recording. */
-export function stepLineRan(session: RecordingSession): void {
-  if (session.runner) session.runner.ranSeq = touch();
+/** Mark a step line on `device` of a recording as the last one run, by any recording. */
+export function stepLineRan(device: RecordingDevice): void {
+  if (device.runner) device.runner.ranSeq = touch();
 }
 
 /**
@@ -742,7 +787,8 @@ export function stepLineRan(session: RecordingSession): void {
 export function recordingRunStateOn(deviceId: string): RecordingRunState | undefined {
   const key = claimKey(deviceId);
   let latest: RecordingSession["runner"];
-  for (const { runner } of recordings.values()) {
+  const runners = [...recordings.values()].flatMap((s) => recordingDevices(s).map((d) => d.runner));
+  for (const runner of runners) {
     if (
       runner &&
       claimKey(runner.state.device.id) === key &&
@@ -6122,6 +6168,12 @@ export interface StepPlacement {
   into?: readonly WhenCondition[];
   /** The guards of the blocks the step opens there, which were checked against the file. */
   open?: readonly WhenCondition[];
+  /**
+   * A multi-device recording: the name of the device the step runs on. The
+   * step goes into the `device:` block of that name when it is the last entry
+   * of `block`, else into a new one there; `into` and `open` apply inside it.
+   */
+  device?: string;
 }
 
 /**
@@ -6165,11 +6217,38 @@ export function placeStep(
     position.push(list.length);
     return [...list.slice(0, -1), { ...last, steps: insert(last.steps, depth + 1) }];
   };
+  const inDevice = (list: readonly FlowStep[]): FlowStep[] => {
+    const device = placement.device;
+    if (device === undefined) return insert(list, 0);
+    const last = list.at(-1);
+    if (last?.kind === "device" && last.device === device) {
+      position.push(list.length);
+      return [...list.slice(0, -1), { ...last, steps: insert(last.steps, 0) }];
+    }
+    position.push(list.length + 1);
+    return [...list, { kind: "device", device, steps: insert([], 0) }];
+  };
   const next =
     placement.block === "shutdown"
-      ? { ...flow, shutdown: insert(flow.shutdown ?? [], 0) }
-      : { ...flow, steps: insert(flow.steps, 0) };
+      ? { ...flow, shutdown: inDevice(flow.shutdown ?? []) }
+      : { ...flow, steps: inDevice(flow.steps) };
   return { flow: next, position };
+}
+
+/**
+ * The list a step placed in `block` for `device` follows: the steps of the
+ * `device:` block of that name when it is the last entry of `block`, else
+ * none, since the step opens a new one. Without `device`, `block` itself.
+ */
+export function placementList(
+  flow: FlowFile,
+  block: RecordedBlock,
+  device?: string
+): readonly FlowStep[] {
+  const list = block === "shutdown" ? (flow.shutdown ?? []) : flow.steps;
+  if (device === undefined) return list;
+  const last = list.at(-1);
+  return last?.kind === "device" && last.device === device ? last.steps : [];
 }
 
 /**
@@ -6303,7 +6382,7 @@ export async function appendStepToFlow(
   session: RecordingSession,
   step: FlowStep,
   block: RecordedBlock = "steps",
-  tag?: Pick<StepPlacement, "into" | "open">
+  tag?: Pick<StepPlacement, "into" | "open" | "device">
 ): Promise<{ savedTo: FlowSavedTo; stepCount: number; position: number[]; flow: FlowFile }> {
   const placement: StepPlacement = { block, ...tag };
   // The session's OWN key, not a fresh resolution of it: the lock this append

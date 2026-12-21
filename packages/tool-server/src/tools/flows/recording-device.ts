@@ -12,8 +12,11 @@ import {
   type StatusBarRelease,
 } from "../../utils/status-bar-pins";
 
-/** What holds a binding: a recording session. */
-interface BindingHolder {
+/**
+ * What holds a binding: a recording session on one device, or one device of a
+ * multi-device recording.
+ */
+export interface BindingHolder {
   binding?: DeviceBinding;
 }
 
@@ -67,20 +70,21 @@ class DeviceBoundError extends DeviceInUseError {
 /**
  * Takes `device` for the recording `name` in one synchronous step, so two
  * starts cannot both take it. A device that another live recording holds is
- * refused. `replaced` is the take a restart discards: a restart on its device
- * takes that binding over, pin included, so dropping the old take meanwhile
- * does not release it.
+ * refused. `replaced` holds the devices of the take a restart discards: a
+ * restart on one of them takes that binding over, pin included, so dropping
+ * the old take meanwhile does not release it.
  */
 export function reserveRecordingDevice(
   name: string,
   device: DeviceInfo,
-  replaced?: BindingHolder | null
+  replaced: readonly BindingHolder[] = []
 ): DeviceBinding {
   if (closed) throw new Error("The tool-server is shutting down. Nothing ran.");
   const deviceKey = claimKey(device.id);
   const held = bindings.get(deviceKey);
-  if (held && replaced && held === replaced.binding) {
-    delete replaced.binding;
+  const holder = held && replaced.find((h) => h.binding === held);
+  if (held && holder) {
+    delete holder.binding;
     clearTimeout(held.lapse);
     held.owner = undefined;
     held.name = name;
@@ -107,15 +111,13 @@ export function cancelReservation(binding: DeviceBinding): void {
 
 /**
  * Pins the status bar for the binding `holder` holds, and keeps the caller's
- * device claim. `replaced` is the take a restart discards: its binding, on
- * another device, is released first. Resolves `pinned`, `failed` when the
- * device has a status bar that could not be pinned, or `none`.
+ * device claim. Resolves `pinned`, `failed` when the device has a status bar
+ * that could not be pinned, or `none`.
  */
 export async function holdRecordingDevice(
   holder: BindingHolder,
-  opts: { replaced?: BindingHolder | null; session?: string; signal?: AbortSignal }
+  opts: { session?: string; signal?: AbortSignal }
 ): Promise<"pinned" | "failed" | "none"> {
-  if (opts.replaced) await releaseRecordingDevice(opts.replaced);
   ownRecordingDevice(holder);
   const binding = holder.binding;
   if (!binding || binding.released) return "none";

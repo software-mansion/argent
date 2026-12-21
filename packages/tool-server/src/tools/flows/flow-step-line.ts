@@ -27,7 +27,9 @@ import {
   keepRecordingOutput,
   parseFlow,
   placeStep,
+  placementList,
   recordedFlow,
+  recordingDeviceOf,
   recordingOutput,
   recordingSessionState,
   stepLineRan,
@@ -37,6 +39,7 @@ import {
   type FlowSelector,
   type FlowStep,
   type RecordedBlock,
+  type RecordingDevice,
   type RecordingSession,
   type WhenCondition,
 } from "./flow-utils";
@@ -64,6 +67,7 @@ import {
   guardLabel,
   guardOutcome,
   landedAt,
+  landedInDevice,
   notRunGuard,
   notRunNote,
   opensWhileHeld,
@@ -165,6 +169,13 @@ export function parseStepLine(text: string): FlowStep {
     value = value[0];
   }
   if (value === null || value === undefined) throw invalidStep("Nothing ran. Send one step.");
+  if (typeof value === "object" && Object.hasOwn(value, "device")) {
+    throw refusedStep(
+      "Nothing ran: a step line cannot hold a device: block. Send each step of it on its own, " +
+        "with the udid of its device: the recorder writes the device: blocks.",
+      "flow_add_step_line_device_block"
+    );
+  }
   return parseStepValue(value, "the step");
 }
 
@@ -306,22 +317,50 @@ export async function checkStepLine(
     : undefined;
   const device = await resolveFlowDevice(registry, ctx, { device: params.udid });
   await assertDeviceMeetsRequires(device, session.flow.requires);
-  boundRun(session, device);
+  boundRun(session, device.id);
   return { device, ...(client && { client }) };
 }
 
-/** One device for each recording, from its start: the run state describes it. */
-function boundRun(session: RecordingSession, device: DeviceInfo): RecordingRunState {
-  const run = session.runner?.state;
-  if (!run || claimKey(run.device.id) !== claimKey(device.id)) {
+/** A device of a recording that a call names: its run state and, in a multi-device recording, its name. */
+export interface BoundDevice {
+  holder: RecordingDevice;
+  run: RecordingRunState;
+  name?: string;
+}
+
+/** One device for each recording, or one for each name of a multi-device one, from its start. */
+function boundRun(session: RecordingSession, deviceId: string): BoundDevice {
+  const bound = recordingDeviceOf(session, deviceId);
+  const run = bound?.device.runner?.state;
+  if (!bound || !run) {
+    const lanes = session.lanes && [...session.lanes.values()];
+    const run = session.runner?.state;
     throw refusedStep(
-      run
-        ? `Nothing ran. This recording runs on ${run.device.id}. Send its steps to that device.`
-        : "Nothing ran. This recording has no device. Start it again with udid.",
+      lanes
+        ? `Nothing ran. This recording runs on ${lanes
+            .map((lane) => `${lane.name} (${lane.runner.state.device.id})`)
+            .join(", ")}. Send each step with the udid of the device it acts on.`
+        : run
+          ? `Nothing ran. This recording runs on ${run.device.id}. Send its steps to that device.`
+          : "Nothing ran. This recording has no device. Start it again with udid.",
       "flow_add_step_line_device"
     );
   }
-  return run;
+  return { holder: bound.device, run, ...(bound.name !== undefined && { name: bound.name }) };
+}
+
+/**
+ * The device a recorder call without a step line names: the one of `udid`,
+ * or none for a call without one in a multi-device recording, which saves at
+ * the top level. A one-device recording takes its device either way.
+ */
+export function recorderDevice(
+  session: RecordingSession,
+  udid: string | undefined
+): BoundDevice | undefined {
+  if (udid !== undefined) return boundRun(session, udid);
+  const run = session.runner?.state;
+  return !session.lanes && run ? { holder: session, run } : undefined;
 }
 
 /**
@@ -338,31 +377,32 @@ export async function addStepLine(
   const { device, client } = await checkStepLine(registry, ctx, session, params);
 
   return withKeyedLock(stepLineLocks, session.key, async () => {
-    const run = boundRun(session, device);
+    const { holder, run, name } = boundRun(session, device.id);
     const platform = authoringPlatform(run.device.platform);
     // A tagged step reads its block off the file, where the step lines before
     // it left it.
     const flow = params.when ? await recordedFlow(session) : session.flow;
-    const plan = params.when ? planTag(flow, block, params.when) : undefined;
+    const plan = params.when ? planTag(flow, block, params.when, name) : undefined;
+    const at: Placement = { block, plan, device: name };
     // The step that runs and is saved: in the blocks it opens, whose guards
     // the run checks, as a replay does.
     const step = plan ? wrapInBlocks(plan.open, [params.step])[0]! : params.step;
     // Before the step runs, against the file as the step lines before this
     // one left it: a launch that the file would refuse (an e2e test with an
     // executionPrerequisite) fails here, not after the app restarted.
-    validateFlow(placeStep(flow, step, { block, ...plan }).flow);
+    validateFlow(placeStep(flow, step, { block, ...plan, device: name }).flow);
     const otherGuard = plan && notRunGuard(plan, platform);
-    if (otherGuard) return saveNotRun(session, params.step, step, block, plan, platform);
+    if (otherGuard) return saveNotRun(session, params.step, step, { ...at, plan }, platform);
     // The hold lapsed after a long pause: take the device again, unless
     // another recording took it meanwhile.
-    if (!session.binding && recordingSessionState(session) === "live") {
-      session.binding = reserveRecordingDevice(session.name, run.device);
+    if (!holder.binding && recordingSessionState(session) === "live") {
+      holder.binding = reserveRecordingDevice(session.name, run.device);
     }
     // A take whose pin a cancelled call skipped pins now.
-    if (session.binding && !session.binding.statusBar) {
-      await holdRecordingDevice(session, { session: ctx?.session, signal: ctx?.signal });
+    if (holder.binding && !holder.binding.statusBar) {
+      await holdRecordingDevice(holder, { session: ctx?.session, signal: ctx?.signal });
     }
-    stepLineRan(session);
+    stepLineRan(holder);
 
     const resolutions = new Map<FlowSelector, SelectorResolution>();
     const ranAgainst = recordingOutput(session, block);
@@ -383,7 +423,7 @@ export async function addStepLine(
       onResolve: (resolution) => resolutions.set(resolution.selector, resolution),
     });
     // A long step counts as recording activity, as the call that started it.
-    touchRecordingDevice(session);
+    touchRecordingDevice(holder);
 
     // A cancelled step may also report a failure: the cancel is the reason.
     const failed = result.aborted
@@ -415,7 +455,10 @@ export async function addStepLine(
         delete r.selector.index;
       }
       try {
-        saved = await appendStepToFlow(session, withPanelKinds(step, result.reports), block, plan);
+        saved = await appendStepToFlow(session, withPanelKinds(step, result.reports), block, {
+          ...plan,
+          device: name,
+        });
       } catch (err) {
         // The file has no launch: a launch sent again must not be refused.
         restoreLaunch(run, result.launch.before, result.launch.after);
@@ -483,9 +526,9 @@ export async function addStepLine(
     }
     const written = writes.filter(wasWritten);
     const message = saved
-      ? [savedSentence(saved, block, plan, params.when), ...baselineSentences(writes, block)]
+      ? [savedSentence(saved, at, params.when), ...baselineSentences(writes, block)]
       : [
-          `Not recorded: ${
+          `Not recorded${name === undefined ? "" : ` on ${name}`}: ${
             failed
               ? failureReason(failed)
               : unheld
@@ -498,7 +541,7 @@ export async function addStepLine(
     if (tree.note) message.push(tree.note);
     return {
       message: [...message, ...notes].join(" "),
-      ...(saved ? recordedFields(params.step, saved, block, plan) : {}),
+      ...(saved ? recordedFields(params.step, saved, at) : {}),
       // What a `tool:` step's tool answered: a capture start says how long it holds the device.
       // Also for a step that failed: an unmet wait names its near misses.
       // The step's report follows the markers of the blocks its tag opened.
@@ -626,6 +669,17 @@ export interface SavedStep {
 }
 
 /**
+ * Where a recorder saved a step: the list, the `when` tag's plan, and in a
+ * multi-device recording the name of the device whose `device:` block it
+ * went into.
+ */
+export interface Placement {
+  block: RecordedBlock;
+  plan?: TagPlan;
+  device?: string;
+}
+
+/**
  * The path of the step the agent sent, in the saved file: inside each block
  * its tag opened, as their first step.
  */
@@ -633,7 +687,7 @@ function sentAt(saved: SavedStep, plan: TagPlan | undefined): number[] {
   return [...saved.position, ...(plan?.open ?? []).map(() => 1)];
 }
 
-/** The number of a saved step, or its path in `when:` blocks, as the summary writes it. */
+/** The number of a saved step, or its path in `device:` and `when:` blocks, as the summary writes it. */
 export function recordedNumber(saved: SavedStep, plan: TagPlan | undefined): number | string {
   const at = sentAt(saved, plan);
   return at.length === 1 ? at[0]! : at.join(".");
@@ -643,8 +697,7 @@ export function recordedNumber(saved: SavedStep, plan: TagPlan | undefined): num
 function recordedFields(
   sent: FlowStep,
   saved: SavedStep,
-  block: RecordedBlock,
-  plan: TagPlan | undefined
+  { block, plan }: Placement
 ): Pick<StepLineResult, "recorded" | "stepCount" | "savedTo"> {
   return {
     recorded: (block === "shutdown" ? summarizeShutdownStep : summarizeStep)(
@@ -656,34 +709,44 @@ function recordedFields(
   };
 }
 
-/** Where a saved step landed: `Recorded step 2 of when block 4 (...)`, with no period. */
+/**
+ * Where a saved step landed: `Recorded step 2 of when block 4 (...)`, or
+ * `Recorded step 3 of device block 2 (bob)`, with no period.
+ */
 export function landedSentence(
   saved: SavedStep,
-  block: RecordedBlock,
-  plan: TagPlan | undefined,
+  { block, plan, device }: Placement,
   tag: readonly WhenCondition[] | undefined
 ): string {
   const what = block === "shutdown" ? "shutdown " : "";
-  return `Recorded ${what}${landedAt(sentAt(saved, plan), tag?.at(-1))}`;
+  const at = sentAt(saved, plan);
+  return device === undefined
+    ? `Recorded ${what}${landedAt(at, tag?.at(-1))}`
+    : `Recorded ${what}${landedInDevice(at, device, tag?.at(-1))}`;
 }
 
 /**
  * The first sentence of a saved step line's answer: the block the step landed
  * in, and whether its guard was checked. An untagged step after a block says
- * so, since a step meant for the block needs the tag.
+ * so, since a step meant for the block needs the tag. A step that opened a
+ * `device:` block says so.
  */
 export function savedSentence(
   saved: SavedStep,
-  block: RecordedBlock,
-  plan: TagPlan | undefined,
+  placement: Placement,
   tag: readonly WhenCondition[] | undefined
 ): string {
-  const where = landedSentence(saved, block, plan, tag);
+  const { block, plan, device } = placement;
+  const landed = landedSentence(saved, placement, tag);
+  const where =
+    device !== undefined && saved.position.at(1) === 1 ? `${landed}, a new device block` : landed;
   if (!plan) {
-    const list = block === "shutdown" ? (saved.flow.shutdown ?? []) : saved.flow.steps;
-    const before = list[saved.stepCount - 2];
+    const list = placementList(saved.flow, block, device);
+    const n = saved.position.at(-1)!;
+    const before = list[n - 2];
+    const prefix = device === undefined ? "" : `${saved.position[0]}.`;
     return before?.kind === "when"
-      ? `${where}, after when block ${saved.stepCount - 1} (${guardLabel(before.condition)}).`
+      ? `${where}, after when block ${prefix}${n - 1} (${guardLabel(before.condition)}).`
       : `${where}.`;
   }
   if (plan.open.length === 0) {
@@ -730,19 +793,19 @@ async function saveNotRun(
   session: RecordingSession,
   sent: FlowStep,
   step: FlowStep,
-  block: RecordedBlock,
-  plan: TagPlan,
+  placement: Placement & { plan: TagPlan },
   platform: string
 ): Promise<StepLineResult> {
-  const saved = await appendStepToFlow(session, step, block, plan);
+  const { block, plan, device } = placement;
+  const saved = await appendStepToFlow(session, step, block, { ...plan, device });
   const chain = [...plan.into, ...plan.open];
   const note = notRunNote(
     chain.filter((g) => otherPlatform(g, platform)),
     platform
   );
   return {
-    message: `${landedSentence(saved, block, plan, chain)}. It did not run: see warning.`,
-    ...recordedFields(sent, saved, block, plan),
+    message: `${landedSentence(saved, placement, chain)}. It did not run: see warning.`,
+    ...recordedFields(sent, saved, placement),
     resolved: [],
     warning: note,
   };
@@ -923,20 +986,22 @@ export interface TaggedPlacement {
 /**
  * Where a script tagged `guards` goes. A block it opens has its guards checked
  * first, by the replay engine: a `when:` block of no steps, run on the
- * recording's device. Throws when such a guard does not hold, and nothing ran.
- * In the step-line lock, so the block it reads stays the last while it is
- * checked. The script runs after the lock is released: the save refuses a
- * block another call opened meanwhile ({@link placeStep}).
+ * recording's device, or in a multi-device recording on `device`. Throws when
+ * such a guard does not hold, and nothing ran. In the step-line lock, so the
+ * block it reads stays the last while it is checked. The script runs after the
+ * lock is released: the save refuses a block another call opened meanwhile
+ * ({@link placeStep}).
  */
 export async function placeTaggedStep(
   registry: Registry,
   ctx: ToolContext | undefined,
   session: RecordingSession,
   block: RecordedBlock,
-  guards: readonly WhenCondition[]
+  guards: readonly WhenCondition[],
+  device: BoundDevice | undefined
 ): Promise<TaggedPlacement> {
   return withKeyedLock(stepLineLocks, session.key, () =>
-    checkTag(registry, ctx, session, block, guards)
+    checkTag(registry, ctx, session, block, guards, device)
   );
 }
 
@@ -946,22 +1011,25 @@ async function checkTag(
   ctx: ToolContext | undefined,
   session: RecordingSession,
   block: RecordedBlock,
-  guards: readonly WhenCondition[]
+  guards: readonly WhenCondition[],
+  device: BoundDevice | undefined
 ): Promise<TaggedPlacement> {
-  const run = session.runner?.state;
-  if (!run) {
+  const run = device?.run;
+  if (!device || !run) {
     throw refusedStep(
-      "Nothing ran. This recording has no device to check the when guard on. Start it again with udid.",
+      session.lanes
+        ? "Nothing ran. A when tag in a multi-device recording needs the udid of the device whose block the step goes into."
+        : "Nothing ran. This recording has no device to check the when guard on. Start it again with udid.",
       "flow_when_tag_device"
     );
   }
   const platform = authoringPlatform(run.device.platform);
   const flow = await recordedFlow(session);
-  const plan = planTag(flow, block, guards);
+  const plan = planTag(flow, block, guards, device.name);
   const other = [...plan.into, ...plan.open].filter((g) => otherPlatform(g, platform));
   if (other.length > 0) return { plan, notRun: notRunNote(other, platform) };
   if (plan.open.length === 0) return { plan };
-  stepLineRan(session);
+  stepLineRan(device.holder);
   const probe = wrapInBlocks(plan.open, [])[0]!;
   const result = await runRecordingStep(registry, ctx, {
     run,
@@ -973,7 +1041,7 @@ async function checkTag(
     fileVars: flow.vars ?? {},
     output: structuredClone(recordingOutput(session, block)),
   });
-  touchRecordingDevice(session);
+  touchRecordingDevice(device.holder);
   if (result.aborted) {
     throw refusedStep("Nothing ran: the call was cancelled.", "flow_when_tag_guard");
   }
@@ -1019,17 +1087,38 @@ export async function recordTagged(
   session: RecordingSession,
   block: RecordedBlock,
   guards: readonly WhenCondition[],
-  step: FlowStep
+  step: FlowStep,
+  device: BoundDevice | undefined
 ): Promise<{ saved: SavedStep; sentence: string; warning?: string }> {
   return withKeyedLock(stepLineLocks, session.key, async () => {
-    const { plan, notRun } = await checkTag(registry, ctx, session, block, guards);
-    const saved = await appendStepToFlow(session, wrapInBlocks(plan.open, [step])[0]!, block, plan);
+    const { plan, notRun } = await checkTag(registry, ctx, session, block, guards, device);
+    const placement: Placement = { block, plan, device: device?.name };
+    const saved = await appendStepToFlow(session, wrapInBlocks(plan.open, [step])[0]!, block, {
+      ...plan,
+      device: device?.name,
+    });
     return notRun
       ? {
           saved,
-          sentence: `${landedSentence(saved, block, plan, guards)}. It did not run: see warning.`,
+          sentence: `${landedSentence(saved, placement, guards)}. It did not run: see warning.`,
           warning: notRun,
         }
-      : { saved, sentence: savedSentence(saved, block, plan, guards) };
+      : { saved, sentence: savedSentence(saved, placement, guards) };
   });
+}
+
+/**
+ * Save an untagged step of a recorder that runs no step line, such as an
+ * echo: into the `device:` block of `device` in a multi-device recording, at
+ * the top level otherwise. Returns where it landed.
+ */
+export async function recordPlain(
+  session: RecordingSession,
+  block: RecordedBlock,
+  step: FlowStep,
+  device: BoundDevice | undefined
+): Promise<{ saved: SavedStep; sentence: string }> {
+  const placement: Placement = { block, device: device?.name };
+  const saved = await appendStepToFlow(session, step, block, { device: device?.name });
+  return { saved, sentence: savedSentence(saved, placement, undefined) };
 }

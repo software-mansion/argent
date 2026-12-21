@@ -16,7 +16,7 @@ import {
 } from "./flow-utils";
 import { checksNothing, summarizeShutdownStep, summarizeSteps } from "./flow-step-definitions";
 import { blocksNotRun } from "./flow-when-tag";
-import { authoringPlatform } from "./flow-utils";
+import { authoringPlatform, recordingDevices } from "./flow-utils";
 
 const zodSchema = z.object({
   name: z.string().describe("E2E test name from `e2e-start-recording`."),
@@ -47,7 +47,7 @@ export const flowFinishRecordingTool: ToolDefinition<
   }
 > = {
   id: "e2e-finish-recording",
-  description: `Finish an open e2e recording. Use when all live steps are recorded and the YAML is ready to edit or replay. Runs pending fragment cleanup and releases the device.
+  description: `Finish an open e2e recording. Use when all live steps are recorded and the YAML is ready to edit or replay. Runs pending fragment cleanup and releases the devices.
 Returns the final \`e2eTestFile\`, \`savedTo\`, step summary, any \`fragmentShutdown\` results, and in \`notRun\` the \`when:\` blocks for another platform, which did not run: replay on that platform before calling the test done. Fails if no recording is open for the given name and project.`,
   zodSchema,
   destructive: true,
@@ -78,7 +78,7 @@ Returns the final \`e2eTestFile\`, \`savedTo\`, step summary, any \`fragmentShut
     // `await fs.readFile` is a yield, and an append landing in it would be on
     // disk while the summary and step count — taken from the pre-append read —
     // say otherwise.
-    const { filePath, flowFile, savedTo, flow, summary, device, platform, released } =
+    const { filePath, flowFile, savedTo, flow, summary, devices, platform, released } =
       await withFlowFileLock(params.project_root, params.name, async () => {
         const session = await requireRecordingSession(params.project_root, params.name);
         fragmentShutdown = await runDeferredShutdown(session, ctx);
@@ -123,12 +123,21 @@ Returns the final \`e2eTestFile\`, \`savedTo\`, step summary, any \`fragmentShut
           ...summarizeSteps(flow),
           ...(flow.shutdown ?? []).map((step, i) => summarizeShutdownStep(step, i + 1)),
         ];
-        const device = session.binding?.device;
-        const platform = session.runner && authoringPlatform(session.runner.state.device.platform);
+        const devices = recordingDevices(session).flatMap((d) =>
+          d.binding ? [d.binding.device.id] : []
+        );
+        const platform = session.lanes
+          ? new Map(
+              [...session.lanes].map(([name, lane]) => [
+                name,
+                authoringPlatform(lane.runner.state.device.platform),
+              ])
+            )
+          : session.runner && authoringPlatform(session.runner.state.device.platform);
         // Only once the session is gone: a finish that failed above keeps the
         // device and its status bar for the retry.
         const released = clearRecordingSession(session);
-        return { filePath, flowFile, savedTo, flow, summary, device, platform, released };
+        return { filePath, flowFile, savedTo, flow, summary, devices, platform, released };
       }).catch((err: unknown) => {
         if (fragmentShutdown && err instanceof Error) {
           err.message = `${err.message} ${fragmentShutdownNote(fragmentShutdown)}`;
@@ -157,10 +166,11 @@ Returns the final \`e2eTestFile\`, \`savedTo\`, step summary, any \`fragmentShut
         (ran ? `. ${fragmentShutdownNote(ran)}` : "") +
         (notRun.length > 0
           ? `. ${notRun.length === 1 ? "1 when block" : `${notRun.length} when blocks`} did ` +
-            `not run, since the guard names another platform than ${platform} (see notRun). ` +
+            `not run, since the guard names another platform than ` +
+            `${typeof platform === "string" ? platform : "its device's"} (see notRun). ` +
             `Replay the e2e test on a device of that platform before you call it done`
           : "") +
-        (device ? `. Released ${device.id}` : ""),
+        (devices.length > 0 ? `. Released ${devices.join(", ")}` : ""),
       path: filePath,
       executionPrerequisite: flow.executionPrerequisite,
       steps: flow.steps.length,

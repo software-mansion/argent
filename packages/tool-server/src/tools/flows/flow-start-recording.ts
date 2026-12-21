@@ -3,6 +3,7 @@ import * as fs from "node:fs/promises";
 import {
   FAILURE_CODES,
   LAUNCH_PLATFORMS,
+  type DeviceInfo,
   type FileInputSpec,
   type ToolDefinition,
 } from "@argent/registry";
@@ -17,21 +18,36 @@ import {
   clientFileDirective,
   flowVarsProblem,
   nameRecordSchema,
+  parseFlow,
   parseRequires,
+  recordingDevices,
   RUNTIME_KINDS,
   serializeFlow,
   validateFlow,
   type FlowFile,
+  type FlowRequires,
   type FlowSavedTo,
+  type RecordingLane,
   fragmentShutdownNote,
   runDeferredShutdown,
   type FragmentShutdownReport,
 } from "./flow-utils";
 import { InvalidToolInputError, MACOS_APPS_FLAG } from "../../utils/capability";
 import { resolveScriptEnv } from "./flow-script-step";
-import { assertDeviceMeetsRequires, resolveNamedFlowDevice } from "./flow-device";
+import {
+  assertDeviceMeetsRequires,
+  recordedRequirements,
+  resolveNamedFlowDevice,
+} from "./flow-device";
 import { newRecordingRunState } from "./flow-run";
-import { cancelReservation, holdRecordingDevice, reserveRecordingDevice } from "./recording-device";
+import {
+  cancelReservation,
+  holdRecordingDevice,
+  releaseRecordingDevice,
+  reserveRecordingDevice,
+  type DeviceBinding,
+} from "./recording-device";
+import { claimKey } from "../../utils/device-claims";
 import { FLAG_ENUM_META_KEY } from "../../utils/flag-gated-text";
 
 const MACOS_PLATFORM_FLAG = { [FLAG_ENUM_META_KEY]: { macos: MACOS_APPS_FLAG } };
@@ -77,8 +93,15 @@ const zodSchema = z.object({
   udid: z
     .string()
     .min(1)
+    .optional()
     .describe(
-      "Target device id from `list-devices`: the device the steps run on. One live recording per device."
+      "Target device id from `list-devices`: the device the steps run on. One live recording per device. Omit with `device_map`."
+    ),
+  device_map: z
+    .record(z.string(), z.string().min(1))
+    .optional()
+    .describe(
+      "A test on two or more devices, in place of `udid`: each device's name (e.g. `alice`) to its id from `list-devices`. Send each step with the `udid` of the device it acts on."
     ),
   executionPrerequisite: z
     .string()
@@ -96,7 +119,9 @@ const zodSchema = z.object({
     })
     .strict()
     .optional()
-    .describe("Supported target filter (`platform` and/or `runtimeKind`, ANDed). Omit for any."),
+    .describe(
+      "Supported target filter (`platform` and/or `runtimeKind`, ANDed). Omit for any. Not with `device_map`, which saves each device's platform and runtime kind."
+    ),
   overwrite: z
     .boolean()
     .optional()
@@ -126,7 +151,8 @@ export const flowStartRecordingTool: ToolDefinition<
 > = {
   id: "e2e-start-recording",
   description: `Start a recording in \`.argent/e2e/<name>.yaml\`. Use when authoring a reusable test, before the first action. Load \`argent-create-e2e\` via your host or \`get-skill\`. Use \`e2e-add-step\` for actions and checks. Vega supports TV tests. Apple TV and Android TV are unsupported.
-Use a fresh name. The host protects saved tests with steps unless \`overwrite\` is true. Client files can be replaced without warning. Restarting discards the live take and can run pending fragment cleanup. Holds the device and pins supported status bars until finish or 30 minutes idle.
+For a test that drives two or more devices, pass \`device_map\` instead of \`udid\`: steps of one device in a row form its \`device:\` block.
+Use a fresh name. The host protects saved tests with steps unless \`overwrite\` is true. Client files can be replaced without warning. Restarting discards the live take and can run pending fragment cleanup. Holds the devices and pins supported status bars until finish or 30 minutes idle.
 Returns \`e2eTestFile\`, \`savedTo\`, and any restart or cleanup details. Fails on a protected file, busy device, unmet \`requires\`, or write error.`,
   zodSchema,
   aliases: ["flow-start-recording"],
@@ -162,18 +188,25 @@ Returns \`e2eTestFile\`, \`savedTo\`, and any restart or cleanup details. Fails 
       const problem = flowVarsProblem(params.vars);
       if (problem) throw new InvalidToolInputError(`vars ${problem}`);
     }
+    // Before the file changes: a Mac app id with the flag off, or a device the
+    // e2e test's `requires` excludes, can never run its steps.
+    const named = await namedDevices(params);
     const flow: FlowFile = {
       executionPrerequisite: params.executionPrerequisite ?? "",
       ...(params.requires ? { requires: parseRequires(params.requires) } : {}),
       ...(params.vars && Object.keys(params.vars).length > 0 ? { vars: params.vars } : {}),
+      ...(named ? { devices: Object.fromEntries(named.map((d) => [d.name, d.requires])) } : {}),
       steps: [],
     };
     validateFlow(flow);
     const flowFile = serializeFlow(flow);
-    // Before the file changes: a Mac app id with the flag off, or a device the
-    // e2e test's `requires` excludes, can never run its steps.
-    const device = resolveNamedFlowDevice(params.udid);
-    await assertDeviceMeetsRequires(device, flow.requires);
+    // The parse checks the names of `devices:`.
+    if (named) parseFlow(flowFile);
+    const devices: DeviceInfo[] = named
+      ? named.map((d) => d.device)
+      : [resolveNamedFlowDevice(params.udid!)];
+    const device = devices[0]!;
+    if (!named) await assertDeviceMeetsRequires(device, flow.requires);
 
     // A call over a link keeps the flow on the client, also when this host has
     // a directory at the same path: a replay over that link reads the client
@@ -214,10 +247,12 @@ Returns \`e2eTestFile\`, \`savedTo\`, and any restart or cleanup details. Fails 
         // would then report an already-truncated restart as a fresh start and
         // lose the count. This read is inside our own key's lock.
         const replaced = (await getRecordingSession(params.project_root, params.name)) ?? null;
-        // One synchronous check-and-take before the file is reset: of two
-        // starts on one device, the second is refused.
-        const binding = reserveRecordingDevice(params.name, device, replaced);
+        // One synchronous check-and-take per device before the file is reset:
+        // of two starts on one device, the second is refused.
+        const taken = replaced ? recordingDevices(replaced) : [];
+        const reserved: DeviceBinding[] = [];
         try {
+          for (const d of devices) reserved.push(reserveRecordingDevice(params.name, d, taken));
           const discardedSteps =
             replaced === null
               ? undefined
@@ -258,21 +293,31 @@ Returns \`e2eTestFile\`, \`savedTo\`, and any restart or cleanup details. Fails 
             persist,
             filePath,
             flow,
-            runner: { state: newRecordingRunState(device, flow), ranSeq: 0 },
-            binding,
+            ...(named
+              ? { lanes: recordingLanes(named, reserved, flow) }
+              : {
+                  runner: { state: newRecordingRunState(device, flow), ranSeq: 0 },
+                  binding: reserved[0]!,
+                }),
           });
           return { savedTo, replaced, discardedSteps, session };
         } catch (error) {
-          cancelReservation(binding);
+          for (const binding of reserved) cancelReservation(binding);
           throw error;
         }
       }
     );
     // The status bar shows fixed values until the finish, as in a replay, so a
     // recorded snapshot sees what the replay sees. A restart first releases
-    // the device of the discarded take, also when its shutdown below fails.
-    const hold = () =>
-      holdRecordingDevice(session, { replaced, session: ctx?.session, signal: ctx?.signal });
+    // the devices of the discarded take, also when its shutdown below fails.
+    const hold = async () => {
+      if (replaced) await Promise.all(recordingDevices(replaced).map(releaseRecordingDevice));
+      return Promise.all(
+        recordingDevices(session).map((d) =>
+          holdRecordingDevice(d, { session: ctx?.session, signal: ctx?.signal })
+        )
+      );
+    };
     let fragmentShutdown: FragmentShutdownReport | undefined;
     try {
       // The discarded take's recorded fragments ran, so their kept shutdown
@@ -282,14 +327,16 @@ Returns \`e2eTestFile\`, \`savedTo\`, and any restart or cleanup details. Fails 
       await hold();
       throw error;
     }
-    const statusBar = await hold();
-    const pin =
-      statusBar === "pinned"
+    const statusBars = await hold();
+    const pin = named
+      ? pinNote(devices, statusBars)
+      : statusBars[0] === "pinned"
         ? " The status bar is pinned until e2e-finish-recording."
-        : statusBar === "failed"
+        : statusBars[0] === "failed"
           ? " The status bar could not be pinned, so a recorded snapshot sees the live clock. " +
             "The next e2e-add-step `step` tries again."
           : "";
+    const on = named ? deviceList(named) : device.id;
 
     // Recordings are keyed per flow file, so only a same-key restart replaces
     // anything; starting a *different* flow abandons nothing to report.
@@ -313,7 +360,7 @@ Returns \`e2eTestFile\`, \`savedTo\`, and any restart or cleanup details. Fails 
           `Restarted recording "${params.name}" — ${lost} was discarded and ` +
           reset +
           (fragmentShutdown ? ` ${fragmentShutdownNote(fragmentShutdown)}` : "") +
-          ` It records on ${device.id}.${pin}`,
+          ` It records on ${on}.${pin}`,
         restarted: true,
         ...(fragmentShutdown ? { fragmentShutdown } : {}),
         ...(discardedSteps === undefined ? {} : { discardedSteps }),
@@ -324,10 +371,109 @@ Returns \`e2eTestFile\`, \`savedTo\`, and any restart or cleanup details. Fails 
     }
 
     return {
-      message: `Started recording "${params.name}" e2e test on ${device.id}.${pin}`,
+      message: `Started recording "${params.name}" e2e test on ${on}.${pin}`,
       e2eTestFile: flowFile,
       flowFile,
       savedTo,
     };
   },
 };
+
+/** A device of a multi-device recording: its name, the device, and what `devices:` saves for it. */
+interface NamedDevice {
+  name: string;
+  device: DeviceInfo;
+  requires: FlowRequires;
+}
+
+/**
+ * The devices of `device_map`, or undefined for a recording on `udid`. Takes
+ * exactly one of the two, and two or more distinct devices in the map.
+ */
+async function namedDevices(params: {
+  udid?: string | undefined;
+  device_map?: Record<string, string> | undefined;
+  requires?: unknown;
+}): Promise<NamedDevice[] | undefined> {
+  const map = params.device_map;
+  if ((map === undefined) === (params.udid === undefined)) {
+    throw new InvalidToolInputError(
+      "Pass udid for a test on one device, or device_map for a test on two or more devices, not both."
+    );
+  }
+  if (map === undefined) return undefined;
+  const entries = Object.entries(map);
+  if (entries.length < 2) {
+    throw new InvalidToolInputError(
+      "device_map needs two or more devices. Record a test on one device with udid."
+    );
+  }
+  if (params.requires !== undefined) {
+    throw new InvalidToolInputError(
+      "requires does not apply with device_map: the recording saves the platform and runtime kind of each device under devices."
+    );
+  }
+  const named = entries.map(([name, id]) => ({ name, device: resolveNamedFlowDevice(id) }));
+  const byKey = new Map<string, string>();
+  for (const { name, device } of named) {
+    const other = byKey.get(claimKey(device.id));
+    if (other !== undefined) {
+      throw new InvalidToolInputError(
+        `device_map binds ${other} and ${name} to one device, ${device.id}. Give each name its own device.`
+      );
+    }
+    byKey.set(claimKey(device.id), name);
+  }
+  return Promise.all(
+    named.map(async (d) => ({ ...d, requires: await recordedRequirements(d.device) }))
+  );
+}
+
+/**
+ * The lanes of a multi-device recording, one per name, each holding its
+ * device. They share the run state a replay shares between its devices.
+ */
+function recordingLanes(
+  named: readonly NamedDevice[],
+  reserved: readonly DeviceBinding[],
+  flow: FlowFile
+): Map<string, RecordingLane> {
+  const lanes = new Map<string, RecordingLane>();
+  let shared: ReturnType<typeof newRecordingRunState> | undefined;
+  for (const [i, { name, device }] of named.entries()) {
+    const state = newRecordingRunState(device, flow);
+    shared ??= state;
+    state.snapshotApps = shared.snapshotApps;
+    state.networkCaptureNoted = shared.networkCaptureNoted;
+    lanes.set(name, { name, runner: { state, ranSeq: 0 }, binding: reserved[i]! });
+  }
+  return lanes;
+}
+
+/** `alice (<id>) and bob (<id>)`. */
+function deviceList(named: readonly NamedDevice[]): string {
+  const items = named.map(({ name, device }) => `${name} (${device.id})`);
+  return items.length <= 2
+    ? items.join(" and ")
+    : `${items.slice(0, -1).join(", ")}, and ${items.at(-1)}`;
+}
+
+/** What the answer of a multi-device start says about the status bars it pinned. */
+function pinNote(
+  devices: readonly DeviceInfo[],
+  statusBars: readonly ("pinned" | "failed" | "none")[]
+): string {
+  const of = (status: string) =>
+    devices.filter((_, i) => statusBars[i] === status).map((d) => d.id);
+  const pinned = of("pinned");
+  const failed = of("failed");
+  return (
+    (pinned.length > 0
+      ? ` The status bar of ${pinned.join(", ")} is pinned until e2e-finish-recording.`
+      : "") +
+    (failed.length > 0
+      ? ` The status bar of ${failed.join(", ")} could not be pinned, so a recorded snapshot ` +
+        "there sees the live clock. The next e2e-add-step `step` on it tries again."
+      : "")
+  );
+}

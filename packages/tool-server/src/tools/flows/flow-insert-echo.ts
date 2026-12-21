@@ -9,7 +9,13 @@ import {
   type FlowStep,
   type FragmentShutdownReport,
 } from "./flow-utils";
-import { parseWhenTag, recordTagged, whenTagSchema } from "./flow-step-line";
+import {
+  parseWhenTag,
+  recordPlain,
+  recordTagged,
+  recorderDevice,
+  whenTagSchema,
+} from "./flow-step-line";
 
 const zodSchema = z.object({
   name: z
@@ -28,6 +34,13 @@ const zodSchema = z.object({
       "Save the message in the shutdown list. Pending fragment cleanup runs before it. stepCount counts shutdown entries."
     ),
   when: whenTagSchema,
+  udid: z
+    .string()
+    .min(1)
+    .optional()
+    .describe(
+      "Multi-device recordings: the device whose block the echo goes into. Omit to save it outside the device blocks."
+    ),
 });
 
 type Params = z.infer<typeof zodSchema>;
@@ -66,6 +79,7 @@ Returns { message, stepCount, savedTo }. Fails if that e2e test has no recording
     async execute(_services, params, ctx) {
       const guards = params.when === undefined ? undefined : parseWhenTag(params.when);
       const session = await requireRecordingSession(params.project_root, params.name);
+      const device = recorderDevice(session, params.udid);
       const block = params.shutdown ? "shutdown" : "steps";
       const step: FlowStep = { kind: "echo", message: params.message };
       const what = `${params.shutdown ? "Shutdown echo" : "Echo"} added to "${params.name}" e2e test`;
@@ -77,13 +91,22 @@ Returns { message, stepCount, savedTo }. Fails if that e2e test has no recording
           session,
           block,
           guards,
-          step
+          step,
+          device
         );
         return {
           message: `${what}. ${sentence}`,
           stepCount: saved.stepCount,
           savedTo: saved.savedTo,
           ...(warning ? { warning } : {}),
+        };
+      }
+      if (session.lanes) {
+        const { saved, sentence } = await recordPlain(session, block, step, device);
+        return {
+          message: `${what}. ${sentence}`,
+          stepCount: saved.stepCount,
+          savedTo: saved.savedTo,
         };
       }
       const { savedTo, stepCount } = await appendStepToFlow(session, step, block);
