@@ -1,4 +1,4 @@
-import { execFile, spawn, type StdioOptions } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import {
   closeSync,
   existsSync,
@@ -65,6 +65,7 @@ import {
   readEmulatorProcessesForAvd,
   type EmulatorProcess,
 } from "../../utils/emulator-process";
+import { emulatorLogPath, openEmulatorLog, readEmulatorProblems } from "../../utils/emulator-log";
 import { linuxBootDiagnostics } from "../../utils/linux-preflight";
 import { scanIosSimulators, simctlListTimeoutAdvice } from "../../utils/ios-devices";
 import { launchSimulatorApp, verdictFilePath } from "../../utils/simulator-app-launch";
@@ -248,7 +249,7 @@ function launchHardeningArgs(sound: boolean): string[] {
 // Per-stage sub-budgets so a hang in one stage cannot consume the entire
 // overall budget.
 const STAGE_BUDGET = {
-  adbRegister: 60_000, // adb devices sees the serial for this AVD
+  adbSilence: 60_000, // `adb devices` keeps failing while we wait for the serial
   deviceReady: 180_000, // adb -s wait-for-device returns (state === "device")
   bootCompleted: 300_000, // sys.boot_completed = 1
   pmReady: 45_000, // pm path android answers (retried; non-fatal on the final attempt)
@@ -338,6 +339,9 @@ const BOOT_POLL_INTERVALS_MS = {
 // How long a killed emulator may stay listed by adb, or its process alive,
 // before the next spawn.
 const EMULATOR_GONE_BUDGET_MS = 30_000;
+
+// A shorter run of failed `adb devices` polls is a slow host, not a broken adb.
+const ADB_OUTAGE_MIN_MS = 10_000;
 
 // Probe shared by assertScreencapAlive (hot boot) and awaitFirstRealFrame
 // (cold boot): `screencap -p` emits a PNG of the current frame and awk
@@ -454,7 +458,7 @@ async function assertScreencapAlive(
  * after boot.
  *
  * On deadline expiry we throw without killing the emulator: the device is
- * otherwise healthy and the caller's cold-boot catch adds the wipe-data hint.
+ * otherwise healthy and the caller stops it.
  */
 async function awaitFirstRealFrame(serial: string, timeoutMs: number): Promise<void> {
   await adbShell(serial, "input keyevent 224", { timeoutMs: 5_000 }).catch(() => {
@@ -501,19 +505,21 @@ async function findSerialByAvdName(
   return null;
 }
 
-async function listEmulatorSerials(): Promise<string[]> {
+/** The emulator serials adb lists. Throws when adb does not answer. */
+async function readEmulatorSerials(): Promise<string[]> {
   // 3 s per poll — a hung adb daemon on the default 30 s timeout would eat
   // the whole outer stage budget in a single call.
-  const { stdout } = await runAdb(["devices"], { timeoutMs: 3_000 }).catch(() => ({
-    stdout: "",
-    stderr: "",
-  }));
+  const { stdout } = await runAdb(["devices"], { timeoutMs: 3_000 });
   const now: string[] = [];
   for (const line of stdout.split("\n")) {
     const m = line.match(/^(emulator-\d+)\s+/);
     if (m) now.push(m[1]!);
   }
   return now;
+}
+
+async function listEmulatorSerials(): Promise<string[]> {
+  return readEmulatorSerials().catch(() => []);
 }
 
 async function listNewEmulatorSerials(before: Set<string>): Promise<string[]> {
@@ -1029,13 +1035,118 @@ function isLocalPortListening(port: number): Promise<boolean> {
   });
 }
 
+function emulatorExitedError(code: number | null, signal: NodeJS.Signals | null): FailureError {
+  const how = signal ? `was terminated by signal ${signal}` : `exited with code ${code}`;
+  return new FailureError(`The emulator ${how} before the device booted.`, {
+    error_code: FAILURE_CODES.BOOT_ANDROID_EMULATOR_EXITED,
+    failure_stage: "boot_android_emulator_process",
+    failure_area: "tool_server",
+    error_kind: "subprocess",
+    ...subprocessFailureMetadata({ code, signal }, "emulator"),
+  });
+}
+
+function isEmulatorExited(err: unknown): boolean {
+  return getFailureSignal(err)?.error_code === FAILURE_CODES.BOOT_ANDROID_EMULATOR_EXITED;
+}
+
+/** `adb devices` failing on every poll since `since`. */
+type AdbOutage = { since: number; error: unknown };
+
+/** Why no serial came up while the emulator process stayed alive. */
+function notRegisteredError(
+  avdName: string,
+  waitedMs: number,
+  adbOutage: AdbOutage | null,
+  unmatchedSerials: string[]
+): FailureError {
+  const silentMs = adbOutage ? Date.now() - adbOutage.since : 0;
+  if (adbOutage && silentMs >= ADB_OUTAGE_MIN_MS) {
+    const cause = adbOutage.error;
+    return new FailureError(
+      `adb has not answered for ${Math.round(silentMs / 1000)}s, so Argent cannot see emulator ` +
+        `"${avdName}". ${cause instanceof Error ? cause.message : String(cause)}. ` +
+        `Run \`adb devices\` in a terminal. If it fails there too, restart the adb server with ` +
+        `\`adb kill-server\` and \`adb start-server\`, then retry.`,
+      {
+        error_code: FAILURE_CODES.BOOT_ANDROID_ADB_UNAVAILABLE,
+        failure_stage: "boot_android_adb_register",
+        failure_area: "tool_server",
+        error_kind: "subprocess",
+        failure_command: "adb",
+      },
+      { cause: cause instanceof Error ? cause : new Error(String(cause)) }
+    );
+  }
+  const unmatched =
+    unmatchedSerials.length > 0
+      ? ` adb lists ${unmatchedSerials.join(", ")}, but Argent could not confirm that this boot started it.`
+      : "";
+  return new FailureError(
+    `Emulator "${avdName}" was running but did not register with adb within ` +
+      `${Math.round(waitedMs / 1000)}s.${unmatched}`,
+    {
+      error_code: FAILURE_CODES.BOOT_ANDROID_ADB_REGISTER_TIMEOUT,
+      failure_stage: "boot_android_adb_register",
+      failure_area: "tool_server",
+      error_kind: "timeout",
+    }
+  );
+}
+
+/**
+ * A failed cold boot, with the failure code of the stage that failed and what
+ * the emulator printed. Wiping deletes the user's data, so it is suggested only
+ * when Android started and never finished, or the emulator reports corruption.
+ */
+function coldBootError(
+  err: unknown,
+  avdName: string,
+  logPath: string,
+  hotBootFailureReason: string | null
+): FailureError {
+  const signal = getFailureSignal(err);
+  const problems = readEmulatorProblems(logPath);
+  const parts = [err instanceof Error ? err.message : String(err)];
+  if (!isEmulatorExited(err)) {
+    parts.push("The emulator has been stopped so the next boot starts clean.");
+  }
+  if (hotBootFailureReason) parts.push(`Hot-boot was not viable (${hotBootFailureReason}).`);
+  if (
+    signal?.error_code === FAILURE_CODES.ANDROID_ADB_BOOT_TIMEOUT ||
+    problems.some((line) => /corrupt/i.test(line))
+  ) {
+    parts.push(
+      `If this keeps happening, the AVD's data may be damaged: ` +
+        `\`emulator -avd ${avdName} -wipe-data\` resets it and deletes its apps and data.`
+    );
+  }
+  parts.push(
+    problems.length > 0
+      ? `Emulator output (full log: ${logPath}):\n${problems.join("\n")}`
+      : `Argent has no output from the emulator. Run \`emulator -avd ${avdName} -verbose\` in a terminal for details.`
+  );
+  return new FailureError(
+    parts.join(" "),
+    signal ?? {
+      error_code: FAILURE_CODES.BOOT_ANDROID_COLD_BOOT_FAILED,
+      failure_stage: "boot_android_cold_boot",
+      failure_area: "tool_server",
+      error_kind: "subprocess",
+    },
+    { cause: err instanceof Error ? err : new Error(String(err)) }
+  );
+}
+
 async function attemptBoot(params: {
   avdName: string;
   emulatorBinary: string;
   emulatorArgs: string[];
+  logPath: string;
   attemptDeadline: number;
   serialsBefore: Set<string>;
-  adbRegisterBudgetMs: number;
+  // Unset, a live emulator may take until `attemptDeadline` to register.
+  adbRegisterBudgetMs?: number;
   deviceReadyBudgetMs: number;
   bootCompletedBudgetMs: number;
   // How long to keep retrying the PackageManager sanity probe before giving up.
@@ -1052,59 +1163,24 @@ async function attemptBoot(params: {
   // boot pinned them with `-port`. Asked again on every poll.
   pinnedElsewhere?: () => Promise<Set<string>>;
 }): Promise<{ serial: string; pid: number | undefined }> {
-  // On Windows the emulator hangs mid-boot when spawned with stdio:"ignore" —
+  // On Windows the emulator hangs mid-boot when spawned with stdio:"ignore":
   // a detached process whose stdout/stderr are NUL never reaches
-  // sys.boot_completed — so give it a per-AVD log file for valid write handles.
-  // The name is fixed per AVD and truncated on open, so boots reuse one file
-  // rather than littering temp. A writable AVD runs once at a time; read-only
-  // instances share it, so each launch on its own port gets its own file. POSIX
-  // keeps "ignore".
-  let emulatorLogFd: number | undefined;
-  let stdio: StdioOptions = "ignore";
-  if (process.platform === "win32") {
-    const portArg = params.emulatorArgs.indexOf("-port");
-    const instance =
-      portArg >= 0 ? `${params.avdName}-${params.emulatorArgs[portArg + 1]}` : params.avdName;
-    const safeName = instance.replace(/[^\w.-]/g, "_");
-    const logPath = join(tmpdir(), `argent-emulator-${safeName}.log`);
-    emulatorLogFd = openSync(logPath, "w");
-    stdio = ["ignore", emulatorLogFd, emulatorLogFd];
-  }
+  // sys.boot_completed. The log also gives it valid write handles.
+  const logFd = openEmulatorLog(params.logPath);
   const child = spawn(params.emulatorBinary, params.emulatorArgs, {
     detached: true,
-    stdio,
+    stdio: logFd === null ? "ignore" : ["ignore", logFd, logFd],
   });
   child.unref();
   // The child holds its own handle for the log fd; close the parent's copy so a
   // descriptor doesn't leak per boot.
-  if (emulatorLogFd !== undefined) {
-    try {
-      closeSync(emulatorLogFd);
-    } catch {
-      // best-effort — the child keeps its own handle regardless
-    }
-  }
+  if (logFd !== null) closeSync(logFd);
 
   let earlyExitError: Error | null = null;
   child.on("exit", (code, signal) => {
-    // A QEMU SIGSEGV/SIGABRT arrives as `code === null, signal !== null`, so a
-    // signal must be treated as an early exit or the outer wait hangs until the
-    // stage budget elapses.
-    if (signal) {
-      earlyExitError = new Error(
-        `emulator binary terminated by signal ${signal} before the device booted. ` +
-          `Common causes: ram.bin corruption on hot-boot restore, hypervisor crash, host OOM. ` +
-          `Try \`emulator -avd ${params.avdName} -verbose\` from a terminal to see the exact error.`
-      );
-      return;
-    }
-    if (code !== 0 && code !== null) {
-      earlyExitError = new Error(
-        `emulator binary exited with code ${code} before the device booted. ` +
-          `Common causes: AVD corrupted, Hypervisor unavailable, or disk full. ` +
-          `Try \`emulator -avd ${params.avdName} -verbose\` from a terminal to see the exact error.`
-      );
-    }
+    // A QEMU SIGSEGV/SIGABRT arrives as `code === null, signal !== null`. Code 0
+    // counts too: an emulator that quit cleanly will not register either.
+    earlyExitError = emulatorExitedError(code, signal);
   });
   // `spawn` failures (ENOENT, EACCES) arrive as an `error` event; unhandled,
   // that escapes as an uncaught exception and crashes the tool-server. Funnel it
@@ -1123,7 +1199,13 @@ async function attemptBoot(params: {
 
   // Stage 2: wait for adb to see the new emulator.
   let serial: string | null = null;
-  const adbDeadline = Math.min(params.attemptDeadline, Date.now() + params.adbRegisterBudgetMs);
+  const spawnedAt = Date.now();
+  const adbDeadline = Math.min(
+    params.attemptDeadline,
+    spawnedAt + (params.adbRegisterBudgetMs ?? Infinity)
+  );
+  let adbOutage = null as AdbOutage | null;
+  let unmatchedSerials: string[] = [];
   try {
     while (Date.now() < adbDeadline) {
       const launchError = readEarlyExitError();
@@ -1135,7 +1217,15 @@ async function attemptBoot(params: {
         }
         throw launchError;
       }
-      let newSerials = await listNewEmulatorSerials(params.serialsBefore);
+      const polledAt = Date.now();
+      let newSerials: string[] = [];
+      try {
+        newSerials = (await readEmulatorSerials()).filter((s) => !params.serialsBefore.has(s));
+        adbOutage = null;
+      } catch (err) {
+        adbOutage = { since: adbOutage?.since ?? polledAt, error: err };
+        if (Date.now() - adbOutage.since >= STAGE_BUDGET.adbSilence) break;
+      }
       if (params.expectedSerial !== undefined) {
         // The serial alone does not make the emulator ours: another emulator,
         // of this AVD too, can bind the port first. Only ours is taken, so a
@@ -1159,6 +1249,7 @@ async function attemptBoot(params: {
           break;
         }
       }
+      unmatchedSerials = newSerials;
       await new Promise((r) => setTimeout(r, BOOT_POLL_INTERVALS_MS.adbRegister));
     }
   } catch (err) {
@@ -1183,16 +1274,7 @@ async function attemptBoot(params: {
       throw launchError;
     }
     killDetachedEmulator(child);
-    throw new FailureError(
-      `Emulator "${params.avdName}" did not register within ${params.adbRegisterBudgetMs / 1000}s. ` +
-        `The emulator process has been terminated.`,
-      {
-        error_code: FAILURE_CODES.BOOT_ANDROID_ADB_REGISTER_TIMEOUT,
-        failure_stage: "boot_android_adb_register",
-        failure_area: "tool_server",
-        error_kind: "timeout",
-      }
-    );
+    throw notRegisteredError(params.avdName, Date.now() - spawnedAt, adbOutage, unmatchedSerials);
   }
 
   const stage3Racer = createEarlyExitRacer(() => earlyExitError);
@@ -1249,8 +1331,8 @@ async function attemptBoot(params: {
       break;
     } catch (err) {
       // A QEMU crash mid-probe is terminal — stop retrying and surface it below.
-      if (err instanceof Error && /^emulator binary (exited|terminated)/.test(err.message)) {
-        pmCrash = err;
+      if (isEmulatorExited(err)) {
+        pmCrash = err as FailureError;
         break;
       }
       await new Promise((r) => setTimeout(r, 1_000));
@@ -1838,6 +1920,7 @@ async function bootAndroidImpl(
     serialsBefore.delete(portSerial);
   }
   const expectedSerial = portSerial ?? undefined;
+  const logPath = emulatorLogPath(params.avdName, params.port);
   const pinnedElsewhere =
     portSerial === null ? async () => (await avdInstances(params.avdName)).pinned : undefined;
   // A boot's emulator replaces any record of an earlier one on its serial: a
@@ -1907,6 +1990,7 @@ async function bootAndroidImpl(
           avdName: params.avdName,
           emulatorBinary,
           emulatorArgs: hotArgs,
+          logPath,
           attemptDeadline: hotAttemptDeadline,
           serialsBefore,
           // Snapshot restores register with adb within seconds; a minute-long
@@ -1973,9 +2057,9 @@ async function bootAndroidImpl(
       avdName: params.avdName,
       emulatorBinary,
       emulatorArgs: coldArgs,
+      logPath,
       attemptDeadline: overallDeadline,
       serialsBefore,
-      adbRegisterBudgetMs: STAGE_BUDGET.adbRegister,
       deviceReadyBudgetMs: STAGE_BUDGET.deviceReady,
       bootCompletedBudgetMs: STAGE_BUDGET.bootCompleted,
       // Final attempt: retry PM for longer and don't tear the emulator down if
@@ -1988,21 +2072,7 @@ async function bootAndroidImpl(
     });
   } catch (err) {
     if (isPortInUse(err)) throw err;
-    const base = err instanceof Error ? err.message : String(err);
-    const suffix = hotBootFailureReason
-      ? ` Hot-boot was not viable (${hotBootFailureReason}).`
-      : "";
-    throw new FailureError(
-      `${base} Emulator has been terminated so the next boot starts clean.` +
-        ` If this keeps happening, wipe the AVD with \`emulator -avd ${params.avdName} -wipe-data\`.${suffix}`,
-      {
-        error_code: FAILURE_CODES.BOOT_ANDROID_COLD_BOOT_FAILED,
-        failure_stage: "boot_android_cold_boot",
-        failure_area: "tool_server",
-        error_kind: "subprocess",
-      },
-      { cause: err instanceof Error ? err : new Error(String(err)) }
-    );
+    throw coldBootError(err, params.avdName, logPath, hotBootFailureReason);
   }
 
   // Cold-boot post-condition: the lockscreen composite lags boot_completed, so
@@ -2018,7 +2088,7 @@ async function bootAndroidImpl(
     await awaitFirstRealFrame(coldResult.serial, frameWaitBudget);
   } catch (err) {
     await killEmulatorQuietly(coldResult.serial);
-    throw err;
+    throw coldBootError(err, params.avdName, logPath, hotBootFailureReason);
   }
   rememberReadOnly(coldResult.serial, coldResult.pid);
 
