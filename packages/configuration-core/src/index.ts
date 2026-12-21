@@ -93,7 +93,6 @@ export {
   asStringArray,
   MIN_SCRIPT_HEAP_LIMIT_MB,
   MIN_SCRIPT_TIMEOUT_MS,
-  SAUCE_LABS_REGIONS,
   type ConfigDefinition,
 } from "./config-schema.js";
 
@@ -113,10 +112,9 @@ export {
   getAndroidAdbServerPort,
   getAppiumCapabilities,
   getAppiumUrl,
-  getInvalidSauceLabsRegion,
+  getE2eBaselinesDirectory,
   getSauceLabsCapabilities,
   getSauceLabsRegion,
-  getE2eBaselinesDirectory,
   isAutoUpdateEnabled,
   UnknownConfigKeyError,
   ConfigScopeError,

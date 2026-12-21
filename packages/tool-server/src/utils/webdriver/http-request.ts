@@ -6,10 +6,12 @@ import { pipeline } from "node:stream/promises";
 export interface HttpResponse {
   status: number;
   text: string;
+  /** Where a redirect points. */
+  location?: string;
 }
 
 interface HttpRequest {
-  method: "POST" | "PUT";
+  method: "GET" | "POST" | "PUT";
   headers: Record<string, string>;
   body: Iterable<Buffer> | AsyncIterable<Buffer>;
   signal?: AbortSignal;
@@ -33,7 +35,11 @@ export function sendWithoutFetch(
       res.on("data", (chunk: Buffer) => chunks.push(chunk));
       res.on("error", reject);
       res.on("end", () =>
-        resolve({ status: res.statusCode ?? 0, text: Buffer.concat(chunks).toString("utf8") })
+        resolve({
+          status: res.statusCode ?? 0,
+          text: Buffer.concat(chunks).toString("utf8"),
+          location: res.headers.location,
+        })
       );
     });
     pipeline(Readable.from(body), req).catch(reject);

@@ -94,10 +94,7 @@ function asPlainObject(raw: unknown): Record<string, unknown> | undefined {
     : undefined;
 }
 
-/** Sauce Labs data centers, the default first. */
-export const SAUCE_LABS_REGIONS = ["us-west-1", "eu-central-1", "us-east-4"] as const;
-
-export type SauceLabsRegion = (typeof SAUCE_LABS_REGIONS)[number];
+const SAUCE_LABS_REGIONS = ["us-west-1", "eu-central-1", "us-east-4"];
 
 function isHttpUrl(value: string): boolean {
   try {
@@ -248,9 +245,7 @@ export const CONFIG_SCHEMA: readonly ConfigDefinition[] = [
   {
     key: "sauceLabs.region",
     description:
-      "Sauce Labs data center that `webdriver:saucelabs` sessions and app uploads go to. " +
-      "Credentials come from `SAUCE_USERNAME` and `SAUCE_ACCESS_KEY` in the tool-server's " +
-      "environment.",
+      "Sauce Labs data center that `webdriver:saucelabs` sessions and app uploads go to.",
     scopes: ["project", "global"],
     parse: (raw) => {
       const value = asString(raw);
@@ -258,15 +253,15 @@ export const CONFIG_SCHEMA: readonly ConfigDefinition[] = [
     },
     expected: `one of ${SAUCE_LABS_REGIONS.join(", ")}`,
     merge: "prioritize-local",
-    default: SAUCE_LABS_REGIONS[0],
+    default: "us-west-1",
     example: "eu-central-1",
   },
   {
     key: "sauceLabs.capabilities",
     description:
-      "Appium capabilities sent with every `webdriver:saucelabs` session, such as " +
-      "`platformName`, `appium:deviceName`, and `sauce:options`. The capabilities " +
-      "`boot-device` passes win key by key, also inside `sauce:options`.",
+      "Capabilities sent with every `webdriver:saucelabs` session, such as `platformName`, " +
+      "`appium:deviceName`, and `appium:platformVersion`. The capabilities `boot-device` passes " +
+      "win key by key, also inside `sauce:options`.",
     scopes: ["project", "global"],
     parse: asPlainObject,
     expected: "a JSON object",

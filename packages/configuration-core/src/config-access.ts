@@ -22,7 +22,6 @@ import {
   describeExpectedValue,
   getConfigDefinition,
   type ConfigDefinition,
-  type SauceLabsRegion,
 } from "./config-schema.js";
 
 /** Read + parse one scope's value for a definition (no merge, no default). */
@@ -314,17 +313,8 @@ export function getAppiumCapabilities(
 }
 
 /** The `sauceLabs.region` data center (its schema default when unset). */
-export function getSauceLabsRegion(options: ConfigPathOptions = {}): SauceLabsRegion {
-  return getConfigValueByKey("sauceLabs.region", options) as SauceLabsRegion;
-}
-
-/** The stored `sauceLabs.region` when it names no data center, else undefined. */
-export function getInvalidSauceLabsRegion(options: ConfigPathOptions = {}): unknown {
-  const def = requireDefinition("sauceLabs.region");
-  const stored = (["project", "global"] as const)
-    .map((scope) => getAtPath(readConfigObject(scope, options), def.key))
-    .find((value) => value !== undefined);
-  return stored !== undefined && def.parse(stored) === undefined ? stored : undefined;
+export function getSauceLabsRegion(options: ConfigPathOptions = {}): string {
+  return getConfigValueByKey("sauceLabs.region", options) as string;
 }
 
 /** The `sauceLabs.capabilities` object, or null when unset. */

@@ -79,7 +79,7 @@ export function basicAuth(user: string, key: string): string {
  * fetch puts the useful part (`ECONNREFUSED 127.0.0.1:4723`) in `cause`, whose
  * message is empty when a host name has several addresses and all refuse.
  */
-export function networkReason(err: unknown): string {
+function networkReason(err: unknown): string {
   const reason = err instanceof Error && err.cause instanceof Error ? err.cause : err;
   if (!(reason instanceof Error)) return String(reason);
   return reason.message || (reason as NodeJS.ErrnoException).code || reason.name;
@@ -194,6 +194,27 @@ function shortened(message: string): string {
   return line.length > 1000 ? `${line.slice(0, 1000)}…` : line;
 }
 
+/** A hub such as Sauce Labs answers 303 until the session is ready, and ends it when nobody follows. */
+async function followRedirects(
+  hub: WebDriverHub,
+  first: HttpResponse,
+  signal: AbortSignal
+): Promise<HttpResponse> {
+  let response = first;
+  let url = new URL(`${hub.url}/session`);
+  const { origin } = url;
+  while (response.status === 303 && response.location) {
+    url = new URL(response.location, url);
+    response = await sendWithoutFetch(url.href, {
+      method: "GET",
+      headers: url.origin === origin ? hub.headers : {},
+      body: [],
+      signal,
+    });
+  }
+  return response;
+}
+
 export interface NewSessionResult {
   sessionId: string;
   capabilities: Capabilities;
@@ -209,13 +230,15 @@ export async function newSession(
   );
   const raw = await reachHub(
     hub,
-    (signal) =>
-      sendWithoutFetch(`${hub.url}/session`, {
+    async (signal) => {
+      const response = await sendWithoutFetch(`${hub.url}/session`, {
         method: "POST",
         headers: { ...hub.headers, ...JSON_BODY, "Content-Length": String(payload.length) },
         body: [payload],
         signal,
-      }),
+      });
+      return followRedirects(hub, response, signal);
+    },
     timeoutMs,
     `did not start a session within ${Math.round(timeoutMs / 60_000)} min. A cloud queues new ` +
       "sessions while all its devices are busy: try again later."
