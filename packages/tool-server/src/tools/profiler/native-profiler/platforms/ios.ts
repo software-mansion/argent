@@ -50,7 +50,14 @@ import {
 const DETECT_RUNNING_APP_TIMEOUT_MS = 10_000;
 const MAX_START_ATTEMPTS = 2;
 const RETRY_DELAY_MS = 1_200;
-const COLD_START_SIGNATURE = "Cannot find process matching name:";
+/**
+ * "for provided pid" is Xcode 27.1's error when the attach call is the one that
+ * starts the simulator's instruments service; the next attempt finds the app.
+ */
+const COLD_START_SIGNATURES = [
+  "Cannot find process matching name:",
+  "Cannot find process for provided pid:",
+];
 
 // Ceiling, not a fixed wait — 30s SIGTERM'd xctrace mid-package.
 const STOP_GRACE_MS = 300_000;
@@ -582,7 +589,8 @@ export async function startNativeProfilerIos(
         // Cold-start retry applies only to attach-by-name (device strategy); the
         // all-processes fallback never attaches and malloc cold-launches by path.
         const isColdStart =
-          (strategy?.attachesByName ?? false) && msg.includes(COLD_START_SIGNATURE);
+          (strategy?.attachesByName ?? false) &&
+          COLD_START_SIGNATURES.some((signature) => msg.includes(signature));
         if (!isColdStart) throw err;
         if (attempt >= MAX_START_ATTEMPTS) break;
         process.stderr.write(

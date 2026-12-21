@@ -45,6 +45,6 @@ export interface IosCaptureStrategy {
    * PID.
    */
   cpuFilterPid(target: CaptureTarget): number | null;
-  /** Whether the cold-start "Cannot find process matching name" retry applies. */
+  /** Whether the cold-start "Cannot find process" retry applies. */
   readonly attachesByName: boolean;
 }
