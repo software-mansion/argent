@@ -1,5 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { hostname } from "node:os";
+import { join } from "node:path";
 import { FAILURE_CODES, FailureError } from "@argent/registry";
 import { isProcessAlive } from "@argent/device-providers";
 import { argentHomeDir } from "@argent/configuration-core";
@@ -174,10 +176,31 @@ export function remoteAdbDeviceId(cloud: RemoteAdbCloud, target: string): string
   return `${cloud.id}:${target}`;
 }
 
+let homeId: string | null = null;
+
+/** A random id kept in the Argent home. Two machines can share a host name and a home path. */
+function argentHomeId(): string {
+  if (homeId) return homeId;
+  const file = join(argentHomeDir(), "remote-adb-owner");
+  const random = randomBytes(8).toString("hex");
+  try {
+    mkdirSync(argentHomeDir(), { recursive: true });
+    writeFileSync(file, random, { flag: "wx", mode: 0o600 });
+  } catch {
+    // It exists, or the home is read-only.
+  }
+  try {
+    homeId = readFileSync(file, "utf8") || random;
+  } catch {
+    homeId = random;
+  }
+  return homeId;
+}
+
 /** A name per host, Argent home, and process, so a later tool-server can tell its orphans. */
 function ownerPrefix(): string {
   const owner = createHash("sha256")
-    .update(`${hostname()}\u0000${argentHomeDir()}`)
+    .update(`${hostname()}\u0000${argentHomeId()}`)
     .digest("hex")
     .slice(0, 8);
   return `argent-${owner}-`;
@@ -816,6 +839,7 @@ export function __resetRemoteAdbForTesting(): void {
   endReasons.clear();
   starting.clear();
   usedClouds.clear();
+  homeId = null;
   if (statusTimer) clearInterval(statusTimer);
   statusTimer = null;
 }

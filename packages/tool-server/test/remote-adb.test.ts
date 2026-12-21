@@ -1,5 +1,9 @@
 import { spawnSync } from "node:child_process";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { argentHomeDir } from "@argent/configuration-core";
 import { FAILURE_CODES, getFailureSignal } from "@argent/registry";
 import type { RemoteAdbCloud, RemoteAdbInstance } from "../src/utils/remote-adb/adapter";
 import type { RemoteAdb } from "../src/utils/remote-adb/connection";
@@ -86,6 +90,7 @@ const boot = (options: { force?: boolean } = {}) =>
 let cloud: FakeCloud;
 
 beforeEach(() => {
+  vi.stubEnv("ARGENT_HOME_DIR", mkdtempSync(join(tmpdir(), "argent-home-")));
   cloud = fakeCloud();
   __setRemoteAdbForTesting({ adb: fakeAdb(), clouds: [cloud] });
 });
@@ -94,6 +99,8 @@ afterEach(async () => {
   await releaseRemoteAdbLeases();
   __resetRemoteAdbForTesting();
   __setRemoteAdbForTesting({ adb: null, clouds: null, timing: null });
+  rmSync(argentHomeDir(), { recursive: true, force: true });
+  vi.unstubAllEnvs();
 });
 
 describe("remote-adb leases", () => {
@@ -170,6 +177,18 @@ describe("remote-adb leases", () => {
     cloud.calls = [];
     await boot();
     expect(cloud.calls).toEqual(["stop orphan", "start phone"]);
+  });
+
+  it("leaves the devices of a machine with the same host name and home path running", async () => {
+    await boot();
+    const otherMachine = [...cloud.live.values()][0]!.name.replace(`${process.pid}-`, "999999-");
+    await releaseRemoteAdbLeases();
+    __resetRemoteAdbForTesting();
+    rmSync(join(argentHomeDir(), "remote-adb-owner"));
+    cloud.leftOver = [{ id: "other-machine", name: otherMachine }];
+    cloud.calls = [];
+    await boot();
+    expect(cloud.calls).toEqual(["start phone"]);
   });
 
   it("keeps a boot its caller cancelled, for the session's next boot-device", async () => {
