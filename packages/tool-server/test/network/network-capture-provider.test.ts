@@ -73,6 +73,7 @@ vi.mock("../../src/utils/debugger/cdp-client", () => ({
 
 /** Two devices share the provider's Metro, so only a logicalDeviceId picks a runtime. */
 vi.mock("../../src/utils/debugger/discovery", () => ({
+  isWaitingForApp: () => false,
   discoverMetro: async (port: number) => ({
     port,
     projectRoot: "/Users/me/src/my-app",

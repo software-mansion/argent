@@ -3,7 +3,7 @@ import { mkdtempSync, mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { getFailureSignal, FAILURE_CODES } from "@argent/registry";
-import { discoverMetro } from "../../src/utils/debugger/discovery";
+import { __resetAppWaitsForTesting, discoverMetro } from "../../src/utils/debugger/discovery";
 
 const mockFetch = vi.fn();
 vi.stubGlobal("fetch", mockFetch);
@@ -158,6 +158,51 @@ describe("discoverMetro", () => {
       .mockResolvedValueOnce(statusResponse("/Users/dev/myapp"))
       .mockResolvedValueOnce(targetsResponse([]));
     await expect(discoverMetro(8081)).rejects.toThrow("no CDP targets");
+  });
+
+  describe("waiting for an app to attach", () => {
+    const target = { id: "page1", title: "React Native", webSocketDebuggerUrl: "ws://x" };
+    let attachesAt: number;
+
+    beforeEach(() => {
+      vi.useFakeTimers();
+      __resetAppWaitsForTesting();
+      attachesAt = Infinity;
+      mockFetch.mockImplementation(async (url: string) =>
+        url.endsWith("/status")
+          ? statusResponse("/Users/dev/myapp")
+          : targetsResponse(Date.now() < attachesAt ? [] : [target])
+      );
+      return () => {
+        vi.useRealTimers();
+      };
+    });
+
+    async function timed(call: Promise<unknown>): Promise<{ ok: boolean; ms: number }> {
+      const start = Date.now();
+      const done = call.then(
+        () => ({ ok: true, ms: Date.now() - start }),
+        () => ({ ok: false, ms: Date.now() - start })
+      );
+      await vi.advanceTimersByTimeAsync(20_000);
+      return done;
+    }
+
+    it("returns soon after the app attaches", async () => {
+      attachesAt = Date.now() + 3_000;
+      const { ok, ms } = await timed(discoverMetro(8081, { waitForApp: true }));
+      expect(ok).toBe(true);
+      expect(ms).toBeLessThan(3_500);
+    });
+
+    it("does not repeat an expired wait for the next call, and waits again later", async () => {
+      const first = discoverMetro(8081, { waitForApp: true });
+      const second = first.catch(() => discoverMetro(8081, { waitForApp: true }));
+      expect((await timed(second)).ms).toBeLessThan(16_000);
+
+      attachesAt = Date.now() + 3_000;
+      expect((await timed(discoverMetro(8081, { waitForApp: true }))).ok).toBe(true);
+    });
   });
 
   it("non-Metro responder: appends the find-the-right-port guidance", async () => {

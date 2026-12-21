@@ -1,4 +1,10 @@
-import { FAILURE_CODES, getFailureSignal, type Registry, type ToolContext } from "@argent/registry";
+import {
+  FAILURE_CODES,
+  ServiceState,
+  getFailureSignal,
+  type Registry,
+  type ToolContext,
+} from "@argent/registry";
 import {
   track,
   type DebuggerNotConnectedReason,
@@ -8,6 +14,7 @@ import { CHROMIUM_ID_PREFIX, MACOS_APP_ID_PREFIX } from "../../utils/device-info
 import { classifyDeviceForTelemetry } from "../../utils/telemetry-platform";
 import { canonicalDeviceId } from "../../utils/debugger/device-alias";
 import { metroPort } from "../../utils/debugger/metro-port";
+import { isWaitingForApp, noAppAttachedError } from "../../utils/debugger/discovery";
 import { debuggerServiceRef } from "./debugger-service-ref";
 import type { JsRuntimeDebuggerApi } from "../../blueprints/js-runtime-debugger";
 
@@ -44,7 +51,7 @@ const GUIDANCE: Record<DebuggerNotConnectedReason, string> = {
   no_app_connected:
     "Metro is running, but no app on the target device is attached to it. Do not retry " +
     "immediately — launch or restart the RN app on the target device (launch-app / " +
-    "restart-app), wait a few seconds for the bundle to load, then retry once. On Android, if " +
+    "restart-app), then call debugger-connect: it waits for the app to attach. On Android, if " +
     "the app cannot reach Metro, first run `adb reverse tcp:<port> tcp:<port>`. On a " +
     "physical iPhone, the app needs Local Network access (Settings > Privacy & Security > " +
     "Local Network).",
@@ -182,7 +189,8 @@ export function trackDebuggerOutcome(
  * Resolve the shared debugger service for a status-style tool, preserving the
  * connect-on-first-call contract. Passes ref.options through — the Chromium
  * factory hard-fails without the resolved DeviceInfo. `options` reach a Metro
- * debugger's factory on its first connect.
+ * debugger's factory on its first connect. Fails at once, rather than join the
+ * wait, while another call waits for the app to attach.
  */
 export async function resolveDebuggerService(
   registry: Registry,
@@ -190,6 +198,14 @@ export async function resolveDebuggerService(
   options?: Record<string, unknown>
 ): Promise<JsRuntimeDebuggerApi> {
   const ref = debuggerServiceRef(params);
+  const port = metroPort(params);
+  if (
+    typeof ref === "string" &&
+    isWaitingForApp(port) &&
+    registry.getServiceState(ref) === ServiceState.STARTING
+  ) {
+    throw noAppAttachedError(port);
+  }
   return typeof ref === "string"
     ? registry.resolveService<JsRuntimeDebuggerApi>(ref, options)
     : registry.resolveService<JsRuntimeDebuggerApi>(ref.urn, ref.options);

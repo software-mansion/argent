@@ -2,10 +2,10 @@ import { z } from "zod";
 import { canonicalDeviceId } from "../../utils/debugger/device-alias";
 import * as crypto from "node:crypto";
 import type { ToolDefinition } from "@argent/registry";
-import { RN_ONLY_TOOL_CAPABILITY } from "./debugger-service-ref";
+import { RN_ONLY_TOOL_CAPABILITY, waitingDebuggerServiceRef } from "./debugger-service-ref";
 import type { JsRuntimeDebuggerApi } from "../../blueprints/js-runtime-debugger";
 import { makeComponentTreeScript } from "../../utils/debugger/scripts/component-tree";
-import { metroPort, metroPortField } from "../../utils/debugger/metro-port";
+import { metroPortField } from "../../utils/debugger/metro-port";
 import { MACOS_APP_ID_PREFIX } from "../../utils/device-info";
 
 export interface RawEntry {
@@ -504,7 +504,7 @@ Returns a text tree. Fails if the Metro debugger is disconnected.<flag:macos-app
     // no equivalent — use `describe` there.
     capability: RN_ONLY_TOOL_CAPABILITY,
     services: (params) => ({
-      debugger: `JsRuntimeDebugger:${metroPort(params)}:${canonicalDeviceId(params.device_id)}`,
+      debugger: waitingDebuggerServiceRef(params),
     }),
     async execute(services, params) {
       const api = services.debugger as JsRuntimeDebuggerApi;

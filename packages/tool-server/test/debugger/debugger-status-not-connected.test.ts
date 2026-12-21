@@ -33,6 +33,7 @@ import {
 } from "../../src/blueprints/chromium-js-runtime-debugger";
 import { resolveDevice } from "../../src/utils/device-info";
 import { createDebuggerStatusTool } from "../../src/tools/debugger/debugger-status";
+import { isWaitingForApp } from "../../src/utils/debugger/discovery";
 import { resetDeviceAliases } from "../../src/utils/debugger/device-alias";
 import type { DebuggerNotConnectedResult } from "../../src/tools/debugger/not-connected";
 import { freePort, startMockMetroCdp } from "./metro-cdp-harness";
@@ -249,6 +250,30 @@ describe("debugger-status not-connected results", () => {
     expect(setup.failed).toEqual([]);
     expect(outcomeCalls()).toHaveLength(1);
     expect(outcomeCalls()[0][1]).toMatchObject({ outcome: "no_app_connected" });
+  });
+
+  it("answers at once while another call waits for the app to attach", async () => {
+    const metro = await startEmptyMetro();
+    const setup = makeSetup(jsRuntimeDebuggerBlueprint);
+    const waiting = setup.registry
+      .resolveService(`${JS_RUNTIME_DEBUGGER_NAMESPACE}:${metro.port}:mock-device`, {
+        waitForApp: true,
+      })
+      .catch(() => {});
+    cleanups.push(async () => {
+      await metro.close();
+      await waiting;
+      await setup.registry.dispose();
+    });
+    await vi.waitFor(() => expect(isWaitingForApp(metro.port)).toBe(true));
+
+    const result = (await setup.invoke({
+      port: metro.port,
+      device_id: "mock-device",
+    })) as DebuggerNotConnectedResult;
+
+    expect(result.reason).toBe("no_app_connected");
+    expect(isWaitingForApp(metro.port)).toBe(true);
   });
 
   it("(b2) target device left a shared Metro → no_app_connected about the target device only", async () => {

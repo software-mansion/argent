@@ -53,47 +53,117 @@ function decodeProjectRoot(raw: string): string {
   }
 }
 
-export async function discoverMetro(port: number): Promise<MetroInfo> {
+/**
+ * A bare fetch TypeError would escape as an opaque 500; report the "not
+ * running" failure the caller (and the metro-debugger skill) acts on. Metro can
+ * also die between reads (accepted /status, gone before the body or before
+ * /json/list), so every read reports it.
+ */
+function metroNotRunningError(port: number, stage: string, err: unknown): FailureError {
+  return new FailureError(
+    `Metro at port ${port} is not running (got: ${err instanceof Error ? err.message : String(err)}). ` +
+      `Do not retry in a loop — the result will not change until Metro is started. ` +
+      `Start Metro with the project's own start script if it has one (else \`npx react-native start\` or \`npx expo start\`) or ask the user, ` +
+      `wait for it to report ready, then retry once.`,
+    {
+      error_code: FAILURE_CODES.DEBUGGER_METRO_NOT_RUNNING,
+      failure_stage: stage,
+      failure_area: "tool_server",
+      error_kind: "network",
+    }
+  );
+}
+
+async function listTargets(port: number): Promise<CDPTarget[]> {
+  let listRes: Response;
+  try {
+    listRes = await fetch(`http://localhost:${port}/json/list`);
+  } catch (err) {
+    throw metroNotRunningError(port, "debugger_discover_metro_list", err);
+  }
+  // Anything answering "packager-status:running" reaches this parse, so a
+  // non-array body (an HTML error page, or a bare JSON string whose `.length`
+  // would sail through the caller's check) must land on the same clean failure
+  // as an empty list, not a TypeError deeper in target selection.
+  const parsed = await listRes.json().catch(() => null);
+  return (Array.isArray(parsed) ? (parsed as CDPTarget[]) : []).filter((t) => t?.vm !== DECOY_VM);
+}
+
+export function noAppAttachedError(port: number): FailureError {
+  return new FailureError(
+    `Metro at port ${port} has no CDP targets — is a React Native app connected? ` +
+      `Launch or restart the RN app on the target device (launch-app / restart-app), ` +
+      `then call debugger-connect: it waits for the app to attach. On Android, a missing ` +
+      `port reverse-proxy is the most common cause (see the metro-debugger skill's Android prerequisites). ` +
+      `On a physical iPhone, the app needs Local Network access (Settings > Privacy & Security > ` +
+      `Local Network) to reach Metro.`,
+    {
+      error_code: FAILURE_CODES.DEBUGGER_METRO_NO_TARGETS,
+      failure_stage: "debugger_discover_metro_targets",
+      failure_area: "tool_server",
+      error_kind: "network",
+    }
+  );
+}
+
+const APP_ATTACH_WAIT_MS = 15_000;
+const APP_ATTACH_POLL_MS = 250;
+
+const appWaits = new Map<number, Promise<CDPTarget[]>>();
+const expiredWaitAt = new Map<number, number>();
+
+/** Whether a call is waiting for an app to attach to the Metro on `port`. */
+export function isWaitingForApp(port: number): boolean {
+  return appWaits.has(port);
+}
+
+export function __resetAppWaitsForTesting(): void {
+  appWaits.clear();
+  expiredWaitAt.clear();
+}
+
+/**
+ * Poll until an app attaches; empty when none does. After a wait that found
+ * none, the next one lasts at most the time since then: calls in a row return
+ * soon, and a call made after a launch waits again.
+ */
+async function pollForTargets(port: number): Promise<CDPTarget[]> {
+  const sinceExpired = Date.now() - (expiredWaitAt.get(port) ?? -Infinity);
+  const deadline = Date.now() + Math.min(APP_ATTACH_WAIT_MS, sinceExpired);
+  let targets: CDPTarget[] = [];
+  while (targets.length === 0 && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, APP_ATTACH_POLL_MS));
+    targets = await listTargets(port);
+  }
+  if (targets.length > 0) expiredWaitAt.delete(port);
+  else expiredWaitAt.set(port, Date.now());
+  return targets;
+}
+
+function waitForTargets(port: number): Promise<CDPTarget[]> {
+  const inProgress = appWaits.get(port);
+  if (inProgress) return inProgress;
+  const wait = pollForTargets(port).finally(() => appWaits.delete(port));
+  appWaits.set(port, wait);
+  return wait;
+}
+
+export async function discoverMetro(
+  port: number,
+  { waitForApp = false }: { waitForApp?: boolean } = {}
+): Promise<MetroInfo> {
   let statusRes: Response;
   try {
     statusRes = await fetch(`http://localhost:${port}/status`);
   } catch (err) {
-    // A bare fetch TypeError would escape as an opaque 500; report the
-    // "not running" failure the caller (and the metro-debugger skill) acts on.
-    throw new FailureError(
-      `Metro at port ${port} is not running (got: ${err instanceof Error ? err.message : String(err)}). ` +
-        `Do not retry in a loop — the result will not change until Metro is started. ` +
-        `Start Metro with the project's own start script if it has one (else \`npx react-native start\` or \`npx expo start\`) or ask the user, ` +
-        `wait for it to report ready, then retry once.`,
-      {
-        error_code: FAILURE_CODES.DEBUGGER_METRO_NOT_RUNNING,
-        failure_stage: "debugger_discover_metro_status",
-        failure_area: "tool_server",
-        error_kind: "network",
-      }
-    );
+    throw metroNotRunningError(port, "debugger_discover_metro_status", err);
   }
-  // Metro can also die BETWEEN reads (accepted /status, gone before the body or
-  // before /json/list); those rejections need the same classification.
-  const notRunning = (stage: string, err: unknown) =>
-    new FailureError(
-      `Metro at port ${port} is not running (got: ${err instanceof Error ? err.message : String(err)}). ` +
-        `Do not retry in a loop — the result will not change until Metro is started. ` +
-        `Start Metro with the project's own start script if it has one (else \`npx react-native start\` or \`npx expo start\`) or ask the user, ` +
-        `wait for it to report ready, then retry once.`,
-      {
-        error_code: FAILURE_CODES.DEBUGGER_METRO_NOT_RUNNING,
-        failure_stage: stage,
-        failure_area: "tool_server",
-        error_kind: "network",
-      }
-    );
 
   let statusText: string;
   try {
     statusText = await statusRes.text();
   } catch (err) {
-    throw notRunning("debugger_discover_metro_status_body", err);
+    throw metroNotRunningError(port, "debugger_discover_metro_status_body", err);
   }
   if (!statusText.includes("packager-status:running")) {
     throw new FailureError(
@@ -118,37 +188,11 @@ export async function discoverMetro(port: number): Promise<MetroInfo> {
   // console logs and the network inspector.
   const projectRoot = decodeProjectRoot(statusRes.headers.get("X-React-Native-Project-Root") ?? "");
 
-  let listRes: Response;
-  try {
-    listRes = await fetch(`http://localhost:${port}/json/list`);
-  } catch (err) {
-    throw notRunning("debugger_discover_metro_list", err);
-  }
-  // Anything answering "packager-status:running" reaches this parse, so a
-  // non-array body (an HTML error page, or a bare JSON string whose `.length`
-  // would sail through the check below) must land on the same clean failure as
-  // an empty list, not a TypeError deeper in target selection.
-  const parsed = await listRes.json().catch(() => null);
-  const targets = (Array.isArray(parsed) ? (parsed as CDPTarget[]) : []).filter(
-    (t) => t?.vm !== DECOY_VM
-  );
+  let targets = await listTargets(port);
+  if (!targets.length && waitForApp) targets = await waitForTargets(port);
 
   if (!targets.length) {
-    throw new FailureError(
-      `Metro at port ${port} has no CDP targets — is a React Native app connected? ` +
-        `Do not retry immediately — this will not change until an app attaches. ` +
-        `Launch or restart the RN app on the target device (launch-app / restart-app), ` +
-        `wait a few seconds for the bundle to load, then retry once. On Android, a missing ` +
-        `port reverse-proxy is the most common cause (see the metro-debugger skill's Android prerequisites). ` +
-        `On a physical iPhone, the app needs Local Network access (Settings > Privacy & Security > ` +
-        `Local Network) to reach Metro.`,
-      {
-        error_code: FAILURE_CODES.DEBUGGER_METRO_NO_TARGETS,
-        failure_stage: "debugger_discover_metro_targets",
-        failure_area: "tool_server",
-        error_kind: "network",
-      }
-    );
+    throw noAppAttachedError(port);
   }
 
   return { port, projectRoot, targets };

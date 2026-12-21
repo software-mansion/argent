@@ -8,7 +8,7 @@ import {
 import type { JsRuntimeDebuggerApi } from "../../blueprints/js-runtime-debugger";
 import {
   DEBUGGER_TOOL_CAPABILITY,
-  debuggerServiceRef,
+  waitingDebuggerServiceRef,
   isChromiumDebuggerTarget,
 } from "./debugger-service-ref";
 import { guardModuleLoadErrors } from "../../utils/debugger/scripts/guard-module-errors";
@@ -47,7 +47,7 @@ Returns \`{ result, deviceName, appName, logicalDeviceId }\` (JSON-serialized; c
   },
   capability: DEBUGGER_TOOL_CAPABILITY,
   services: (params) => ({
-    debugger: debuggerServiceRef(params),
+    debugger: waitingDebuggerServiceRef(params),
   }),
   async execute(services, params, ctx) {
     const api = services.debugger as JsRuntimeDebuggerApi;

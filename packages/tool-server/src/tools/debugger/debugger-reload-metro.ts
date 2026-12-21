@@ -4,8 +4,8 @@ import { MACOS_APP_ID_PREFIX } from "../../utils/device-info";
 import { FAILURE_CODES, FailureError, type ToolDefinition } from "@argent/registry";
 import type { JsRuntimeDebuggerApi } from "../../blueprints/js-runtime-debugger";
 import { DISABLE_LOGBOX_SCRIPT } from "../../utils/debugger/scripts/disable-logbox";
-import { RN_ONLY_TOOL_CAPABILITY } from "./debugger-service-ref";
-import { metroPort, metroPortField } from "../../utils/debugger/metro-port";
+import { RN_ONLY_TOOL_CAPABILITY, waitingDebuggerServiceRef } from "./debugger-service-ref";
+import { metroPortField } from "../../utils/debugger/metro-port";
 
 const zodSchema = z.object({
   port: metroPortField,
@@ -42,7 +42,7 @@ Use when you want to apply code changes or reset JS state. Returns { reloaded, p
   // the Metro bundle, so it would need its own tool.
   capability: RN_ONLY_TOOL_CAPABILITY,
   services: (params) => ({
-    debugger: `JsRuntimeDebugger:${metroPort(params)}:${canonicalDeviceId(params.device_id)}`,
+    debugger: waitingDebuggerServiceRef(params),
   }),
   async execute(services, params) {
     const api = services.debugger as JsRuntimeDebuggerApi;

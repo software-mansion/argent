@@ -214,7 +214,9 @@ export const jsRuntimeDebuggerBlueprint: ServiceBlueprint<JsRuntimeDebuggerApi, 
      */
     await assertExternalCapability(JS_RUNTIME_DEBUGGER_NAMESPACE, physicalDeviceId, "js-debugger");
 
-    const metro = await discoverMetro(port).catch((error: unknown) => {
+    const metro = await discoverMetro(port, {
+      waitForApp: options?.waitForApp === true,
+    }).catch((error: unknown) => {
       /**
        * An explicit `port` outranks the one a provider publishes, so a caller
        * that passed `8081` out of habit lands here with no way to guess why.

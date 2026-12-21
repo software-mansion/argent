@@ -94,3 +94,16 @@ export function debuggerServiceRef(params: { port?: number; device_id?: string }
   }
   return `JsRuntimeDebugger:${metroPort(params)}:${deviceId}`;
 }
+
+/**
+ * {@link debuggerServiceRef} for a tool that needs the app: the connection waits
+ * for an app that is still starting to attach to Metro. Tools that report
+ * `not_connected` use the plain ref, which answers at once.
+ */
+export function waitingDebuggerServiceRef(params: {
+  port?: number;
+  device_id?: string;
+}): ServiceRef {
+  const ref = debuggerServiceRef(params);
+  return typeof ref === "string" ? { urn: ref, options: { waitForApp: true } } : ref;
+}
