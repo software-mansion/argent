@@ -2,8 +2,15 @@ import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { renderFunctionCallersIos } from "../../src/tools/profiler/query/profiler-stack-query";
 import { renderNativeProfilerReport } from "../../src/utils/ios-profiler/render";
-import type { CpuHotspot, ProfilerPayload, UiHang } from "../../src/utils/ios-profiler/types";
+import type {
+  CpuHotspot,
+  CpuSample,
+  MemoryLeak,
+  ProfilerPayload,
+  UiHang,
+} from "../../src/utils/ios-profiler/types";
 
 // Frame names as xctrace exported them from a React Native Release build on an iOS 27
 // simulator: full C++ signatures, recursion, and names that stay mangled because LLVM's
@@ -118,12 +125,33 @@ const hang: UiHang = {
   severity: "RED",
 };
 
+const leak: MemoryLeak = {
+  type: "memory_leak",
+  platform: "ios",
+  objectType: "Malloc 64 Bytes",
+  totalSizeBytes: 6_400,
+  count: 100,
+  responsibleFrame: "_ZN8facebook5react10ShadowNodeC2ERKS1_",
+  responsibleLibrary: "testapp",
+  attributed: true,
+  severity: "RED",
+};
+
 const allChains = [
   ...hotspots.flatMap((h) => h.topCallChains.map((c) => c.chain)),
   ...hang.appCallChains.map((c) => c.chain),
 ];
 
-describe("native-profiler-analyze inline report on a trace of deep C++ stacks", () => {
+const samples: CpuSample[] = allChains.map((chain) => ({
+  timestampNs: 0,
+  threadFmt: "Main Thread",
+  weightNs: 1_000_000,
+  stack: chain.map((name) => ({ name, isSystemLibrary: false })),
+}));
+
+const findingRows = (report: string) => report.split("\n").filter((l) => /^\| \d+ \| /.test(l));
+
+describe("native-profiler-analyze inline report", () => {
   let dir: string;
   let traceFile: string;
 
@@ -136,11 +164,15 @@ describe("native-profiler-analyze inline report on a trace of deep C++ stacks", 
     await rm(dir, { recursive: true, force: true });
   });
 
-  it("is a compact summary with readable names, and the report file keeps every frame", async () => {
-    const payload: ProfilerPayload = {
-      metadata: { traceFile, platform: "iOS", timestamp: "2026-12-20T20:53:24Z" },
-      bottlenecks: [...hotspots, hang],
+  function iosPayload(file: string | null, bottlenecks: ProfilerPayload["bottlenecks"]) {
+    return {
+      metadata: { traceFile: file, platform: "iOS", timestamp: "2026-12-20T20:53:24Z" },
+      bottlenecks,
     };
+  }
+
+  it("lists every finding with its exact name, and the report file keeps the call chains", async () => {
+    const payload = iosPayload(traceFile, [...hotspots, hang, leak]);
     const result = await renderNativeProfilerReport({ payload, traceFile });
     expect(result.reportFile).not.toBeNull();
     const file = await readFile(result.reportFile!, "utf8");
@@ -148,28 +180,93 @@ describe("native-profiler-analyze inline report on a trace of deep C++ stacks", 
 
     for (const chain of allChains) {
       expect(file).toContain(chain.join(" > "));
+      if (chain.length > 1) expect(inline).not.toContain(chain.join(" > "));
     }
-    for (const h of hotspots) expect(file).toContain(h.dominantFunction);
-
     expect(Buffer.byteLength(inline)).toBeLessThan(Buffer.byteLength(file) / 4);
-    for (const line of inline.split("\n")) {
-      expect(Buffer.byteLength(line)).toBeLessThan(500);
-    }
-    expect(inline).not.toContain("std::__1::");
-    expect(inline).not.toMatch(/\b_Z[A-Z]/);
+    expect(inline).not.toContain("more hotspot(s)");
+    expect(inline).not.toContain("more hang(s)");
 
-    const hotspotRows = inline.split("\n").filter((l) => /^\| \d+ \| `/.test(l));
-    expect(hotspotRows).toHaveLength(hotspots.length);
-    expect(hotspotRows[0]).toContain(`\`${CLIP_UIVIEW}\``);
-    expect(hotspotRows[1]).toContain("`reanimated::ReanimatedModuleProxy::performOperations`");
-    expect(hotspotRows[2]).toContain("`main`");
-    expect(hotspotRows[3]).toContain("worklets::AnimationFrameBatchinator::flush()::$_0");
-    expect(hotspotRows[4]).toContain("`hermes::vm::Interpreter::interpretFunction<false, false>`");
-
+    const rows = findingRows(inline);
+    expect(rows).toEqual(findingRows(file));
+    const hotspotRows = rows.slice(0, hotspots.length);
+    hotspots.forEach((h, i) => {
+      const shown = /^\| \d+ \| `(.+?)` \|/.exec(hotspotRows[i]!)![1]!;
+      expect(shown).toBe(h.dominantFunction);
+      expect(renderFunctionCallersIos(samples, shown, 5)).not.toContain("not found");
+    });
     expect(inline).toContain("| 1 | Severe Hang | 00:12.345 | 650ms | 🔴 |");
-    expect(inline).toMatch(
-      /Severe Hang at 00:12\.345 \(650ms\):.*Likely caused by: `facebook::react::ReactInstance::ReactInstance\b/
-    );
+    expect(inline).toContain(`Likely caused by: \`${REACT_INSTANCE_LAMBDA}\``);
+    expect(inline).toContain(`via \`${leak.responsibleFrame}\``);
     expect(inline).toContain("`reportFile`");
+  });
+
+  const extraHotspots = [
+    hotspot(YOGA_ROUND, 3.2, [[YOGA_ROUND, ...JS_TAIL]]),
+    hotspot(COMMIT_UPDATES, 3.1, [[COMMIT_UPDATES, PERFORM_OPS, ...JS_TAIL]]),
+  ];
+  const hangs = [0, 1, 2, 3].map((i) => ({ ...hang, startTimeFormatted: `00:1${i}.000` }));
+
+  it.each([
+    ["the session was reloaded with profiler-load", null],
+    ["the report file cannot be written", join("missing", "native-profiler-x.trace")],
+  ])("returns the capped report inline when %s", async (_case, relativeTrace) => {
+    const trace = relativeTrace === null ? null : join(dir, relativeTrace);
+    const payload = iosPayload(trace, [...hotspots, ...extraHotspots, ...hangs]);
+    const result = await renderNativeProfilerReport({ payload, traceFile: trace });
+
+    expect(result.reportFile).toBeNull();
+    const hotspotSections = result.report.split("\n").filter((l) => l.startsWith("### `"));
+    expect(hotspotSections).toHaveLength(5);
+    expect(result.report).toContain("> ... and 2 more hotspot(s).");
+    expect(result.report.match(/— app call chains during this hang:/g)).toHaveLength(3);
+    expect(result.report).toContain("> ... and 1 more hang(s).");
+  });
+
+  it("keeps a hang's garbage collection overlap in its row on Android", async () => {
+    const jank: UiHang = {
+      type: "ui_hang",
+      platform: "android",
+      hangType: "Janky frame",
+      jankReason: "App Deadline Missed",
+      durationMs: 48,
+      startTimeFormatted: "00:03.210",
+      startNs: 3_210_000_000,
+      endNs: 3_258_000_000,
+      suspectedFunctions: [],
+      appCallChains: [],
+      stateBreakdown: [{ state: "S", blockedFunction: "futex_wait", durationMs: 30 }],
+      gcOverlapMs: 21.6,
+      severity: "YELLOW",
+    };
+    const payload = {
+      metadata: { traceFile, platform: "Android", timestamp: "2026-12-20T20:53:24Z" },
+      bottlenecks: [jank],
+    };
+    const result = await renderNativeProfilerReport({ payload, traceFile });
+    const file = await readFile(result.reportFile!, "utf8");
+
+    expect(file).toContain("— +22ms in GC");
+    expect(file).toContain("| 1 | Janky frame | App Deadline Missed | 00:03.210 | 48ms | 🟡 |");
+    expect(result.report).toContain(
+      "| 1 | Janky frame | App Deadline Missed | 00:03.210 | 48ms, +22ms in GC | 🟡 |"
+    );
+  });
+
+  it("returns the report file's text with no closing note when nothing was found", async () => {
+    const payload = iosPayload(traceFile, []);
+    const result = await renderNativeProfilerReport({ payload, traceFile });
+    const file = await readFile(result.reportFile!, "utf8");
+
+    expect(result.report).toBe(file);
+  });
+
+  it("points to the report file only for detail the summary leaves out", async () => {
+    const payload = iosPayload(traceFile, [leak]);
+    const result = await renderNativeProfilerReport({ payload, traceFile });
+    const file = await readFile(result.reportFile!, "utf8");
+
+    expect(result.report).toBe(
+      `${file}\n\n> Full report saved: 1 bottleneck(s) total, summary inline.`
+    );
   });
 });
