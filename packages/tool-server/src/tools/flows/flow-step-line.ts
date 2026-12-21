@@ -737,8 +737,10 @@ export function savedSentence(
 ): string {
   const { block, plan, device } = placement;
   const landed = landedSentence(saved, placement, tag);
-  const where =
-    device !== undefined && saved.position.at(1) === 1 ? `${landed}, a new device block` : landed;
+  // The first entry of its device block: a step that joined a when block
+  // there has a longer path.
+  const newBlock = device !== undefined && saved.position.length === 2 && saved.position[1] === 1;
+  const where = newBlock ? `${landed}, a new device block` : landed;
   if (!plan) {
     const list = placementList(saved.flow, block, device);
     const n = saved.position.at(-1)!;

@@ -229,6 +229,21 @@ describe("recording a multi-device test", () => {
     expect(parseFlow(await fs.readFile(file(), "utf8")).steps).toEqual([]);
   });
 
+  it("says a new device block only for the step that opened it", async () => {
+    const { registry } = mockRegistry();
+    await start({ device_map: { alice: ALICE, bob: BOB } });
+    const opened = await addStep(registry, ALICE, POKE, { when: "platform: android" });
+    expect(opened.message).toBe(
+      "Recorded step 1 of when block 1.1 (platform android) in device block 1 (alice), " +
+        "a new device block. It opened the block: its guard held."
+    );
+    const joined = await addStep(registry, ALICE, POKE, { when: "platform: android" });
+    expect(joined.message).toBe(
+      "Recorded step 2 of when block 1.1 (platform android) in device block 1 (alice). " +
+        "It joined the block without a guard check."
+    );
+  });
+
   it("puts a when block inside the device block, and one for another platform does not run", async () => {
     const { registry, pokes } = mockRegistry();
     await start({ device_map: { alice: ALICE, bob: BOB } });
