@@ -57,6 +57,8 @@ An error answer holds `error`, and `error_code` and `error_kind` when the tool s
 
 With `Accept: application/x-ndjson`, the tool-server sends a stream of JSON lines instead: a `progress` line for each progress event, then one `result` line with the fields above, or one `error` line. [The call](#the-call) says when the client asks for a stream.
 
+A `longRunning` tool can run longer than the 5 minutes that Node’s `fetch` waits for a byte, and longer than the read timeout of a proxy, 60 seconds in nginx. While such a tool runs, the tool-server sends an empty line every 30 seconds in a stream. A call without `Accept: application/x-ndjson` gets this stream too when it sends [`x-argent-late-stream: 1`](#the-x-argent-late-stream-header). A client skips empty lines.
+
 ## Request headers
 
 | Header                                                                         | Content                                                       |
@@ -69,6 +71,7 @@ With `Accept: application/x-ndjson`, the tool-server sends a stream of JSON line
 | [`x-argent-client-telemetry`](#the-x-argent-client-telemetry-header)           | The telemetry opt-out of the client                           |
 | [`x-argent-linked`](#the-x-argent-linked-header)                               | The call goes over a link                                     |
 | [`x-argent-e2e-dir`](#the-x-argent-e2e-dir-header)                             | The client writes recording files in `.argent/e2e/`           |
+| [`x-argent-late-stream`](#the-x-argent-late-stream-header)                     | The client also reads a stream in reply to a call without one |
 
 The tool-server accepts at most 16 KiB of request headers in total.
 
@@ -290,9 +293,9 @@ A tool file member has `role: "tool"`, and its `key` and `path` are the argument
 
 ## The call
 
-The client asks for a stream for each `e2e-execute` call, and for each call with a `members` field, also when the list is empty. It sends `Accept: application/x-ndjson` and `Accept-Encoding: identity`. Without a stream, the tool-server sends nothing until the E2E test ends. Node’s `fetch` closes the connection after 5 minutes without a byte. The tool-server sends the head of the response with the first progress line, when the first step ends. Thus an E2E test still fails when 5 minutes pass before its first step ends, or when one later step runs for 5 minutes or longer.
+The client asks for a stream for each `e2e-execute` call, and for each call with a `members` field, also when the list is empty. It sends `Accept: application/x-ndjson` and `Accept-Encoding: identity`. The tool-server sends a progress line after each step, and an empty line every 30 seconds while the E2E test runs. Thus a long step does not close the connection.
 
-The tool-server sends the stream with `Cache-Control: no-cache, no-transform` and `X-Accel-Buffering: no`. A proxy that holds the stream delays the progress lines, but the result does not change. The tool-server sends a progress line after each step. A proxy ends the response when no data arrives from the tool-server within its read timeout. The default is 60 seconds in nginx. Thus a step that runs longer than this timeout fails the call.
+The tool-server sends the stream with `Cache-Control: no-cache, no-transform` and `X-Accel-Buffering: no`. A proxy that holds the stream delays the progress lines, but the result does not change. A proxy ends the response when no data arrives from the tool-server within its read timeout. The default is 60 seconds in nginx. The empty line every 30 seconds keeps a stream within a read timeout longer than 30 seconds.
 
 The client sends a call with a `members` field only one time. When the connection closes before the result arrives, the client does not send the call again. The MCP server sets no timeout for this call. The error says that the tool may have run. For example, the client can report: `The connection to the tool-server closed before e2e-execute finished (fetch failed: other side closed). The tool may have run; check its effect before you run it again.`
 
@@ -392,6 +395,14 @@ To find the secret placeholders of the call for the [`x-argent-client-secrets` h
 ## The `x-argent-e2e-dir` header
 
 The client sends the header `x-argent-e2e-dir: 1` with each `POST /tools/<name>` call. The header tells the tool-server that the client writes recording files in `.argent/e2e/`. A client that is older than the rename writes recording files only in `.argent/flows/`. For a call without the header, `e2e-start-recording` puts a recording that the client keeps in `<project_root>/.argent/flows/<name>.yaml`. A recording that the tool-server writes stays in `.argent/e2e/`.
+
+## The `x-argent-late-stream` header
+
+The client sends the header `x-argent-late-stream: 1` with each `POST /tools/<name>` call of a `longRunning` tool. The header tells the tool-server that the client also reads a stream of JSON lines in reply to a call without `Accept: application/x-ndjson`.
+
+When the `longRunning` tool of such a call still runs after 30 seconds, the tool-server sends the head of a stream: status `200`, `Content-Type: application/x-ndjson`, `Cache-Control: no-cache, no-transform`, and `X-Accel-Buffering: no`. Then it sends an empty line every 30 seconds, and one `result` line or one `error` line at the end. An error after the head arrives in the `error` line, and the status stays `200`. A call that ends within 30 seconds gets the JSON answer with its status code.
+
+Without the header, a call without `Accept: application/x-ndjson` gets no byte until the tool ends. For a long tool, Node’s `fetch` closes the connection after 5 minutes, and nginx answers `504 Gateway Time-out` after 60 seconds by default. A client that is older than the header sends no header.
 
 ## The `x-argent-linked` header
 

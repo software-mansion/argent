@@ -21,6 +21,7 @@ import {
   CLIENT_SECRET_SOURCES_HEADER,
   type ClientSecrets,
   E2E_DIR_CLIENT_HEADER,
+  LATE_STREAM_HEADER,
   LINKED_CALL_HEADER,
   REUSE_SETTLED_TREE_HEADER,
   SESSION_HEADER,
@@ -120,6 +121,10 @@ const AUTO_SUPPRESS_MS = 30 * 60 * 1000; // 30 minutes
 // The caller's deadline clock starts before its request arrives, by the time
 // it takes to connect and send the request head.
 const CALLER_DEADLINE_SLACK_MS = 2_000;
+
+// Under the 60 s a default nginx waits for each read from the tool-server,
+// and the 300 s Node's fetch waits for each chunk of the reply.
+const REPLY_KEEP_ALIVE_MS = 30_000;
 
 const AUTH_TOKEN_ENV = "ARGENT_AUTH_TOKEN";
 const BEARER_PREFIX = "Bearer ";
@@ -398,6 +403,8 @@ interface HttpAppOptions {
     signal: FailureSignal,
     durationMs: number
   ) => void;
+  /** How often a long-running call's reply sends a keep-alive while its tool runs. */
+  replyKeepAliveMs?: number;
 }
 
 export interface HttpAppHandle {
@@ -1414,11 +1421,8 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
       // `result` (or in-band `error`) line. The gates above still answer with
       // plain-JSON status codes — streaming is committed to only once they pass.
       const wantsStream = Boolean(req.headers.accept?.includes("application/x-ndjson"));
-      const writeLine = (payload: unknown): void => {
-        res.write(`${JSON.stringify(payload)}\n`);
-        lastSentAt = performance.now();
-      };
-      if (wantsStream) {
+      let streaming = false;
+      const startStream = (): void => {
         // Every line must reach the client as soon as it is written.
         // `no-transform` asks intermediaries not to compress the stream, and
         // `X-Accel-Buffering: no` makes nginx pass each chunk through instead
@@ -1428,7 +1432,27 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
           "Cache-Control": "no-cache, no-transform",
           "X-Accel-Buffering": "no",
         });
-      }
+        streaming = true;
+      };
+      const writeLine = (payload: unknown): void => {
+        res.write(`${JSON.stringify(payload)}\n`);
+        lastSentAt = performance.now();
+      };
+      if (wantsStream) startStream();
+      // A client that sends the late-stream header also reads a stream in
+      // reply to a buffered call. Stream readers skip the empty lines.
+      const sendKeepAlive = (): void => {
+        if (!streaming) startStream();
+        res.write("\n");
+        lastSentAt = performance.now();
+      };
+      const keepsReplyAlive =
+        def.longRunning === true &&
+        (wantsStream || firstHeader(req.headers[LATE_STREAM_HEADER]) === "1");
+      const replyKeepAlive = keepsReplyAlive
+        ? setInterval(sendKeepAlive, options?.replyKeepAliveMs ?? REPLY_KEEP_ALIVE_MS)
+        : undefined;
+      res.once("close", () => clearInterval(replyKeepAlive));
 
       toolCallsInFlight++;
       const endCloudCall = startCloudCall(toolId, cloudTargets, parsedData);
@@ -1523,7 +1547,7 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
         // checks for an error (`argent run`'s exit status) still sees it.
         const failure = directCallFailure(name, data);
         const failurePayload = failure !== undefined ? { failure } : {};
-        if (wantsStream) {
+        if (streaming) {
           writeLine({
             event: "result",
             data,
@@ -1564,7 +1588,7 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
         // A failed call learns of a hand-over as a successful one does.
         const handOverNote = takeHandOverNote();
         const explain = (message: string): string => withNote(attribute(message), handOverNote);
-        if (wantsStream) {
+        if (streaming) {
           writeLine({
             event: "error",
             error: explain(streamErrorMessage(err)),
@@ -1655,6 +1679,7 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
         lastToolCallAt = Date.now();
         idleTimer.touch();
         if (keepAlive) clearInterval(keepAlive);
+        clearInterval(replyKeepAlive);
         releaseInvocationMeta?.();
         // Claiming or releasing a device does not use it, nor does a call on one that is not connected.
         endClaim?.(succeeded, result, !managesClaims && !deviceGone);
