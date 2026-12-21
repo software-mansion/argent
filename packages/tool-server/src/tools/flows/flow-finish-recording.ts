@@ -164,7 +164,7 @@ Returns the final \`e2eTestFile\`, \`savedTo\`, step summary, any \`fragmentShut
         (checksNothing(flow)
           ? ". No step checks anything, so a replay can pass even when the app shows a wrong result"
           : "") +
-        (ran ? `. ${fragmentShutdownNote(ran)}` : "") +
+        (ran ? `. ${fragmentShutdownNote(ran).replace(/\.$/, "")}` : "") +
         (notRun.length > 0
           ? `. ${notRun.length === 1 ? "1 when block" : `${notRun.length} when blocks`} did ` +
             `not run, since the guard names another platform than ` +

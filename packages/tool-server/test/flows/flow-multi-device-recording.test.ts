@@ -366,7 +366,9 @@ describe("recording a multi-device test", () => {
     expect(pokes()).toEqual([BOB]);
     // The finish runs no cleanup on a device another recording holds, and says so.
     const finished = await finish();
-    expect(finished.message).toMatch(/did not run the kept shutdown: of a fragment on bob/);
+    expect(finished.message).toMatch(
+      /did not run the kept shutdown: of a fragment on bob \(emulator-5556\), which the live recording "other" holds: undo what the fragment changed there with direct tool calls once it is free\. Released emulator-5554$/
+    );
     expect(pokes()).toEqual([BOB]);
     await finish("other");
   });
