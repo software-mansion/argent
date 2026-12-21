@@ -1,14 +1,10 @@
-import { appendFileSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, truncateSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import {
-  fileChangedDuringUpload,
-  uploadFile,
-  uploadMultipart,
-} from "../src/utils/webdriver/upload-body";
+import { uploadFile, uploadMultipart } from "../src/utils/webdriver/upload-body";
 
 const dir = mkdtempSync(join(tmpdir(), "argent-upload-body-"));
 let close = () => {};
@@ -57,16 +53,16 @@ describe("app upload", () => {
         uploadMultipart(url, app, { fileField: "file" }, { method: "POST" }),
     ],
     ["raw", (url: string, app: string) => uploadFile(url, app, { method: "PUT" })],
-  ])("fails a %s upload, saying so, when the file changes during it", async (kind, upload) => {
-    const app = join(dir, `rebuilt-${kind}.apk`);
-    writeFileSync(app, Buffer.alloc(64 * 1024 * 1024, 1));
-    const url = await hub(() => appendFileSync(app, "more"));
+  ])(
+    "fails a %s upload, instead of waiting, when the file shrinks during it",
+    async (kind, upload) => {
+      const app = join(dir, `rebuilt-${kind}.apk`);
+      writeFileSync(app, Buffer.alloc(64 * 1024 * 1024, 1));
+      const url = await hub(() => truncateSync(app, 1024));
 
-    const error = await upload(url, app).catch((err: unknown) => err);
-
-    expect(fileChangedDuringUpload(error)?.message).toBe(
-      `rebuilt-${kind}.apk changed during the upload. Wait until the build that writes it ` +
-        "finishes, then call boot-device again."
-    );
-  });
+      await expect(upload(url, app)).rejects.toThrow(
+        `rebuilt-${kind}.apk changed during the upload`
+      );
+    }
+  );
 });

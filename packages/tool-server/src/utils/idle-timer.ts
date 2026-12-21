@@ -6,14 +6,18 @@ interface IdleTimer {
   getLastActivityAt(): number;
 }
 
-export function createIdleTimer(timeoutMs: number, onIdle?: () => void): IdleTimer {
+export function createIdleTimer(
+  timeoutMs: number,
+  onIdle?: () => void,
+  isBusy: () => boolean = () => false
+): IdleTimer {
   let lastActivityAt = Date.now();
   let interval: ReturnType<typeof setInterval> | null = null;
 
   if (timeoutMs > 0 && onIdle) {
     const cb = onIdle;
     interval = setInterval(() => {
-      if (Date.now() - lastActivityAt >= timeoutMs) {
+      if (Date.now() - lastActivityAt >= timeoutMs && !isBusy()) {
         process.stderr.write(
           `[argent] No activity for ${Math.round(timeoutMs / 60_000)}min — shutting down\n`
         );

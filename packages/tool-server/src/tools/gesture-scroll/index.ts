@@ -5,8 +5,6 @@ import { assertChromiumWindowVisible } from "../../utils/chromium-visibility";
 import { resolveDevice } from "../../utils/device-info";
 import { macosAppServices, macosScroll, requireMacosApp } from "../../utils/macos-input";
 
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-
 interface Result {
   scrolled: boolean;
   timestampMs: number;
@@ -87,16 +85,32 @@ Returns \`{ scrolled: true, timestampMs }\`. Fails if CDP is unreachable<flag:ma
     const chromium = services.chromium as ChromiumCdpApi;
     await assertChromiumWindowVisible(chromium, "scroll");
     const vp = chromium.getViewport();
-    const totalDx = (params.deltaX ?? 0) * vp.width;
-    const totalDy = (params.deltaY ?? 0) * vp.height;
+    // Whole pixels, in total and per event: a page keeps the fraction of a wheel
+    // delta and adds it to its next scroll, so a fractional delta stops a pixel
+    // off depending on what was scrolled before. Split on the magnitude and sign
+    // each event: `Math.round` breaks half-pixel ties upward, so a split of the
+    // signed total leaves equal and opposite scrolls a pixel apart.
+    const signX = Math.sign(params.deltaX ?? 0);
+    const signY = Math.sign(params.deltaY ?? 0);
+    const totalDx = Math.round(Math.abs(params.deltaX ?? 0) * vp.width);
+    const totalDy = Math.round(Math.abs(params.deltaY ?? 0) * vp.height);
     const durationMs = params.durationMs ?? 300;
     // ~60fps chunks: one giant delta can skip virtualized-list rendering and
     // scroll-linked animations.
     const steps = Math.max(1, Math.round(durationMs / 16));
     const point = { x: params.x, y: params.y };
+    let sentDx = 0;
+    let sentDy = 0;
+    // No pause between events: a send resolves once the page has taken the event,
+    // which is a frame apart already. A longer gap lets a CSS scroll-snap
+    // animation start between two events and pull the offset, and the number of
+    // such gaps differed per run, so the scroll stopped a snap point apart.
     for (let i = 0; i < steps; i++) {
-      await chromium.server.sendWheel(point, totalDx / steps, totalDy / steps);
-      if (i < steps - 1) await sleep(16);
+      const dx = Math.round((totalDx * (i + 1)) / steps) - sentDx;
+      const dy = Math.round((totalDy * (i + 1)) / steps) - sentDy;
+      sentDx += dx;
+      sentDy += dy;
+      await chromium.server.sendWheel(point, signX * dx, signY * dy);
     }
     return { scrolled: true, timestampMs };
   },

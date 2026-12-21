@@ -15,7 +15,9 @@ You need macOS on Apple silicon or Linux, and an account in the [Argent Cloud da
 
 ## Set up with an AI agent <span className="recommended-badge">Recommended</span>
 
-Start your agent and paste this prompt. If your computer does not have the Argent Cloud CLI, the agent installs it. If you are not logged in, the agent opens a sign-in page in your browser, or gives you a link if no browser opens. Sign in to the dashboard. If the agent shows you a confirmation code, check that it matches the code on the dashboard. Then select your organization if asked and click **Allow** within 5 minutes after the sign-in page opens.
+Start your agent and paste this prompt. The agent installs the Argent Cloud CLI if necessary. For a new browser sign-in, the agent runs `login` in a terminal. You can open the link from the agent on any computer.
+
+Sign in to the dashboard. Check that the confirmation code matches the code from the agent. Select your organization if necessary. Click **Allow** within 10 minutes of the request.
 
 <Prompt label="Paste this prompt into your agent">
 
@@ -39,13 +41,7 @@ Argent includes the Argent Cloud CLI. Argent needs Node.js 22.18 or later, excep
 npx argent@latest init
 ```
 
-Check the CLI version:
-
-```bash
-argent cloud --version
-```
-
-If you already use Argent, run `argent update`. Argent releases before 0.38.0 do not have the `argent cloud` command.
+If you already use Argent, run `argent update`.
 
 If you do not use Argent, install the standalone CLI. Replace `argent cloud` with `argent-cloud` in each command on this page. See [Install without Argent](/docs/cloud/fundamentals/installation#install-argent-cloud).
 
@@ -58,7 +54,9 @@ argent cloud login
 argent cloud acquire --platform ios
 ```
 
-`login` opens the [Argent Cloud dashboard](https://dashboard.argent.swmansion.com/) in your browser. Sign in with your dashboard account. Click **Allow**. In CI or without a browser, log in with an API key. See [Log in with an API key](/docs/cloud/fundamentals/installation#log-in-with-an-api-key).
+For a new sign-in, enter a computer name or press Enter. If the browser does not open, open the link on any computer. Sign in to the dashboard. Check that the confirmation code matches the code in the terminal. Click **Allow** within 10 minutes of the request.
+
+In CI, log in with an API key. See [Log in with an API key](/docs/cloud/fundamentals/installation#log-in-with-an-api-key).
 
 `acquire` reserves a session for you and prints its ID:
 
@@ -99,15 +97,15 @@ argent cloud simctl io <UDID> screenshot shot.png
 
 To watch and control the simulator live, open [Viewer](https://dashboard.argent.swmansion.com/viewer) in the dashboard. See [Watch and control simulators in the browser](/docs/cloud/guides/watch-simulators).
 
-### Step 5: Log out
+### Step 5: Release the session
 
-Log out when you are done, so other users on your team can use the session:
+Release the session when you are done so other team members can use it.
 
 ```bash
-argent cloud logout
+argent cloud release
 ```
 
-The daemon releases the session after 15 minutes without a CLI command.
+The CLI keeps your saved sign-in. If you do not release the session, the daemon releases it after 15 minutes without a CLI command.
 
 ## Next steps
 
@@ -116,7 +114,7 @@ The daemon releases the session after 15 minutes without a CLI command.
     Stream app output, record the screen, and send push notifications and deep links.
   </Card>
   <Card href="/docs/cloud/integrations/argent" title="Integrations" icon="plug">
-    Connect Argent, Maestro, Appium, and GitHub Actions to the hosted simulators.
+    Connect Argent, Maestro, Appium, e2e, and GitHub Actions to the hosted simulators.
   </Card>
   <Card href="/docs/cloud/fundamentals/how-it-works" title="How it works" icon="network">
     Learn how simulator hosts, sessions, and tunnels fit together.

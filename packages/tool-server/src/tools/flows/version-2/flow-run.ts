@@ -35,7 +35,8 @@ import type {
 import {
   appIdForPlatform,
   appLaunchArgs,
-  authoringPlatform,
+  appLaunchUrl,
+  authoringPlatformOf,
   assertSafeFlowName,
   assertValidProjectRoot,
   blockSteps,
@@ -792,13 +793,13 @@ async function runLaunch(state: ExecState, app: Launch): Promise<DirectiveOutcom
 
   if (device.platform === "chromium") return runChromiumLaunch(state, app);
 
-  const bundleId = appIdForPlatform(app, device.platform);
+  const bundleId = appIdForPlatform(app, authoringPlatformOf(device));
   if (!bundleId) {
     // Name the platform the AUTHOR can write: "ios-remote" is not a launch-map
     // key, so quoting it would send the reader to a key the parser rejects.
     return {
       ok: false,
-      reason: `no app id declared for platform "${authoringPlatform(device.platform)}" — add a launch entry for it`,
+      reason: `no app id declared for platform "${authoringPlatformOf(device)}" — add a launch entry for it`,
     };
   }
   // The previous app is terminating and the new one has not started, so a
@@ -807,7 +808,8 @@ async function runLaunch(state: ExecState, app: Launch): Promise<DirectiveOutcom
   state.appStarted = true;
   // An `{ app, args }` entry's args reach only its own platform. A Mac app
   // declared without args gets none, not the arguments of its last start.
-  const key = authoringPlatform(device.platform);
+  const key = authoringPlatformOf(device);
+  const url = appLaunchUrl(app, device.platform);
   const launchArgs =
     key === "ios"
       ? appLaunchArgs(app, "ios")
@@ -820,6 +822,7 @@ async function runLaunch(state: ExecState, app: Launch): Promise<DirectiveOutcom
     restart = await invokeOnDevice(env, "restart-app", {
       bundleId,
       ...(launchArgs ? { launchArgs } : {}),
+      ...(url !== undefined ? { url } : {}),
     });
   } catch (err) {
     // A cancellation makes the sub-tool reject; that rejection is the abort,
@@ -2553,7 +2556,12 @@ async function execSteps(state: ExecState, steps: FlowStep[], scope: StepScope):
     if (typesSecret(step)) state.secret.typed = true;
     let leaf: typeof step;
     try {
-      leaf = resolveStepReferences(step, state.output.doc, scopeVars(state, scope));
+      leaf = resolveStepReferences(
+        step,
+        state.output.doc,
+        scopeVars(state, scope),
+        state.device?.platform
+      );
       if (typesSecret(leaf)) state.secret.typed = true;
     } catch (err) {
       if (!(err instanceof StepReferenceError)) throw err;
@@ -2799,7 +2807,12 @@ async function execWhenStep(
   const inner = childScope(scope);
   let step: typeof authored;
   try {
-    step = resolveStepReferences(authored, state.output.doc, scopeVars(state, scope));
+    step = resolveStepReferences(
+      authored,
+      state.output.doc,
+      scopeVars(state, scope),
+      state.device?.platform
+    );
   } catch (err) {
     if (!(err instanceof StepReferenceError)) throw err;
     pushReport(state, { ...unresolved, status: "error", reason: escapeInline(err.message) });
@@ -2817,11 +2830,11 @@ async function execWhenStep(
     label += `: ${escapeInline(check.reason)}`;
     met = check.ok;
   } else if (step.condition.kind === "platform") {
-    // A guard names an authoring platform ({@link authoringPlatform}): the
+    // A guard names an authoring platform ({@link authoringPlatformOf}): the
     // parser rejects "ios-remote" as a guard spelling, so without the fold
     // every iOS-only block would silently skip on a remote simulator.
     const guardEnv = deviceEnv(state);
-    const platform = authoringPlatform(guardEnv.device.platform);
+    const platform = authoringPlatformOf(guardEnv.device);
     met = platform === step.condition.platform;
   } else {
     const probe = await probeWhenCondition(deviceEnv(state), step.condition);
@@ -2934,7 +2947,8 @@ async function execRunStep(
   const unsetVar = fragmentUnsetVarProblem(
     fragment,
     target,
-    mergeScriptEnv(fileVars, state.runVars)
+    mergeScriptEnv(fileVars, state.runVars),
+    state.device?.platform
   );
   if (unsetVar) return fail(unsetVar);
 

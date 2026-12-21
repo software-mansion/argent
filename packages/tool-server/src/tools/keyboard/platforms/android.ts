@@ -8,7 +8,9 @@ import {
   injectAndroidNamedKey,
   injectAndroidText,
 } from "../../../utils/android-input";
+import { androidDevtoolsRef, type AndroidDevtoolsApi } from "../../../blueprints/android-devtools";
 import { fillAndroid } from "../../fill/android";
+import { textNotFocusedError } from "../not-focused";
 import type { KeyboardParams, KeyboardResult } from "../types";
 import { typeTv } from "./tv";
 
@@ -29,6 +31,66 @@ const APKSIM_INPUT: PhoneInput = {
   pressKey: (serial, name, repeat) => pressKeyOnApksim(serial, androidNamedKeycode(name), repeat),
 };
 
+const NODE_TAG = /<node\b[^>]*>/g;
+
+const WEB_VIEW = / class="android\.webkit\.WebView"/;
+// A Chromium browser's page is a FrameLayout with no resource id; its label is translated.
+const CHROMIUM_BROWSER = / resource-id="[^"]*:id\/compositor_view_holder"/;
+const CHROMIUM_PAGE = / resource-id="" class="android\.widget\.FrameLayout"/;
+
+/** The node tags of windows with input focus, or of every window when the dump does not say. */
+function focusedWindowTags(xml: string): string[] {
+  let inFocusedWindow = true;
+  return (xml.match(NODE_TAG) ?? []).filter((tag) => {
+    if (tag.includes(" window-focused=")) inFocusedWindow = tag.includes(' window-focused="true"');
+    return inFocusedWindow;
+  });
+}
+
+function showsFocusedInputOrPage(xml: string): boolean {
+  const tags = focusedWindowTags(xml);
+  const browser = tags.some((tag) => CHROMIUM_BROWSER.test(tag));
+  const takesKeys = (tag: string) =>
+    tag.includes(' editable="true"') || WEB_VIEW.test(tag) || (browser && CHROMIUM_PAGE.test(tag));
+  return tags.some((tag) => tag.includes(' focused="true"') && takesKeys(tag));
+}
+
+/**
+ * True only when the devtools helper answers that no text input has focus.
+ * The tree answers first: the helper's own check waits on a read-back when
+ * the field holds text, so it runs only when the tree shows no focused input.
+ * A focused web page counts as an input: Chromium may not have published its
+ * focused field to the helper yet, and a page can use keys as shortcuts.
+ */
+async function helperFindsNoFocus(registry: Registry, device: DeviceInfo): Promise<boolean> {
+  try {
+    const ref = androidDevtoolsRef(device);
+    const helper = await registry.resolveService<AndroidDevtoolsApi>(ref.urn, ref.options);
+    const { xml } = await helper.getHierarchy({ waitForIdleMs: 0, clearCache: true });
+    if (showsFocusedInputOrPage(xml)) return false;
+    return (await helper.setText("", { check: true })).focused === false;
+  } catch {
+    return false;
+  }
+}
+
+/** Mutable for tests only. */
+export const FOCUS_PROBE_TIMING = { budgetMs: 5_000 };
+
+/** As {@link helperFindsNoFocus}, answering false once the budget runs out. */
+async function nothingHasTextFocus(registry: Registry, device: DeviceInfo): Promise<boolean> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const outOfTime = new Promise<boolean>((resolve) => {
+    timer = setTimeout(() => resolve(false), FOCUS_PROBE_TIMING.budgetMs);
+    timer.unref?.();
+  });
+  try {
+    return await Promise.race([helperFindsNoFocus(registry, device), outOfTime]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function typeAndroidPhone(
   registry: Registry,
   device: DeviceInfo,
@@ -37,7 +99,11 @@ async function typeAndroidPhone(
   const input = (await isApksim(device.id)) ? APKSIM_INPUT : ADB_INPUT;
   // Validate text up front so un-typeable text does not clear the field before failing.
   if (params.text) assertTypeableAndroidText(params.text);
-  if (params.clear) await fillAndroid(registry, device, "");
+  if (params.clear) {
+    await fillAndroid(registry, device, "");
+  } else if (params.text && (await nothingHasTextFocus(registry, device))) {
+    throw textNotFocusedError("keyboard_text_not_focused_android");
+  }
   let keysPressed = 0;
   // `text` and `key` are at-most-one (rejected in ../index.ts), so at most one
   // branch runs and there is no ordering to get right.

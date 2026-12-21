@@ -63,7 +63,6 @@ import { getSkillText } from "./get-skill-text.js";
 import { showsSchemaKeywords } from "./keyword-facts.js";
 import { SERVER_INSTRUCTIONS } from "./instructions.js";
 import { getInstalledVersion } from "./installed-version.js";
-import { mergeCaptureNotes } from "./capture-notes.js";
 import { createToolCaller } from "./tool-caller.js";
 import { releaseOnExit } from "./release-on-exit.js";
 import { createCallLog } from "./call-log.js";
@@ -193,14 +192,8 @@ export async function startMcpServer(options: StartMcpServerOptions): Promise<vo
     extraHeaders: callerHeaders,
   });
 
-  /** A post-action capture call that keeps the note of its result in `notes`. */
-  function captureCall(notes: string[]): CaptureToolCall {
-    return async (name, args, signal) => {
-      const { result, note } = await callTool(name, args, { signal });
-      if (note) notes.push(note);
-      return result;
-    };
-  }
+  const callForCapture: CaptureToolCall = async (name, args, signal) =>
+    (await callTool(name, args, { signal })).result;
 
   async function logReadiness(toolName: string, settled: ScreenSettledResult): Promise<void> {
     if (!settled.readiness) return;
@@ -216,12 +209,11 @@ export async function startMcpServer(options: StartMcpServerOptions): Promise<vo
     udid: string,
     toolName: string,
     signal: AbortSignal,
-    notes: string[],
     reason?: AdaptiveScreenshotReason
   ): Promise<ContentBlock[]> {
     const t1 = Date.now();
     try {
-      const result = await captureCall(notes)("screenshot", { udid }, signal);
+      const { result } = await callTool("screenshot", { udid }, { signal });
       const blocks = await toMcpContent(result, "image", {
         toolsUrl: TOOLS_URL,
         authToken: AUTH_TOKEN,
@@ -284,7 +276,6 @@ export async function startMcpServer(options: StartMcpServerOptions): Promise<vo
     udid: string,
     toolName: string,
     signal: AbortSignal,
-    notes: string[],
     onOutcome?: (outcome: TreeCaptureOutcome) => void
   ): Promise<ContentBlock[]> {
     const t1 = Date.now();
@@ -294,7 +285,6 @@ export async function startMcpServer(options: StartMcpServerOptions): Promise<vo
         { udid },
         { signal, headers: { [REUSE_SETTLED_TREE_HEADER]: "1" } }
       );
-      if (d.note) notes.push(d.note);
       const tree = describedTree(d.result);
       const shown = tree === undefined ? undefined : trees.afterAction(udid, tree, toolName);
       onOutcome?.({
@@ -444,7 +434,6 @@ export async function startMcpServer(options: StartMcpServerOptions): Promise<vo
       }
 
       const udid = getUdidFromArgs(params.arguments);
-      const captureNotes: string[] = [];
       if (udid && autoScreenshotOn && canonicalToolId(params.name) === "screenshot") {
         // Only record when the image actually reached the agent (not
         // `includeImageInContext: false` or a failed fetch).
@@ -488,13 +477,7 @@ export async function startMcpServer(options: StartMcpServerOptions): Promise<vo
         // follow-up screen read the agent issues sees the post-action state.
         await logReadiness(
           params.name,
-          await awaitScreenSettled(
-            captureCall(captureNotes),
-            udid,
-            params.name,
-            signal,
-            captureTimeoutMs
-          )
+          await awaitScreenSettled(callForCapture, udid, params.name, signal, captureTimeoutMs)
         );
         content = [...content, { type: "text" as const, text: PROFILING_CAPTURE_SKIPPED_NOTE }];
       } else if (udid && (wantScreenshot || wantTree)) {
@@ -517,7 +500,7 @@ export async function startMcpServer(options: StartMcpServerOptions): Promise<vo
                   : "no-tree";
 
         const captured = await captureSettledScreen({
-          call: captureCall(captureNotes),
+          call: callForCapture,
           udid,
           toolName: params.name,
           signal,
@@ -529,14 +512,13 @@ export async function startMcpServer(options: StartMcpServerOptions): Promise<vo
                   udid,
                   params.name,
                   s,
-                  captureNotes,
                   screenshotDecision?.reason ?? defaultScreenshotReason()
                 );
               }
             : undefined,
           tree: wantTree
             ? (s) =>
-                captureTreeBlocks(udid, params.name, s, captureNotes, (outcome) => {
+                captureTreeBlocks(udid, params.name, s, (outcome) => {
                   treeOutcome = outcome;
                 })
             : undefined,
@@ -571,9 +553,8 @@ export async function startMcpServer(options: StartMcpServerOptions): Promise<vo
         content = [...content, ...captured];
       }
 
-      const shownNote = mergeCaptureNotes(note, captureNotes);
-      if (shownNote) {
-        content = [{ type: "text" as const, text: shownNote }, ...content];
+      if (note) {
+        content = [{ type: "text" as const, text: note }, ...content];
       }
       // The tool returned a failure instead of throwing it: a failed e2e test,
       // an unmet wait, a debugger with no connection. The result still holds

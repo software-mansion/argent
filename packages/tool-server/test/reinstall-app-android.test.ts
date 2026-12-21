@@ -26,6 +26,9 @@ const device = {
   // adb cannot be resolved, so no adb command runs.
   noAdb: false,
   apkPackage: "",
+  // `lib/<abi>/` directories of the APK, and `ro.product.cpu.abilist` of the device.
+  apkAbis: [] as string[],
+  abilist: "x86_64,arm64-v8a" as string | null,
   calls: [] as string[][],
 };
 
@@ -49,6 +52,10 @@ function fakeAdb(
   const [command, ...rest] = argv;
   const eol = device.legacy ? "\r\n" : "\n";
   if (command === "shell") {
+    if (rest[0] === "getprop ro.product.cpu.abilist") {
+      if (device.abilist === null) return failure(`shell ${rest[0]}`, "");
+      return { stdout: `${device.abilist}${eol}`, stderr: "" };
+    }
     const match = /^pm list packages (-u )?'(.+)'$/.exec(rest[0]!);
     if (!match) throw new Error(`unexpected shell command: ${rest[0]}`);
     const [, all, filter] = match;
@@ -111,6 +118,7 @@ vi.mock("node:child_process", async () => {
 
 vi.mock("../src/utils/apk-package", () => ({
   readApkPackageName: vi.fn(async () => device.apkPackage),
+  readApkNativeAbis: vi.fn(async () => device.apkAbis),
 }));
 
 vi.mock("../src/utils/android-binary", () => ({
@@ -168,7 +176,77 @@ beforeEach(() => {
   device.pmHangs = false;
   device.pmKilledAfter = undefined;
   device.noAdb = false;
+  device.apkAbis = [];
+  device.abilist = "x86_64,arm64-v8a";
   device.calls = [];
+});
+
+describe("reinstall-app on Android: the APK's native code", () => {
+  it("does not ask the device about an APK with no native code", async () => {
+    await expect(reinstall("com.example.app")).resolves.toEqual({
+      reinstalled: true,
+      bundleId: "com.example.app",
+    });
+    expect(device.calls.map((argv) => argv[0])).toEqual(["uninstall", "shell", "install"]);
+  });
+
+  it("installs an APK with the device's own ABI without a warning", async () => {
+    device.apkAbis = ["arm64-v8a", "x86_64"];
+
+    await expect(reinstall("com.example.app")).resolves.toEqual({
+      reinstalled: true,
+      bundleId: "com.example.app",
+    });
+  });
+
+  it("installs an ARM-only APK on an x86_64 emulator and warns about translation", async () => {
+    device.apkAbis = ["arm64-v8a", "armeabi-v7a"];
+
+    const result = await reinstall("com.example.app");
+
+    expect(result).toMatchObject({ reinstalled: true, bundleId: "com.example.app" });
+    expect(result.warning).toMatch(/no x86_64 native code.*arm64-v8a code through translation/);
+    expect(device.installed.has("com.example.app")).toBe(true);
+  });
+
+  it("does not call a 32-bit ARM app on a 64-bit ARM phone translated", async () => {
+    device.apkAbis = ["armeabi-v7a"];
+    device.abilist = "arm64-v8a,armeabi-v7a,armeabi";
+
+    await expect(reinstall("com.example.app")).resolves.toEqual({
+      reinstalled: true,
+      bundleId: "com.example.app",
+    });
+  });
+
+  it("refuses an APK with no ABI the device runs, before the uninstall", async () => {
+    device.installed.add("com.example.app");
+    device.apkAbis = ["x86_64"];
+    device.abilist = "arm64-v8a,armeabi-v7a,armeabi";
+
+    await expect(reinstall("com.example.app")).rejects.toThrow(
+      /native code for x86_64 only, and this device runs arm64-v8a, armeabi-v7a, armeabi.*Nothing was uninstalled/
+    );
+    expect(ran("uninstall")).toEqual([]);
+    expect(device.installed.has("com.example.app")).toBe(true);
+  });
+
+  it("installs without the check when the device does not give its ABIs", async () => {
+    device.apkAbis = ["arm64-v8a"];
+    device.abilist = null;
+
+    await expect(reinstall("com.example.app")).resolves.toEqual({
+      reinstalled: true,
+      bundleId: "com.example.app",
+    });
+  });
+
+  it("reads the ABI list of a device before API 24, which ends lines with \\r\\n", async () => {
+    device.apkAbis = ["arm64-v8a"];
+    device.legacy = true;
+
+    await expect(reinstall("com.example.app")).resolves.toHaveProperty("warning");
+  });
 });
 
 describe("reinstall-app on Android", () => {

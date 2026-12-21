@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Registry } from "@argent/registry";
-import { handleAlert, nonEmptyTree } from "../src/tools/alert/index";
+import { createAlertTool, handleAlert, nonEmptyTree } from "../src/tools/alert/index";
 import type { UiTree } from "../src/tools/ui-tree/index";
 import type { FoundAlert } from "../src/tools/alert/find-alert";
 
@@ -97,5 +97,10 @@ describe("handleAlert", () => {
     const result = await pending;
     expect(result.pressed).toBe("Cancel");
     expect(result).not.toHaveProperty("closed");
+  });
+
+  it("is hidden from MCP", () => {
+    const { registry } = fakeRegistry();
+    expect(createAlertTool(registry).hideFromMcp).toBe(true);
   });
 });

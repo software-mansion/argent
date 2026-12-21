@@ -21,6 +21,29 @@ import { sendCommand } from "../../utils/simulator-client";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
+// A swipe starts with one short step and a pause, so the scroll begins on the same
+// sample every run. Sent straight after the Down, the ramp's first samples reach the
+// app while the OS is still deciding who owns the touch, and the scroll loses the
+// travel up to whichever sample it begins on: one of two on an iOS simulator (a
+// momentum-free swipe stopped 250 or 297pt down, about evenly), a predicted position
+// on an Android RecyclerView or ScrollView (14 stops in 15 runs).
+//
+// The step is a distance from the touch-down point along the swipe, as a fraction of
+// the screen, because the tool has no point dimensions. It clears the scroll
+// threshold of both platforms (10pt, 8dp) on the short axis of a phone, so the
+// scroll begins on it.
+const START_STEP = 0.03;
+// The step goes out 40ms after the Down, counting the Down's own 16ms frame. That is
+// past the 20ms inside which Android predicts a position from the last two samples,
+// and before an iOS simulator decides who owns the touch, 50 to 100ms after the Down.
+// A step that came after that decision would begin the scroll at the threshold, a
+// different distance from the one it begins at when the decision comes after the step.
+const START_STEP_WAIT_MS = 24;
+// The ramp waits until that decision is made, 116ms after the Down.
+const START_STEP_PAUSE_MS = 76;
+// Travel under which a swipe keeps the plain ramp: the step would be most of it.
+const START_STEP_MIN_TRAVEL = 2 * START_STEP;
+
 // Ease-out exponent for a `momentum: false` swipe: cubic glides fast then
 // flattens over the final frames; a higher exponent would linger longer at rest.
 const MOMENTUM_FREE_EASE_EXPONENT = 3;
@@ -85,7 +108,7 @@ const zodSchema = z
         message: `durationMs must be at most ${MAX_DURATION_MS} (10s): every frame is a real 16ms sleep with the finger held down, so a larger value is that many milliseconds of wall clock spent holding a touch the device cannot shake off.`,
       })
       .optional()
-      .describe("Swipe duration in ms (default 300)."),
+      .describe("Travel time in ms (default 300), after a 100ms slow start."),
     momentum: z
       .boolean()
       .optional()
@@ -231,6 +254,13 @@ Physical iOS: an edge gesture (back-swipe) needs \`fromX: 0\` exactly; \`duratio
     // saturates at the platform's own ceiling rather than at anything invented
     // here. Flooring the count would only turn durationMs into a lie.
     const steps = Math.max(1, Math.round(duration / 16));
+    const vecX = params.toX - params.fromX;
+    const vecY = params.toY - params.fromY;
+    const travel = Math.hypot(vecX, vecY);
+    // Where the ramp takes over from the start step, as a share of the travel. The
+    // margin keeps a swipe of exactly the minimum on the plain ramp: 0.56 - 0.5 is
+    // 0.06000000000000005, where 0.5 - 0.44 is 0.06.
+    const rampFrom = travel > START_STEP_MIN_TRAVEL + 1e-9 ? START_STEP / travel : 0;
     // Last dispatched sample, so an abort can lift from where the finger is.
     let warning: string | undefined;
     let lastX = 0;
@@ -277,8 +307,11 @@ Physical iOS: an edge gesture (back-swipe) needs \`fromX: 0\` exactly; \`duratio
       // away, leaving the fast pre-hold velocity to fling, and a beyond-the-end
       // hold would run off-screen for a swipe that already finishes at an edge.
       const progress = momentumFree ? 1 - Math.pow(1 - t, MOMENTUM_FREE_EASE_EXPONENT) : t;
-      const x = params.fromX + (params.toX - params.fromX) * progress;
-      const y = params.fromY + (params.toY - params.fromY) * progress;
+      // The ramp covers what the start step left of the travel. The last sample is at 1
+      // exactly: `rampFrom + (1 - rampFrom)` can round to just under it.
+      const along = i === 0 ? 0 : i === steps ? 1 : rampFrom + (1 - rampFrom) * progress;
+      const x = params.fromX + vecX * along;
+      const y = params.fromY + vecY * along;
       const type = i === 0 ? "Down" : i === steps ? "Up" : "Move";
       // In the Up's own frame, with no added sleep, so the cadence is unchanged.
       if (type === "Up") {
@@ -304,6 +337,23 @@ Physical iOS: an edge gesture (back-swipe) needs \`fromX: 0\` exactly; \`duratio
       lastX = x;
       lastY = y;
       if (i < steps) await sleep(16);
+      if (type === "Down" && rampFrom > 0) {
+        await sleep(START_STEP_WAIT_MS);
+        // An abort lifts from the touch-down point, at the top of the next frame.
+        if (!ctx?.signal?.aborted) {
+          lastX = params.fromX + vecX * rampFrom;
+          lastY = params.fromY + vecY * rampFrom;
+          await sendCommand(api, {
+            cmd: "touch",
+            type: "Move",
+            x: lastX,
+            y: lastY,
+            second_x: null,
+            second_y: null,
+          });
+          await sleep(START_STEP_PAUSE_MS);
+        }
+      }
     }
 
     return { swiped: true, timestampMs, ...(warning !== undefined ? { warning } : {}) };

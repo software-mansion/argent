@@ -4,6 +4,13 @@
  * entry for a release in its version bump PR.
  */
 export const RELEASE_HIGHLIGHTS: Readonly<Record<string, readonly string[]>> = {
+  "0.39.0": [
+    "Argent E2E waits for overlays to disappear before tapping. If an overlay stays, the replay report names it.",
+    "Use `clear-app-data` to reset an app without reinstalling it and `biometrics` to test successful and failed biometric sign-ins.",
+    "Capture and filter native system logs on iOS simulators and Android devices with `device-logs-start` and `device-logs`.",
+    "Device claims now work across tool-servers. CLI and SDK sessions can use `claim-device` to wait for a busy device or keep it through idle periods.",
+    "For global installs, `argent init` now configures MCP and skills for all projects by default. Existing project configurations stay local.",
+  ],
   "0.38.0": [
     "Argent now includes the Argent Cloud client: run `argent cloud login` and other `argent cloud` commands without a separate install. `argent update` keeps the client current, and `argent doctor` checks it.",
     "Agents use less context: Argent skips screenshots of screens that did not change, prints a more compact element tree, and merges its 19 skills into 6. In our benchmark tasks, this sent about 60% fewer screenshots, a third less element tree text, and about 30% fewer cache-write tokens.",

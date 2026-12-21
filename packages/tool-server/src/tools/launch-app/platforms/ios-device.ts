@@ -10,10 +10,10 @@ import type { LaunchAppParams, LaunchAppResult } from "../types";
 
 /**
  * Latency bound for the post-launch signing probe. Resolution is the env var
- * or the process-memoized keychain detection, plus reading provisioning profiles
- * when the keychain holds several teams; a wedged `security` must not gate the
- * launch result, so a slow probe reports nothing and the next runner tool call
- * tells the full story.
+ * or the process-memoized keychain detection, plus reading Xcode's accounts and
+ * provisioning profiles when the keychain holds several teams; a wedged
+ * `security` or `defaults` must not gate the launch result, so a slow probe
+ * reports nothing and the next runner tool call tells the full story.
  */
 const SIGNING_PROBE_TIMEOUT_MS = 1_500;
 
@@ -60,6 +60,11 @@ export const iosDeviceImpl: PlatformImpl<
         `${params.bundleId} is system UI: it is always running and cannot take launch arguments.`
       );
     }
+    if (systemUi && params.url !== undefined) {
+      throw new InvalidToolInputError(
+        `${params.bundleId} is system UI and cannot receive a URL. Pass the app that handles it.`
+      );
+    }
 
     await ensureDeviceReady(params.udid);
 
@@ -67,8 +72,12 @@ export const iosDeviceImpl: PlatformImpl<
     // A plain launch only foregrounds an app that is already running, so the
     // arguments would be dropped. Terminate first to apply them.
     if (!systemUi) {
-      await (launchArgs
-        ? launchApp(params.udid, params.bundleId, { terminateExisting: true, args: launchArgs })
+      await (launchArgs || params.url !== undefined
+        ? launchApp(params.udid, params.bundleId, {
+            terminateExisting: launchArgs !== undefined,
+            payloadUrl: params.url,
+            args: launchArgs,
+          })
         : launchApp(params.udid, params.bundleId));
     }
 

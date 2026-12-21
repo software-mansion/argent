@@ -301,7 +301,7 @@ describe("flow-execute chromium boot", () => {
           e2e_test_file: flowFile,
           session: "a",
         })
-      ).rejects.toThrow(/in use by another Argent session/);
+      ).rejects.toThrow(/has been claimed by Argent session/);
       expect(killChromiumByPortAndWait).toHaveBeenCalledWith(12345, 4242);
     } finally {
       deviceClaims.release("b");

@@ -42,24 +42,25 @@ Example instructions:
 
 ## Catch regressions in E2E tests
 
-A `snapshot` step in an [Argent E2E](/docs/features/e2e) test compares the screen with a baseline image that you commit with the project. The step fails when the difference is above a small tolerance, so a CI job finds a visual regression before you merge.
+Use a snapshot in an [Argent E2E](/docs/features/e2e) test to check a screen or one element on every run. For example, ask the agent to check the layout of the order summary after checkout.
 
-1. Ask the agent to add the step: “Add a snapshot step to the checkout E2E test for the summary screen.”
-2. Bring the app to a known-good state. Run the E2E test with `--update-baselines` to write the baselines.
-3. Review the baselines and commit them.
-4. Run the E2E test in CI. With `--output`, Argent keeps the baseline, current, and diff images of each failed step.
+1. Record the snapshot when the app shows the expected result. Argent saves that image as the baseline.
+2. Review the baseline and commit it with the test.
+3. Replay the test in CI. A missing baseline or a difference above the tolerance fails the step.
 
-Argent keeps a baseline for each platform and screen size. A step can compare one element instead of the full screen. A missing baseline fails the step. The `snapshot` step compares pixels only, not text.
+Keep a separate check for the order total. A snapshot compares pixels. It cannot tell you whether the total is correct.
+
+After an intentional change, ask the agent to [update the baseline](/docs/reference/e2e-yaml#snapshots). Review the new image before you commit it.
 
 ## Get stable results
 
 - Make the screen stable before a comparison. Animation, a live clock, advertisements, or random data make the result noisy.
 - Compare screenshots from the same device model, in the same orientation. Argent compares only images of the same size.
-- On a phone, Argent ignores the status bar.
+- Argent ignores the top 6% of full-screen images except on Mac apps. When you check one element, Argent compares its entire image.
 
 ## Supported devices
 
-- The `snapshot` step works on each platform where Argent captures screenshots, Chromium and Vega included.
+- E2E snapshots work on [supported E2E targets](/docs/features/e2e#platform-support) that allow screenshots, including Chromium and Vega.
 - Comparisons by the agent work on iOS simulators, physical iPhones, Android, HarmonyOS, and [Mac apps](/docs/features/mac-apps). They are not available on Chromium, Vega, or remote iOS simulators. On an Apple TV simulator, the agent can compare saved screenshots only.
 
 See [Snapshots](/docs/reference/e2e-yaml#snapshots) for the step options and the baseline location, and [Screenshot comparisons](/docs/reference/tools#screenshot-comparisons) for the comparison result.
