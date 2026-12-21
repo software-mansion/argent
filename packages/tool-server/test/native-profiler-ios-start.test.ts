@@ -150,32 +150,4 @@ describe("startNativeProfilerIos", () => {
 
     expect(child.kill).toHaveBeenCalled();
   });
-
-  it("records all processes for a simulator that xctrace --device cannot find", async () => {
-    const instance = await session();
-    const api = instance.api as NativeProfilerSessionApi;
-    const sets = await import("../src/utils/ios-device-sets");
-    vi.mocked(sets.deviceSetForUdid).mockResolvedValueOnce("/tmp/AnotherSet");
-    const cp = await import("child_process");
-    vi.mocked(cp.execFileSync)
-      .mockReturnValueOnce("77\t0\tUIKitApplication:com.example.bluesky[1a2b][rb-legacy]\n")
-      .mockReturnValueOnce("<plist/>")
-      .mockReturnValueOnce(
-        JSON.stringify({
-          "com.example.bluesky": {
-            CFBundleExecutable: "Bluesky",
-            CFBundleIdentifier: "com.example.bluesky",
-            ApplicationType: "User",
-          },
-        })
-      );
-
-    await startNativeProfilerIos(api, startParams);
-
-    const args = vi.mocked(cp.spawn).mock.lastCall![1];
-    expect(args).toContain("--all-processes");
-    expect(args).not.toContain("--device");
-    expect(api.cpuFilterPid).toBe(77);
-    if (api.recordingTimeout) clearTimeout(api.recordingTimeout);
-  });
 });

@@ -27,7 +27,6 @@ import {
   type IosCaptureStrategy,
   type CaptureStrategyReason,
 } from "../../../../utils/ios-profiler/capture-strategy";
-import { allProcessesStrategy } from "../../../../utils/ios-profiler/capture-strategy/all-processes";
 import type { NativeProfilerAnalyzeResult } from "../../../../utils/ios-profiler/types";
 import { renderNativeProfilerReport } from "../../../../utils/ios-profiler/render";
 import { formatTraceFreshness } from "../../../../utils/profiler-shared/freshness";
@@ -443,7 +442,7 @@ export async function startNativeProfilerIos(
 ): Promise<{ status: "recording"; pid: number; traceFile: string }> {
   // Warm the UDID → device-set cache; the synchronous simctl helpers below read it
   // via simctlArgsForUdidSync and would otherwise target the wrong set.
-  const additionalDeviceSet = await deviceSetForUdid(params.device_id);
+  const deviceSet = await deviceSetForUdid(params.device_id);
 
   /**
    * `xctrace --device` resolves a CoreSimulator UDID, and the `ext:` prefix a
@@ -530,9 +529,8 @@ export async function startNativeProfilerIos(
     // On Xcode versions where `xctrace --device` works this is the device/attach path
     // (attaching by PID — immune to Xcode 26.5's display-name `--attach` matching); on
     // the 26.4 to 27.0 deadlock it is the host-wide --all-processes fallback,
-    // filtered to the app PID. See capture-strategy. `xctrace --device` also finds only
-    // simulators of the default device set.
-    strategy = additionalDeviceSet ? allProcessesStrategy : selectIosCaptureStrategy();
+    // filtered to the app PID. See capture-strategy.
+    strategy = selectIosCaptureStrategy(deviceSet);
     // The all-processes fallback isolates the app by PID, so it needs a live target.
     if (strategy.name === "all-processes" && detected.pid == null) {
       throw new FailureError(
