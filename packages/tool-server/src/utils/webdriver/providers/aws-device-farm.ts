@@ -22,7 +22,7 @@ import { sleepOrAbort } from "../../timing";
 import type { WebDriverProvider, WebDriverReservation } from "../provider";
 import { credentialsRejected } from "../sessions";
 import { uploadFile } from "../upload-body";
-import { hubFromUrl, type Capabilities, type WebDriverHub } from "../wire";
+import { hubFromUrl, networkReason, type Capabilities, type WebDriverHub } from "../wire";
 
 /** The only Region of Device Farm. */
 const REGION = "us-west-2";
@@ -69,7 +69,7 @@ function explained(err: unknown): never {
   if (CREDENTIAL_ERRORS.includes(err.name)) {
     throw credentialsRejected(awsDeviceFarmProvider, err.message, "devicefarm_credentials");
   }
-  throw failure(`AWS Device Farm: ${err.message}`);
+  throw failure(`AWS Device Farm: ${networkReason(err)}`);
 }
 
 /** Calls `check` until it returns a value. */
@@ -202,7 +202,7 @@ function reservationOf(arn: string): WebDriverReservation {
         .send(new StopRemoteAccessSessionCommand({ arn }))
         .catch((err: Error) => {
           throw new Error(
-            `${err.message.replace(/\.$/, "")}. To stop it now, run \`aws devicefarm stop-remote-access-session ` +
+            `${networkReason(err).replace(/\.$/, "")}. To stop it now, run \`aws devicefarm stop-remote-access-session ` +
               `--region ${REGION} --arn ${arn}\``,
             { cause: err }
           );
