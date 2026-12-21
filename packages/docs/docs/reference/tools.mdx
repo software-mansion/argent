@@ -1651,7 +1651,7 @@ For a test that drives two or more devices, pass `device_map` instead of `udid` 
 
 </details>
 
-The three `e2e-add-*` tools accept [`when` for optional steps](/docs/reference/e2e-yaml#record-optional-steps) and [`shutdown: true` for cleanup](/docs/reference/e2e-yaml#record-shutdown-steps). For cleanup, `stepCount` counts shutdown entries. The final summary gives that count in `shutdownSteps`. Check `fragmentShutdown` for cleanup that already ran.
+The three `e2e-add-*` tools accept [`when` for optional steps](/docs/reference/e2e-yaml#record-optional-steps) and [`shutdown: true` for cleanup](/docs/reference/e2e-yaml#record-shutdown-steps). For cleanup, `stepCount` counts shutdown steps. The final summary gives that count in `shutdownSteps`. Check `fragmentShutdown` for cleanup that already ran.
 
 Argent warns when it finds no checks. A script, nested test, or tool call can suppress the warning, even in an optional block or cleanup. Verify that a required step checks the expected result.
 

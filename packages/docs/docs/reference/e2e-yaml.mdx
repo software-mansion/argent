@@ -752,7 +752,7 @@ Argent ignores the top 6% of full-screen snapshots except on Mac apps. For a Mac
 - snapshot: { name: price-card, cropOn: { id: price-card }, maxMismatch: 0.2 }
 ```
 
-- **Recording.** When Argent saves the step, it writes or replaces the baseline. A later snapshot with the same name and crop in that recording compares against the first image. In a multi-device recording, Argent refuses a name that [another device used](#record-a-multi-device-test).
+- **Recording.** When Argent saves the step, it writes or replaces the baseline. A later snapshot with the same name and crop in that recording compares against the first image. In a multi-device recording, Argent refuses a name that [another device with the same platform and capture size used](#record-a-multi-device-test).
 - **Replay.** A missing baseline, a changed crop size, or a mismatch above `maxMismatch` fails the step. The limit is a percentage from 0 to 100. The default is 0.5%.
 - **Updates.** On a known good screen, run `argent e2e run team-favorite --update-baselines` or call `e2e-execute` with `updateBaselines: true`. Review the images, then replay without the option to verify them.
 
@@ -803,11 +803,11 @@ Pass the same `when` argument to consecutive `e2e-add-step`, `e2e-add-echo`, or 
 
 Argent checks the guard only when it opens the block. The second step joins the same block even after the tip disappears. Omit `when` to leave the block.
 
-If the initial condition is false, Argent saves nothing. Restore the state and record again. A guard for a different platform is the exception. Argent saves those steps without running them and reports them in `notRun` at finish.
+If the initial condition is false, Argent saves nothing. Restore the state and record again. A guard for a different platform is the exception. Argent saves those steps without running them and reports them in `notRun` at finish. In a multi-device recording, Argent refuses a guard for a platform that [`devices`](#multi-device-e2e-tests) does not give the device.
 
 ##### Nested blocks
 
-Pass guards from the outermost to the innermost, for example `"when": ["platform: ios", "visible: { text: Allow }"]`. Argent checks only new guards. Shorten the list to leave inner blocks. The maximum depth is 20.
+Pass guards from the outermost to the innermost, for example `"when": ["platform: ios", "visible: { text: Allow }"]`. Argent checks only new guards. Shorten the list to leave inner blocks. The maximum depth is 20, or 19 inside a `device` block.
 
 ### `device`
 

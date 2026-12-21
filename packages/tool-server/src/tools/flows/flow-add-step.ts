@@ -73,7 +73,7 @@ const zodSchema = z.object({
     .boolean()
     .optional()
     .describe(
-      "Append to the shutdown list and count its entries in stepCount. Pending fragment cleanup runs before the step."
+      "Append to the shutdown list and count its steps in stepCount. Pending fragment cleanup runs before the step."
     ),
   // The removed `command` form. Declared so the parse refuses them with this
   // guidance instead of stripping them and running nothing in their place.

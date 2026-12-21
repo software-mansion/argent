@@ -178,7 +178,7 @@ const zodSchema = z.object({
     .boolean()
     .optional()
     .describe(
-      "Save the script in the shutdown list. Pending fragment cleanup runs before the script. The script's output reaches only later shutdown steps. stepCount counts shutdown entries."
+      "Save the script in the shutdown list. Pending fragment cleanup runs before the script. The script's output reaches only later shutdown steps. stepCount counts shutdown steps."
     ),
   udid: z
     .string()

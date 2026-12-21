@@ -32,7 +32,7 @@ const zodSchema = z.object({
     .boolean()
     .optional()
     .describe(
-      "Save the message in the shutdown list. Pending fragment cleanup runs before it. stepCount counts shutdown entries."
+      "Save the message in the shutdown list. Pending fragment cleanup runs before it. stepCount counts shutdown steps."
     ),
   when: whenTagSchema,
   udid: z
