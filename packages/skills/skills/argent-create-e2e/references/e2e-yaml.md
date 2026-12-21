@@ -20,10 +20,26 @@ For a standalone test, record a leading `launch:`. Startup `system-settings`, ec
 - launch: com.example.notes
 - launch: { native: com.example.notes, chromium: ../../app }
 - launch: { ios: { app: com.example.notes, args: ["--demo"] }, android: com.example.notes }
+- launch: { native: { app: com.example.notes, url: "notes://note/{{var:noteId}}" } }
 - launch: { chromium: { path: ../../app, args: ["--enable-feature-flag"] } }
 ```
 
-Platform keys (`ios`, `android`, `chromium`, `vega`, `macos`) override `native`. Remote iOS simulators use `ios`. For a non-launcher Android activity, use `tool: restart-app` with `activity` in a fragment.
+Platform keys (`ios`, `android`, `chromium`, `vega`, `macos`) override the whole `native` entry. Remote iOS simulators use `ios`. For a non-launcher Android activity, use `tool: restart-app` with `activity` in a fragment.
+
+To test a deep link at startup, set `url` in `ios`, `android`, or `native`. Follow `launch` with `await` for an element unique to the destination screen.
+
+- Include a scheme. Use vars, script outputs, or `{{secret:NAME}}` only in `url`. Keep `app` and `args` literal.
+- Supply vars for the selected entry even if `argent e2e check` passes. It flags a missing URL var only when every entry needs it.
+- Use a local iOS/tvOS simulator, a physical iPhone, or Android except apksim. On Apple simulators, combine `args` and `url` only with a custom scheme and the Argent launch helper. Android targets the package directly, so the launch cannot verify App Links.
+
+To test a running app, `await` its initial screen, send the link with `tool: open-url` and `args: { url: "notes://note/42" }`, then `await` the destination.
+
+- Set `bundleId` to target an app for this link only. Physical iPhones require it for custom schemes.
+- For custom schemes without `bundleId`, Android and local Apple simulators try the app from the last `launch`, `tool: launch-app`, or `tool: restart-app`. Record fragments after launch.
+- The system chooses if no app was launched, the app was uninstalled, or it rejects the link. It also handles web links and, on Apple simulators, `sms` and `maps`.
+- On Apple simulators, the calling test's version governs routing, even in fragments. Versions 1 and 2 leave app selection to the system when you omit `bundleId`.
+
+On a local iOS simulator, a step can pass while an "Open in …?" prompt blocks the link. Version 3 reports a warning. Check the app name, then add `tap: { text: Open }` to open the link or `tap: { text: Cancel }` to cancel. If the link opens another app, switch to it with `tool: launch-app` before you check it.
 
 Chromium and Electron recordings attach to the booted window. Save its path and arguments for replay. Relative paths resolve from the YAML directory. On replay, a leading launch attaches to an explicit device or boots from the saved path. Later launches can start a fresh window. Keep app window dimensions consistent for snapshots.
 
@@ -45,13 +61,14 @@ Prefer explicit maps. All fields must match. A bare string (`tap: Save`) tries I
 - tap: { role: Switch, next: { text: Wi-Fi }, checked: false }
 - assert: { visible: { id: home-tab, selected: true } }
 - assert: { exists: { any: true, next: { id: heading } } }
+- tap: { text: Berlin Hauptbahnhof, index: 1 }
 ```
 
 `equals` matches the whole label or value, ignores case, and accepts vars. `Follow` excludes `Following`. A `matches` regex preserves case and whitespace and rejects vars.
 
 `within` finds a control inside a frame. `has` finds a frame containing a match. `after` matches followers in reading order. `next` picks the nearest matching follower, possibly in a later row. Use `within` to require the same row. Nest up to six scope keys per selector. Pair `any: true` with `within`, `after`, or `next`. Put `checked`, `selected`, or `disabled` inside the selector with a target. `checked: false` requires an explicitly unchecked control.
 
-Narrow ambiguous actions when recording. Replay ranks matches and can choose a different control. `visible` and `exists` accept any qualifying match. `hidden` requires no visible match. A `text` check reads the first visible match in reading order.
+Narrow ambiguous actions when recording. Replay ranks matches and can choose a different control. A refused action lists its matches from 0. If no ID, text, or scope tells them apart, add `index: <number>` to the map selector. `index` counts on-screen matches in reading order, one per place (a row and the label inside it count once), so it shifts after a scroll or a data change. A scroll stops at a different place from run to run, so after one, count from a unique element: `{ text: Value, after: { text: Section D }, index: 2 }`. It counts what is on screen now, so wait for the list to finish loading before using it. It can't go in a scope or a `scroll-to` target. On an action that matches one element, the recorder drops it with a warning. If the refusal lists a covered or hidden match inside the element the action would press, `index` can't help: use a scope or a role, or first `await` the covered match with a selector that doesn't match the larger element. Without `index`, `visible` and `exists` accept any qualifying match, `hidden` requires no visible match, and a `text` check reads the first visible match in reading order. With `index`, a check judges only the match at that position.
 
 The runner tree can include controls missing from `describe`. A covered control can satisfy `exists` and `hidden` together. On a cut tree, prove navigation with a visible destination control. Reduce what's on screen and repeat absence checks on a complete tree. Prefer IDs or full labels for targets and scopes.
 
@@ -70,7 +87,7 @@ Send one entry as a YAML string in `e2e-add-step.step`. The leading dash is opti
 
 | Directive                 | Example                                                                          | Use                                                                                |
 | ------------------------- | -------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------- |
-| `launch`                  | `launch: com.example.notes`                                                      | [Start the app](#file-shape-and-launch)                                            |
+| `launch`                  | `launch: com.example.notes`                                                      | [Start the app](#file-shape-and-launch), optionally with a deep link               |
 | `tap`                     | `tap: { on: { id: row }, times: 2 }`                                             | Double-tap or double-click. Use `on` with options.                                 |
 | `long-press`              | `long-press: { on: { id: note }, duration: 700 }`                                | Hold up to 10000 ms                                                                |
 | `swipe`                   | `swipe: { from: { id: note }, direction: left }`                                 | Finger travel. See [variants](#gesture-targets).                                   |
@@ -100,7 +117,7 @@ Send one entry as a YAML string in `e2e-add-step.step`. The leading dash is opti
 - scroll-to: { target: { id: end }, from: { x: 0.5, y: 0.75 } }
 ```
 
-Specify exactly one of `direction`, `by` (signed screen fractions), or `to`. `momentum: false` suppresses the fling. `swipe` takes 150 to 10000 ms and settles the UI around the gesture. Use `tool: gesture-swipe` for shorter touch gestures or to bypass settling. On Chromium and Mac, swipes drag and two-finger gestures fail. Verify the resulting state, especially if a point gesture warns that the tree was unavailable.
+Specify exactly one of `direction`, `by` (signed screen fractions), or `to`. `momentum: false` suppresses the fling, so a list moves the same distance on each run. `swipe` takes 150 to 10000 ms and settles the UI around the gesture. Use `tool: gesture-swipe` for shorter touch gestures or to bypass settling. On Chromium and Mac, swipes drag and two-finger gestures fail. Verify the resulting state, especially if a point gesture warns that the tree was unavailable.
 
 ### Replace text in a field
 

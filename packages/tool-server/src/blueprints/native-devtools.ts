@@ -351,6 +351,8 @@ const NATIVE_DEVTOOLS_PRECHECK_TOOLS = new Set([
   "native-devtools-status",
   "launch-app",
   "restart-app",
+  // With `bundleId` on a simulator: it can start the app.
+  "open-url",
 ]);
 
 const NATIVE_DEVTOOLS_BLOCK_STATUSES = new Set<NativeDevtoolsPrecheckBlock["status"]>([

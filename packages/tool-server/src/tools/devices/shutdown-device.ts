@@ -162,7 +162,8 @@ Returns \`{ shutDown: true }\`. Fails on physical devices.`,
       const result = remote
         ? await stopRemoteAdbDevice(params.udid)
         : await dispatch(services, params, ctx);
-      if (ctx?.session) deviceClaims.release(ctx.session, claimKey(params.udid));
+      if (ctx?.session)
+        deviceClaims.release(ctx.session, claimKey(params.udid), { keepHeld: !remote });
       return result;
     },
   };

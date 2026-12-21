@@ -18,7 +18,7 @@
 
 `describe`, `tv-remote` and `keyboard` descriptions cover the TV behaviour (focus view, remote keys and paths, text-only typing). Beyond them:
 
-- `launch-app` / `restart-app` / `reinstall-app` take the `bundleId` from the app manifest; without it, find it with `list-apps`.
+- `launch-app` / `restart-app` / `reinstall-app` take the `bundleId` from the app manifest; without it, find it with `list-apps` (not on Vega).
 
 ## Per-platform
 

@@ -35,6 +35,11 @@ export const READBACK_TIMING = {
   /** Budget to reach the ax-service; past it, typing goes on unchecked. */
   resolveMs: 1_500,
   /**
+   * Budget to reach the ax-service before typing text, to learn whether
+   * anything has focus. A first start takes a few seconds.
+   */
+  focusResolveMs: 5_000,
+  /**
    * Budget for each tree read. Before typing, past it the typing goes on
    * unchecked; after typing, the ax-service check decides.
    */
@@ -87,6 +92,41 @@ async function within<T>(ms: number, run: () => Promise<T>): Promise<T | undefin
   }
 }
 
+async function resolveAx(
+  registry: Registry,
+  device: DeviceInfo,
+  ms: number
+): Promise<AXServiceApi | undefined> {
+  return within(ms, async () => {
+    const ref = axServiceRef(device);
+    return registry.resolveService<AXServiceApi>(ref.urn, ref.options);
+  });
+}
+
+/**
+ * True only when the ax-service answers that the app has no first responder,
+ * so typed keys would go nowhere. A degraded ax-service (a simulator booted
+ * without boot-device) answers too, unless the app shows no children in its
+ * tree: then it cannot reach the app, and its check says "not focused" even
+ * over a focused field.
+ * Any node being edited counts: a degraded tree can leave out the element type
+ * of a web input.
+ * An ax-service that is missing or slow, or a tree read that gives up, answers
+ * false, and typing goes on as before.
+ */
+export async function nothingHasTextFocus(
+  registry: Registry,
+  device: DeviceInfo
+): Promise<boolean> {
+  const ax = await resolveAx(registry, device, READBACK_TIMING.focusResolveMs);
+  if (!ax) return false;
+  const nodes = (await within(READBACK_TIMING.treeMs, () => ax.tree()))?.nodes;
+  if (!nodes || nodes.some(isEditing)) return false;
+  if (ax.degraded && !nodes.some((node) => node.parentIndex === 0)) return false;
+  const answer = await within(READBACK_TIMING.checkMs, () => ax.fill("", { check: true }));
+  return answer?.focused === false;
+}
+
 /**
  * Types with `type` and, where the check means something, reads the field
  * back. Never fails on the check itself: a missing or unreadable ax-service
@@ -101,11 +141,8 @@ export async function typeWithReadback<T>(
 ): Promise<{ result: T; readback?: ReadbackOutcome }> {
   if (!text || FOCUS_MOVING.test(text)) return { result: await type() };
 
-  const ax = await within(READBACK_TIMING.resolveMs, async () => {
-    const ref = axServiceRef(device);
-    const api = await registry.resolveService<AXServiceApi>(ref.urn, ref.options);
-    return api.degraded ? undefined : api;
-  });
+  const resolved = await resolveAx(registry, device, READBACK_TIMING.resolveMs);
+  const ax = resolved?.degraded ? undefined : resolved;
   const readTree = async () =>
     ax ? (await within(READBACK_TIMING.treeMs, () => ax.tree()))?.nodes : undefined;
 
@@ -168,13 +205,15 @@ const TEXT_INPUT_TYPES = new Set([
   52 /* textView */,
 ]);
 
+function isEditing(node: AXTreeNode): boolean {
+  return node.traits?.includes("isEditing") ?? false;
+}
+
 /** The input that has keyboard focus. */
 function focusedInput(nodes: AXTreeNode[]): AXTreeNode | undefined {
   return nodes.find(
     (node) =>
-      node.traits?.includes("isEditing") &&
-      node.elementType !== undefined &&
-      TEXT_INPUT_TYPES.has(node.elementType)
+      isEditing(node) && node.elementType !== undefined && TEXT_INPUT_TYPES.has(node.elementType)
   );
 }
 

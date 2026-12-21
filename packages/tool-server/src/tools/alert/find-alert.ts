@@ -1,6 +1,13 @@
 import type { DescribeFrame } from "../describe/contract";
 import type { UiTree, UiTreeNode } from "../ui-tree/index";
-import { isSystemDialogWindow } from "../ui-tree/android";
+import {
+  isSystemDialogWindow,
+  TYPE_APPLICATION,
+  TYPE_SYSTEM,
+  type AndroidScreen,
+  type AndroidWindow,
+} from "../ui-tree/android";
+import { FULL_SCREEN, intersect } from "../ui-tree/ios";
 import { InvalidToolInputError } from "../../utils/capability";
 
 export interface AlertButton {
@@ -18,6 +25,8 @@ export interface FoundAlert {
   source: "system" | "app";
   /** Closes the dialog without pressing any of its buttons. */
   cancel?: AlertButton;
+  /** A popover that a tap outside it closes, where the keyboard leaves no point above or below it to tap. */
+  coveredOutside?: true;
 }
 
 export type AlertAction = "accept" | "dismiss";
@@ -33,11 +42,13 @@ const SCROLL_BAR_ROLE = "AXAdjustable";
 
 // An alert or a popover sits a few levels under its window, far above the app's content.
 const DIALOG_MAX_DEPTH = 5;
-const SCREEN_EDGE = 0.03;
+const SCREEN_EDGE = 0.015;
 
 // Keeps a tap outside a popover off the status bar and the home indicator.
 const OUTSIDE_TAP_MIN_Y = 0.12;
 const OUTSIDE_TAP_MAX_Y = 0.88;
+// Keeps it off the edge of the keyboard: where the popover meets the keyboard, a tap between them hits either.
+const OUTSIDE_TAP_KEYBOARD_GAP = 0.01;
 
 const BAR_TYPES = new Set(["NavigationBar", "TabBar"]);
 
@@ -161,20 +172,57 @@ function spans(frame: DescribeFrame, y: number): boolean {
   return y >= frame.y && y <= frame.y + frame.height;
 }
 
-function outsideTap(root: UiTreeNode, popover: UiTreeNode): AlertButton | undefined {
+function holdsScreen(frame: DescribeFrame): boolean {
+  return frame.x <= 0 && frame.y <= 0 && frame.x + frame.width >= 1 && frame.y + frame.height >= 1;
+}
+
+/**
+ * The top edge of what the app draws in the windows in front of the popover's
+ * window: the keyboard, with its predictions bar and the app's input accessory,
+ * docked at the bottom. A tap there or below lands on them, not on the region
+ * that closes the popover. Their windows and some containers hold the whole
+ * screen and draw nothing of their own. A frame counts only within its
+ * ancestors' frames: a container in the predictions bar reaches far above the
+ * bar. 1 when nothing is in front.
+ */
+function frontTop(root: UiTreeNode, popover: UiTreeNode): number {
+  const own = root.children.findIndex((window) => findNode([window], (node) => node === popover));
+  if (own < 0) return 1;
+  let top = 1;
+  const walk = (node: UiTreeNode, clip: DescribeFrame): void => {
+    const frame = visibleFrame(node);
+    const shown = frame ? intersect(frame, clip) : clip;
+    if (!shown) return;
+    if (frame && !holdsScreen(shown)) top = Math.min(top, shown.y);
+    for (const child of node.children) walk(child, shown);
+  };
+  for (const window of root.children.slice(own + 1)) walk(window, FULL_SCREEN);
+  return top;
+}
+
+function outsideTap(
+  root: UiTreeNode,
+  popover: UiTreeNode
+): Pick<FoundAlert, "cancel" | "coveredOutside"> {
   const frame = popover.frame;
-  if (!frame || !findNode([root], (node) => node.identifier === DISMISS_REGION_ID)) {
-    return undefined;
-  }
+  if (!frame || !findNode([root], (node) => node.identifier === DISMISS_REGION_ID)) return {};
+  const front = frontTop(root, popover);
   const bottom = frame.y + frame.height;
   const above = frame.y / 2;
-  const below = (bottom + 1) / 2;
+  const below = (bottom + front) / 2;
   const bars = barFrames(root);
-  const y = (frame.y >= 1 - bottom ? [above, below] : [below, above])
+  const y = (frame.y >= front - bottom ? [above, below] : [below, above])
     .map((middle) => Math.min(OUTSIDE_TAP_MAX_Y, Math.max(OUTSIDE_TAP_MIN_Y, middle)))
-    .find((y) => !spans(frame, y) && !bars.some((bar) => spans(bar, y)));
-  if (y === undefined) return undefined;
-  return { label: "outside the popover", frame: { x: 0.5, y, width: 0, height: 0 } };
+    .find(
+      (y) =>
+        y <= front - OUTSIDE_TAP_KEYBOARD_GAP &&
+        !spans(frame, y) &&
+        !bars.some((bar) => spans(bar, y))
+    );
+  // With nothing in front, the popover itself or the bars take both points: no
+  // keyboard to blame, so dismiss falls back to the buttons as for any dialog.
+  if (y === undefined) return front < 1 ? { coveredOutside: true } : {};
+  return { cancel: { label: "outside the popover", frame: { x: 0.5, y, width: 0, height: 0 } } };
 }
 
 /** The subtrees after the last covered node: what the accessibility service found covering the app. */
@@ -205,8 +253,7 @@ function dialogIn(root: UiTreeNode): FoundAlert | undefined {
   const dialog = findDialog(root);
   const alert = dialog && toAlert([dialog.node], sourceOf(root));
   if (!dialog || !alert) return undefined;
-  const cancel = dialog.popover && outsideTap(root, dialog.popover);
-  return cancel ? { ...alert, cancel } : alert;
+  return dialog.popover ? { ...alert, ...outsideTap(root, dialog.popover) } : alert;
 }
 
 /**
@@ -244,6 +291,7 @@ const ANDROID_DIALOG_IDS = new Set([
 ]);
 
 const ANDROID_DIALOG_PANEL_ID = /:id\/(alertTitle|select_dialog_listview)$/;
+const ANDROID_LIST_ID = /:id\/select_dialog_listview$/;
 const ANDROID_PROGRESS_ID = "android:id/progress";
 
 const ANDROID_BACK_KEY: AlertButton = {
@@ -271,26 +319,84 @@ function holdsPanelId(root: UiTreeNode): boolean {
   return inset && holdsId(root, (id) => ANDROID_DIALOG_PANEL_ID.test(id));
 }
 
+const ANDROID_SYSTEM_UI = "com.android.systemui";
+const ANDROID_CONTENT_ID = "android:id/content";
+
+/** SystemUI opens a dialog from a Quick Settings tile in a full-screen window, with the dialog inset inside it. */
+function holdsSystemUiDialog(root: UiTreeNode): boolean {
+  if (root.bundleId !== ANDROID_SYSTEM_UI) return false;
+  const content = findNode([root], (n) => n.identifier === ANDROID_CONTENT_ID);
+  return dialogShaped(content?.frame);
+}
+
+function isSystemDialogRoot(bundleId: string, root: UiTreeNode): boolean {
+  return isSystemDialogWindow(bundleId, root.frame) || holdsSystemUiDialog(root);
+}
+
 /** A window that floats in the middle of the screen: it neither starts at the top nor ends at the bottom. */
 function floats(frame: DescribeFrame | undefined): boolean {
   return !!frame && frame.y > 0.1 && frame.y + frame.height < 0.9;
 }
 
 /**
- * The dialog on Android: the topmost window that is a system dialog, holds the
- * ids of an AlertDialog or a permission prompt, or floats mid-screen with a button,
- * or a list or progress dialog without buttons. Back dismisses all but the floating
- * windows without dialog ids. Roots are in z-order, topmost first.
+ * A dialog takes input focus; the volume panel, a floating player, or a popup does not.
+ * A system window counts only when the helper reports its focus, as older helpers do not.
  */
-export function findAndroidAlert(tree: UiTree): FoundAlert | undefined {
-  for (const root of tree.roots) {
+function takesFocus(window: AndroidWindow | undefined): boolean {
+  return window?.type === TYPE_SYSTEM ? window.focused === true : window?.focused !== false;
+}
+
+function isSystemDialog(root: UiTreeNode, window: AndroidWindow | undefined): boolean {
+  const bundleId = root.bundleId;
+  if (!bundleId) return false;
+  switch (window?.type) {
+    case undefined:
+    case TYPE_APPLICATION:
+      return isSystemDialogRoot(bundleId, root);
+    case TYPE_SYSTEM:
+      return bundleId === "android" || (takesFocus(window) && isSystemDialogRoot(bundleId, root));
+    default:
+      return false;
+  }
+}
+
+/** An app or system window that the helper does not report unfocused: not a keyboard or an overlay. */
+function mayHoldDialog(window: AndroidWindow | undefined): boolean {
+  switch (window?.type) {
+    case undefined:
+    case TYPE_APPLICATION:
+      return true;
+    case TYPE_SYSTEM:
+      return window.focused !== false;
+    default:
+      return false;
+  }
+}
+
+function floatingDialog(root: UiTreeNode, window: AndroidWindow | undefined): boolean {
+  return floats(root.frame) && takesFocus(window);
+}
+
+/**
+ * The dialog on Android: the topmost window that is a system dialog, holds the
+ * ids of an AlertDialog or a permission prompt, or floats mid-screen with input
+ * focus and a button, or a list or progress dialog without buttons. Back dismisses
+ * all but the floating windows without dialog ids. Roots are in z-order, topmost first.
+ */
+export function findAndroidAlert({ tree, windows }: AndroidScreen): FoundAlert | undefined {
+  for (const [i, root] of tree.roots.entries()) {
     if (root.covered) continue;
-    const system = !!root.bundleId && isSystemDialogWindow(root.bundleId, root.frame);
+    const window = windows[i];
+    const system = isSystemDialog(root, window);
+    if (!system && !mayHoldDialog(window)) continue;
     const dialog = system || holdsId(root, isDialogId) || holdsPanelId(root);
-    if (!dialog && !floats(root.frame)) continue;
+    if (!dialog && !floatingDialog(root, window)) continue;
     const source = system ? "system" : "app";
     const alert = withAndroidTexts(readAlert([root], source), root);
-    if (alert.buttons.length > 0) return dialog ? { ...alert, cancel: ANDROID_BACK_KEY } : alert;
+    if (alert.buttons.length > 0) {
+      const buttons = [...listChoices(root, { checkable: false }), ...alert.buttons];
+      return dialog ? { ...alert, buttons, cancel: ANDROID_BACK_KEY } : { ...alert, buttons };
+    }
     if (holdsId(root, isButtonlessDialogId)) return buttonlessDialog(root, source);
   }
   return undefined;
@@ -304,6 +410,32 @@ function labelOf(root: UiTreeNode, test: (id: string) => boolean): string | unde
   return node && readable(node.label);
 }
 
+/** A row of a single-choice or multi-choice list: it holds a radio button or a check box. */
+function isCheckable(row: UiTreeNode): boolean {
+  return Boolean(findNode([row], (n) => n.checked !== undefined));
+}
+
+/**
+ * The rows of a list dialog. Tapping a row of a setItems list answers the
+ * dialog, as an iOS action sheet's buttons do, so the rows count as its buttons.
+ * With `checkable: false`, the rows of a single-choice or multi-choice list are
+ * left out: in a dialog with buttons they are form state, and a button answers.
+ */
+function listChoices(root: UiTreeNode, { checkable }: { checkable: boolean }): AlertButton[] {
+  const list = findNode(
+    [root],
+    (n) => n.identifier !== undefined && ANDROID_LIST_ID.test(n.identifier)
+  );
+  return (list?.children ?? []).flatMap((row) => {
+    // A row that is already a Button was collected into `alert.buttons`.
+    if (row.covered || isButton(row)) return [];
+    const frame = visibleFrame(row);
+    const label = readable(row.label) ?? collect([row]).texts[0];
+    if (!frame || !label || (!checkable && isCheckable(row))) return [];
+    return [{ label, frame, ...(row.disabled ? { disabled: true } : {}) }];
+  });
+}
+
 /** Only the texts with dialog ids: the other texts are list choices or a changing percentage. */
 function buttonlessDialog(root: UiTreeNode, source: FoundAlert["source"]): FoundAlert {
   const texts = [
@@ -314,7 +446,7 @@ function buttonlessDialog(root: UiTreeNode, source: FoundAlert["source"]): Found
   return {
     ...(title !== undefined ? { title } : {}),
     ...(message !== undefined ? { message } : {}),
-    buttons: [],
+    buttons: listChoices(root, { checkable: true }),
     source,
     cancel: ANDROID_BACK_KEY,
   };
@@ -348,7 +480,6 @@ const PREFERRED: Record<AlertAction, { ids: RegExp[]; labels: string[] }> = {
       /:id\/permission_allow_foreground_only_button$/,
       /:id\/permission_allow_button$/,
       /:id\/permission_allow_all_button$/,
-      /^android:id\/button1$/,
     ],
     labels: [
       "allow while using app",
@@ -368,7 +499,7 @@ const PREFERRED: Record<AlertAction, { ids: RegExp[]; labels: string[] }> = {
     ids: [
       /:id\/permission_deny_button$/,
       /:id\/permission_deny_and_dont_ask_again_button$/,
-      /^android:id\/button2$/,
+      /^android:id\/aerr_wait$/,
     ],
     labels: [
       "don't allow",
@@ -386,6 +517,19 @@ const PREFERRED: Record<AlertAction, { ids: RegExp[]; labels: string[] }> = {
 
 const ACKNOWLEDGE_LABELS = ["ok", "okay", "got it", "done"];
 
+const ANDROID_POSITIVE_ID = "android:id/button1";
+
+const DECLINE_LABELS = new Set([
+  ...PREFERRED.dismiss.labels,
+  "no thanks",
+  "no, thanks",
+  "decline",
+  "skip",
+  "keep",
+  "keep editing",
+  "stay",
+]);
+
 function buttonList(alert: FoundAlert): string {
   return alert.buttons.length > 0 ? alert.buttons.map((b) => `"${b.label}"`).join(", ") : "none";
 }
@@ -398,7 +542,9 @@ function assertEnabled(button: AlertButton): AlertButton {
 }
 
 function tapsOutsidePopover(alert: FoundAlert): boolean {
-  return alert.cancel !== undefined && alert.cancel.key === undefined;
+  return (
+    alert.coveredOutside === true || (alert.cancel !== undefined && alert.cancel.key === undefined)
+  );
 }
 
 function onlyButton(alert: FoundAlert, action: AlertAction): AlertButton | undefined {
@@ -408,6 +554,11 @@ function onlyButton(alert: FoundAlert, action: AlertAction): AlertButton | undef
   return !tapsOutsidePopover(alert) && ACKNOWLEDGE_LABELS.includes(normalize(only.label))
     ? only
     : undefined;
+}
+
+function androidPositive(alert: FoundAlert): AlertButton | undefined {
+  const button = alert.buttons.find((b) => b.identifier === ANDROID_POSITIVE_ID);
+  return button && !DECLINE_LABELS.has(normalize(button.label)) ? button : undefined;
 }
 
 export function pickButton(alert: FoundAlert, action: AlertAction): AlertButton {
@@ -422,7 +573,14 @@ export function pickButton(alert: FoundAlert, action: AlertAction): AlertButton 
     const match = alert.buttons.find((b) => normalize(b.label) === label);
     if (match) return assertEnabled(match);
   }
+  const positive = action === "accept" ? androidPositive(alert) : undefined;
+  if (positive) return assertEnabled(positive);
   if (action === "dismiss" && alert.cancel) return alert.cancel;
+  if (action === "dismiss" && alert.coveredOutside) {
+    throw new InvalidToolInputError(
+      `Nothing was tapped: the keyboard and the bars leave no point above or below the popover to tap. Hide the keyboard and call alert again, or use action "press" with one of the buttons: ${buttonList(alert)}.`
+    );
+  }
   const next = alert.buttons.length > 0 ? ' Use action "press" with one of them.' : "";
   throw new InvalidToolInputError(
     `No button of the alert reads as "${action}". Buttons: ${buttonList(alert)}.${next}`

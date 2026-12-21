@@ -71,18 +71,28 @@ If you do not set `ARGENT_IOS_TEAM_ID`, the tool-server selects a team from
 the Apple Development and legacy iPhone Developer certificates in the Mac’s
 keychain:
 
-1. If any detected team has a current provisioning profile that lists the
+1. If any detected team is signed into Xcode (Xcode > Settings > Accounts),
+   it considers only those teams, since automatic signing cannot provision
+   the runner under another.
+2. If any team it considers has a current provisioning profile that lists the
    phone, the tool-server selects the team with the newest development
    certificate among those teams.
-2. Otherwise, it selects the team with the newest development certificate
-   overall.
-3. If it finds no certificate, sign in to Xcode and create one under
+3. Otherwise, it selects the team with the newest development certificate
+   among the teams it considers.
+4. If it finds no certificate, sign in to Xcode and create one under
    Manage Certificates > + > Apple Development. Then retry the build.
 
 The tool-server caches detected signing teams for the life of the process.
 If the keychain lookup fails or finds no team, the next selection reads the
-keychain again. You can retry without restarting the tool-server. It checks provisioning profiles each time it selects a team, so the
-selection can change after a build registers the phone.
+keychain again. You can retry without restarting the tool-server. Once it has
+found teams, it sees a certificate added later only after a restart.
+
+Xcode’s accounts are read only when the keychain holds more than one team.
+Provisioning profiles are read only for a given phone, and only when more than
+one team remains after the Xcode account check. Both are read again each time
+the tool-server selects a team, so the selection can change after a build
+registers the phone, or after you sign in to Xcode with an Apple ID whose
+certificate the keychain already holds.
 
 **Signing and device setup.** Sign in to Xcode so automatic signing can create
 a provisioning profile. The project has placeholder bundle IDs and no fixed

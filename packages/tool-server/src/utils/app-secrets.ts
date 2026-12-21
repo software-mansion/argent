@@ -24,7 +24,7 @@ type AppSecret = { name: string; value: string };
  * of a secrets file does not bring back a value already in a field. Read fresh
  * on each call, so an edited secrets file applies to the next one.
  */
-export function appSecrets(ctx?: ToolContext): AppSecret[] {
+export function appSecrets(ctx?: Pick<ToolContext, "clientSecrets">): AppSecret[] {
   const secrets: AppSecret[] = [];
   for (const [name, value] of ctx?.clientSecrets ?? []) secrets.push({ name, value });
   for (const source of secretSources()) {
@@ -50,7 +50,7 @@ export function appRedactorOf(secrets: readonly AppSecret[]): SecretRedactor {
 }
 
 /** A fresh redactor for `appSecrets(ctx)`. */
-export function appSecretRedactor(ctx?: ToolContext): SecretRedactor {
+export function appSecretRedactor(ctx?: Pick<ToolContext, "clientSecrets">): SecretRedactor {
   return appRedactorOf(appSecrets(ctx));
 }
 
