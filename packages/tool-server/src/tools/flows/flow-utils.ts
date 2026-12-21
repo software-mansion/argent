@@ -3990,6 +3990,13 @@ function parseDeviceStep(
 /** A name in `devices:`. */
 const DEVICE_NAME = /^[A-Za-z][A-Za-z0-9_-]*$/;
 
+/** What is wrong with `name` as a name in `devices:`, or undefined. */
+export function deviceNameProblem(name: string): string | undefined {
+  return DEVICE_NAME.test(name)
+    ? undefined
+    : `device name ${JSON.stringify(name)} must start with a letter and hold only letters, digits, _, and -`;
+}
+
 function deviceFileError(detail: string, stage = "flow_file_validate"): FailureError {
   return new FailureError(`Invalid e2e test file: ${detail}`, {
     error_code: FAILURE_CODES.FLOW_FILE_INVALID,
@@ -4016,12 +4023,8 @@ function parseDevices(raw: unknown): Record<string, FlowRequires> {
     );
   }
   for (const [name, value] of entries) {
-    if (!DEVICE_NAME.test(name)) {
-      throw deviceFileError(
-        `device name ${JSON.stringify(name)} must start with a letter and hold only letters, digits, _, and -`,
-        "flow_file_parse"
-      );
-    }
+    const problem = deviceNameProblem(name);
+    if (problem) throw deviceFileError(problem, "flow_file_parse");
     // `{}` and an empty value accept any device, as a file without `requires` does.
     const empty =
       value === null ||

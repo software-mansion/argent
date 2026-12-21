@@ -290,7 +290,7 @@ describe("recording a multi-device test", () => {
     [
       "a bad name",
       { device_map: { "alice": ALICE, "2bob": BOB } },
-      /device name "2bob" must start/,
+      /^device_map device name "2bob" must start/,
     ],
   ])("refuses %s before the file changes", async (_label, params, pattern) => {
     expect((await refusal(start(params))).message).toMatch(pattern);

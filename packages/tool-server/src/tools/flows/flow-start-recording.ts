@@ -18,7 +18,7 @@ import {
   clientFileDirective,
   flowVarsProblem,
   nameRecordSchema,
-  parseFlow,
+  deviceNameProblem,
   parseRequires,
   recordingDevices,
   RUNTIME_KINDS,
@@ -200,8 +200,6 @@ Returns \`e2eTestFile\`, \`savedTo\`, and any restart or cleanup details. Fails 
     };
     validateFlow(flow);
     const flowFile = serializeFlow(flow);
-    // The parse checks the names of `devices:`.
-    if (named) parseFlow(flowFile);
     const devices: DeviceInfo[] = named
       ? named.map((d) => d.device)
       : [resolveNamedFlowDevice(params.udid!)];
@@ -412,6 +410,10 @@ async function namedDevices(params: {
     throw new InvalidToolInputError(
       "requires does not apply with device_map: the recording saves the platform and runtime kind of each device under devices."
     );
+  }
+  for (const [name] of entries) {
+    const problem = deviceNameProblem(name);
+    if (problem) throw new InvalidToolInputError(`device_map ${problem}.`);
   }
   const named = entries.map(([name, id]) => ({ name, device: resolveNamedFlowDevice(id) }));
   const byKey = new Map<string, string>();
