@@ -18,8 +18,9 @@ import { sleepOrAbort } from "../../utils/timing";
 import {
   MAX_BLOCK_DEPTH,
   appendStepToFlow,
-  authoringPlatform,
+  authoringPlatformOf,
   describeSelector,
+  referenceSource,
   escapeInline,
   isLinkedRecorderCall,
   isBeforeVersion3,
@@ -31,7 +32,6 @@ import {
   recordingSessionState,
   stepLineRan,
   validateFlow,
-  writtenSelectorText,
   type FlowFile,
   type FlowSavedTo,
   type FlowSelector,
@@ -339,7 +339,7 @@ export async function addStepLine(
 
   return withKeyedLock(stepLineLocks, session.key, async () => {
     const run = boundRun(session, device);
-    const platform = authoringPlatform(run.device.platform);
+    const platform = authoringPlatformOf(run.device);
     // A tagged step reads its block off the file, where the step lines before
     // it left it.
     const flow = params.when ? await recordedFlow(session) : session.flow;
@@ -405,6 +405,15 @@ export async function addStepLine(
       const deferred = result.deferredShutdown;
       const queued = client ? undefined : deferred;
       if (queued) (session.deferredShutdown ??= []).push(queued);
+      // An action's selector with `index` that matched one element is saved
+      // without the index (see `indexNotNeeded`).
+      // The answer's `resolved` shows the selector as saved, also when it took
+      // a var's value (a copy of the step's selector).
+      for (const r of resolutions.values()) {
+        if (!r.indexNotNeeded) continue;
+        delete referenceSource(r.selector).index;
+        delete r.selector.index;
+      }
       try {
         saved = await appendStepToFlow(session, withPanelKinds(step, result.reports), block, plan);
       } catch (err) {
@@ -454,7 +463,9 @@ export async function addStepLine(
         ? await treeAfterStep(registry, ctx, run, result.typedSecret)
         : {};
     // A guard and its step with the same text give the same note once.
-    const partNotes = saved ? [...resolutions.values()].map(partTextNote) : [];
+    const partNotes = saved
+      ? [...resolutions.values()].flatMap((r) => [partTextNote(r), indexNote(r)])
+      : [];
     const warning = [
       ...new Set(
         [...result.reports.map((r) => r.warning), ...partNotes].filter(
@@ -755,10 +766,20 @@ function partTextNote(r: SelectorResolution): string | undefined {
   if (r.partText === undefined || r.selector.text === undefined) return undefined;
   const text = escapeInline(JSON.stringify(r.selector.text));
   // The advice keeps a var the file holds: `equals` takes one too.
-  const written = escapeInline(JSON.stringify(writtenSelectorText(r.selector)));
+  const written = escapeInline(JSON.stringify(referenceSource(r.selector).text));
   return (
     `text ${text} matched only a part of "${escapeInline(r.partText)}"; to match the whole ` +
     `text, use text: { equals: ${written} }.`
+  );
+}
+
+/** A saved action whose selector's `index` was not needed: one element matched. */
+function indexNote(r: SelectorResolution): string | undefined {
+  if (!r.indexNotNeeded) return undefined;
+  const { index: _index, ...rest } = r.selector;
+  return (
+    `${describeSelector(rest)} matches one element, so index was not needed. ` +
+    "The step was saved without it."
   );
 }
 
@@ -934,7 +955,7 @@ async function checkTag(
       "flow_when_tag_device"
     );
   }
-  const platform = authoringPlatform(run.device.platform);
+  const platform = authoringPlatformOf(run.device);
   const flow = await recordedFlow(session);
   const plan = planTag(flow, block, guards);
   const other = [...plan.into, ...plan.open].filter((g) => otherPlatform(g, platform));

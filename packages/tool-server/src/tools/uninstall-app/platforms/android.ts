@@ -45,29 +45,51 @@ async function stillInstalledAfter(udid: string, bundleId: string, adbOutput: st
   }
 }
 
-async function versionCode(udid: string, bundleId: string): Promise<number | null> {
+interface InstalledCode {
+  path: string;
+  versionCode: number;
+}
+
+async function installedCode(udid: string, bundleId: string): Promise<InstalledCode | null> {
   try {
     const listing = await adbShell(
       udid,
-      `pm list packages --show-versioncode -u ${shellQuote(bundleId)}`,
+      `pm list packages -f --show-versioncode -u ${shellQuote(bundleId)}`,
       { timeoutMs: 15_000 }
     );
-    const line = listing.split("\n").find((l) => l.startsWith(`package:${bundleId} `));
-    const match = line?.match(/versionCode:(\d+)/);
-    return match ? Number(match[1]) : null;
+    const suffix = `=${bundleId} versionCode:`;
+    const line = listing.split("\n").find((l) => l.startsWith("package:") && l.includes(suffix));
+    const match = line?.match(/^package:(.*)=\S+ versionCode:(\d+)/);
+    return match ? { path: match[1]!, versionCode: Number(match[2]) } : null;
   } catch {
     return null;
   }
 }
 
-function updateRemovedNote(bundleId: string, before: number | null, after: number | null): string {
+function isUnpackedPreinstalledCopy(path: string): boolean {
+  return path.startsWith("/data/") && !path.endsWith("/base.apk");
+}
+
+function isUnpackedAgain(before: InstalledCode, after: InstalledCode): boolean {
+  return (
+    after.versionCode === before.versionCode &&
+    isUnpackedPreinstalledCopy(before.path) &&
+    isUnpackedPreinstalledCopy(after.path)
+  );
+}
+
+function updateRemovedNote(
+  bundleId: string,
+  before: InstalledCode | null,
+  after: InstalledCode | null
+): string {
   const reverted = `${bundleId} is a system app, so Android removed only its update and it is back to the version preinstalled on the device`;
   if (before === null || after === null) {
     return `${reverted}. Android deletes its data when the update was a newer version.`;
   }
-  return after < before
-    ? `${reverted} (versionCode ${after}, was ${before}). Its data was deleted.`
-    : `${reverted} (versionCode ${after}, same as the update). Its data was kept.`;
+  return after.versionCode < before.versionCode
+    ? `${reverted} (versionCode ${after.versionCode}, was ${before.versionCode}). Its data was deleted.`
+    : `${reverted} (versionCode ${after.versionCode}, same as the update). Its data was kept.`;
 }
 
 export const androidImpl: PlatformImpl<
@@ -78,11 +100,17 @@ export const androidImpl: PlatformImpl<
   requires: ["adb"],
   async handler(_services, { udid, bundleId }) {
     if (!(await isInstalled(udid, bundleId))) return { uninstalled: false };
-    const before = await versionCode(udid, bundleId);
+    const before = await installedCode(udid, bundleId);
     const output = await adbUninstall(udid, bundleId);
     if (await stillInstalledAfter(udid, bundleId, output)) {
       if (/^Success\r?$/m.test(output)) {
-        const after = await versionCode(udid, bundleId);
+        const after = await installedCode(udid, bundleId);
+        if (before && after && isUnpackedAgain(before, after)) {
+          throw uninstallFailure(
+            `${bundleId} is still on ${udid}: it is a system app with no update. Android unpacked the same preinstalled version (versionCode ${after.versionCode}) to /data again after \`adb uninstall\`, so the app and its data stay.`,
+            "android_uninstall_app_preinstalled"
+          );
+        }
         return {
           uninstalled: false,
           updateRemoved: true,

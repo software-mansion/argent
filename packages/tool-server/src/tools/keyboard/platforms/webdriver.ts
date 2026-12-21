@@ -13,9 +13,8 @@ async function typeWebDriver(udid: string, params: KeyboardParams): Promise<Keyb
   const device = requireWebDriverDevice(udid);
   if (params.clear) await webDriverClearFocused(device);
   let keys = 0;
-  let warning: string | undefined;
   if (params.text) {
-    warning = await webDriverType(device, params.text);
+    await webDriverType(device, params.text);
     keys += [...params.text].length;
   }
   if (params.key) {
@@ -28,7 +27,6 @@ async function typeWebDriver(udid: string, params: KeyboardParams): Promise<Keyb
     typed: params.text ?? params.key ?? "",
     keys,
     ...(params.clear ? { cleared: true as const } : {}),
-    ...(warning ? { warning } : {}),
   };
 }
 

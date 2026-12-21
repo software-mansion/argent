@@ -20,6 +20,7 @@ export {
 
 export {
   argentHomeDir,
+  argentHomeFrom,
   resolveHomeDir,
   isHomeDir,
   canonicalPath,

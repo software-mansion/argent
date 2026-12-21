@@ -25,7 +25,7 @@ Give Argent the URL of the server, with its base path:
 argent config set appium.url http://127.0.0.1:4723
 ```
 
-When the server asks for a user name and a key, put them in the URL: `https://<user>:<key>@<host>/wd/hub`. Percent-encode `@`, `:`, `/`, `%`, and `#` in the user name and the key. For example, write `/` as `%2F`. The `ARGENT_APPIUM_URL` environment variable of the tool-server replaces `appium.url`.
+When the server asks for a user name and a key, set the URL in the `ARGENT_APPIUM_URL` environment variable: `https://<user>:<key>@<host>/wd/hub`. The variable replaces `appium.url` and keeps the key out of your configuration files. Percent-encode `@`, `:`, `/`, `%`, and `#` in the user name and the key. For example, write `/` as `%2F`. After you change the variable, run `argent server stop`.
 
 Set the capabilities that every session gets with `appium.capabilities`. See [Configuration keys](/docs/reference/configuration#available-keys).
 
@@ -50,10 +50,11 @@ To install your app at the start of the session, set `appium:app` to the absolut
 The agent reads the screen, takes screenshots, taps, swipes, types, and presses buttons. The agent also starts and restarts apps, opens URLs, and runs [e2e tests](/docs/reference/e2e-yaml). These limits apply:
 
 - Logs, network capture, profiling, screen recording, JavaScript debugging, pinch, and rotation do not work.
+- Apps start without launch arguments, and on Android with their launcher activity.
 - On iOS, `button` presses only `home`, `volumeUp`, and `volumeDown`.
 - The agent taps a text field before it types.
 - A device has one session at a time. While a session is open, the agent gives `appium:udid` to open another device.
-- When the server ends the session, for example after a long pause, Argent opens a new session at the next tool call and tells the agent. The app can restart.
+- When the server ends the session, for example after a long pause, the agent must open the device again.
 
 ## Release the device
 
