@@ -301,31 +301,8 @@ describe("remote-adb leases", () => {
     expect(await cancelRemoteAdbBoots("b", undefined)).toEqual([]);
     const release = cancelRemoteAdbBoots("a", undefined);
     finishStart();
-    expect(await release).toEqual([{ udid: "fakecloud:phone", startSent: true }]);
+    expect(await release).toEqual(["fakecloud:phone"]);
     expect(cloud.calls).toEqual(["start phone", "stop i-1"]);
-  });
-
-  it("reports that a boot release-device cancelled before its start request started nothing", async () => {
-    let finishListing = () => {};
-    const listing = new Promise<void>((resolve) => (finishListing = resolve));
-    const running = cloud.running.bind(cloud);
-    cloud.running = async () => {
-      await listing;
-      return running();
-    };
-    const caller = new AbortController();
-    const cancelled = bootRemoteAdbDevice("fakecloud:phone", {
-      timeoutMs: 5_000,
-      session: "a",
-      signal: caller.signal,
-    }).catch(() => {});
-    await new Promise((r) => setTimeout(r, 20));
-    caller.abort(new Error("client timeout"));
-    await cancelled;
-    const release = cancelRemoteAdbBoots("a", undefined);
-    finishListing();
-    expect(await release).toEqual([{ udid: "fakecloud:phone", startSent: false }]);
-    expect(cloud.calls).toEqual([]);
   });
 
   it("stops at shutdown a device whose start request is still running", async () => {

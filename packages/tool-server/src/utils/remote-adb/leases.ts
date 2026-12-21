@@ -62,8 +62,8 @@ const END_REASON_KEPT_MS = 60 * 60_000;
 const RELEASED_REASON = "released with release-device";
 
 export const REMOTE_ADB_IDLE_NOTE =
-  "Argent stops it on release-device, after 15 minutes without a tool call that names it, when boot-device with force replaces it, " +
-  "and when the tool server stops. The cloud bills it until then.";
+  "The cloud bills it until Argent stops it: on release-device or shutdown-device, after 15 minutes without a tool call that names it, " +
+  "or when the tool server stops.";
 
 interface Lease {
   cloud: RemoteAdbCloud;
@@ -101,12 +101,6 @@ interface PendingBoot {
   session: string | undefined;
   lease: Promise<Lease>;
   cancel: AbortController;
-  progress: BootProgress;
-}
-
-interface BootProgress {
-  /** Argent asked the cloud to start the device. */
-  startSent: boolean;
 }
 
 /** Boots by target and session, which run on when their caller gives up. */
@@ -436,15 +430,13 @@ async function startDevice(
   target: string,
   deadline: number,
   signal: AbortSignal,
-  session: string | undefined,
-  progress: BootProgress
+  session: string | undefined
 ): Promise<Lease> {
   usedClouds.add(cloud);
   await stopStrays(cloud);
   signal.throwIfAborted();
   const tag = randomBytes(3).toString("hex");
   starting.add(tag);
-  progress.startSent = true;
   try {
     return await startTagged(cloud, target, instanceName(tag), deadline, signal, session);
   } finally {
@@ -590,9 +582,8 @@ function startPendingBoot(
     cancel.signal,
     AbortSignal.timeout(Math.max(0, deadline - Date.now())),
   ]);
-  const progress: BootProgress = { startSent: false };
-  const lease = inBackground(startDevice(cloud, target, deadline, signal, session, progress));
-  const boot: PendingBoot = { udid, session, lease, cancel, progress };
+  const lease = inBackground(startDevice(cloud, target, deadline, signal, session));
+  const boot: PendingBoot = { udid, session, lease, cancel };
   pendingBoots.set(key, boot);
   void lease
     .catch(() => {})
@@ -605,19 +596,18 @@ function startPendingBoot(
 /**
  * Cancels the session's boots that still run, the one `device` names or
  * every one, and waits until each has stopped the device it started.
- * Returns their `<cloud id>:<target>` ids, and whether each had asked the
- * cloud to start a device.
+ * Returns their `<cloud id>:<target>` ids.
  */
 export async function cancelRemoteAdbBoots(
   session: string | undefined,
   device: string | undefined
-): Promise<Array<{ udid: string; startSent: boolean }>> {
+): Promise<string[]> {
   const cancelled = [...pendingBoots.values()].filter(
     (boot) => boot.session === session && (device === undefined || boot.udid === device)
   );
   for (const boot of cancelled) boot.cancel.abort(new Error("release-device cancelled the boot"));
   await Promise.all(cancelled.map((boot) => boot.lease.catch(() => {})));
-  return cancelled.map((boot) => ({ udid: boot.udid, startSent: boot.progress.startSent }));
+  return cancelled.map((boot) => boot.udid);
 }
 
 function bootWithin(

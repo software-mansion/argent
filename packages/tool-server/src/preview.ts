@@ -1,9 +1,5 @@
 import { isCloudAndroidSerial } from "./utils/cloud-android/leases";
 import { isRemoteAdbSerial } from "./utils/remote-adb/leases";
-
-function isLeasedCloudSerial(serial: string): boolean {
-  return isCloudAndroidSerial(serial) || isRemoteAdbSerial(serial);
-}
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -30,6 +26,10 @@ import { describeIos } from "./tools/describe/platforms/ios";
 import { readUiOrientation } from "./utils/ios-ui-orientation";
 import { describeAndroid } from "./tools/describe/platforms/android";
 import { isApksim } from "./utils/apksim";
+
+function isLeasedCloudSerial(serial: string): boolean {
+  return isCloudAndroidSerial(serial) || isRemoteAdbSerial(serial);
+}
 
 function findUiFile(name: string): string | null {
   const candidates = [
