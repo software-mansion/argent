@@ -4010,7 +4010,7 @@ function deviceFileError(detail: string, stage = "flow_file_validate"): FailureE
 function parseDevices(raw: unknown): Record<string, FlowRequires> {
   if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
     throw deviceFileError(
-      "devices must map each device name to its requirements, for example `alice: { platform: ios }`",
+      "devices must map each device name to its requirements, for example `NAME: { platform: ios }`",
       "flow_file_parse"
     );
   }

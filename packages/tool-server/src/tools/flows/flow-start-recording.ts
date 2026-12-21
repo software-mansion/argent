@@ -103,7 +103,7 @@ const zodSchema = z.object({
     .record(z.string(), z.string().min(1))
     .optional()
     .describe(
-      "A test on two or more devices, in place of `udid`: each device's name (e.g. `alice`) to its id from `list-devices`. Send each step with the `udid` of the device it acts on."
+      "A test on two or more devices, in place of `udid`: a name for each device, after its role in the test, to its id from `list-devices`. Send each step with the `udid` of the device it acts on."
     ),
   executionPrerequisite: z
     .string()
