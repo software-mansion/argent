@@ -44,7 +44,7 @@ import {
   cancelReservation,
   holdRecordingDevice,
   releaseRecordingDevice,
-  reserveRecordingDevice,
+  reserveRecordingDevices,
   type DeviceBinding,
 } from "./recording-device";
 import { claimKey } from "../../utils/device-claims";
@@ -247,12 +247,12 @@ Returns \`e2eTestFile\`, \`savedTo\`, and any restart or cleanup details. Fails 
         // would then report an already-truncated restart as a fresh start and
         // lose the count. This read is inside our own key's lock.
         const replaced = (await getRecordingSession(params.project_root, params.name)) ?? null;
-        // One synchronous check-and-take per device before the file is reset:
-        // of two starts on one device, the second is refused.
+        // One synchronous check-and-take of every device before the file is
+        // reset: of two starts on one device, the second is refused.
         const taken = replaced ? recordingDevices(replaced) : [];
         const reserved: DeviceBinding[] = [];
         try {
-          for (const d of devices) reserved.push(reserveRecordingDevice(params.name, d, taken));
+          reserved.push(...reserveRecordingDevices(params.name, devices, taken));
           const discardedSteps =
             replaced === null
               ? undefined

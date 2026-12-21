@@ -21,6 +21,7 @@ import {
   recordingRunStateOn,
 } from "../../src/tools/flows/flow-utils";
 import { DeviceInUseError } from "../../src/utils/device-claims";
+import { releaseRecordingDevice } from "../../src/tools/flows/recording-device";
 
 vi.mock("../../src/utils/adb", async (importOriginal) => ({
   ...(await importOriginal<object>()),
@@ -189,6 +190,46 @@ describe("recording a multi-device test", () => {
     expect(restarted.message).toContain(`It records on alice (${ALICE}) and bob (${CAROL}).`);
     // The discarded take's other device is free again.
     await start({ udid: BOB }, "other");
+  });
+
+  it("keeps every hold of the live take when a restart is refused", async () => {
+    const { registry, pokes } = mockRegistry();
+    await start({ device_map: { alice: ALICE, bob: BOB } });
+    await start({ udid: CAROL }, "other");
+    // CAROL is busy, after ALICE in the map: nothing of the live take moves.
+    expect((await refusal(start({ device_map: { alice: ALICE, bob: CAROL } }))).message).toMatch(
+      /is bound to the live recording "other"/
+    );
+    expect((await refusal(start({ udid: ALICE }, "third"))).message).toMatch(
+      /is bound to the live recording "chat"/
+    );
+    // A failure after the devices were taken over gives them back as well.
+    const dir = path.dirname(file());
+    await fs.chmod(dir, 0o555);
+    try {
+      await refusal(start({ device_map: { alice: ALICE, bob: BOB } }));
+    } finally {
+      await fs.chmod(dir, 0o755);
+    }
+    expect((await refusal(start({ udid: BOB }, "third"))).message).toMatch(
+      /is bound to the live recording "chat"/
+    );
+    await addStep(registry, ALICE, POKE);
+    expect(pokes()).toEqual([ALICE]);
+    expect((await finish()).message).toContain(`Released ${ALICE}, ${BOB}`);
+  });
+
+  it("takes every device again after the holds lapsed", async () => {
+    const { registry } = mockRegistry();
+    await start({ device_map: { alice: ALICE, bob: BOB } });
+    const session = (await getRecordingSession(root, "chat"))!;
+    // As the idle timer does after 30 minutes without a recording call.
+    for (const lane of session.lanes!.values()) await releaseRecordingDevice(lane);
+    await addStep(registry, ALICE, POKE);
+    expect((await refusal(start({ udid: BOB }, "other"))).message).toMatch(
+      /is bound to the live recording "chat"/
+    );
+    expect((await finish()).message).toContain(`Released ${ALICE}, ${BOB}`);
   });
 
   it.each([

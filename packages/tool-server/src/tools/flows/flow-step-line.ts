@@ -29,6 +29,7 @@ import {
   placementList,
   recordedFlow,
   recordingDeviceOf,
+  recordingDevices,
   recordingOutput,
   recordingSessionState,
   stepLineRan,
@@ -392,15 +393,28 @@ export async function addStepLine(
     validateFlow(placeStep(flow, step, { block, ...plan, device: name }).flow);
     const otherGuard = plan && notRunGuard(plan, platform);
     if (otherGuard) return saveNotRun(session, params.step, step, { ...at, plan }, platform);
-    // The hold lapsed after a long pause: take the device again, unless
-    // another recording took it meanwhile.
-    if (!holder.binding && recordingSessionState(session) === "live") {
-      holder.binding = reserveRecordingDevice(session.name, run.device);
+    // The holds lapsed after a long pause: take the devices again, unless
+    // another recording took one meanwhile. In a multi-device recording, all
+    // of them: a later step on another device needs its device too.
+    const retaken = new Set<RecordingDevice>();
+    if (recordingSessionState(session) === "live") {
+      for (const d of recordingDevices(session)) {
+        if (d.binding || !d.runner) continue;
+        try {
+          d.binding = reserveRecordingDevice(session.name, d.runner.state.device);
+          retaken.add(d);
+        } catch (err) {
+          // Another device's step says so when it is sent.
+          if (d === holder) throw err;
+        }
+      }
     }
     // A take whose pin a cancelled call skipped pins now.
-    if (holder.binding && !holder.binding.statusBar) {
-      await holdRecordingDevice(holder, { session: ctx?.session, signal: ctx?.signal });
-    }
+    await Promise.all(
+      [holder, ...retaken]
+        .filter((d, i, all) => all.indexOf(d) === i && d.binding && !d.binding.statusBar)
+        .map((d) => holdRecordingDevice(d, { session: ctx?.session, signal: ctx?.signal }))
+    );
     stepLineRan(holder);
 
     const resolutions = new Map<FlowSelector, SelectorResolution>();
