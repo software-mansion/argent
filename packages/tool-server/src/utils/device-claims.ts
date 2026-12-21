@@ -836,13 +836,13 @@ export function deviceInUseMessage(device: string, session?: string, hold?: Hold
     return (
       `Device ${device} is held by a session of another Argent tool-server (a different install or Argent home) ` +
       `until that session calls release-device or leaves the device idle for ${duration(hold.inMs)} more. ` +
-      `Pick another device from list-devices or ask the user.`
+      nextSteps()
     );
   }
   if (hold) {
     return (
       `Device ${device} is in use by another Argent tool-server (a different install or Argent home). ` +
-      `${holdEnd(hold)} Pick another device from list-devices, retry later, or ask the user.`
+      `${holdEnd(hold)} ${nextSteps("retry later")}`
     );
   }
   const holder = deviceClaims.holderOf(device, session);
@@ -850,13 +850,14 @@ export function deviceInUseMessage(device: string, session?: string, hold?: Hold
   if (holder) return heldHereMessage(device, holder, waiter);
   if (waiter !== undefined) {
     return (
-      `Argent session ${waiter} is waiting for device ${device} and gets it next. ` +
-      `Pick another device from list-devices or ask the user.`
+      `Argent session ${waiter} is waiting for device ${device} and gets it next. ` + nextSteps()
     );
   }
   return (
-    `Device ${device} is in use by another Argent session. Pick another device from list-devices, ` +
-    `retry after ${CLAIM_IDLE_SECONDS} s (the claim ends once the device is idle that long), or ask the user.`
+    `Device ${device} is in use by another Argent session. ` +
+    nextSteps(
+      `retry after ${CLAIM_IDLE_SECONDS} s (the claim ends once the device is idle that long)`
+    )
   );
 }
 
@@ -871,13 +872,16 @@ function heldHereMessage(
     ? `${by}, held with claim-device. It lapses in ${duration(hold.inMs)} unless that session calls release-device sooner or uses the device again.`
     : `${by} through its tool calls. ${holdEnd(hold)}`;
   if (waiter !== undefined) {
-    return (
-      `${claim} Argent session ${waiter} is waiting for it and gets it next. ` +
-      `Pick another device from list-devices or ask the user.`
-    );
+    return `${claim} Argent session ${waiter} is waiting for it and gets it next. ` + nextSteps();
   }
-  if (held) return `${claim} Pick another device from list-devices or ask the user.`;
-  return `${claim} Pick another device from list-devices, retry then, or ask the user.`;
+  if (held) return `${claim} ${nextSteps()}`;
+  return `${claim} ${nextSteps("retry then")}`;
+}
+
+/** Booting a device in place of a claimed one is the user's call. */
+function nextSteps(retry?: string): string {
+  const options = retry ? `, ${retry}, or` : " or";
+  return `Use another running device from list-devices${options} ask the user before booting another.`;
 }
 
 function isoSeconds(ms: number): string {

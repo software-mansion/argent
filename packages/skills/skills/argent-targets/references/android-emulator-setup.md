@@ -5,7 +5,7 @@ The Android SDK (platform tools and emulator) and an AVD, created in Android Stu
 ## 2. Setup
 
 1. **Find a ready device**: call `list-devices`. Filter for entries with `platform: "android"`. Ready devices (`state: "device"`) come first. If the user named a device, use it. Otherwise pick the first `kind: "emulator"` that fits the task. Take a physical phone (`kind: "device"`) only when the user asks for one. If the result's `notes` mention the adb server, prefix every `adb` command that you run yourself, as the note shows.
-2. **Boot if needed**: if no such emulator is ready, call `boot-device` with the `avdName` of a `kind: "avd"` entry. It returns the serial; pass that serial as `udid` to argent tools. An `avd` entry doesn't mark TV images: for a TV task, pick the AVD by its name.
+2. **Boot if needed**: if no such emulator is ready, call `boot-device` with the `avdName` of a `kind: "avd"` entry. If the only fitting one has `claim: "another session"`, follow `list-devices` before booting another. It returns the serial; pass that serial as `udid` to argent tools. An `avd` entry doesn't mark TV images: for a TV task, pick the AVD by its name.
 
 ## 3. Using the device
 

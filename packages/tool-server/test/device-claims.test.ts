@@ -939,6 +939,25 @@ describe("claimTargets", () => {
 });
 
 describe("deviceInUseMessage", () => {
+  it("asks the user before booting a device in place of a claimed one, in every variant", async () => {
+    const ask =
+      /Use another running device from list-devices(, retry [^,]+,)? or ask the user before booting another\.$/;
+    expect(deviceInUseMessage(SIM, "b")).toMatch(ask);
+    expect(deviceInUseMessage(SIM, "b", { until: "idle", inMs: 30_000 })).toMatch(ask);
+    expect(
+      deviceInUseMessage(SIM, "b", { until: "idle", inMs: 30_000, untilRelease: true })
+    ).toMatch(ask);
+    const held = await deviceClaims.claim("a", [SIM]);
+    try {
+      if (held.ok) held.done(true);
+      expect(deviceInUseMessage(SIM, "b")).toMatch(ask);
+      deviceClaims.holdUntilRelease("a", SIM);
+      expect(deviceInUseMessage(SIM, "b")).toMatch(ask);
+    } finally {
+      deviceClaims.release("a");
+    }
+  });
+
   it("names the waiter next in line, not a retry, while another session still claims the device", async () => {
     vi.useFakeTimers();
     const held = await deviceClaims.claim("a", [SIM]);
