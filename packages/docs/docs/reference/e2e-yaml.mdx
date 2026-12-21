@@ -243,7 +243,7 @@ Use `await` with a `timeout` on the device that waits for a change from another 
 
 Pass `device_map` to `e2e-start-recording` instead of `udid`. The map gives each name a device ID (for example, `{ alice: <UDID>, bob: <SERIAL> }`). The map needs two or more different devices.
 
-Argent writes `devices` with the platform and the runtime kind of each device when it can find them, so a recording with `device_map` does not take `requires`. Argent writes no platform for a HarmonyOS device and no runtime kind for a Mac app. The recording holds every device until `e2e-finish-recording` releases them or until 30 minutes pass with no recording call. The next step takes the devices again.
+Argent writes `devices` with the platform and the runtime kind of each device when it can find them, so a recording with `device_map` does not take `requires`. Argent writes no platform for a HarmonyOS device and no runtime kind for a Mac app. The recording holds every device until `e2e-finish-recording` releases them or until 30 minutes pass with no recording call. The next step takes back each device that no other recording or session took meanwhile. While another one holds a device that a recorded `run:` fragment’s `shutdown:` still has to run on, a `shutdown: true` call fails without running anything, and `e2e-finish-recording` skips that cleanup and says so.
 
 Send each step to `e2e-add-step` with the `udid` of the device that the step acts on. Argent writes the `device` blocks:
 

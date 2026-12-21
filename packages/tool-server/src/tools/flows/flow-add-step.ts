@@ -141,6 +141,7 @@ Fails if no recording is open for this name and project. Without \`recorded\`, n
         udid: device.id,
         guards: line.when,
         step: line.step,
+        shutdown: true,
       });
     }
   );

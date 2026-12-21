@@ -13,11 +13,14 @@ import {
 } from "@argent/registry";
 import type { DescribeTreeData } from "../describe/contract";
 import { withKeyedLock } from "../../utils/keyed-lock";
+import { deviceClaims, type EndCall } from "../../utils/device-claims";
 import { sleepOrAbort } from "../../utils/timing";
 import {
   MAX_BLOCK_DEPTH,
   appendStepToFlow,
   authoringPlatform,
+  deferredShutdownBlocked,
+  keepDeferredShutdown,
   describeSelector,
   referenceSource,
   escapeInline,
@@ -323,6 +326,11 @@ export async function checkStepLine(
   return { device, ...(client && { client }) };
 }
 
+/** How many levels of `when:` blocks `steps` nest. */
+function whenDepth(steps: readonly FlowStep[]): number {
+  return Math.max(0, ...steps.map((s) => (s.kind === "when" ? 1 + whenDepth(s.steps) : 0)));
+}
+
 /** The guards of every `when:` block in `steps`, nested ones included. */
 function whenGuards(steps: readonly FlowStep[]): WhenCondition[] {
   return steps.flatMap((step) =>
@@ -338,13 +346,21 @@ const NEEDS_UDID =
  * before anything, the deferred fragment shutdown of a `shutdown: true` call
  * included: the device `udid` names, a `when` tag's need for one, a platform
  * guard that device can never meet, in the tag or in a `when:` block of
- * `step`, and the depth of the blocks the tag opens in its device block. A device whose hold lapsed is taken back first, or the
- * call is refused. A one-device recording checks nothing here.
+ * `step`, and the depth of the blocks the tag and `step` open in its device
+ * block. Devices whose holds lapsed are taken back first, or the call is
+ * refused. A `shutdown: true` call is refused while a device with a kept
+ * fragment shutdown is another recording's or session's, and the shutdown
+ * stays kept. A one-device recording checks nothing here.
  */
 export async function checkRecorderCall(
   ctx: ToolContext | undefined,
   session: RecordingSession,
-  call: { udid?: string; guards?: readonly WhenCondition[]; step?: FlowStep }
+  call: {
+    udid?: string;
+    guards?: readonly WhenCondition[];
+    step?: FlowStep;
+    shutdown?: boolean;
+  }
 ): Promise<void> {
   if (!session.lanes) return;
   const device = call.udid === undefined ? undefined : boundRun(session, call.udid);
@@ -354,35 +370,64 @@ export async function checkRecorderCall(
   if (device?.name && guards.length > 0) {
     assertGuardsCanHold(await recordedFlow(session), device.name, guards);
   }
-  if (call.guards) {
-    // The device block is a level too, as the parser counts it.
-    if (call.guards.length >= MAX_BLOCK_DEPTH) {
-      throw refusedStep(
-        `Nothing ran: inside its device block, a when tag takes at most ${MAX_BLOCK_DEPTH - 1} guards.`,
-        "flow_when_tag_depth"
-      );
+  // The device block is a level too, as the parser counts it.
+  const inStep = call.step ? whenDepth([call.step]) : 0;
+  if ((call.guards?.length ?? 0) + inStep >= MAX_BLOCK_DEPTH) {
+    throw refusedStep(
+      inStep === 0
+        ? `Nothing ran: inside its device block, a when tag takes at most ${MAX_BLOCK_DEPTH - 1} guards.`
+        : `Nothing ran: inside its device block, the when tag's guards and the step's when: ` +
+            `blocks nest at most ${MAX_BLOCK_DEPTH - 1} levels.`,
+      "flow_when_tag_depth"
+    );
+  }
+  if (device || call.shutdown) await retakeDevices(session, device?.holder, ctx);
+  if (call.shutdown) {
+    for (const run of session.deferredShutdown ?? []) {
+      const why = await deferredShutdownBlocked(session, run, ctx?.session);
+      if (why) {
+        throw refusedStep(
+          `Nothing ran. The kept shutdown: of a fragment runs on ${why}. Send the call again ` +
+            `once it is free.`,
+          "flow_fragment_shutdown_device"
+        );
+      }
     }
   }
-  if (device) await retakeDevices(session, device.holder, ctx);
 }
 
 /**
  * Takes back the devices whose holds lapsed after a long pause, unless another
- * recording took one meanwhile: `holder`'s first, whose refusal refuses the
- * call before any other device is taken, then in a multi-device recording
- * every other one, since a later step on it needs it too. Each is owned at
+ * recording or session took one meanwhile: `holder`'s first, whose refusal
+ * refuses the call before any other device is taken, then in a multi-device
+ * recording every other one, since a later step on it needs it too. The call's
+ * session claims each other one, as the start claimed it. Each is owned at
  * once, so the finish releases it. A take whose pin a cancelled call skipped
  * pins now.
  */
 export async function retakeDevices(
   session: RecordingSession,
-  holder: RecordingDevice,
+  holder: RecordingDevice | undefined,
   ctx: ToolContext | undefined
 ): Promise<void> {
   const retaken: RecordingDevice[] = [];
-  if (recordingSessionState(session) === "live") {
-    for (const d of [holder, ...recordingDevices(session).filter((d) => d !== holder)]) {
-      if (d.binding || !d.runner) continue;
+  const claims: EndCall[] = [];
+  try {
+    const others = recordingDevices(session).filter((d) => d !== holder);
+    for (const d of holder ? [holder, ...others] : others) {
+      if (d.binding || !d.runner || recordingSessionState(session) !== "live") continue;
+      const id = d.runner.state.device.id;
+      if (d !== holder) {
+        // The call claims only the device it names: another session's device stays its own.
+        if (ctx?.session !== undefined) {
+          const claim = await deviceClaims.claim(ctx.session, [id]);
+          if (!claim.ok) continue;
+          claims.push(claim.done);
+        } else if (await deviceClaims.ownerOf(id, undefined)) {
+          continue;
+        }
+        if (d.binding || recordingSessionState(session) !== "live") continue;
+      }
       try {
         d.binding = reserveRecordingDevice(session.name, d.runner.state.device);
       } catch (err) {
@@ -394,12 +439,15 @@ export async function retakeDevices(
       touchRecordingDevice(d);
       retaken.push(d);
     }
+    await Promise.all(
+      (holder ? [holder, ...retaken] : retaken)
+        .filter((d, i, all) => all.indexOf(d) === i && d.binding && !d.binding.statusBar)
+        .map((d) => holdRecordingDevice(d, { session: ctx?.session, signal: ctx?.signal }))
+    );
+  } finally {
+    // The recording's hold keeps each claim past this call.
+    for (const done of claims) done(false, undefined, false);
   }
-  await Promise.all(
-    [holder, ...retaken]
-      .filter((d, i, all) => all.indexOf(d) === i && d.binding && !d.binding.statusBar)
-      .map((d) => holdRecordingDevice(d, { session: ctx?.session, signal: ctx?.signal }))
-  );
 }
 
 /** A device of a recording that a call names: its run state and, in a multi-device recording, its name. */
@@ -522,7 +570,7 @@ export async function addStepLine(
       // are those of this call, so its shutdown runs at the end of the call.
       const deferred = result.deferredShutdown;
       const queued = client ? undefined : deferred;
-      if (queued) (session.deferredShutdown ??= []).push(queued);
+      if (queued) keepDeferredShutdown(session, queued, holder);
       // An action's selector with `index` that matched one element is saved
       // without the index (see `indexNotNeeded`).
       // The answer's `resolved` shows the selector as saved, also when it took

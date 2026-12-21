@@ -433,6 +433,6 @@ Returns \`{ status, reason?, outputJson?, stepCount, recorded? }\`. A failed scr
     // `shutdown: true` call.
     async (session, params, ctx) => {
       const guards = params.when === undefined ? undefined : parseWhenTag(params.when);
-      await checkRecorderCall(ctx, session, { udid: params.udid, guards });
+      await checkRecorderCall(ctx, session, { udid: params.udid, guards, shutdown: true });
     }
   );

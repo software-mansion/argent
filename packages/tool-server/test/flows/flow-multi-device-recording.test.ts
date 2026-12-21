@@ -20,7 +20,7 @@ import {
   parseFlow,
   recordingRunStateOn,
 } from "../../src/tools/flows/flow-utils";
-import { DeviceInUseError } from "../../src/utils/device-claims";
+import { DeviceInUseError, deviceClaims } from "../../src/utils/device-claims";
 import {
   cancelReservation,
   ownRecordingDevice,
@@ -72,10 +72,17 @@ function start(params: Record<string, unknown>, name = "chat") {
   return flowStartRecordingTool.execute({}, { name, project_root: root, ...params });
 }
 
-function addStep(registry: Registry, udid: string, step: string, extra = {}) {
+function addStep(
+  registry: Registry,
+  udid: string,
+  step: string,
+  extra = {},
+  ctx?: { session: string }
+) {
   return createFlowAddStepTool(registry).execute(
     {},
-    { name: "chat", project_root: root, udid, step, tree: false, ...extra }
+    { name: "chat", project_root: root, udid, step, tree: false, ...extra },
+    ctx as never
   );
 }
 
@@ -340,6 +347,87 @@ describe("recording a multi-device test", () => {
     expect(pokes()).toEqual([ALICE]);
     await echo("bye", { shutdown: true, udid: ALICE });
     expect(pokes()).toEqual([ALICE, ALICE]);
+  });
+
+  it("keeps the cleanup of a fragment pending while another recording holds its device", async () => {
+    const { registry, pokes } = mockRegistry();
+    await start({ device_map: { alice: ALICE, bob: BOB } });
+    await fs.writeFile(
+      path.join(path.dirname(file()), "login.yaml"),
+      "steps:\n  - tool: poke\nshutdown:\n  - tool: poke\n"
+    );
+    await addStep(registry, BOB, "run: login.yaml");
+    const session = (await getRecordingSession(root, "chat"))!;
+    for (const lane of session.lanes!.values()) await releaseRecordingDevice(lane);
+    await start({ udid: BOB }, "other");
+    expect((await refusal(echo("bye", { shutdown: true, udid: ALICE }))).message).toMatch(
+      /^Nothing ran\. The kept shutdown: of a fragment runs on bob \(emulator-5556\), which the live recording "other" holds/
+    );
+    expect(pokes()).toEqual([BOB]);
+    // The finish runs no cleanup on a device another recording holds, and says so.
+    const finished = await finish();
+    expect(finished.message).toMatch(/did not run the kept shutdown: of a fragment on bob/);
+    expect(pokes()).toEqual([BOB]);
+    await finish("other");
+  });
+
+  it("takes back no device another session claims, and claims each one it takes back", async () => {
+    const { registry } = mockRegistry();
+    deviceClaims.release("s1");
+    deviceClaims.release("s2");
+    const claimed = await deviceClaims.claim("s1", [ALICE, BOB]);
+    if (!claimed.ok) throw new Error("claim");
+    await start({ device_map: { alice: ALICE, bob: BOB } });
+    claimed.done(true);
+    const session = (await getRecordingSession(root, "chat"))!;
+    try {
+      for (const holdsBob of [true, false]) {
+        for (const lane of session.lanes!.values()) await releaseRecordingDevice(lane);
+        // The claim of s1 on bob ended, as it does once he is idle.
+        deviceClaims.release("s1", BOB);
+        if (holdsBob) {
+          const other = await deviceClaims.claim("s2", [BOB]);
+          if (!other.ok) throw new Error("claim");
+          other.done(true);
+        }
+        await addStep(registry, ALICE, POKE, {}, { session: "s1" });
+        if (holdsBob) {
+          // bob stays free for another recording.
+          await start({ udid: BOB }, "other");
+          await finish("other");
+          deviceClaims.release("s2");
+        } else {
+          // s1 holds bob again, so another session cannot claim him.
+          expect((await deviceClaims.claim("s2", [BOB])).ok).toBe(false);
+        }
+      }
+    } finally {
+      await finish();
+      deviceClaims.release("s1");
+      deviceClaims.release("s2");
+    }
+  });
+
+  it("refuses a when tag that nests too deep with the when: blocks of its step before cleanup runs", async () => {
+    const { registry, pokes } = mockRegistry();
+    await start({ device_map: { alice: ALICE, bob: BOB } });
+    await fs.writeFile(
+      path.join(path.dirname(file()), "login.yaml"),
+      "steps:\n  - tool: poke\nshutdown:\n  - tool: poke\n"
+    );
+    await addStep(registry, ALICE, "run: login.yaml");
+    const when = Array.from({ length: 19 }, () => "platform: android");
+    const inline = "{ when: { platform: android }, steps: [{ tool: poke }] }";
+    const { code, message } = await refusal(
+      addStep(registry, ALICE, inline, { shutdown: true, when })
+    );
+    expect(code).toBe("TOOL_INPUT_INVALID");
+    expect(message).toMatch(/^Nothing ran/);
+    expect(message).not.toMatch(/Separately/);
+    expect(pokes()).toEqual([ALICE]);
+    await addStep(registry, ALICE, inline, { shutdown: true, when: when.slice(1) });
+    expect(pokes()).toEqual([ALICE, ALICE, ALICE]);
+    await finish();
   });
 
   it("refuses a when tag that would nest too deep with its device block before it runs", async () => {

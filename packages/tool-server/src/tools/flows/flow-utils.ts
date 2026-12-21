@@ -56,11 +56,12 @@ import { writtenUrlScheme } from "../../utils/url-schemes";
 import { MACOS_APPS_FLAG, isFlagOffered, isToolExposed } from "../../utils/capability";
 import { MACOS_MODIFIERS, type MacosModifier } from "../../utils/macos-modifiers";
 import { withKeyedLock } from "../../utils/keyed-lock";
-import { claimKey } from "../../utils/device-claims";
+import { claimKey, deviceClaims } from "../../utils/device-claims";
 import type { RecordingRunState } from "./flow-run";
 import {
   __resetRecordingDevicesForTesting,
   ownRecordingDevice,
+  recordingHolding,
   releaseRecordingDevice,
   touchRecordingDevice,
   type DeviceBinding,
@@ -6490,6 +6491,48 @@ export interface FragmentShutdownReport {
   ok: boolean;
   /** The step reports, each with `shutdown: true`, newest fragment first. */
   steps: object[];
+  /** Each kept block that did not run because another recording or session holds its device. */
+  notRun?: string[];
+}
+
+type DeferredShutdown = NonNullable<RecordingSession["deferredShutdown"]>[number];
+
+/** The device block of a multi-device recording that queued each kept fragment shutdown. */
+const deferredShutdownLane = new WeakMap<DeferredShutdown, RecordingLane>();
+
+/** Queues the `shutdown:` of a fragment that a step line ran on `lane`, when it has one. */
+export function keepDeferredShutdown(
+  session: RecordingSession,
+  run: DeferredShutdown,
+  lane?: RecordingDevice
+): void {
+  (session.deferredShutdown ??= []).push(run);
+  if (lane && session.lanes) deferredShutdownLane.set(run, lane as RecordingLane);
+}
+
+/**
+ * Why a kept fragment shutdown of a multi-device recording cannot run now,
+ * naming its device: the device's hold lapsed and another recording, or a
+ * session other than `callSession`, holds it. A restart's take of the same
+ * name holds the devices it took over. Undefined when it can run.
+ */
+export async function deferredShutdownBlocked(
+  session: RecordingSession,
+  run: DeferredShutdown,
+  callSession: string | undefined
+): Promise<string | undefined> {
+  const lane = deferredShutdownLane.get(run);
+  if (!lane || lane.binding) return undefined;
+  const id = lane.runner.state.device.id;
+  const other = recordingHolding(id);
+  if (other === session.name) return undefined;
+  const by =
+    other !== undefined
+      ? `the live recording "${other}"`
+      : (await deviceClaims.ownerOf(id, callSession)) === "another session"
+        ? "another session"
+        : undefined;
+  return by && `${lane.name} (${id}), which ${by} holds`;
 }
 
 /**
@@ -6509,12 +6552,24 @@ export async function runDeferredShutdown(
   if (!queued?.length) return undefined;
   // Taken before the first await, so a concurrent call cannot run it twice.
   delete session.deferredShutdown;
+  // Nothing runs on a device another recording or session took after its hold lapsed.
+  const blocked = new Map<DeferredShutdown, string>();
+  for (const run of queued) {
+    const why = await deferredShutdownBlocked(session, run, ctx?.session);
+    if (why) blocked.set(run, why);
+  }
   const ranAgainst = recordingOutput(session, "shutdown");
   const output = { doc: structuredClone(ranAgainst) };
   const steps: object[] = [];
   const kept: typeof queued = [];
   let thrown: { error: unknown } | undefined;
+  const notRun: string[] = [];
   for (const run of [...queued].reverse()) {
+    const why = blocked.get(run);
+    if (why) {
+      notRun.push(why);
+      continue;
+    }
     if (!ctx?.signal?.aborted) {
       try {
         await run(ctx, output, steps);
@@ -6528,12 +6583,12 @@ export async function runDeferredShutdown(
   if (kept.length > 0) session.deferredShutdown = [...kept, ...(session.deferredShutdown ?? [])];
   keepRecordingOutput(session, "shutdown", output.doc, ranAgainst);
   if (thrown) throw thrown.error;
-  if (steps.length === 0) return undefined;
+  if (steps.length === 0 && notRun.length === 0) return undefined;
   const failed = steps.some((s) => {
     const status = (s as { status?: unknown }).status;
     return status === "fail" || status === "error";
   });
-  return { ok: !failed, steps };
+  return { ok: !failed, steps, ...(notRun.length > 0 && { notRun }) };
 }
 
 /** The sentence a recording call's message or error gives a {@link FragmentShutdownReport}. */
@@ -6543,6 +6598,14 @@ export function fragmentShutdownNote(report: FragmentShutdownReport): string {
     report.steps.filter((s) => statuses.includes((s as { status?: string }).status ?? "")).length;
   const failed = count("fail", "error");
   const skipped = count("skip");
+  const notRun = (report.notRun ?? [])
+    .map(
+      (why) =>
+        ` It did not run the kept shutdown: of a fragment on ${why}: undo what the fragment ` +
+        `changed there with direct tool calls once it is free.`
+    )
+    .join("");
+  if (total === 0) return notRun.trimStart();
   return (
     `Separately, the recording ran the kept shutdown: of the fragments recorded as run: ` +
     `steps, as a replay does before the shutdown steps (${total} ${total === 1 ? "step" : "steps"}` +
@@ -6550,7 +6613,8 @@ export function fragmentShutdownNote(report: FragmentShutdownReport): string {
     (skipped === 0
       ? ""
       : `, ${skipped} skipped as cancelled, which a later shutdown call or the finish runs again`) +
-    `).`
+    `).` +
+    notRun
   );
 }
 

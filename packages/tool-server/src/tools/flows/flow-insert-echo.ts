@@ -121,7 +121,7 @@ Returns { message, stepCount, savedTo }. Fails if that e2e test has no recording
     async (session, params, ctx) => {
       if (params.udid !== undefined) recorderDevice(session, params.udid);
       const guards = params.when === undefined ? undefined : parseWhenTag(params.when);
-      await checkRecorderCall(ctx, session, { udid: params.udid, guards });
+      await checkRecorderCall(ctx, session, { udid: params.udid, guards, shutdown: true });
     }
   );
   // The tag parses first, so a tag that does not parse runs nothing, not even
