@@ -40,6 +40,20 @@ describe("emulator log", () => {
     expect(readEmulatorProblems(log)).toContain("ERROR: Not enough space to create userdata");
   });
 
+  it("leaves out lines with keys and tokens", () => {
+    const log = join(dir, "credentials.log");
+    writeFileSync(
+      log,
+      [
+        "INFO  | Sending adb public key [QAAAAJkYdXhX dev@laptop]",
+        "INFO  |   androidboot.qemu.adb.pubkey=QAAAAJkYdXhX dev@laptop",
+        "FATAL | No validator that can handle token: Bearer abc123",
+        "INFO  | Boot stalled",
+      ].join("\n")
+    );
+    expect(readEmulatorProblems(log)).toEqual(["INFO: Boot stalled"]);
+  });
+
   it("does not report the output of an earlier boot", () => {
     const log = join(dir, "reused.log");
     writeFileSync(log, "FATAL | from the last boot\n");

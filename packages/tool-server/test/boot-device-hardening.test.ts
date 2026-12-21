@@ -415,6 +415,18 @@ describe("boot-device Android — waiting for the emulator to register with adb"
     await expect(promise).resolves.toMatchObject({ serial: "emulator-5554", booted: true });
   });
 
+  it("gives up after 3 minutes on a live emulator that never registers", async () => {
+    spawnedEmulator();
+    mockAdbDevices(() => ({ stdout: "List of devices attached\n", stderr: "" }));
+
+    const promise = createBootDeviceTool(registry).execute!({}, COLD_BOOT);
+    const failure = promise.catch((err: unknown) => err as Error);
+    await vi.advanceTimersByTimeAsync(185_000);
+
+    const err = await failure;
+    expect(getFailureSignal(err)?.error_code).toBe("BOOT_ANDROID_ADB_REGISTER_TIMEOUT");
+  });
+
   it("reports an emulator that exits with code 0 without suggesting to wipe the AVD", async () => {
     const emulator = spawnedEmulator();
     mockAdbDevices(() => ({ stdout: "List of devices attached\n", stderr: "" }));

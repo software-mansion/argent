@@ -148,13 +148,13 @@ On Argent Cloud Android, `boot-device` reserves or reuses a hosted emulator when
 
 Argent keeps one hosted Android emulator per distinct configuration, up to your plan limit, and reports the resolved configuration in `cloud.config`. Passing `force: true` replaces only the matching emulator.
 
-On a local Android emulator, `boot-device` waits until `bootTimeoutMs` while the emulator process runs and `adb` answers. When the boot fails, the message contains the last warnings and errors that the emulator printed. Argent keeps the full output of the last boot in `~/.argent/android/logs/<AVD>.log` (`<AVD>-<port>.log` with `port`). These codes name the cause:
+On a local Android emulator, `boot-device` waits up to 3 minutes for the emulator to show up in `adb` (or `bootTimeoutMs`, if that is shorter), as long as the emulator process runs and `adb` answers. When the boot fails, the message contains the last warnings and errors that the emulator printed, without lines about keys and tokens. Argent keeps the full output of the last boot in `~/.argent/android/logs/<AVD>.log` (`<AVD>-<port>.log` with `port`). These codes name the cause:
 
-| Code                                | Meaning                                                                          |
-| ----------------------------------- | -------------------------------------------------------------------------------- |
-| `BOOT_ANDROID_EMULATOR_EXITED`      | The emulator process stopped before the device booted.                           |
-| `BOOT_ANDROID_ADB_UNAVAILABLE`      | `adb` is missing or does not answer, so Argent cannot see the emulator.          |
-| `BOOT_ANDROID_ADB_REGISTER_TIMEOUT` | The emulator process ran until the timeout, but Argent did not find it in `adb`. |
+| Code                                | Meaning                                                                 |
+| ----------------------------------- | ----------------------------------------------------------------------- |
+| `BOOT_ANDROID_EMULATOR_EXITED`      | The emulator process stopped before the device booted.                  |
+| `BOOT_ANDROID_ADB_UNAVAILABLE`      | `adb` is missing or does not answer, so Argent cannot see the emulator. |
+| `BOOT_ANDROID_ADB_REGISTER_TIMEOUT` | The emulator process ran, but Argent did not find it in `adb` in time.  |
 
 On Android, `boot-device` accepts two parameters that let several emulators run one AVD at the same time (for example, one emulator per agent):
 

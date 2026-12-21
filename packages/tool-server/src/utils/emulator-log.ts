@@ -16,7 +16,7 @@ export function openEmulatorLog(logPath: string): number | null {
     // An emulator still running with the old log keeps writing to the unlinked
     // file instead of this one. Windows does not allow that for an open file.
     if (process.platform !== "win32") rmSync(logPath, { force: true });
-    return openSync(logPath, "w");
+    return openSync(logPath, "w", 0o600);
   } catch {
     return null;
   }
@@ -24,6 +24,8 @@ export function openEmulatorLog(logPath: string): number | null {
 
 const WARNING_LINE = /^WARNING/;
 const ERROR_LINE = /^(?:ERROR|FATAL|PANIC)|\b(?:error|panic|failed|cannot|corrupt)/i;
+// The adb public key line also names the user and the computer.
+const CREDENTIAL_LINE = /token|public key|pubkey|secret|password/i;
 const LINES_SHOWN = 5;
 const LINE_MAX_LENGTH = 300;
 
@@ -46,7 +48,7 @@ export function readEmulatorProblems(logPath: string): string[] {
         .replace(/\s+\|\s+/, ": ")
         .slice(0, LINE_MAX_LENGTH)
     )
-    .filter((line) => line !== "");
+    .filter((line) => line !== "" && !CREDENTIAL_LINE.test(line));
   const warnings = lines.filter((line) => WARNING_LINE.test(line));
   const errors = lines.filter((line) => !WARNING_LINE.test(line) && ERROR_LINE.test(line));
   const problems = [...new Set([...warnings, ...errors])];

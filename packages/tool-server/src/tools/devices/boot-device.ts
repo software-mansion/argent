@@ -249,6 +249,7 @@ function launchHardeningArgs(sound: boolean): string[] {
 // Per-stage sub-budgets so a hang in one stage cannot consume the entire
 // overall budget.
 const STAGE_BUDGET = {
+  adbRegister: 180_000, // adb devices lists the serial of a live emulator
   adbSilence: 60_000, // `adb devices` keeps failing while we wait for the serial
   deviceReady: 180_000, // adb -s wait-for-device returns (state === "device")
   bootCompleted: 300_000, // sys.boot_completed = 1
@@ -1145,8 +1146,7 @@ async function attemptBoot(params: {
   logPath: string;
   attemptDeadline: number;
   serialsBefore: Set<string>;
-  // Unset, a live emulator may take until `attemptDeadline` to register.
-  adbRegisterBudgetMs?: number;
+  adbRegisterBudgetMs: number;
   deviceReadyBudgetMs: number;
   bootCompletedBudgetMs: number;
   // How long to keep retrying the PackageManager sanity probe before giving up.
@@ -1200,10 +1200,7 @@ async function attemptBoot(params: {
   // Stage 2: wait for adb to see the new emulator.
   let serial: string | null = null;
   const spawnedAt = Date.now();
-  const adbDeadline = Math.min(
-    params.attemptDeadline,
-    spawnedAt + (params.adbRegisterBudgetMs ?? Infinity)
-  );
+  const adbDeadline = Math.min(params.attemptDeadline, spawnedAt + params.adbRegisterBudgetMs);
   let adbOutage = null as AdbOutage | null;
   let unmatchedSerials: string[] = [];
   try {
@@ -2060,6 +2057,7 @@ async function bootAndroidImpl(
       logPath,
       attemptDeadline: overallDeadline,
       serialsBefore,
+      adbRegisterBudgetMs: STAGE_BUDGET.adbRegister,
       deviceReadyBudgetMs: STAGE_BUDGET.deviceReady,
       bootCompletedBudgetMs: STAGE_BUDGET.bootCompleted,
       // Final attempt: retry PM for longer and don't tear the emulator down if
