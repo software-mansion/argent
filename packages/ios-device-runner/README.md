@@ -12,7 +12,8 @@ ArgentRunner/
                               ArgentRunnerUITests (the runner itself) and
                               BrandRunner (runs brand-runner.sh).
   brand-runner.sh             Names the runner app "Argent Runner", gives it
-                              the icon and re-seals its signature.
+                              the icon and a full-screen launch, and re-seals
+                              its signature.
   ArgentRunner/               Host app: XCUITest needs one, but sessions do not
                               launch it.
   ArgentRunnerUITests/
