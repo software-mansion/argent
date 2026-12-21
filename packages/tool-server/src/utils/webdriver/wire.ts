@@ -135,7 +135,7 @@ function readResponse(method: string, path: string, raw: HttpResponse): unknown 
     const wireError = typeof value?.error === "string" ? value.error : `http ${status}`;
     const detail =
       typeof value?.message === "string"
-        ? firstLine(value.message)
+        ? shortened(value.message)
         : text.slice(0, 200) || "no details";
     throw new WebDriverCommandError(
       status,
@@ -188,9 +188,10 @@ export async function wireCommand(
   return readResponse(method, path, raw);
 }
 
-function firstLine(message: string): string {
-  const line = message.split("\n", 1)[0] ?? message;
-  return line.length > 400 ? `${line.slice(0, 400)}…` : line;
+/** On one line. Appium puts the cause last, after the command that failed. */
+function shortened(message: string): string {
+  const line = message.trim().replace(/\s+/g, " ");
+  return line.length > 1000 ? `${line.slice(0, 1000)}…` : line;
 }
 
 export interface NewSessionResult {

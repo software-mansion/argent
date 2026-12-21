@@ -11,7 +11,7 @@ A `platform: "webdriver"` entry is an Appium server (`kind: "hub"`, udid `webdri
 
 ## What runs
 
-`describe`, `screenshot`, `await-ui-element`, `await-screen-idle`, `gesture-tap`, `gesture-swipe`, `keyboard`, `button`, `launch-app`, `restart-app`, `terminate-app`, `open-url`, `run-sequence`, and e2e tests. Everything else is refused: logs, network capture, profiling, screen recording, debugger, pinch, rotate, `reinstall-app` (install with the `appium:app` capability instead).
+`describe`, `screenshot`, `await-ui-element`, `await-screen-idle`, `gesture-tap`, `gesture-swipe`, `keyboard`, `button`, `launch-app`, `restart-app`, `open-url`, `run-sequence`, and e2e tests. Everything else is refused: logs, network capture, profiling, screen recording, debugger, pinch, rotate, `reinstall-app` (install with the `appium:app` capability instead).
 
 ## Gotchas
 
