@@ -22,7 +22,8 @@ export interface CaptureTarget {
 
 /** Inputs needed to build the `xctrace record …` argv. */
 export interface RecordArgsInput {
-  templatePath: string;
+  /** Unset records the strategy's default instruments. */
+  templatePath?: string;
   /**
    * CoreSimulator UDID, as `xctrace` resolves it (never an argent-side `ext:` id).
    */

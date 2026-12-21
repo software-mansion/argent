@@ -31,9 +31,11 @@ Three concerns are captured: **CPU hotspots**, **UI hangs**, and **memory leaks*
 
 ---
 
-## 3. What is recorded (bundled template)
+## 3. What is recorded
 
-`Argent.tracetemplate` enables the following Instruments. Identifiers are taken from the binary plist (`com.apple.xray.instrument-type.*` / `com.apple.dt-perfteam.*`):
+An attach on an iOS simulator or iPhone records the built-in Time Profiler template (which includes Hangs) plus `--instrument Leaks`. Allocations is left out: its recorder takes most of the CPU of an app that allocates a lot, which distorts hangs and hotspots, and its traces grow by gigabytes a minute. Without allocation history, leaks have no responsible frame.
+
+Mac apps and `malloc_stack_logging` use the bundled template. `Argent.tracetemplate` enables the following Instruments. Identifiers are taken from the binary plist (`com.apple.xray.instrument-type.*` / `com.apple.dt-perfteam.*`):
 
 | Instrument identifier                                 | Common name                                         | Used by Argent's pipeline?                                                                                                                                                                                |
 | ----------------------------------------------------- | --------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -55,13 +57,13 @@ All three are wired through `native-profiler-session` (per-device service, keyed
 ### `native-profiler-start`
 
 1. **Detect the target app** — runs `xcrun simctl spawn <udid> launchctl list`, parses `UIKitApplication:<bundleId>` lines, cross-references with `simctl listapps` to keep only `User` apps. Fails fast if zero or more than one app match.
-2. **Resolve the template** — defaults to bundled `Argent.tracetemplate`, override via `template_path`.
+2. **Resolve the template**: see section 3 for the defaults, override via `template_path`.
 3. **Spawn `xctrace record`** — by default **attaches** to the running app:
    ```
    xctrace record \
-     --template <Argent.tracetemplate> \
+     --template "Time Profiler" --instrument Leaks \
      --device <udid> \
-     --attach <CFBundleExecutable> \
+     --attach <pid> \
      --output <tmpdir>/argent-profiler-cwd/native-profiler-<ts>.trace
    ```
    With `malloc_stack_logging: true`, it instead **cold-launches** the app so the
@@ -80,8 +82,7 @@ All three are wired through `native-profiler-session` (per-device service, keyed
    pure CPU/hang work, where attach (no relaunch, no overhead) is preferable.
    **Degraded-Xcode guard:** the cold launch needs `xctrace --device`, which is
    broken on Xcode 26.4 to 27.0 (the `--device` recording-start handshake records
-   an empty trace; `isDegraded` treats every version from 26.4 through 27.0 as
-   broken; 27.1 and later record with `--device`). Because the malloc path terminates the running app before
+   an empty trace). Because the malloc path terminates the running app before
    launching, `native-profiler-start { malloc_stack_logging: true }` is **rejected
    up front** on those versions (before the app is touched) rather than silently
    capturing nothing — re-run without the flag (CPU and hang data only: that capture has no
@@ -97,9 +98,8 @@ All three are wired through `native-profiler-session` (per-device service, keyed
    `xctrace` attaches by PID, or launches by bundle ID for malloc stack logging
    after `devicectl` terminates any running instance. The simulator handshake
    deadlock does not apply to the phone.
-   The attach default uses Time Profiler plus `--instrument Leaks`. Allocations
-   distorts hang detection and inflates traces. Without allocation history,
-   the parser treats `(null)` as a missing responsible frame. On iPhone, stop
+   Without allocation history, the parser treats `(null)` as a missing
+   responsible frame. On iPhone, stop
    treats "Unable to acquire required task port" as an attach failure and skips
    export. It reads run issues even after an early `xctrace` exit.
 4. **Start gating** — only resolves the tool call once `xctrace` prints `Starting recording` / `Ctrl-C to stop` on stdout. At that point Argent records `Date.now()` (`wallClockStartMs`) — the anchor used later for cross-tool time alignment.

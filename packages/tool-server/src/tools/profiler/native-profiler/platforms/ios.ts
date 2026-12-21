@@ -454,14 +454,14 @@ export async function startNativeProfilerIos(
   await waitForStop(api);
   assertNoCaptureRunning(api);
 
-  const templatePath = params.template_path ?? resolveDefaultTemplatePath();
-
   // Default flow attaches to the running app (preserves state, no overhead).
   // malloc_stack_logging instead cold-launches it *under* xctrace with
   // MallocStackLogging=1, so allocation backtraces exist from the first allocation —
   // without that, leaks are detected but unattributable ("<Call stack limit
   // reached>"). `--env` is honoured only with `--launch`, which needs the .app path.
   const useMallocStackLogging = params.malloc_stack_logging === true;
+  const templatePath =
+    params.template_path ?? (useMallocStackLogging ? resolveDefaultTemplatePath() : undefined);
   let appProcess: string;
   let launchBundlePath: string | null = null;
   // Bundle id the malloc path terminated for its cold start, so a failed start can
@@ -555,7 +555,7 @@ export async function startNativeProfilerIos(
         const xctraceArgs = [
           "record",
           "--template",
-          templatePath,
+          templatePath!,
           "--device",
           xctraceDevice,
           "--output",
@@ -603,8 +603,8 @@ export async function startNativeProfilerIos(
     const totalMs = Date.now() - startMs;
     throw new FailureError(
       `xctrace could not find process "${appProcess}" after ${MAX_START_ATTEMPTS} attempts within ${totalMs} ms. ` +
-        `The app appears to be cold-launching — its bundle is registered with launchd, but xctrace's process resolver hasn't seen it yet. ` +
-        `Wait 1–2 seconds for the app to finish launching and retry. ` +
+        `The app is not running or is still cold-launching. Launch it with \`launch-app\` if it is not running, ` +
+        `wait 1–2 seconds, and retry. ` +
         `If the wrong app is being detected, pass app_process explicitly with the CFBundleExecutable or display name.`,
       {
         error_code: FAILURE_CODES.NATIVE_PROFILER_XCTRACE_PROCESS_NOT_FOUND,
