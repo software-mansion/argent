@@ -77,6 +77,8 @@ import { fillAndroid } from "../src/tools/fill/android";
 import { fillChromium } from "../src/tools/fill/chromium";
 import { fillByDeviceKeys } from "../src/tools/fill/keys";
 import { createKeyboardTool } from "../src/tools/keyboard";
+import { noFocusedFieldError } from "../src/tools/fill/errors";
+import { __resetTypedSecretsForTesting, noteTypedSecrets } from "../src/utils/typed-secrets";
 
 const IOS = "809A848B-1671-4A72-B9C9-B1683D95973E";
 const IOS_DEVICE = "00008110-000978540290401E";
@@ -101,6 +103,7 @@ function registry(): Registry {
 describe("keyboard — clear option", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    __resetTypedSecretsForTesting();
     isAndroidTv.mockResolvedValue(false);
     isTvOsSimulator.mockResolvedValue(false);
     isRemoteTvOsSimulator.mockResolvedValue(false);
@@ -272,6 +275,31 @@ describe("keyboard — clear option", () => {
     expect(getFailureSignal(err)?.error_code).toBe(FAILURE_CODES.FILL_NO_FOCUSED_FIELD);
     expect(err.message).toContain("call keyboard again");
     expect(err.message).not.toMatch(/\bfill\b/);
-    expect(adbShell).not.toHaveBeenCalled();
+    expect(adbShell.mock.calls.filter(([, command]) => command.startsWith("input"))).toEqual([]);
+  });
+
+  it("names the text fields on the screen, without a secret typed earlier, when none has focus", async () => {
+    noteTypedSecrets(ANDROID, [{ name: "EMAIL", value: "jane@acme.test" }]);
+    vi.mocked(fillAndroid).mockRejectedValueOnce(noFocusedFieldError("test"));
+    const field = (text: string, top: number) =>
+      `<node class="android.widget.EditText" text="${text}" clickable="true" enabled="true" bounds="[0,${top}][1000,${top + 100}]" />`;
+    const helper = {
+      getScreenSize: async () => ({ width: 1000, height: 2000, rotation: 0 }),
+      getHierarchy: async () => ({
+        xml:
+          '<hierarchy rotation="0"><node class="android.widget.LinearLayout" bounds="[0,0][1000,2000]">' +
+          field("jane@acme.test", 200) +
+          field("Fill in your city", 400) +
+          "</node></hierarchy>",
+      }),
+    };
+    const r = new Registry();
+    vi.spyOn(r, "resolveService").mockResolvedValue(helper as never);
+
+    await expect(
+      createKeyboardTool(r).execute({}, { udid: ANDROID, clear: true, text: "hi" })
+    ).rejects.toThrow(
+      'Text fields on the screen: "{{secret:EMAIL}}" @(0.5,0.125), "Fill in your city" @(0.5,0.225).'
+    );
   });
 });

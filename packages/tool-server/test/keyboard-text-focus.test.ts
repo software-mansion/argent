@@ -25,6 +25,7 @@ import { makeIosImpl } from "../src/tools/keyboard/platforms/ios";
 import { FOCUS_PROBE_TIMING, makeAndroidImpl } from "../src/tools/keyboard/platforms/android";
 import { READBACK_TIMING } from "../src/tools/keyboard/ios-readback";
 import type { AXTreeNode } from "../src/blueprints/ax-service";
+import { FOCUS_WAIT_TIMING } from "../src/utils/ios-focus-wait";
 
 const IOS_SIM: DeviceInfo = { id: "TEST-UDID", platform: "ios", kind: "simulator" };
 const ANDROID: DeviceInfo = { id: "emulator-5554", platform: "android", kind: "emulator" };
@@ -64,16 +65,46 @@ function iosScreen(nodes: AXTreeNode[], firstResponder: boolean) {
 
 describe("keyboard text with nothing focused", () => {
   const saved = { ...READBACK_TIMING };
+  const savedFocusWait = { ...FOCUS_WAIT_TIMING };
   beforeEach(() => {
     Object.assign(READBACK_TIMING, { resolveMs: 50, focusResolveMs: 50, treeMs: 50, checkMs: 300 });
+    Object.assign(FOCUS_WAIT_TIMING, { budgetMs: 60, pollMs: 10 });
     adbShell.mockClear();
   });
   afterEach(() => {
     Object.assign(READBACK_TIMING, saved);
+    Object.assign(FOCUS_WAIT_TIMING, savedFocusWait);
   });
 
   it("iOS simulator: fails and sends no key when the app has no first responder", async () => {
     const screen = iosScreen([], false);
+    const run = makeIosImpl(registryWith(screen.api)).handler(
+      {},
+      { udid: IOS_SIM.id, text: "hi", delayMs: 0 },
+      IOS_SIM
+    );
+
+    expect(await failureCode(run)).toBe(FAILURE_CODES.KEYBOARD_INPUT_NOT_FOCUSED);
+    expect(screen.keys).toEqual([]);
+  });
+
+  it("iOS simulator: types into a field that takes focus after the call", async () => {
+    const screen = iosScreen([], true);
+    screen.api.fill
+      .mockResolvedValueOnce({ focused: false, verified: false })
+      .mockResolvedValueOnce({ focused: false, verified: false });
+    await makeIosImpl(registryWith(screen.api)).handler(
+      {},
+      { udid: IOS_SIM.id, text: "hi", delayMs: 0 },
+      IOS_SIM
+    );
+
+    expect(screen.keys.length).toBeGreaterThan(0);
+  });
+
+  it("iOS simulator: fails when a page script marks an input as edited but the app has no first responder", async () => {
+    const screen = iosScreen([FOCUSED_FIELD], false);
+    screen.api.tree.mockResolvedValueOnce({ alertVisible: false, nodes: [], truncated: false });
     const run = makeIosImpl(registryWith(screen.api)).handler(
       {},
       { udid: IOS_SIM.id, text: "hi", delayMs: 0 },

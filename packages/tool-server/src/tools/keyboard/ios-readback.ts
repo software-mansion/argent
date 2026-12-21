@@ -1,5 +1,6 @@
 import type { DeviceInfo, Registry } from "@argent/registry";
 import { axServiceRef, type AXServiceApi, type AXTreeNode } from "../../blueprints/ax-service";
+import { askUntilFocused } from "../../utils/ios-focus-wait";
 
 /**
  * Reading back what `keyboard` typed on an iOS simulator (#2030).
@@ -104,13 +105,16 @@ async function resolveAx(
 }
 
 /**
- * True only when the ax-service answers that the app has no first responder,
- * so typed keys would go nowhere. A degraded ax-service (a simulator booted
- * without boot-device) answers too, unless the app shows no children in its
- * tree: then it cannot reach the app, and its check says "not focused" even
- * over a focused field.
+ * True only when the ax-service still answers after the focus wait that the app
+ * has no first responder, so typed keys would go nowhere. A degraded ax-service
+ * (a simulator booted without boot-device) answers too, unless the app shows no
+ * children in its tree: then it cannot reach the app, and its check says "not
+ * focused" even over a focused field.
  * Any node being edited counts: a degraded tree can leave out the element type
  * of a web input.
+ * Only the check ends the wait, not a later tree: a script in Safari can focus
+ * an input without the keyboard, and the tree shows that input as being edited
+ * although it gets no keys.
  * An ax-service that is missing or slow, or a tree read that gives up, answers
  * false, and typing goes on as before.
  */
@@ -123,7 +127,10 @@ export async function nothingHasTextFocus(
   const nodes = (await within(READBACK_TIMING.treeMs, () => ax.tree()))?.nodes;
   if (!nodes || nodes.some(isEditing)) return false;
   if (ax.degraded && !nodes.some((node) => node.parentIndex === 0)) return false;
-  const answer = await within(READBACK_TIMING.checkMs, () => ax.fill("", { check: true }));
+  const answer = await askUntilFocused(
+    () => within(READBACK_TIMING.checkMs, () => ax.fill("", { check: true })),
+    (check) => check?.focused !== false
+  );
   return answer?.focused === false;
 }
 

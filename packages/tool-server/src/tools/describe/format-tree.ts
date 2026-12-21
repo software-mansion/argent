@@ -37,7 +37,7 @@ function clampFinite(n: number): number {
   return Number.isFinite(n) ? n : 0;
 }
 
-function fmtCoord(n: number): string {
+export function fmtCoord(n: number): string {
   const rounded = clampFinite(n).toFixed(3);
   // Strip trailing fractional zeros while keeping the leading zero (`.5` is
   // invalid JSON if copied into a tool call) and normalizing `-0` to `0`.

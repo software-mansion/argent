@@ -1,5 +1,6 @@
 import type { DeviceInfo, Registry } from "@argent/registry";
 import { axServiceRef, type AXServiceApi } from "../../blueprints/ax-service";
+import { askUntilFocused } from "../../utils/ios-focus-wait";
 import {
   noFocusedFieldError,
   notAnsweredError,
@@ -36,7 +37,10 @@ export async function fillIos(
   // Keys on a secure field type into a single-line input, where a newline is
   // Return: it would submit the form.
   const typeable = typeableOnSimulator(text) && !NEWLINE.test(text);
-  const first = await ax.fill(text, { typeable });
+  const first = await askUntilFocused(
+    () => ax.fill(text, { typeable }),
+    (answer) => answer.focused
+  );
   if (!first.focused) throw noFocusedFieldError("fill_ios_no_focus");
   if (first.unsupported) {
     throw unsupportedFieldError(

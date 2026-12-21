@@ -38,6 +38,7 @@ import { isRemoteTvOsSimulator } from "../src/utils/sim-remote";
 import { isAndroidTv } from "../src/utils/adb";
 import { typeText } from "../src/utils/ios-device/runner-commands";
 import { RunnerCommandError } from "../src/utils/ios-device/runner-client";
+import { FOCUS_WAIT_TIMING } from "../src/utils/ios-focus-wait";
 
 const IOS = "AAAAAAAA-BBBB-CCCC-DDDD-EEEEFFFF0000";
 const REMOTE = "remote:AAAAAAAA-BBBB-CCCC-DDDD-EEEEFFFF0000";
@@ -111,9 +112,11 @@ async function failure(services: Services, udid: string, text: string) {
 }
 
 const savedTiming = { ...KEY_TIMING };
+const savedFocusWait = { ...FOCUS_WAIT_TIMING };
 
 beforeEach(() => {
   Object.assign(KEY_TIMING, { holdMs: 0, settleMs: 0, typeDelayMs: 0 });
+  Object.assign(FOCUS_WAIT_TIMING, { budgetMs: 0, pollMs: 0 });
   vi.mocked(isTvOsSimulator).mockResolvedValue(false);
   vi.mocked(isRemoteTvOsSimulator).mockResolvedValue(false);
   vi.mocked(isAndroidTv).mockResolvedValue(false);
@@ -123,6 +126,7 @@ beforeEach(() => {
 
 afterEach(() => {
   Object.assign(KEY_TIMING, savedTiming);
+  Object.assign(FOCUS_WAIT_TIMING, savedFocusWait);
   vi.unstubAllEnvs();
 });
 
@@ -150,6 +154,13 @@ describe("fill: iOS simulator", () => {
     );
     expect(getFailureSignal(err)?.error_code).toBe("FILL_NO_FOCUSED_FIELD");
     expect(sim.keys).toHaveLength(0);
+  });
+
+  it("waits for a field that takes focus after the call", async () => {
+    FOCUS_WAIT_TIMING.budgetMs = 1_000;
+    const unfocused = { focused: false, verified: false };
+    const ax = axAnswers(unfocused, unfocused, { focused: true, verified: true });
+    await expect(run({ ax }, IOS, "hello")).resolves.toEqual({ verified: true });
   });
 
   it("refuses a newline for a single-line field, with nothing typed", async () => {

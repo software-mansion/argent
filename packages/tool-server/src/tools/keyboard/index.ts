@@ -8,7 +8,9 @@ import {
   redactSecretsFromError,
   resolveSecretPlaceholders,
 } from "../../utils/secrets";
+import { resolveDevice } from "../../utils/device-info";
 import { noteTypedSecrets } from "../../utils/typed-secrets";
+import { textFieldsNote } from "./text-fields";
 import type { KeyboardParams, KeyboardResult } from "./types";
 import { makeIosImpl, makeIosRemoteImpl } from "./platforms/ios";
 import { makeIosDeviceImpl } from "./platforms/ios-device";
@@ -85,6 +87,11 @@ const zodSchema = z
   });
 
 type Params = z.infer<typeof zodSchema>;
+
+const NOT_FOCUSED_CODES: ReadonlySet<string | undefined> = new Set([
+  FAILURE_CODES.KEYBOARD_INPUT_NOT_FOCUSED,
+  FAILURE_CODES.FILL_NO_FOCUSED_FIELD,
+]);
 
 // TV is a `runtimeKind`, not a `platform` — a tvOS sim dispatches as "ios" and
 // an Android TV as "android" by id shape — so those two branches probe the kind
@@ -255,6 +262,9 @@ Returns { typed, keys, cleared?, verified?, warning?, reactivated? }. Fails with
             err.message = err.message
               .replace(/\bthe fill\b/g, "clearing the field")
               .replace(/\bfill\b/g, "keyboard");
+          }
+          if (err instanceof Error && NOT_FOCUSED_CODES.has(getFailureSignal(err)?.error_code)) {
+            err.message += await textFieldsNote(registry, resolveDevice(callParams.udid));
           }
           throw err;
         }

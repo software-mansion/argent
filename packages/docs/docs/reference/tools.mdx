@@ -642,6 +642,8 @@ Argent rejects a `gesture-custom` call with an empty `events` list. To observe a
 
 A `keyboard` call must have `text`, `key`, or `clear: true`. Argent rejects a call without them, and a call with only an empty `text`. In `keyboard`, pass `repeat` with a named `key` to press that key from 1 to 100 times in one call. Argent rejects `repeat` when `key` is omitted. Pass `clear: true` to clear the focused text field before Argent types `text`, or pass `clear: true` alone to empty the field. Argent rejects `clear: true` with `key`. TV targets, Vega, and HarmonyOS do not support `clear: true`. On physical iPhones, `clear: true` deletes up to 100 characters before the caret without readback verification and omits `cleared: true`. On Mac apps, `clear: true` presses `command+a` and then `backspace`. It deletes nothing when `command+a` does not select all the text in the field, for example in an app without an Edit > Select All menu item.
 
+When no text field has focus on an iOS simulator, `keyboard` with `text` or `clear: true` waits up to 1.5 seconds for one. Thus you can send `keyboard` immediately after the tap on the field. Named keys do not wait. If no text field takes focus on an iOS simulator or on Android, the call fails. The error then lists the text fields on the screen and their tap points.
+
 On an Apple TV simulator, `keyboard` types these characters:
 
 - Printable ASCII characters and tabs.
