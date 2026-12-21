@@ -3,7 +3,7 @@ import { getKobitonCapabilities, getKobitonCredentials } from "@argent/configura
 import { sleepOrAbort } from "../../timing";
 import type { WebDriverProvider } from "../provider";
 import { UploadAuthRejectedError, uploadFile } from "../upload-body";
-import { basicAuth, networkReason, type WebDriverHub } from "../wire";
+import { basicAuth, type WebDriverHub } from "../wire";
 
 const HUB_PATH = "/wd/hub";
 const NEW_COMMAND_TIMEOUT = "appium:newCommandTimeout";
@@ -27,8 +27,6 @@ async function kobitonApi<T>(
     headers: { ...hub.headers, "Content-Type": "application/json" },
     body: body && JSON.stringify(body),
     signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
-  }).catch((err: unknown) => {
-    throw new Error(networkReason(err), { cause: err });
   });
   if (response.ok) return (await response.json()) as T;
   const text = await response.text();
