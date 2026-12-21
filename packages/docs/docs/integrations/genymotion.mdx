@@ -55,10 +55,10 @@ To install your app, ask the agent to install the `.apk` file from your computer
 - The Lens preview does not show Genymotion SaaS devices.
 - The adb server must run on the computer of the tool-server.
 - When your plan has no free device, the agent cannot start a device.
-- A device can take a few minutes to start. If the MCP client stops waiting first, call `boot-device` again: Argent continues with the device that is starting.
+- A device can take a few minutes to start. If the agent stops waiting first, ask it to start the device again: it gets the device that is already starting.
 
 ## Stop a device
 
-Ask the agent to release or shut down the device, or stop the tool-server with `argent server stop`. Argent also stops a device after 15 minutes without a tool call. By default, Argent stops a device 120 minutes after it starts. This limit replaces the maximum run duration of your organization. To change it, set `ARGENT_GENYMOTION_MAX_RUN_MINUTES`.
+Ask the agent to release or shut down the device, or stop the tool-server with `argent server stop`. Argent also stops a device after 15 minutes without a tool call. By default, Genymotion SaaS stops a device 120 minutes after it starts, even while the agent uses it. This limit replaces the maximum run duration of your organization. To change it, set `ARGENT_GENYMOTION_MAX_RUN_MINUTES`.
 
 The environment variables are in the [configuration reference](/docs/reference/configuration#devices).

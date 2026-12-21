@@ -12,59 +12,50 @@ import { GENYMOTION_TOKEN_ENV, type GenymotionConfig } from "./config";
 const ADBCONNECT_TIMEOUT_MS = 60_000;
 const ADBDISCONNECT_TIMEOUT_MS = 10_000;
 const CHECK_TIMEOUT_MS = 20_000;
-const MIN_VERSION = [1, 14, 1];
 
-const GMSAAS_INSTALL_HINT =
+const INSTALL_HINT =
   "Install gmsaas 1.14.1 or newer (`pipx install gmsaas`, or `pipx upgrade gmsaas`) and point it at the Android SDK " +
   "(`gmsaas config set android-sdk-path <sdk path>`), then call boot-device again.";
 
-const CACHED_TOKEN_HINT =
-  "gmsaas may use a token saved with `gmsaas auth token` instead of " +
-  `${GENYMOTION_TOKEN_ENV}: run \`gmsaas auth reset\`, then call boot-device again.`;
+const TOKEN_HINT =
+  `Check ${GENYMOTION_TOKEN_ENV} and the network. gmsaas prefers a token saved with \`gmsaas auth token\`: ` +
+  "`gmsaas auth reset` removes it.";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
-function parseObject(text: string): Record<string, unknown> | null {
+/** The object `--format compactjson` prints on its last line. */
+function jsonOf(output: string): Record<string, unknown> | null {
   try {
-    const parsed: unknown = JSON.parse(text);
+    const parsed: unknown = JSON.parse(lastLine(output));
     return isRecord(parsed) ? parsed : null;
   } catch {
     return null;
   }
 }
 
-/** The JSON object gmsaas printed, also when a warning line precedes it. */
-function jsonOf(output: string): Record<string, unknown> | null {
-  const text = output.trim();
-  const whole = parseObject(text);
-  if (whole) return whole;
-  for (const line of text.split("\n").reverse()) {
-    const parsed = parseObject(line.trim());
-    if (parsed) return parsed;
-  }
-  return null;
+function lastLine(text: string): string {
+  return text.trim().split("\n").pop()!.trim();
 }
 
-function errorText(out: Record<string, unknown> | null, stderr: string, stdout: string): string {
-  const error = out && isRecord(out.error) ? out.error : null;
-  const message = error && typeof error.message === "string" ? error.message : "";
-  const lastLine = (text: string) => text.trim().split("\n").pop()?.trim() ?? "";
-  return message || lastLine(stderr) || lastLine(stdout) || "no output";
+function errorText(stdout: string, stderr: string): string {
+  const out = jsonOf(stderr) ?? jsonOf(stdout);
+  const error = isRecord(out?.error) ? out.error : {};
+  if (Array.isArray(error.issues) && error.issues.length > 0) return error.issues.join(" ");
+  if (typeof error.message === "string" && error.message) return error.message;
+  return lastLine(stderr) || lastLine(stdout) || "no output";
 }
 
-function hintFor(message: string): string {
-  return /\b40[14]\b|INVALID_TOKEN|NOT_AUTHENTICATED|INSTANCE_NOT_FOUND/.test(message)
-    ? ` ${CACHED_TOKEN_HINT}`
-    : "";
+function withTokenHint(message: string): string {
+  return /Authentication failed|\b40[14]\b/.test(message) ? `${message} ${TOKEN_HINT}` : message;
 }
 
 async function gmsaasBin(): Promise<string> {
   const bin = await commandOnPath("gmsaas");
   if (!bin) {
     throw new RemoteAdbCloudError(
-      `Genymotion SaaS needs the gmsaas CLI to open adb to a device. ${GMSAAS_INSTALL_HINT}`,
+      `Genymotion SaaS needs the gmsaas CLI to open adb to a device. ${INSTALL_HINT}`,
       "dependency_missing"
     );
   }
@@ -92,57 +83,26 @@ async function gmsaas(
           resolve(jsonOf(stdout) ?? {});
           return;
         }
-        const message = errorText(jsonOf(stderr) ?? jsonOf(stdout), stderr, stdout);
+        const message = withTokenHint(errorText(stdout, stderr));
         reject(
-          new RemoteAdbCloudError(
-            `gmsaas ${args.slice(0, 2).join(" ")}: ${message}${hintFor(message)}`,
-            "network"
-          )
+          new RemoteAdbCloudError(`gmsaas ${args.slice(0, 2).join(" ")}: ${message}`, "network")
         );
       }
     );
   });
 }
 
-function setupError(message: string): RemoteAdbCloudError {
-  return new RemoteAdbCloudError(`${message} ${GMSAAS_INSTALL_HINT}`, "dependency_missing");
-}
-
-function olderThanMinimum(version: string): boolean {
-  const parts = version.split(".").map((p) => parseInt(p, 10) || 0);
-  for (let i = 0; i < MIN_VERSION.length; i++) {
-    const have = parts[i] ?? 0;
-    if (have !== MIN_VERSION[i]) return have < MIN_VERSION[i]!;
-  }
-  return false;
-}
-
-let checked = false;
-
-/**
- * Checks that gmsaas runs, is new enough, and knows the Android SDK, so a
- * setup problem shows before a billed device starts.
- */
+/** Runs `gmsaas doctor`, so a setup problem shows before a billed device starts. */
 export async function checkGmsaas(config: GenymotionConfig): Promise<void> {
-  if (checked) return;
-  const run = (args: string[]) =>
-    gmsaas(config, args, { timeoutMs: CHECK_TIMEOUT_MS }).catch((err: unknown) => {
-      if (err instanceof RemoteAdbCloudError && err.kind === "dependency_missing") throw err;
-      throw setupError(`gmsaas does not run: ${err instanceof Error ? err.message : String(err)}.`);
-    });
-  const about = await run(["--version"]);
-  const version = typeof about.version === "string" ? about.version : "";
-  if (!version || olderThanMinimum(version)) {
-    throw setupError(`gmsaas ${version || "of an unknown version"} is too old.`);
+  try {
+    await gmsaas(config, ["doctor"], { timeoutMs: CHECK_TIMEOUT_MS });
+  } catch (err) {
+    const { kind, message } = err as RemoteAdbCloudError;
+    if (kind === "dependency_missing") throw err;
+    const onlyAuthFailed = message.endsWith(TOKEN_HINT) && !message.includes("Android SDK");
+    if (onlyAuthFailed) throw new RemoteAdbCloudError(message, "refused");
+    throw new RemoteAdbCloudError(`${message} ${INSTALL_HINT}`, "dependency_missing");
   }
-  const listed = await run(["config", "list"]);
-  const settings = isRecord(listed.configuration) ? listed.configuration : {};
-  if (!settings["android-sdk-path"]) throw setupError("gmsaas has no Android SDK path.");
-  checked = true;
-}
-
-export function __resetGmsaasCheckForTesting(): void {
-  checked = false;
 }
 
 /** Opens the ADB Tunnel to `uuid` and returns the serial adb reaches it at. */

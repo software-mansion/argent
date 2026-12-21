@@ -5,11 +5,7 @@ import { genymotion } from "../src/utils/remote-adb/genymotion";
 import { startInstance } from "../src/utils/remote-adb/genymotion/api";
 import { genymotionConfig } from "../src/utils/remote-adb/genymotion/config";
 
-const ENV = [
-  "GENYMOTION_API_TOKEN",
-  "ARGENT_GENYMOTION_API_URL",
-  "ARGENT_GENYMOTION_MAX_RUN_MINUTES",
-];
+const ENV = ["GENYMOTION_API_TOKEN", "GM_PLATFORM_BASE_URL", "ARGENT_GENYMOTION_MAX_RUN_MINUTES"];
 const saved = Object.fromEntries(ENV.map((name) => [name, process.env[name]]));
 let server: Server | undefined;
 
@@ -27,7 +23,7 @@ describe("Genymotion SaaS run limit", () => {
     "refuses to start a device with %s minutes",
     async (value) => {
       process.env.GENYMOTION_API_TOKEN = "token";
-      process.env.ARGENT_GENYMOTION_API_URL = "http://127.0.0.1:1";
+      process.env.GM_PLATFORM_BASE_URL = "http://127.0.0.1:1";
       process.env.ARGENT_GENYMOTION_MAX_RUN_MINUTES = value;
       genymotion.capture();
       await expect(genymotion.start("recipe", "name", AbortSignal.timeout(1_000))).rejects.toThrow(
@@ -57,7 +53,7 @@ describe("Genymotion SaaS run limit", () => {
     await new Promise<void>((resolve) => server!.listen(0, "127.0.0.1", resolve));
     const { port } = server.address() as AddressInfo;
     process.env.GENYMOTION_API_TOKEN = "token";
-    process.env.ARGENT_GENYMOTION_API_URL = `http://127.0.0.1:${port}`;
+    process.env.GM_PLATFORM_BASE_URL = `http://127.0.0.1:${port}`;
     delete process.env.ARGENT_GENYMOTION_MAX_RUN_MINUTES;
     genymotion.capture();
     const instance = await startInstance(genymotionConfig()!, "recipe", "n");

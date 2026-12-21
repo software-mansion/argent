@@ -1,6 +1,7 @@
 /** The variable gmsaas reads too, so a CI job that already uses gmsaas needs nothing new. */
 export const GENYMOTION_TOKEN_ENV = "GENYMOTION_API_TOKEN";
-const GENYMOTION_URL_ENV = "ARGENT_GENYMOTION_API_URL";
+/** gmsaas inherits it, so its tunnel always asks the same API as Argent. */
+const GENYMOTION_URL_ENV = "GM_PLATFORM_BASE_URL";
 export const MAX_RUN_ENV = "ARGENT_GENYMOTION_MAX_RUN_MINUTES";
 const DEFAULT_URL = "https://api.geny.io/cloud";
 /** Also when unset, so a device Argent lost stops in an organization without a maximum run duration. */
@@ -17,11 +18,6 @@ export interface GenymotionConfig {
   maxRunError: string | null;
 }
 
-/** Plain http only to this host, so the token never crosses a network in clear text. */
-function isLoopback(url: URL): boolean {
-  return ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname);
-}
-
 function parseMaxRunMinutes(
   raw: string | undefined
 ): Pick<GenymotionConfig, "maxRunMinutes" | "maxRunError"> {
@@ -36,28 +32,6 @@ function parseMaxRunMinutes(
   };
 }
 
-function parseGenymotionConfig(env: NodeJS.ProcessEnv): GenymotionConfig | null {
-  const token = env[GENYMOTION_TOKEN_ENV]?.trim();
-  if (!token) return null;
-  const raw = env[GENYMOTION_URL_ENV]?.trim() || DEFAULT_URL;
-  let url: URL;
-  try {
-    url = new URL(raw);
-  } catch {
-    process.stderr.write(`[remote-adb] ignoring ${GENYMOTION_URL_ENV}: not a URL\n`);
-    return null;
-  }
-  if (url.protocol !== "https:" && !(url.protocol === "http:" && isLoopback(url))) {
-    process.stderr.write(`[remote-adb] ignoring ${GENYMOTION_URL_ENV}: use https\n`);
-    return null;
-  }
-  return {
-    token,
-    baseUrl: raw.replace(/\/+$/, ""),
-    ...parseMaxRunMinutes(env[MAX_RUN_ENV]),
-  };
-}
-
 let captured: GenymotionConfig | null = null;
 
 /**
@@ -65,9 +39,15 @@ let captured: GenymotionConfig | null = null;
  * (adb, a flow's `script` step) inherits it. Only gmsaas gets it, explicitly.
  */
 export function captureGenymotionConfig(): void {
-  captured = parseGenymotionConfig(process.env);
+  const token = process.env[GENYMOTION_TOKEN_ENV]?.trim();
   delete process.env[GENYMOTION_TOKEN_ENV];
-  delete process.env[GENYMOTION_URL_ENV];
+  captured = token
+    ? {
+        token,
+        baseUrl: process.env[GENYMOTION_URL_ENV] || DEFAULT_URL,
+        ...parseMaxRunMinutes(process.env[MAX_RUN_ENV]),
+      }
+    : null;
 }
 
 export function genymotionConfig(): GenymotionConfig | null {

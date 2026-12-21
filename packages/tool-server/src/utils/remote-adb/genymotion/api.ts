@@ -21,6 +21,7 @@ const GONE_STATES = new Set([
   "STOPPING",
   "SAVING",
   "SAVED",
+  "STOPPED",
   "DELETING",
   "DELETED",
   "RECYCLED",
@@ -91,6 +92,9 @@ async function request(
     ...(options.body !== undefined ? { body: JSON.stringify(options.body) } : {}),
     redirect: "error",
     signal: options.signal ? AbortSignal.any([options.signal, timeout]) : timeout,
+  }).catch((err: unknown) => {
+    if (!(err instanceof TypeError)) throw err;
+    throw new RemoteAdbCloudError(`no answer from ${config.baseUrl}`, "network");
   });
   const body: unknown = await res.json().catch(() => null);
   if (res.status === 404 && options.allow404) return null;
