@@ -312,13 +312,6 @@ export function getAppiumCapabilities(
   return typeof value === "object" && value !== null ? (value as Record<string, unknown>) : null;
 }
 
-/** The TestMu AI user name and access key from `LT_USERNAME` and `LT_ACCESS_KEY`, or null. */
-export function getTestMuAiCredentials(): { username: string; accessKey: string } | null {
-  const username = process.env.LT_USERNAME?.trim();
-  const accessKey = process.env.LT_ACCESS_KEY?.trim();
-  return username && accessKey ? { username, accessKey } : null;
-}
-
 /** The `testmuai.capabilities` object, or null when unset. */
 export function getTestMuAiCapabilities(
   options: ConfigPathOptions = {}
