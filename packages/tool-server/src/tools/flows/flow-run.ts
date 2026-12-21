@@ -428,7 +428,7 @@ export async function openRecordingRefusal(
       `e2e test is still open, so e2e-execute refuses it and runs no step. Call ` +
       `e2e-finish-recording with name ` +
       `"${session.name}" and project_root "${session.projectRoot}" first: it runs pending ` +
-      `fragment cleanup, releases the device, and returns the summary. Then run the e2e test again.`,
+      `fragment cleanup, releases its devices, and returns the summary. Then run the e2e test again.`,
   };
 }
 
@@ -1366,13 +1366,15 @@ interface ExecState extends Omit<ActionEnv, "device"> {
   /**
    * A multi-device test's devices, by the names of its `devices:`. A
    * `device:` block loads its device's lane into the fields above and saves
-   * them back when it ends. Absent for a test on one device.
+   * them back when it ends. Absent for a test on one device, and for a step
+   * line of a recording, which runs on one device of it.
    */
   lanes?: Map<string, DeviceLane>;
   /**
    * The name of the device the steps act on: the lane the fields above hold,
    * or, while a block that did not run is reported, the block's device. Each
-   * step report carries it.
+   * step report carries it. A step line of a multi-device recording sets it
+   * with no `lanes`, so a snapshot and a report name the device as a replay does.
    */
   activeLane?: string;
 }

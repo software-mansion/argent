@@ -1634,7 +1634,7 @@ Starting a recording requires an available device, even for script-only tests. T
 
 `e2e-add-step` requires the same `name`, `project_root`, and `udid`. Argent rejects steps sent to another device. Pass one YAML entry as a string.
 
-For a test that drives two or more devices, pass `device_map` instead of `udid`, for example `{ "alice": "<UDID>", "bob": "<SERIAL>" }`. Then send each step with the `udid` of its device. See [Record a multi-device test](/docs/reference/e2e-yaml#record-a-multi-device-test).
+For a test that drives two or more devices, pass `device_map` instead of `udid` (for example, `{ "alice": "<UDID>", "bob": "<SERIAL>" }`). Then send each step with the `udid` of its device. See [Record a multi-device test](/docs/reference/e2e-yaml#record-a-multi-device-test).
 
 ```json
 {

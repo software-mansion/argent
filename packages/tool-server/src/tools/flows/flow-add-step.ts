@@ -60,7 +60,7 @@ const zodSchema = z.object({
     .string()
     .min(1)
     .describe(
-      "The device the step acts on: the one from `e2e-start-recording`, or one of its `device_map`."
+      "The device the step acts on: the one from `e2e-start-recording`, or a device of its `device_map`."
     ),
   tree: z
     .boolean()

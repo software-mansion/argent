@@ -196,7 +196,7 @@ steps:
 
 Steps that need no device (`echo`, `wait`, `script`, output checks) may sit outside blocks; a cleanup tool such as `stop-all-simulator-servers` goes in a block. Blocks run in file order; on the receiving device, use `await` with a `timeout`.
 
-The recorder writes one device: record each part, then combine them by hand. Delete the part files after, or a directory run also runs them alone. Run with `--device <name>=<id>` for every name (`device_map` on `e2e-execute`). An unbound name whose first block starts with a Chromium or Mac `launch` gets that app; any other takes the first free booted device that meets its requirements, in `devices:` order. Snapshot keys do not include the device: two devices of one platform and screen size share a snapshot name's key, and the second capture fails. Give each device its own snapshot names.
+To record, pass `device_map` to `e2e-start-recording` and send each step with the `udid` of its device: the recorder writes the `device:` blocks. Run with `--device <name>=<id>` for every name (`device_map` on `e2e-execute`). An unbound name whose first block starts with a Chromium or Mac `launch` gets that app; any other takes the first free booted device that meets its requirements, in `devices:` order. Snapshot keys do not include the device: two devices of one platform and screen size share a snapshot name's key, and the second capture fails. Give each device its own snapshot names.
 
 ## Vars
 

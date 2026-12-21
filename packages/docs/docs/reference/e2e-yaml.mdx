@@ -241,22 +241,22 @@ Use `await` with a `timeout` on the device that waits for a change from another 
 
 #### Record a multi-device test
 
-Pass `device_map` to `e2e-start-recording` instead of `udid`. The map gives each name a device ID, for example `{ alice: <UDID>, bob: <SERIAL> }`. The map needs two or more different devices.
+Pass `device_map` to `e2e-start-recording` instead of `udid`. The map gives each name a device ID (for example, `{ alice: <UDID>, bob: <SERIAL> }`). The map needs two or more different devices.
 
-Argent writes `devices` with the platform and the runtime kind of each device, so a recording with `device_map` does not take `requires`. The recording holds every device until `e2e-finish-recording` releases them.
+Argent writes `devices` with the platform and the runtime kind of each device when it can find them, so a recording with `device_map` does not take `requires`. Argent writes no platform for a HarmonyOS device and no runtime kind for a Mac app. The recording holds every device until `e2e-finish-recording` releases them or until 30 minutes pass with no recording call. The next step takes the devices again.
 
 Send each step to `e2e-add-step` with the `udid` of the device that the step acts on. Argent writes the `device` blocks:
 
-- A step for the device of the last block goes into that block.
-- A step for another device starts a new block.
+- When the last entry of the test is the block of the step's device, the step goes into that block.
+- Any other step starts a new block. A step after an echo or a script outside the blocks also starts a new block.
 - `e2e-add-echo` and `e2e-add-script` with a `udid` save the step in the block of that device. Without a `udid`, Argent saves the step outside the blocks.
-- The [`when` argument](#record-optional-steps) works inside a block. On `e2e-add-echo` and `e2e-add-script`, it needs a `udid`.
+- The [`when` argument](#record-optional-steps) works inside a block. On `e2e-add-echo` and `e2e-add-script`, it needs a `udid`. Argent refuses a `platform` guard for a platform that `devices` does not give the device.
 
-Argent refuses a step for a device that is not in the map and a step that contains a `device` block. Each answer names the block of the step, for example `Recorded step 2 of device block 3 (bob).`
+Argent refuses a step for a device that is not in the map and a step that contains a `device` block. Each answer names the block of the step (for example, `Recorded step 2 of device block 3 (bob).`).
 
 <a id="snapshots-on-two-devices" />
 
-Baselines do not include the device. Two devices with the same platform and capture size would share a snapshot name. Argent fails the second capture of that name in a run and compares nothing. Give each device its own snapshot names, for example `alice-inbox` and `bob-inbox`.
+Baselines do not include the device. Two devices with the same platform and capture size would share a snapshot name. Argent fails the second capture of that name in a run or a recording and compares nothing. Give each device its own snapshot names (for example, `alice-inbox` and `bob-inbox`).
 
 <a id="bind-the-names-to-devices" />
 
@@ -752,7 +752,7 @@ Argent ignores the top 6% of full-screen snapshots except on Mac apps. For a Mac
 - snapshot: { name: price-card, cropOn: { id: price-card }, maxMismatch: 0.2 }
 ```
 
-- **Recording.** When Argent saves the step, it writes or replaces the baseline. A later snapshot with the same name and crop in that recording compares against the first image.
+- **Recording.** When Argent saves the step, it writes or replaces the baseline. A later snapshot with the same name and crop in that recording compares against the first image. In a multi-device recording, Argent refuses a name that [another device used](#record-a-multi-device-test).
 - **Replay.** A missing baseline, a changed crop size, or a mismatch above `maxMismatch` fails the step. The limit is a percentage from 0 to 100. The default is 0.5%.
 - **Updates.** On a known good screen, run `argent e2e run team-favorite --update-baselines` or call `e2e-execute` with `updateBaselines: true`. Review the images, then replay without the option to verify them.
 
