@@ -10,7 +10,7 @@ import { readUiOrientation } from "../../utils/ios-ui-orientation";
 import { nativePointToUi } from "../../utils/ui-orientation";
 import { settleTree, invokeOnDevice, waitForFrame, type ActionEnv } from "./flow-actions";
 import {
-  authoringPlatform,
+  authoringPlatformOf,
   describeSelector,
   SELECTOR_RELATIONS,
   SELECTOR_STATES,
@@ -315,7 +315,7 @@ export async function runSnapshot(
   // demand a second copy that can drift. `WxH` still separates genuinely
   // different device classes, which is the check the key exists for.
   const keyFor = (width: number, height: number) =>
-    `${opts.name}__${authoringPlatform(env.device.platform)}-${width}x${height}${cropSuffix}`;
+    `${opts.name}__${authoringPlatformOf(env.device)}-${width}x${height}${cropSuffix}`;
   const onClient = opts.project.mode === "client";
   const baselineFor = (file: string) =>
     onClient ? path.posix.join(opts.baselineDir, file) : path.join(opts.baselineDir, file);

@@ -18,7 +18,7 @@ import { sleepOrAbort } from "../../utils/timing";
 import {
   MAX_BLOCK_DEPTH,
   appendStepToFlow,
-  authoringPlatform,
+  authoringPlatformOf,
   describeSelector,
   referenceSource,
   escapeInline,
@@ -339,7 +339,7 @@ export async function addStepLine(
 
   return withKeyedLock(stepLineLocks, session.key, async () => {
     const run = boundRun(session, device);
-    const platform = authoringPlatform(run.device.platform);
+    const platform = authoringPlatformOf(run.device);
     // A tagged step reads its block off the file, where the step lines before
     // it left it.
     const flow = params.when ? await recordedFlow(session) : session.flow;
@@ -955,7 +955,7 @@ async function checkTag(
       "flow_when_tag_device"
     );
   }
-  const platform = authoringPlatform(run.device.platform);
+  const platform = authoringPlatformOf(run.device);
   const flow = await recordedFlow(session);
   const plan = planTag(flow, block, guards);
   const other = [...plan.into, ...plan.open].filter((g) => otherPlatform(g, platform));

@@ -15,7 +15,7 @@ import {
   offscreenHint,
   type ActionEnv,
 } from "./flow-actions";
-import { authoringPlatform, describeSelector, type FlowSelector } from "../flow-utils";
+import { authoringPlatformOf, describeSelector, type FlowSelector } from "../flow-utils";
 import { SELECTOR_RELATIONS } from "./ui-tree-match";
 import { supportsFlowTree } from "./flow-tree";
 import { compareScreenshots, writeContextDiff } from "../../screenshot-diff/screenshot-diff";
@@ -292,7 +292,7 @@ export async function runSnapshot(
   // demand a second copy that can drift. `WxH` still separates genuinely
   // different device classes, which is the check the key exists for.
   const keyFor = (width: number, height: number) =>
-    `${opts.name}__${authoringPlatform(env.device.platform)}-${width}x${height}${cropSuffix}`;
+    `${opts.name}__${authoringPlatformOf(env.device)}-${width}x${height}${cropSuffix}`;
   const onClient = opts.project.mode === "client";
   const baselineFor = (file: string) =>
     onClient ? path.posix.join(opts.baselineDir, file) : path.join(opts.baselineDir, file);
