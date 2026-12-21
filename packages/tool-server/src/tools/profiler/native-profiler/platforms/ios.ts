@@ -911,9 +911,9 @@ const APP_ENDED_NOTE =
 // Measured on two Mac apps that argent drove: each check held up taps and describe for about
 // 10 s, and the report showed hangs of 11 to 14 s where the app did no heavy work. The same
 // actions under the Time Profiler template showed no hang, and that template still found a
-// 1.5 s and a 2 s hang of the app.
+// 1.5 s and a 2 s hang of the app. On an iOS 27.1 simulator, one check showed as a 3.1 s hang.
 const LEAK_CHECK_HANG_NOTE =
-  "Instruments pauses a Mac app for several seconds while it checks the app for leaks, about " +
+  "Instruments pauses the app for up to several seconds while it checks for leaks, about " +
   "every 11 s. A hang, mainly one that began at a tap or a describe, can be this pause and not " +
   "the app's own work. To check a hang, record the same actions again with `template_path: \"Time " +
   'Profiler"`, which records hangs and CPU samples but does not check for leaks.';
@@ -1138,7 +1138,7 @@ export async function analyzeNativeProfilerIos(
         api.appEndedDuringCapture
           ? `> ⚠️ **The app ended during the recording:** ${APP_ENDED_NOTE}`
           : null,
-        api.platform === "macos" && appSuspensions === null && leaksRecorded && uiHangs.length > 0
+        appSuspensions === null && leaksRecorded && uiHangs.length > 0
           ? `> ⚠️ **Hangs and the leak check:** ${LEAK_CHECK_HANG_NOTE}`
           : null,
         suspensionAdjustment ? suspensionNote(suspensionAdjustment, leaksRecorded) : null,

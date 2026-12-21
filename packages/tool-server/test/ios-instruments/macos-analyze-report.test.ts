@@ -197,14 +197,14 @@ describe("the note on hangs and the leak check", () => {
     withHangs([hang]);
     const { report } = await analyzeNativeProfilerIos(makeApi("macos"));
     expect(report).toContain(
-      `> ⚠️ ${LEAK_NOTE} Instruments pauses a Mac app for several seconds while it checks the ` +
-        `app for leaks, about every 11 s.`
+      `> ⚠️ ${LEAK_NOTE} Instruments pauses the app for up to several seconds while it checks ` +
+        `for leaks, about every 11 s.`
     );
     expect(report).toContain('`template_path: "Time Profiler"`');
     expect(report.indexOf(LEAK_NOTE)).toBeLessThan(report.indexOf("---"));
   });
 
-  it("is absent without hangs, without leak data, and on an iOS simulator", async () => {
+  it("is absent without hangs and without leak data", async () => {
     withHangs([]);
     expect((await analyzeNativeProfilerIos(makeApi("macos"))).report).not.toContain(LEAK_NOTE);
 
@@ -217,9 +217,11 @@ describe("the note on hangs and the leak check", () => {
     writeFileSync(join(dir, "leaks.xml"), LEAKS_NOT_CHECKED);
     expect((await analyzeNativeProfilerIos(makeApi("macos"))).report).not.toContain(LEAK_NOTE);
     writeFileSync(join(dir, "leaks.xml"), LEAKS_CHECKED_NONE_FOUND);
+  });
 
+  it("is in an iOS report too", async () => {
     withHangs([hang]);
-    expect((await analyzeNativeProfilerIos(makeApi("ios"))).report).not.toContain(LEAK_NOTE);
+    expect((await analyzeNativeProfilerIos(makeApi("ios"))).report).toContain(LEAK_NOTE);
   });
 });
 
