@@ -13,6 +13,7 @@ import { simctlArgsForUdid } from "../../utils/ios-device-sets";
 import { SIMCTL_KILL_SIGNAL } from "../../utils/simctl-config";
 import { DEFAULT_EXEC_MAX_BUFFER } from "../../utils/ios-profiler/run-with-timeout";
 import { adbShell } from "../../utils/adb";
+import { plistToJson } from "../../utils/plutil";
 
 const execFileAsync = promisify(execFile);
 
@@ -85,22 +86,11 @@ async function readSimctlApps(udid: string): Promise<Record<string, SimctlAppInf
   }).catch((err: unknown) => {
     throw listAppsFailure(udid, err, "simctl");
   });
-  return runPlutilToJson(plist)
+  return plistToJson(plist, LIST_TIMEOUT_MS)
     .then((json) => JSON.parse(json) as Record<string, SimctlAppInfo>)
     .catch((err: unknown) => {
       throw listAppsFailure(udid, err, "plutil");
     });
-}
-
-async function runPlutilToJson(plist: string): Promise<string> {
-  const plutil = execFileAsync("plutil", ["-convert", "json", "-o", "-", "--", "-"], {
-    timeout: LIST_TIMEOUT_MS,
-    maxBuffer: DEFAULT_EXEC_MAX_BUFFER,
-  });
-  plutil.child.stdin?.on("error", () => undefined);
-  plutil.child.stdin?.end(plist);
-  const { stdout } = await plutil;
-  return stdout;
 }
 
 function iosAppsFromListing(

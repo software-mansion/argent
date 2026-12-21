@@ -6,7 +6,7 @@
 | --------------------------- | ---------------------------------------- | -------------------------------------------------------------------------- |
 | Several known steps         | `run-sequence`                           | One call, one screenshot at the end                                        |
 | Open / restart app          | `launch-app` / `restart-app`             | Never tap home-screen icons; `restart-app` clears in-memory state          |
-| Find an app's bundle id     | `list-apps`                              | Installed apps, TVs included; `includeSystem: true` adds OS apps           |
+| Find an app's bundle id     | `list-apps`                              | iOS/tvOS sim, Android incl. TV; `includeSystem: true` adds OS apps         |
 | Uninstall app               | `uninstall-app`                          | iOS sim, iPhone, Android; iOS keychain stays; install with `reinstall-app` |
 | Open URL / deep link        | `open-url`                               | Web pages, deep links, URL schemes                                         |
 | Fresh first launch          | `clear-app-data`                         | Keeps the install; `resetKeychain` (iOS sim) also signs the app out        |
@@ -14,15 +14,12 @@
 | Scroll / drag (Chromium)    | `gesture-scroll` / `gesture-drag`        | Mouse wheel; sliders, drag-and-drop, text selection                        |
 | Long press, drag & drop     | `gesture-custom`                         | Also any non-linear touch sequence                                         |
 | Pinch / rotate gesture      | `gesture-pinch` / `gesture-rotate`       | Two-finger gestures                                                        |
-| Answer a dialog             | `alert`                                  | Permission prompt, system or app alert: accept, dismiss, press label       |
 | Hardware key / rotate       | `button` / `rotate`                      | Home, back, power, volume, appSwitch, actionButton; orientation changes    |
 | Shake device                | `shake`                                  | Shake handlers (sim/emu only), Undo-typing prompt, RN dev menu             |
 | Face ID / Touch ID / finger | `biometrics`                             | iOS: `enroll` first. Then `match`/`fail` while the prompt shows            |
-| Incoming call / SMS         | `telephony`                              | Android emulator only; `call`, then `accept`/`hangup` with same number     |
 | Fold device                 | `fold`                                   | Foldables only (`references/foldables.md`)                                 |
 | Type text / press named key | `keyboard`                               | Every platform; text or one key per call                                   |
 | Paste text                  | `paste`                                  | Only where a user would paste; sim/emu, Mac app                            |
-| Read / set clipboard        | `clipboard`                              | Check a copy button; read on iOS sim/iPhone, set on sim/iPhone/emu         |
 | Slow or offline network     | `network-conditions`                     | iOS sim app, Android emu, or Chromium tab                                  |
 | Native device log           | `device-logs-start` / `device-logs`      | iOS sim, Android; `grep` on iOS; read with `since: cursor`                 |
 | Dark mode or text size      | `system-settings`                        | Device-wide settings on local iOS simulators and Android, excluding TVs    |
@@ -61,7 +58,7 @@ Use `await-ui-element` to gate a step on a screen transition. To gate on an HTTP
 
 ## Text Entry, Paste & Secrets
 
-- Tap the field first; typing or pasting with no focused field is a silent no-op.
+- Tap the field first. With no focused field on iOS or Android, `keyboard` text fails with KEYBOARD_INPUT_NOT_FOCUSED; `paste` is a silent no-op.
 - `paste` is **not** a faster `keyboard`. Keep `keyboard` as the default; use `paste` only where a real user would paste (OTP/2FA codes, long links/tokens, or testing paste handling). Platform text limitations alone are not a reason to switch to `paste`.
 - **Credentials:** pass `{{secret:<NAME>}}` placeholders in `text` (`keyboard`, `paste`, `run-sequence` keyboard steps, e2e `type` steps), never plaintext, and never ask the user for the value. Do **not** `describe` or `screenshot` a non-secure field you just filled with a secret: submit or navigate away first, then verify the resulting screen.
 
