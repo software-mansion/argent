@@ -26,6 +26,7 @@ import {
   CLIENT_TELEMETRY_HEADER,
   E2E_DIR_CLIENT_HEADER,
   E2E_DIRS,
+  LATE_STREAM_HEADER,
   LEGACY_E2E_DIRS,
   LINKED_CALL_HEADER,
   SESSION_HEADER,
@@ -167,6 +168,8 @@ export interface CreateToolsClientOptions {
   headers?: () => Record<string, string>;
   /** Never send `ARGENT_SESSION`, for a client whose `headers` name its own session. */
   ignoreEnvSession?: boolean;
+  /** The Argent home whose link and tool-server to use, in place of `ARGENT_HOME_DIR`. */
+  homeDir?: string;
   /**
    * Refuse a relative `project_root` or `e2e_test_path` instead of resolving
    * it against `process.cwd()`. For a client whose working directory need not
@@ -452,16 +455,6 @@ function wiresOf(args: unknown): Partial<FileInputWire>[] {
  * True when a prepared argument carries `members`, an empty list included
  * (see file-inputs.ts `collect`): the call runs a flow over a link.
  */
-/** boot-device on a WebDriver hub waits while the hub queues the session, which can pass 300 s. */
-function opensWebDriverSession(toolId: string, args: unknown): boolean {
-  return (
-    toolId === "boot-device" &&
-    isRecord(args) &&
-    typeof args.udid === "string" &&
-    args.udid.startsWith("webdriver:")
-  );
-}
-
 function carriesMembers(args: unknown): boolean {
   return wiresOf(args).some((wire) => Array.isArray(wire.members));
 }
@@ -493,12 +486,15 @@ function secretValues(names: ReadonlySet<string>, sources: SecretSource[]): Map<
  * The headers that carry this machine's preferences with a call: the values of
  * the flags that follow the caller, and the telemetry opt-out. Read per call,
  * so a change on this machine holds from the next call, on a linked
- * tool-server too, and only for this caller's calls.
+ * tool-server too, and only for this caller's calls. `argentHome` replaces
+ * `ARGENT_HOME_DIR` as the global scope.
  */
-export function callerPreferenceHeaders(): Record<string, string> {
+export function callerPreferenceHeaders(argentHome?: string): Record<string, string> {
   return {
-    [CLIENT_FLAGS_HEADER]: encodeClientFlags(callerFlagValues()),
-    ...(getConsentState().enabled ? {} : { [CLIENT_TELEMETRY_HEADER]: "off" }),
+    [CLIENT_FLAGS_HEADER]: encodeClientFlags(callerFlagValues({ argentHome })),
+    ...(getConsentState(process.env, process.cwd(), argentHome).enabled
+      ? {}
+      : { [CLIENT_TELEMETRY_HEADER]: "off" }),
   };
 }
 
@@ -522,9 +518,10 @@ export function callerPreferenceHeaders(): Record<string, string> {
 async function callerSecrets(
   scanned: unknown,
   remote: boolean,
-  secretsFile: string | undefined
+  secretsFile: string | undefined,
+  argentHome: string | undefined
 ): Promise<{ values: Map<string, string>; sources?: SecretSourceSummary[] } | undefined> {
-  const forward = !remote || isFeatureEnabled("forward-secrets");
+  const forward = !remote || isFeatureEnabled("forward-secrets", { argentHome });
   if (!forward && secretsFile === undefined) return undefined;
   const names = await placeholderNamesIn(scanned);
   if (remote) {
@@ -533,11 +530,11 @@ async function callerSecrets(
       const values = secretValues(names, [secretsFileSource(secretsFile!)]);
       return values.size === 0 ? undefined : { values };
     }
-    return { values: secretValues(names, secretSources({ secretsFile })) };
+    return { values: secretValues(names, secretSources({ secretsFile, argentHome })) };
   }
   // Most calls name no secret: they send an empty map, and read no file.
   if (names.size === 0) return { values: new Map() };
-  const sources = secretSources({ secretsFile });
+  const sources = secretSources({ secretsFile, argentHome });
   return { values: secretValues(names, sources), sources: summarizeSecretSources(sources) };
 }
 
@@ -753,11 +750,11 @@ export function createToolsClient(options: CreateToolsClientOptions = {}): Tools
   // never sends to one tool-server with the file rules of another.
   async function route(): Promise<ToolsServerHandle & { remote: boolean }> {
     if (options.baseUrl) return options.baseUrl();
-    assertPrivateArgentHome();
+    assertPrivateArgentHome(options.homeDir);
     // Precedence lives in getResolvedToolsUrl. An override without a token means
     // the caller owns an unauthenticated server; with no override, auto-spawn a
     // local, token-authenticated one.
-    const resolved = await getResolvedToolsUrl();
+    const resolved = await getResolvedToolsUrl(options.homeDir);
     if (resolved.url) {
       if (!linkedNoticeShown) {
         linkedNoticeShown = true;
@@ -772,7 +769,7 @@ export function createToolsClient(options: CreateToolsClientOptions = {}): Tools
           "tools-client: cannot spawn tool-server without `paths`; set ARGENT_TOOLS_URL or pass paths to createToolsClient()"
         );
       }
-      cached = await ensureToolsServer(options.paths);
+      cached = await ensureToolsServer(options.paths, process.env, options.homeDir);
     }
     return { ...cached, remote: false };
   }
@@ -818,7 +815,7 @@ export function createToolsClient(options: CreateToolsClientOptions = {}): Tools
     assertFiniteNumbers(args);
     let finalArgs = canonicalArgsOrRefuse(name, args);
     const envSession =
-      options.ignoreEnvSession || hasSessionHeader(options.headers?.() ?? {})
+      options.ignoreEnvSession || hasSessionHeader({ ...options.headers?.(), ...opts?.headers })
         ? undefined
         : sessionFromEnv();
     const { url, token, remote } = await route();
@@ -912,17 +909,19 @@ export function createToolsClient(options: CreateToolsClientOptions = {}): Tools
 
     // A call that sends a flow's closure runs that flow over a link, and its
     // progress lines keep the connection busy through a proxy's idle timeout.
-    // Every e2e run and WebDriver session start streams too: a buffered reply
-    // sends nothing until the tool ends, and fetch gives up on a reply that
-    // sends nothing for 300 s.
-    const toolId = canonicalToolId(meta?.name ?? name);
+    // Every e2e run streams too: a buffered reply sends nothing until the test
+    // ends, and fetch gives up on a reply that sends nothing for 300 s.
     const stream =
       opts?.onProgress !== undefined ||
       carriesMembers(finalArgs) ||
-      toolId === "e2e-execute" ||
-      opensWebDriverSession(toolId, finalArgs);
+      canonicalToolId(meta?.name ?? name) === "e2e-execute";
     const sentOnce = carriesUpload(finalArgs);
-    const sent = await callerSecrets(remote ? finalArgs : scanned, remote, options.secretsFile);
+    const sent = await callerSecrets(
+      remote ? finalArgs : scanned,
+      remote,
+      options.secretsFile,
+      options.homeDir
+    );
     // Sent even when empty: an unknown-secret error can then say the client
     // was asked and had no value, and a tool-server on this machine knows to
     // read none of its own sources.
@@ -948,10 +947,14 @@ export function createToolsClient(options: CreateToolsClientOptions = {}): Tools
       // Tells the tool-server this client writes recordings under
       // `.argent/e2e/`; an older client writes only `.argent/flows/`.
       [E2E_DIR_CLIENT_HEADER]: "1",
+      // Lets a long-running call that outlasts the keep-alive interval turn
+      // into a stream, which stays alive through fetch's and a proxy's idle
+      // timeouts.
+      ...(meta?.longRunning === true ? { [LATE_STREAM_HEADER]: "1" } : {}),
       // So the tool-server reads a hang-up at this time as a timeout, not a cancel.
       [CALLER_DEADLINE_HEADER]: String(callerDeadlineMs(opts?.signal)),
       ...(encodedSecrets ? { [CLIENT_SECRETS_HEADER]: encodedSecrets } : {}),
-      ...callerPreferenceHeaders(),
+      ...callerPreferenceHeaders(options.homeDir),
       // A proxy that compresses the stream holds each line until its buffer
       // fills. `identity` keeps the stream uncompressed end to end.
       ...(stream ? { "Accept": "application/x-ndjson", "Accept-Encoding": "identity" } : {}),
@@ -1018,7 +1021,7 @@ export function createToolsClient(options: CreateToolsClientOptions = {}): Tools
     // validation errors stay plain JSON with their status codes — so Content-Type
     // is the authoritative mode signal.
     const contentType = res.headers.get("content-type") ?? "";
-    if (stream && res.ok && res.body && contentType.includes("application/x-ndjson")) {
+    if (res.ok && res.body && contentType.includes("application/x-ndjson")) {
       const streamed = await consumeToolStream(
         name,
         res.body,

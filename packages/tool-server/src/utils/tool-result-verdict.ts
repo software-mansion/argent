@@ -34,7 +34,8 @@ export interface ToolResultVerdict {
  * The failure a tool reports in a result it returns rather than throws: an
  * unmet wait (`await-ui-element`, `await-network-request`), an `e2e-execute` or `run-sequence` that did not
  * pass, a debugger tool with no connection, a native-devtools precheck that
- * stopped the tool before its work, a recording tool that recorded nothing.
+ * stopped the tool before its work, a recording tool that recorded nothing, an
+ * `uninstall-app` that left a system app installed with only its update removed.
  * `undefined` for any other result.
  *
  * The e2e runner scores a `tool:` step by it. A direct call is judged by
@@ -57,11 +58,20 @@ export function toolResultVerdict(tool: string, result: unknown): ToolResultVerd
   if (isNativeDevtoolsBlockResult(tool, result)) {
     return { status: "fail", reason: `${tool} did not run (${result.status}): ${result.message}` };
   }
+  if (isRemovedUpdateResult(tool, result)) {
+    return { status: "fail", reason: `uninstall-app left the app installed: ${result.note}` };
+  }
   return isRecord(result) ? unrecordedStepVerdict(canonicalToolId(tool), result) : undefined;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
+}
+
+function isRemovedUpdateResult(tool: string, result: unknown): result is { note?: string } {
+  return (
+    canonicalToolId(tool) === "uninstall-app" && isRecord(result) && result.updateRemoved === true
+  );
 }
 
 /**
@@ -96,9 +106,11 @@ const STATUS_TOOLS: ReadonlySet<string> = new Set(["debugger-status", "native-de
  * `failure` field. Also a `debugger-inspect-element` `{ error }`, a
  * `debugger-component-tree` `Error: ...` and a `native-profiler-analyze`
  * `analysis_failed`, which the e2e runner and recorder take as a step's result.
+ * A removed system app update is a direct call's answer, though an e2e step fails on it.
  */
 export function directCallFailure(tool: string, result: unknown): string | undefined {
   if (STATUS_TOOLS.has(tool)) return undefined;
+  if (isRemovedUpdateResult(tool, result)) return undefined;
   if (tool === "debugger-inspect-element" && isRecord(result) && typeof result.error === "string") {
     return `debugger-inspect-element failed: ${result.error}`;
   }

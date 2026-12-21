@@ -314,8 +314,14 @@ describe.skipIf(process.platform === "win32")("cli dispatcher: Argent home", () 
     expect(fs.statSync(home).mode & 0o777).toBe(0o700);
   });
 
-  it("leaves no home behind for doctor, uninstall, --help or --version", () => {
-    for (const args of [["doctor"], ["uninstall", "--yes"], ["--help"], ["--version"]]) {
+  it("leaves no home behind for doctor, uninstall, server usage, --help or --version", () => {
+    for (const args of [
+      ["doctor"],
+      ["uninstall", "--yes"],
+      ["server", "usage"],
+      ["--help"],
+      ["--version"],
+    ]) {
       const home = path.join(stageRoot, "untouched-home", args[0]!);
       const result = spawnSync(process.execPath, [cliEntry, ...args], {
         cwd: stageRoot,
@@ -323,6 +329,23 @@ describe.skipIf(process.platform === "win32")("cli dispatcher: Argent home", () 
       });
       expect(result.status).toBe(0);
       expect(fs.existsSync(home)).toBe(false);
+    }
+  });
+
+  it("creates a missing home for every other server subcommand", () => {
+    for (const args of [
+      ["server"],
+      ["server", "status"],
+      ["server", "start"],
+      ["server", "logs"],
+    ]) {
+      const home = path.join(stageRoot, "server-home", args.join("-"));
+      const result = spawnSync(process.execPath, [cliEntry, ...args], {
+        cwd: stageRoot,
+        env: { ...process.env, ARGENT_HOME_DIR: home, ARGENT_E2E_MARKER: freshMarker() },
+      });
+      expect(result.status).toBe(0);
+      expect(fs.statSync(home).mode & 0o777, args.join(" ")).toBe(0o700);
     }
   });
 });

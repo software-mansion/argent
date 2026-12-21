@@ -192,7 +192,7 @@ export function adbArgv(args: string[]): string[] {
  * repeats the command, so a caller judging the command by its stderr would
  * match its own arguments.
  */
-function envWithoutAdbTrace(): NodeJS.ProcessEnv {
+export function envWithoutAdbTrace(): NodeJS.ProcessEnv {
   const env = { ...process.env };
   delete env.ADB_TRACE;
   return env;

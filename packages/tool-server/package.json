@@ -1,7 +1,7 @@
 {
   "private": true,
   "name": "@argent/tool-server",
-  "version": "0.38.0",
+  "version": "0.39.0",
   "description": "Framework-agnostic tool registry for iOS simulator and Android emulator control",
   "main": "dist/index.js",
   "scripts": {
@@ -22,6 +22,7 @@
     "@argent/registry": "file:../registry",
     "@argent/telemetry": "file:../telemetry",
     "@argent/update-core": "file:../update-core",
+    "@aws-sdk/client-device-farm": "^3.1187.0",
     "@aws-sdk/credential-provider-node": "^3.972.100",
     "@fails-components/webtransport": "^1.6.8",
     "@fails-components/webtransport-transport-http3-quiche": "^1.6.8",
@@ -55,6 +56,7 @@
     "supertest": "^7.3.0",
     "ts-node": "^10.9.2",
     "typescript": "^6.0.3",
+    "undici": "^7.28.0",
     "vitest": "^5.0.5",
     "whatwg-fetch": "^3.6.20"
   }

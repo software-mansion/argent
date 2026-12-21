@@ -17,25 +17,10 @@ export interface WebDriverHubError {
   message: string;
 }
 
-/** A device a cloud reserved for one session, with the WebDriver endpoint it opened for it. */
-export interface WebDriverReservation {
-  hub: WebDriverHub;
-  /** The capabilities to send to `hub`. */
-  capabilities: Capabilities;
-  links?: WebDriverSessionLinks;
-  /** True once the cloud ended the reservation, e.g. after its idle timeout. */
-  ended?(): Promise<boolean>;
-  /**
-   * Gives the device back to the cloud, which also ends the session on `hub`.
-   * Argent may call it more than once.
-   */
-  release(): Promise<void>;
-}
-
 /**
  * One place that hands out devices over WebDriver: a self-hosted Appium server
- * or a device cloud. Everything else (sessions, keepalive, recovery, the tools)
- * is shared, so a cloud adds one file that implements this and one line in
+ * or a device cloud. Everything else (sessions, keepalive, the tools) is
+ * shared, so a cloud adds one file that implements this and one line in
  * `providers/index.ts`.
  */
 export interface WebDriverProvider {
@@ -48,10 +33,7 @@ export interface WebDriverProvider {
   readonly name: string;
   /** What the user sets to use this provider, for the error when it is not set up. */
   readonly setupHint: string;
-  /**
-   * The hub URL and credentials from config and environment, or null when not set up.
-   * With `reserveDevice`, the cloud's API instead.
-   */
+  /** The hub URL and credentials from config and environment, or null when not set up. */
   hub(): WebDriverHub | null;
   /**
    * The capabilities the user configured for every session, merged under the
@@ -81,18 +63,8 @@ export interface WebDriverProvider {
    * Other files are refused before the upload. Omit it to upload any file.
    */
   readonly appFileTypes?: readonly string[];
-  /**
-   * One short sentence added to the errors for an `.app` folder and for a file
-   * type `uploadApp` does not take, e.g. that the hub installs only builds for
-   * real iPhones.
-   */
+  /** One short sentence added to the error for a file type `uploadApp` does not take. */
   readonly appFileHint?: string;
-  /**
-   * Whether an error from opening a session says the hub no longer has the
-   * uploaded app (deleted, or past its retention), when it names neither the
-   * app nor its capability. The next boot-device then uploads the file again.
-   */
-  isAppRefused?(message: string): boolean;
   /**
    * Whether the hub gives each new session a free device, as a cloud does.
    * Defaults to true. Set false for a server that may open a session on a busy
@@ -112,21 +84,9 @@ export interface WebDriverProvider {
   idleTimeoutSeconds(capabilities: Capabilities): number;
   /**
    * The hub's own answer for a session it ended, when it is not W3C
-   * `invalid session id`. Argent then opens a new session, as for that error.
+   * `invalid session id`. Argent then forgets the device, as for that error.
    */
   isSessionGone?(answer: WebDriverHubError): boolean;
-  /**
-   * For a cloud without a shared hub: reserves a device and returns the endpoint
-   * it opened for it. Called before each new session, after `prepareCapabilities`.
-   * `signal` also fires when the tool-server stops; give back what was reserved.
-   */
-  reserveDevice?(
-    hub: WebDriverHub,
-    capabilities: Capabilities,
-    signal: AbortSignal
-  ): Promise<WebDriverReservation>;
   /** Links to the session's page, video and logs, when the hub has them. */
   sessionLinks?(hub: WebDriverHub, sessionId: string): Promise<WebDriverSessionLinks>;
-  /** Called before Argent ends a session, e.g. to mark its status. Errors are ignored. */
-  beforeRelease?(hub: WebDriverHub, sessionId: string): Promise<void>;
 }

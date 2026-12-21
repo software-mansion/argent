@@ -1,5 +1,9 @@
 import type { DeviceInfo, Registry } from "@argent/registry";
-import { axServiceRef, type AXServiceApi } from "../blueprints/ax-service";
+import {
+  axServiceRef,
+  type AXForegroundAppResponse,
+  type AXServiceApi,
+} from "../blueprints/ax-service";
 import { isTvOsSimulator } from "./ios-devices";
 import { settleWithin, sleepOrAbort } from "./timing";
 
@@ -12,6 +16,8 @@ import { settleWithin, sleepOrAbort } from "./timing";
  */
 const IN_FRONT_TIMEOUT_MS = 5_000;
 const IN_FRONT_POLL_MS = 100;
+/** The system app: named in front for the home screen, and under a system alert there. */
+export const SYSTEM_APP = "com.apple.springboard";
 
 /**
  * Start the accessibility service {@link awaitIosAppInFront} reads, so it comes
@@ -27,9 +33,29 @@ export function startIosFrontAppReader(registry: Registry, device: DeviceInfo): 
     .catch(() => {});
 }
 
+/** See {@link awaitIosAppInFront}. */
+export type IosFrontVerdict =
+  | "in-front"
+  | "unknown"
+  | { other: AXForegroundAppResponse }
+  | { covered: AXForegroundAppResponse };
+
+/**
+ * For a link the system routes to an app that may already be in front: the app
+ * named in front then proves nothing until the system had time to bring
+ * another app forward. Once the app is named, no other app may be named for
+ * `ms`, or for `newAppMs` when `otherAppStarting` says another app started
+ * since the link.
+ */
+export interface IosFrontHold {
+  ms: number;
+  newAppMs: number;
+  otherAppStarting: () => Promise<boolean>;
+}
+
 /**
  * Wait until the accessibility service names `bundleId` as the app in front of
- * an iOS simulator, for at most {@link IN_FRONT_TIMEOUT_MS}.
+ * an iOS simulator, for at most `timeoutMs` ({@link IN_FRONT_TIMEOUT_MS} by default).
  *
  * `simctl launch` returns before the app is up, and until it is, the service
  * still resolves the app that was in front. Whatever is read through it then
@@ -40,36 +66,79 @@ export function startIosFrontAppReader(registry: Registry, device: DeviceInfo): 
  * the next tool call from reading the old one.
  *
  * Never throws: a service that cannot be asked ends the wait, and the reads
- * after it report that failure themselves.
+ * after it report that failure themselves. The verdict: the app came to the
+ * front; `covered`, the service names the app, or no app, under a system
+ * alert; `other`, another app (the system app for the home screen), or no app,
+ * is in front when the wait runs out; or no answer (an Apple TV, a service
+ * that could not answer in time, a cancelled call). A system alert can be the
+ * app's own prompt or one that asks to open a link in another app, so
+ * `covered` does not say whether the app is up. The home screen and an app
+ * switch are read as the system app or no app without an alert: they neither
+ * end the wait nor count as the app. With `hold`, see {@link IosFrontHold}:
+ * another app named during it ends the wait.
  */
 export async function awaitIosAppInFront(
   registry: Registry,
   device: DeviceInfo,
   bundleId: string,
-  signal?: AbortSignal
-): Promise<void> {
-  const deadline = Date.now() + IN_FRONT_TIMEOUT_MS;
+  signal?: AbortSignal,
+  timeoutMs = IN_FRONT_TIMEOUT_MS,
+  hold?: IosFrontHold
+): Promise<IosFrontVerdict> {
+  const deadline = Date.now() + timeoutMs;
   const remaining = () => deadline - Date.now();
-  if (signal?.aborted) return;
+  if (signal?.aborted) return "unknown";
   // A cold runtime lookup can itself need `simctl list`. An Apple TV runs no AX service.
   const tv = await settleWithin(
     isTvOsSimulator(device.id).catch(() => false),
     remaining(),
     signal
   );
-  if (tv.type !== "value" || tv.value || remaining() <= 0) return;
+  if (tv.type !== "value" || tv.value || remaining() <= 0) return "unknown";
   const ref = axServiceRef(device);
   const service = await settleWithin(
     registry.resolveService<AXServiceApi>(ref.urn, ref.options),
     remaining(),
     signal
   );
-  if (service.type !== "value") return;
-  const frontBundleId = async () => (await service.value.foregroundApp()).bundleId;
+  if (service.type !== "value") return "unknown";
+  const readFront = async () => service.value.foregroundApp();
+  // "app": the app is named, with or without an alert over it. "between": the
+  // system app or no app, with no alert, as while the screen changes.
+  const kind = (front: AXForegroundAppResponse): "app" | "between" | "other" =>
+    front.bundleId === bundleId || (front.bundleId === undefined && front.alertVisible)
+      ? "app"
+      : front.alertVisible || (front.bundleId !== undefined && front.bundleId !== SYSTEM_APP)
+        ? "other"
+        : "between";
+  const verdictOf = (front: AXForegroundAppResponse): IosFrontVerdict =>
+    kind(front) !== "app" ? { other: front } : front.alertVisible ? { covered: front } : "in-front";
+  let last: AXForegroundAppResponse | undefined;
+  let heldSince: number | undefined;
+  let holdMs = hold?.ms ?? 0;
   while (remaining() > 0) {
-    const front = await settleWithin(frontBundleId(), remaining(), signal);
-    if (front.type !== "value" || front.value === bundleId) return;
+    const front = await settleWithin(readFront(), remaining(), signal);
+    if (front.type === "error" || front.type === "aborted") return "unknown";
+    if (front.type === "timeout") break;
+    // Until the app is named, the system app or no app is in front while it starts.
+    last = front.value;
+    const read = kind(front.value);
+    const named = front.value.bundleId === bundleId;
+    if (named && !hold) return verdictOf(front.value);
+    if (hold && read === "other" && heldSince !== undefined) return verdictOf(front.value);
+    if (hold && read === "app" && (named || heldSince !== undefined)) {
+      heldSince ??= Date.now();
+      if (Date.now() - heldSince >= holdMs) {
+        if (holdMs >= hold.newAppMs) return verdictOf(front.value);
+        const starting = await settleWithin(hold.otherAppStarting(), remaining(), signal);
+        if (starting.type === "aborted") return "unknown";
+        if (starting.type !== "value" || !starting.value) return verdictOf(front.value);
+        holdMs = hold.newAppMs;
+      }
+    }
     const delay = Math.min(IN_FRONT_POLL_MS, remaining());
-    if (delay <= 0 || !(await sleepOrAbort(delay, signal))) return;
+    if (delay <= 0) break;
+    if (!(await sleepOrAbort(delay, signal))) return "unknown";
   }
+  return last ? verdictOf(last) : "unknown";
 }

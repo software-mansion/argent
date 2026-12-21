@@ -1,6 +1,5 @@
-import { request as httpRequest } from "node:http";
-import { request as httpsRequest } from "node:https";
 import { FAILURE_CODES, FailureError, type FailureCode } from "@argent/registry";
+import { sendWithoutFetch, type HttpResponse } from "./http-request";
 import type { WebDriverHubError } from "./provider";
 
 export type Capabilities = Record<string, unknown>;
@@ -43,27 +42,24 @@ export function isAuthRejected(err: unknown): boolean {
 
 /** The hub no longer knows the session: it timed out, crashed, or someone ended it. */
 export function isSessionGone(err: unknown): boolean {
-  return (
-    err instanceof WebDriverCommandError &&
-    (err.wireError === "invalid session id" || err.wireError === "session not created")
-  );
+  return err instanceof WebDriverCommandError && err.wireError === "invalid session id";
 }
 
 /**
  * Splits `https://user:key@hub/wd/hub` into a URL `fetch` accepts and a basic
  * auth header, the form most clouds document.
  */
-export function hubFromUrl(rawUrl: string, headers: Record<string, string> = {}): WebDriverHub {
+export function hubFromUrl(rawUrl: string): WebDriverHub {
   const url = new URL(rawUrl);
-  const auth = { ...headers };
+  const headers: Record<string, string> = {};
   if (url.username || url.password) {
     const user = decodeOrRaw(url.username);
     const key = decodeOrRaw(url.password);
-    auth.Authorization = basicAuth(user, key);
+    headers.Authorization = basicAuth(user, key);
     url.username = "";
     url.password = "";
   }
-  return { url: url.toString().replace(/\/+$/, ""), headers: auth };
+  return { url: url.toString().replace(/\/+$/, ""), headers };
 }
 
 /** A `%` that starts no escape is kept as typed. */
@@ -79,35 +75,23 @@ function basicAuth(user: string, key: string): string {
   return `Basic ${Buffer.from(`${user}:${key}`).toString("base64")}`;
 }
 
-function hostOf(hub: WebDriverHub): string {
-  try {
-    return new URL(hub.url).host;
-  } catch {
-    return hub.url;
-  }
-}
-
-/** fetch puts the useful part (`ECONNREFUSED 127.0.0.1:4723`) in `cause`. */
+/**
+ * fetch puts the useful part (`ECONNREFUSED 127.0.0.1:4723`) in `cause`, whose
+ * message is empty when a host name has several addresses and all refuse.
+ */
 function networkReason(err: unknown): string {
-  const cause = (err as Error).cause;
-  if (cause instanceof Error) return cause.message;
-  return err instanceof Error ? err.message : String(err);
+  const reason = err instanceof Error && err.cause instanceof Error ? err.cause : err;
+  if (!(reason instanceof Error)) return String(reason);
+  return reason.message || (reason as NodeJS.ErrnoException).code || reason.name;
 }
 
 interface WireResponse {
   value?: unknown;
-  sessionId?: string;
 }
 
-interface RawResponse {
-  status: number;
-  statusText: string;
-  text: string;
-}
-
-function unreachable(hub: WebDriverHub, err: unknown, timedOut: boolean, message?: string) {
+function unreachable(err: unknown, message: string, timedOut: boolean): FailureError {
   return new FailureError(
-    message ?? `Cannot reach the WebDriver hub at ${hostOf(hub)}: ${networkReason(err)}`,
+    message,
     {
       error_code: FAILURE_CODES.WEBDRIVER_HUB_UNREACHABLE,
       failure_stage: "webdriver_fetch",
@@ -118,90 +102,26 @@ function unreachable(hub: WebDriverHub, err: unknown, timedOut: boolean, message
   );
 }
 
-async function fetchRaw(
+/** Runs `request` for at most `timeoutMs`, then fails with `timeoutMessage`. */
+async function reachHub(
   hub: WebDriverHub,
-  method: "GET" | "POST" | "DELETE",
-  path: string,
-  body: unknown,
+  request: (signal: AbortSignal) => Promise<HttpResponse>,
   timeoutMs: number,
-  signal?: AbortSignal
-): Promise<RawResponse> {
-  const timeout = AbortSignal.timeout(timeoutMs);
+  timeoutMessage: string
+): Promise<HttpResponse> {
+  const signal = AbortSignal.timeout(timeoutMs);
   try {
-    const response = await fetch(`${hub.url}${path}`, {
-      method,
-      headers: {
-        ...hub.headers,
-        ...(method === "POST" ? { "Content-Type": "application/json; charset=utf-8" } : {}),
-      },
-      body: method === "POST" ? JSON.stringify(body ?? {}) : undefined,
-      signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
-    });
-    return {
-      status: response.status,
-      statusText: response.statusText,
-      text: await response.text(),
-    };
+    return await request(signal);
   } catch (err) {
-    const timedOut = timeout.aborted && !signal?.aborted;
-    throw unreachable(
-      hub,
-      err,
-      timedOut,
-      timedOut
-        ? `The WebDriver hub at ${hostOf(hub)} did not answer ${method} ${path} within ${Math.round(timeoutMs / 1000)} s.`
-        : undefined
-    );
+    const host = new URL(hub.url).host;
+    const message = signal.aborted
+      ? `The WebDriver hub at ${host} ${timeoutMessage}`
+      : `Cannot reach the WebDriver hub at ${host}: ${networkReason(err)}`;
+    throw unreachable(err, message, signal.aborted);
   }
 }
 
-class NewSessionTimeout extends Error {}
-
-/**
- * POST without fetch: fetch gives up after 300 s without response headers, and
- * a cloud can queue a new session for longer while all its devices are busy.
- */
-function postWithoutHeadersLimit(
-  hub: WebDriverHub,
-  path: string,
-  body: unknown,
-  timeoutMs: number
-): Promise<RawResponse> {
-  const url = new URL(`${hub.url}${path}`);
-  const payload = JSON.stringify(body);
-  const send = url.protocol === "https:" ? httpsRequest : httpRequest;
-  return new Promise((resolve, reject) => {
-    const req = send(
-      url,
-      {
-        method: "POST",
-        headers: {
-          ...hub.headers,
-          "Content-Type": "application/json; charset=utf-8",
-          "Content-Length": Buffer.byteLength(payload),
-        },
-      },
-      (res) => {
-        const chunks: Buffer[] = [];
-        res.on("data", (chunk: Buffer) => chunks.push(chunk));
-        res.on("error", reject);
-        res.on("end", () =>
-          resolve({
-            status: res.statusCode ?? 0,
-            statusText: res.statusMessage ?? "",
-            text: Buffer.concat(chunks).toString("utf8"),
-          })
-        );
-      }
-    );
-    const timer = setTimeout(() => req.destroy(new NewSessionTimeout()), timeoutMs);
-    req.on("close", () => clearTimeout(timer));
-    req.on("error", reject);
-    req.end(payload);
-  });
-}
-
-function readResponse(method: string, path: string, raw: RawResponse): unknown {
+function readResponse(method: string, path: string, raw: HttpResponse): unknown {
   const { status, text } = raw;
   let parsed: WireResponse | undefined;
   try {
@@ -215,8 +135,8 @@ function readResponse(method: string, path: string, raw: RawResponse): unknown {
     const wireError = typeof value?.error === "string" ? value.error : `http ${status}`;
     const detail =
       typeof value?.message === "string"
-        ? firstLine(value.message)
-        : text.slice(0, 200) || raw.statusText;
+        ? shortened(value.message)
+        : text.slice(0, 200) || "no details";
     throw new WebDriverCommandError(
       status,
       wireError,
@@ -237,6 +157,8 @@ function readResponse(method: string, path: string, raw: RawResponse): unknown {
   return parsed.value;
 }
 
+const JSON_BODY = { "Content-Type": "application/json; charset=utf-8" };
+
 /**
  * Sends one W3C WebDriver command. `path` starts with `/`; the result is the
  * response's `value`.
@@ -246,15 +168,30 @@ export async function wireCommand(
   method: "GET" | "POST" | "DELETE",
   path: string,
   body: unknown,
-  timeoutMs: number,
-  signal?: AbortSignal
+  timeoutMs: number
 ): Promise<unknown> {
-  return readResponse(method, path, await fetchRaw(hub, method, path, body, timeoutMs, signal));
+  const isPost = method === "POST";
+  const raw = await reachHub(
+    hub,
+    async (signal) => {
+      const response = await fetch(`${hub.url}${path}`, {
+        method,
+        headers: { ...hub.headers, ...(isPost ? JSON_BODY : {}) },
+        body: isPost ? JSON.stringify(body ?? {}) : undefined,
+        signal,
+      });
+      return { status: response.status, text: await response.text() };
+    },
+    timeoutMs,
+    `did not answer ${method} ${path} within ${Math.round(timeoutMs / 1000)} s.`
+  );
+  return readResponse(method, path, raw);
 }
 
-function firstLine(message: string): string {
-  const line = message.split("\n", 1)[0] ?? message;
-  return line.length > 400 ? `${line.slice(0, 400)}…` : line;
+/** On one line. Appium puts the cause last, after the command that failed. */
+function shortened(message: string): string {
+  const line = message.trim().replace(/\s+/g, " ");
+  return line.length > 1000 ? `${line.slice(0, 1000)}…` : line;
 }
 
 export interface NewSessionResult {
@@ -267,22 +204,22 @@ export async function newSession(
   capabilities: Capabilities,
   timeoutMs: number
 ): Promise<NewSessionResult> {
-  const raw = await postWithoutHeadersLimit(
+  const payload = Buffer.from(
+    JSON.stringify({ capabilities: { alwaysMatch: capabilities, firstMatch: [{}] } })
+  );
+  const raw = await reachHub(
     hub,
-    "/session",
-    { capabilities: { alwaysMatch: capabilities, firstMatch: [{}] } },
-    timeoutMs
-  ).catch((err: unknown) => {
-    if (!(err instanceof NewSessionTimeout)) throw unreachable(hub, err, false);
-    throw unreachable(
-      hub,
-      err,
-      true,
-      `The WebDriver hub at ${hostOf(hub)} did not start a session within ` +
-        `${Math.round(timeoutMs / 60_000)} min. A cloud queues new sessions while all its ` +
-        "devices are busy: try again later."
-    );
-  });
+    (signal) =>
+      sendWithoutFetch(`${hub.url}/session`, {
+        method: "POST",
+        headers: { ...hub.headers, ...JSON_BODY, "Content-Length": String(payload.length) },
+        body: [payload],
+        signal,
+      }),
+    timeoutMs,
+    `did not start a session within ${Math.round(timeoutMs / 60_000)} min. A cloud queues new ` +
+      "sessions while all its devices are busy: try again later."
+  );
   const value = readResponse("POST", "/session", raw) as
     { sessionId?: string; capabilities?: Capabilities } | undefined;
   if (!value?.sessionId) {

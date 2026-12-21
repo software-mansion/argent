@@ -6,20 +6,16 @@ import {
   subprocessFailureMetadata,
   type Registry,
 } from "@argent/registry";
-import {
-  nativeDevtoolsLaunchEnv,
-  nativeDevtoolsRef,
-  precheckNativeDevtools,
-  type NativeDevtoolsApi,
-} from "../../../blueprints/native-devtools";
-import { externalClaimForAnyId } from "../../../utils/external-devices";
-import { enableAppAccessibilityBeforeLaunch } from "../../../utils/ios-host";
+import { prepareIosAppLaunch } from "../../../utils/ios-app-launch";
 import type { PlatformImpl } from "../../../utils/cross-platform-tool";
 import { simctlArgsForUdid } from "../../../utils/ios-device-sets";
 import { SIMCTL_KILL_SIGNAL } from "../../../utils/simctl-config";
 import { XcodeFirstLaunchPendingError } from "../../../utils/dependency-errors";
-import { awaitIosAppInFront, startIosFrontAppReader } from "../../../utils/ios-front-app";
-import { settleWithin } from "../../../utils/timing";
+import { awaitIosAppInFront } from "../../../utils/ios-front-app";
+import {
+  assertIosUrlLaunchInFront,
+  launchIosSimulatorAppWithUrl,
+} from "../../../utils/ios-url-launch";
 import type { LaunchAppParams, LaunchAppResult } from "../types";
 
 const execFileAsync = promisify(execFile);
@@ -33,31 +29,12 @@ export function makeIosImpl(
   return {
     requires: ["xcrun"],
     handler: async (_services, params, device, options) => {
-      startIosFrontAppReader(registry, device);
-      /**
-       * native-devtools injection needs a grant most providers withhold, as it
-       * loads Argent's dylib into an app somebody else launched. Resolving
-       * here would fail an otherwise fine launch with capability-denied, so
-       * skip it. Only the native view-hierarchy fallback afterwards is lost.
-       *
-       * Keyed on the provider's claim, not on the `ext:` spelling. The same
-       * device named by its raw udid would otherwise take the branch below and
-       * fail on a grant the provider withheld, so one device would launch or
-       * not depending only on which of its names was used.
-       */
-      let nativeDevtools: NativeDevtoolsApi | undefined;
-      let accessibility: Promise<void> | undefined;
-      if (!externalClaimForAnyId(device.id)) {
-        const ndRef = nativeDevtoolsRef(device);
-        nativeDevtools = await registry.resolveService<NativeDevtoolsApi>(ndRef.urn, ndRef.options);
-        const blocked = await precheckNativeDevtools(nativeDevtools, params.udid);
-        if (blocked) return blocked;
-        // Alongside the terminate below, when there is one: the launch needs both done, neither needs the other.
-        accessibility = enableAppAccessibilityBeforeLaunch(device);
-      }
+      const prepared = await prepareIosAppLaunch(registry, device, params.udid);
+      if (prepared.blocked) return prepared.blocked;
+      const { accessibility, launchEnv } = prepared.launch;
       // A plain launch only foregrounds an app that is already running, so the
       // arguments would be dropped. Terminate first to apply them.
-      if (params.launchArgs?.length) {
+      const terminate = async () => {
         try {
           await execFileAsync(
             "xcrun",
@@ -80,55 +57,76 @@ export function makeIosImpl(
             );
           }
         }
-      }
-      await accessibility;
-      try {
-        await execFileAsync(
-          "xcrun",
-          await simctlArgsForUdid(params.udid, [
-            "launch",
-            params.udid,
-            params.bundleId,
-            ...(params.launchArgs ?? []),
-          ]),
-          {
-            timeout: 30_000,
-            killSignal: SIMCTL_KILL_SIGNAL,
-            env: nativeDevtoolsLaunchEnv(nativeDevtools),
-          }
+      };
+      const withArgs = Boolean(params.launchArgs?.length);
+      let note: string | undefined;
+      if (params.url !== undefined) {
+        // The URL launch stops the app itself, after its checks pass. With launch
+        // arguments only the launch helper runs, and `stop` makes it stop the app.
+        const opened = await launchIosSimulatorAppWithUrl({
+          udid: params.udid,
+          bundleId: params.bundleId,
+          url: params.url,
+          ...(withArgs ? { stop: terminate } : {}),
+          ready: accessibility,
+          launchArgs: params.launchArgs,
+          launchEnv,
+          errorCode: FAILURE_CODES.IOS_LAUNCH_SIMCTL_FAILED,
+        });
+        note = await assertIosUrlLaunchInFront(
+          registry,
+          device,
+          params.bundleId,
+          params.url,
+          options?.signal,
+          opened
         );
-      } catch (err) {
-        // Its message says what to do, and a flow step reports only the thrown message.
-        if (err instanceof XcodeFirstLaunchPendingError) throw err;
-        const timedOut = (err as { killed?: boolean }).killed === true;
-        throw new FailureError(
-          timedOut
-            ? `Launching iOS app ${params.bundleId} on ${params.udid} did not finish within 30s.`
-            : `Failed to launch iOS app ${params.bundleId} on ${params.udid}.`,
-          {
-            error_code: FAILURE_CODES.IOS_LAUNCH_SIMCTL_FAILED,
-            failure_stage: "ios_launch_app_simctl_launch",
-            failure_area: "tool_server",
-            error_kind: timedOut ? "timeout" : "subprocess",
-            ...subprocessFailureMetadata(err, "xcrun_simctl"),
-          },
-          { cause: err instanceof Error ? err : new Error(String(err)) }
-        );
+      } else {
+        if (withArgs) await terminate();
+        await accessibility;
+        try {
+          await execFileAsync(
+            "xcrun",
+            await simctlArgsForUdid(params.udid, [
+              "launch",
+              params.udid,
+              params.bundleId,
+              ...(params.launchArgs ?? []),
+            ]),
+            {
+              timeout: 30_000,
+              killSignal: SIMCTL_KILL_SIGNAL,
+              env: launchEnv,
+            }
+          );
+        } catch (err) {
+          // Its message says what to do, and a flow step reports only the thrown message.
+          if (err instanceof XcodeFirstLaunchPendingError) throw err;
+          const timedOut = (err as { killed?: boolean }).killed === true;
+          throw new FailureError(
+            timedOut
+              ? `Launching iOS app ${params.bundleId} on ${params.udid} did not finish within 30s.`
+              : `Failed to launch iOS app ${params.bundleId} on ${params.udid}.`,
+            {
+              error_code: FAILURE_CODES.IOS_LAUNCH_SIMCTL_FAILED,
+              failure_stage: "ios_launch_app_simctl_launch",
+              failure_area: "tool_server",
+              error_kind: timedOut ? "timeout" : "subprocess",
+              ...subprocessFailureMetadata(err, "xcrun_simctl"),
+            },
+            { cause: err instanceof Error ? err : new Error(String(err)) }
+          );
+        }
+        await awaitIosAppInFront(registry, device, params.bundleId, options?.signal);
       }
-      await awaitIosAppInFront(registry, device, params.bundleId, options?.signal);
-      // A cancelled call stops waiting for the new process to be armed.
-      const capture = nativeDevtools
-        ? await settleWithin(
-            nativeDevtools.networkCaptureAfterLaunch(params.bundleId),
-            undefined,
-            options?.signal
-          )
-        : undefined;
-      if (capture?.type === "error") throw capture.cause;
-      const networkCapture = capture?.type === "value" ? capture.value : undefined;
+      const networkCapture = await prepared.launch.networkCaptureAfterLaunch(
+        params.bundleId,
+        options?.signal
+      );
       return {
         launched: true,
         bundleId: params.bundleId,
+        ...(note ? { note } : {}),
         ...(networkCapture ? { networkCapture } : {}),
       };
     },

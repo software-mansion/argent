@@ -16,7 +16,7 @@ import {
 } from "./flow-utils";
 import { checksNothing, summarizeShutdownStep, summarizeSteps } from "./flow-step-definitions";
 import { blocksNotRun } from "./flow-when-tag";
-import { authoringPlatform } from "./flow-utils";
+import { authoringPlatformOf } from "./flow-utils";
 
 const zodSchema = z.object({
   name: z.string().describe("E2E test name from `e2e-start-recording`."),
@@ -124,7 +124,7 @@ Returns the final \`e2eTestFile\`, \`savedTo\`, step summary, any \`fragmentShut
           ...(flow.shutdown ?? []).map((step, i) => summarizeShutdownStep(step, i + 1)),
         ];
         const device = session.binding?.device;
-        const platform = session.runner && authoringPlatform(session.runner.state.device.platform);
+        const platform = session.runner && authoringPlatformOf(session.runner.state.device);
         // Only once the session is gone: a finish that failed above keeps the
         // device and its status bar for the retry.
         const released = clearRecordingSession(session);

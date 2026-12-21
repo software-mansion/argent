@@ -31,6 +31,7 @@ export interface CloudCheck {
 
 type CloudLogin =
   | { state: "logged-in" }
+  | { state: "pending"; loggedIn: boolean }
   | { state: "logged-out" }
   | { state: "not-running" }
   /** The session name the client refuses, from `variable`. */
@@ -56,13 +57,7 @@ export interface CloudProbe {
   login: CloudLogin | null;
 }
 
-// The client keeps its login in a daemon it starts on its first command. The
-// daemon listens here; `status` would start one, and doctor changes nothing,
-// so it asks only a daemon that already runs. A daemon from an older 1.6 or
-// later client is handed to Argent's newer client on `status`, as on any
-// command. A named session (the client's
-// ARGENT_CLOUD_SESSION, or its legacy SIM_REMOTE_SESSION) has its own daemon.
-// A daemon that exits between this probe and `status` still gets restarted.
+// Each session name has its own daemon socket.
 export function daemonSocket(env: NodeJS.ProcessEnv = process.env): string {
   const session = env.ARGENT_CLOUD_SESSION || env.SIM_REMOTE_SESSION;
   const name = session ? `.sim-remote-daemon-${session}.sock` : ".sim-remote-daemon.sock";
@@ -134,17 +129,25 @@ async function clientLogin(bin: string, env: NodeJS.ProcessEnv): Promise<CloudLo
         : null;
     return { state: "long-socket", socket, bytes, variable };
   }
+  // Without a daemon, `status` can renew and rewrite the saved sign-in.
   if (!(await daemonListening(socket))) return { state: "not-running" };
   try {
-    await execFileAsync(bin, ["status", "--json"], {
+    const { stdout } = await execFileAsync(bin, ["status", "--json"], {
       timeout: STATUS_TIMEOUT_MS,
       // A hard deadline: a client that ignores SIGTERM must not hold the report.
       killSignal: "SIGKILL",
       env: argentCloudClientEnv(env),
     });
-    return { state: "logged-in" };
+    // An existing login stays active until the user approves the new one.
+    const result = JSON.parse(stdout) as { pending_login?: unknown };
+    return result.pending_login ? { state: "pending", loggedIn: true } : { state: "logged-in" };
   } catch (err) {
-    const e = err as { stderr?: unknown; killed?: boolean; message?: string };
+    if (err instanceof SyntaxError) {
+      // A parser error can quote the approval link or confirmation code.
+      return { state: "unknown", kind: "other", socket, reason: "`status` returned invalid JSON" };
+    }
+    const e = err as { code?: number; stderr?: unknown; killed?: boolean; message?: string };
+    if (e.code === 3) return { state: "pending", loggedIn: false };
     const line = firstLine(e.stderr).replace(/^error:\s*/i, "");
     // As the Android lease code reads it: an expired login is a logged-out one.
     if (/^(not logged in|your session is no longer valid)\b/i.test(line)) {
@@ -241,6 +244,14 @@ export function argentCloudChecks(
   const login = probe.login;
   if (login?.state === "logged-in") {
     checks.push({ status: "ok", label: "Argent Cloud: logged in" });
+  } else if (login?.state === "pending") {
+    checks.push({
+      status: "info",
+      label: "Argent Cloud: sign-in pending",
+      detail: login.loggedIn
+        ? "The current login is still active. Wait for sign-in to finish before you reserve a session"
+        : `After browser approval, run \`${ARGENT_CLOUD_COMMAND} status\` to check your sign-in`,
+    });
   } else if (login?.state === "logged-out") {
     checks.push({
       status: "info",
@@ -251,7 +262,7 @@ export function argentCloudChecks(
     checks.push({
       status: "info",
       label: "Argent Cloud login: not checked",
-      detail: `The client is not running. \`${ARGENT_CLOUD_COMMAND} status\` starts it and shows the login`,
+      detail: `The daemon is not running. Run \`${ARGENT_CLOUD_COMMAND} status\` to check your sign-in`,
     });
   } else if (login?.state === "bad-session") {
     checks.push({

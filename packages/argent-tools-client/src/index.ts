@@ -25,6 +25,7 @@ export {
   generateAuthToken,
   AUTH_TOKEN_ENV,
   STATE_PATHS,
+  UnsafeArgentHomeError,
   type ToolsServerPaths,
   type ToolsServerState,
   type ToolsServerHandle,
@@ -46,7 +47,7 @@ export {
 
 export { ToolInvocationError } from "./errors.js";
 
-export { fetchDeviceUsage } from "./device-usage.js";
+export { fetchDeviceUsage, readDeviceUsageReport } from "./device-usage.js";
 
 export {
   CALLER_DEADLINE_HEADER,
