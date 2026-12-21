@@ -491,7 +491,7 @@ describe("recording a multi-device test", () => {
     const yaml = await fs.readFile(file(), "utf8");
     await fs.writeFile(
       file(),
-      yaml.replace(/(  bob:\n)    platform: android\n(    runtimeKind: \w+\n)?/, "$1    {}\n")
+      yaml.replace(/( {2}bob:\n) {4}platform: android\n( {4}runtimeKind: \w+\n)?/, "$1    {}\n")
     );
     const other = await addStep(registry, BOB, POKE, { when: "platform: ios" });
     expect(other.message).toBe(
