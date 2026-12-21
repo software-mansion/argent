@@ -10,6 +10,7 @@ import {
 } from "../../utils/device-claims";
 import { resolveDevice } from "../../utils/device-info";
 import { listIosSimulators } from "../../utils/ios-devices";
+import { parseWebDriverBootId } from "../../utils/webdriver/sessions";
 import { LIST_DEVICES_TOOL_ID } from "./list-devices";
 
 const MAX_WAIT_SECONDS = 240;
@@ -69,6 +70,11 @@ async function isListed(registry: Registry, udid: string, device: string): Promi
 async function assertClaimable(registry: Registry, udid: string, device: string): Promise<void> {
   if (isCloudAndroidDeviceId(udid)) {
     throw new InvalidToolInputError(`claim-device cannot claim the Argent Cloud emulator ${udid}.`);
+  }
+  if (parseWebDriverBootId(udid)) {
+    throw new InvalidToolInputError(
+      `${udid} is a WebDriver hub. Open a device on it with boot-device: this session then has the claim.`
+    );
   }
   if (!(await isListed(registry, udid, device))) {
     throw new InvalidToolInputError(
