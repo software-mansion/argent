@@ -90,6 +90,19 @@ describe("WebDriver Android typing", () => {
     });
   });
 
+  it("types %s as it is: Appium's input text command would turn it into a space", async () => {
+    const typed: string[] = [];
+    command.mockImplementation(async (_device, _method, path: string, body) => {
+      if (path === "/element") return FIELD;
+      typed.push(body.args[0].text);
+      return null;
+    });
+
+    await webDriverType(android, "50%s off");
+
+    expect(typed).toEqual(["50%", "s off"]);
+  });
+
   it("refuses to type when no field has focus: mobile: type would type nowhere", async () => {
     hub({ "/element": noElement, "mobile: isKeyboardShown": () => false });
 

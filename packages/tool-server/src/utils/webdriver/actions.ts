@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PNG } from "pngjs";
 import { FAILURE_CODES } from "@argent/registry";
+import { splitForVerbatimPercent } from "../android-input";
 import { InvalidToolInputError } from "../capability";
 import { scaleDecodedPng } from "../png-scale";
 import { webDriverCommand, type WebDriverDevice } from "./sessions";
@@ -184,12 +185,13 @@ async function setElementValue(device: WebDriverDevice, element: string, text: s
 /**
  * Types at the cursor of the focused field. UiAutomator2's element value command
  * replaces the whole text, and the phone's autocorrect changes its key actions.
+ * `mobile: type` ends in `input text`, so `%` needs the same split as on a local phone.
  */
 export async function webDriverType(device: WebDriverDevice, text: string): Promise<void> {
   const element = await focusedFieldId(device);
   if (device.os === "android") {
     if (!element && !(await isAndroidKeyboardShown(device))) throw noFocusedField();
-    await mobile(device, "type", { text });
+    for (const part of splitForVerbatimPercent(text)) await mobile(device, "type", { text: part });
     return;
   }
   if (!element) throw noFocusedField();
