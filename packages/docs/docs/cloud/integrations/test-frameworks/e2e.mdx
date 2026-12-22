@@ -7,6 +7,8 @@ sidebar_custom_props:
   icon: brand-e2e
 ---
 
+import TabItem from "@theme/TabItem";
+
 # e2e
 
 [e2e](https://e2e.com) runs its mobile tests on hosted iOS simulators and Android emulators with the `@e2e-dev/argent-cloud` package. Each e2e worker reserves its own device, installs your app on it, and releases the device when the run ends:
@@ -19,10 +21,26 @@ sidebar_custom_props:
 - An Argent Cloud API key. Generate it in the [dashboard](https://dashboard.argent.swmansion.com/). e2e logs in with the API key only. It does not use the login of `argent cloud login`.
 - macOS with Apple silicon, or Linux on x86_64 or arm64 with glibc 2.35 or later. You do not need Xcode to run the tests.
 - Node.js 22.22.3 or later, or 24.8.0 or later.
-- Your app, built for the iOS simulator or as an Android APK.
-- For Android targets:
-  - `@e2e-dev/argent-cloud` newer than 0.0.1. Version 0.0.1 runs iOS targets only.
-  - adb from the [Android SDK Platform Tools](https://developer.android.com/tools/releases/platform-tools), on `PATH` or in the Android SDK. You do not need a local emulator.
+
+Each platform needs its own items:
+
+<PlatformTabs>
+
+<TabItem value="ios">
+
+- Your app, built for the iOS simulator.
+
+</TabItem>
+
+<TabItem value="android">
+
+- Your app, built as an APK.
+- `@e2e-dev/argent-cloud` newer than 0.0.1. Version 0.0.1 runs iOS targets only.
+- adb from the [Android SDK Platform Tools](https://developer.android.com/tools/releases/platform-tools), on `PATH` or in the Android SDK. You do not need a local emulator.
+
+</TabItem>
+
+</PlatformTabs>
 
 `@e2e-dev/argent-cloud` installs the Argent Cloud CLI as a dependency. You do not need to install Argent or the CLI.
 
@@ -42,9 +60,13 @@ sidebar_custom_props:
 
    Without the key, the run stops with `argent() requires ARGENT_CLOUD_API_KEY in the run environment`. In CI, store the key as a secret.
 
-3. Build the app.
+3. Build the app:
 
-   For iOS, build the app for the iOS simulator. For example, on a Mac with Xcode:
+   <PlatformTabs>
+
+   <TabItem value="ios">
+
+   Build the app for the iOS simulator. For example, on a Mac with Xcode:
 
    ```bash
    xcodebuild build -scheme HelloApp -sdk iphonesimulator \
@@ -54,7 +76,11 @@ sidebar_custom_props:
 
    The app is at `build/Build/Products/Debug-iphonesimulator/HelloApp.app`.
 
-   For Android, build an APK with Gradle:
+   </TabItem>
+
+   <TabItem value="android">
+
+   Build an APK with Gradle:
 
    ```bash
    ./gradlew assembleDebug
@@ -62,7 +88,15 @@ sidebar_custom_props:
 
    The app is at `app/build/outputs/apk/debug/app-debug.apk`.
 
-4. Create `e2e.config.ts` with a target for each platform. Set `device: argent()` on the mobile engine and `appPath` to your build:
+   </TabItem>
+
+   </PlatformTabs>
+
+4. Create `e2e.config.ts` with a target. Set `device: argent()` on the mobile engine and `appPath` to your build:
+
+   <PlatformTabs>
+
+   <TabItem value="ios">
 
    ```ts title="e2e.config.ts"
    import type { E2EConfig } from "e2e";
@@ -79,6 +113,24 @@ sidebar_custom_props:
            appPath: "build/Build/Products/Debug-iphonesimulator/HelloApp.app",
          },
        },
+     ],
+     workers: 1,
+   } satisfies E2EConfig;
+   ```
+
+   Each worker reserves one session.
+
+   </TabItem>
+
+   <TabItem value="android">
+
+   ```ts title="e2e.config.ts"
+   import type { E2EConfig } from "e2e";
+   import { mobile } from "@e2e-dev/mobile";
+   import { argent } from "@e2e-dev/argent-cloud";
+
+   export default {
+     targets: [
        {
          name: "android",
          engine: mobile({ platform: "android", device: argent() }),
@@ -92,9 +144,7 @@ sidebar_custom_props:
    } satisfies E2EConfig;
    ```
 
-   Each worker reserves one device: a session for iOS or an emulator for Android. A worker waits up to 10 minutes for a free device.
-
-   To select an Android emulator, pass options to `argent()`:
+   Each worker reserves one Android emulator. To select the emulator, pass options to `argent()`:
 
    ```ts
    argent({ device: "pixel_tablet", apiLevel: 35 });
@@ -114,12 +164,31 @@ sidebar_custom_props:
    npx argent-cloud configs --platform android
    ```
 
+   </TabItem>
+
+   </PlatformTabs>
+
+   A worker waits up to 10 minutes for a free device. To test both platforms, put both targets in `targets`.
+
 ## Write a test
 
 This test finds the elements by their test IDs:
 
-- In SwiftUI, the test ID is the `accessibilityIdentifier`.
-- In Jetpack Compose, the test ID is the `testTag`. Set `testTagsAsResourceId = true` on a root composable, or e2e does not find the tags.
+<PlatformTabs>
+
+<TabItem value="ios">
+
+In SwiftUI, the test ID is the `accessibilityIdentifier`.
+
+</TabItem>
+
+<TabItem value="android">
+
+In Jetpack Compose, the test ID is the `testTag`. Set `testTagsAsResourceId = true` on a root composable, or e2e does not find the tags.
+
+</TabItem>
+
+</PlatformTabs>
 
 ```ts title="tests/greeting.e2e.ts"
 import { expect } from "e2e";
@@ -143,12 +212,25 @@ test("greets the name you type", async ({ app, screen }) => {
 npx e2e run
 ```
 
-e2e reserves the devices, installs the app, and runs the tests. The output names each device:
+e2e reserves the devices, installs the app, and runs the tests:
 
-- For iOS, the output names the session and the iPhone simulator.
-- For Android, the output names the emulator preset, the API level, and the adb serial.
+<PlatformTabs>
 
-To run one platform only, pass `--target ios` or `--target android`. At the end of the run, e2e releases each device, also when a test fails.
+<TabItem value="ios">
+
+The output names the session and the iPhone simulator.
+
+</TabItem>
+
+<TabItem value="android">
+
+The output names the emulator preset, the API level, and the adb serial.
+
+</TabItem>
+
+</PlatformTabs>
+
+At the end of the run, e2e releases each device, also when a test fails. When the config has both targets, pass `--target ios` or `--target android` to run one platform only.
 
 <Video
   src="/video/e2e-argent-cloud.mp4"
