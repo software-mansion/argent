@@ -19,7 +19,7 @@ import {
   argentCloudUnavailableReason,
   forgetArgentCloudBin,
 } from "../src/utils/argent-cloud-bin";
-import { moqInfo, simctlListDevices } from "../src/utils/sim-remote";
+import { moqInfo, simctlListDevices } from "../src/utils/cloud-ios";
 
 const ENV_KEYS = ["PATH", "HOME", "ARGENT_DEV_CLOUD_BIN", "ARGENT_CLOUD_BIN"] as const;
 const realPlatform = process.platform;

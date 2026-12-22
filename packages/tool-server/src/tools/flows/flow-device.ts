@@ -5,7 +5,7 @@ import { MACOS_APPS_FLAG_OFF_REASON, macosAppsUnavailableReason } from "../../ut
 import { isIosPhysicalDevice, resolveDevice } from "../../utils/device-info";
 import { externalNativeId } from "../../utils/external-devices";
 import { getSimulatorRuntimeKind } from "../../utils/ios-devices";
-import { getRemoteSimulatorRuntimeKind } from "../../utils/sim-remote";
+import { getRemoteSimulatorRuntimeKind } from "../../utils/cloud-ios";
 import { invokeSubTool } from "../../utils/sub-invoke";
 import {
   authoringPlatform,

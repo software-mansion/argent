@@ -54,7 +54,7 @@ function failsWith(code: string): (err: unknown) => boolean {
 
 // The promisified execFile mock: resolve = success, reject-style = call with error.
 // Resolves with a `{ stdout, stderr }` object so a consumer that reads `.stdout`
-// (sim-remote's `run`, used by the ios-remote branch) sees the same shape the
+// (argent-cloud's `run`, used by the ios-remote branch) sees the same shape the
 // real execFile custom-promisify yields; handlers that ignore the return
 // (local xcrun path) are unaffected.
 function execFileSucceeds(): void {
@@ -931,12 +931,12 @@ describe("settings-permissions dispatch wiring (through tool.execute)", () => {
   // catch a mis-wired dispatch table (e.g. `ios: androidImpl, android: iosImpl`,
   // which typechecks and would run `pm` against iOS UDIDs). These drive the real
   // `execute` with shaped udids and assert each platform reaches its OWN binary
-  // — xcrun for iOS, adb for Android, sim-remote for ios-remote — so any swap of
+  // — xcrun for iOS, adb for Android, argent-cloud for ios-remote — so any swap of
   // the branches fails here. Dep cache is primed so `ensureDeps` doesn't shell
   // out to `command -v` and perturb `execFileMock` call counts.
   beforeEach(() => {
     __resetDepCacheForTests();
-    __primeDepCacheForTests(["xcrun", "adb", "sim-remote"]);
+    __primeDepCacheForTests(["xcrun", "adb", "argent-cloud"]);
   });
 
   it("an iOS udid runs `xcrun simctl privacy`, never adb", async () => {
@@ -969,10 +969,10 @@ describe("settings-permissions dispatch wiring (through tool.execute)", () => {
     expect(execFileMock).not.toHaveBeenCalled();
   });
 
-  it("a `remote:` udid routes to the ios-remote branch (sim-remote)", async () => {
-    // The ios-remote branch + appleRemote capability let a sim-remote setup
-    // pre-set permissions, matching the launch-app / open-url family. sim-remote
-    // shells out via the same execFile, so assert the `sim-remote` invocation.
+  it("a `remote:` udid routes to the ios-remote branch (argent-cloud)", async () => {
+    // The ios-remote branch + appleRemote capability let an argent-cloud setup
+    // pre-set permissions, matching the launch-app / open-url family. argent-cloud
+    // shells out via the same execFile, so assert the `argent-cloud` invocation.
     execFileSucceeds();
     const result = await settingsPermissionsTool.execute(
       {},
@@ -985,12 +985,12 @@ describe("settings-permissions dispatch wiring (through tool.execute)", () => {
     );
     expect(result.applied).toEqual(["microphone"]);
     const [cmd, args] = execFileMock.mock.calls[0]!;
-    expect(cmd).toBe("sim-remote");
+    expect(cmd).toBe("argent-cloud");
     expect((args as string[]).slice(0, 2)).toEqual(["simctl", "privacy"]);
     expect(mockAdbShell).not.toHaveBeenCalled();
   });
 
-  it("`grant location` on a `remote:` udid skips the install probe (sim-remote has no app-container verb)", async () => {
+  it("`grant location` on a `remote:` udid skips the install probe (argent-cloud has no app-container verb)", async () => {
     // The remote backend omits `isInstalled`, so the location pre-grant guard is
     // skipped there by design — a pre-install grant reports success while
     // recording nothing, which the SKILL/tool description scope to local sims.
@@ -1012,7 +1012,7 @@ describe("settings-permissions dispatch wiring (through tool.execute)", () => {
     );
     expect(probed).toBe(false);
     const [cmd, args] = execFileMock.mock.calls[0]!;
-    expect(cmd).toBe("sim-remote");
+    expect(cmd).toBe("argent-cloud");
     expect((args as string[]).slice(0, 2)).toEqual(["simctl", "privacy"]);
   });
 });

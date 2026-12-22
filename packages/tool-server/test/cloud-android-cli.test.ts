@@ -2,7 +2,7 @@
  * The Argent Cloud client's lease verbs, run against a fake `argent-cloud`
  * that records how it was called and answers as the client does: JSON on
  * stdout, `error: <message>` on stderr with exit 1, exit 2 for a command line
- * it does not know. The suite's `argentCloudBin` stub names `sim-remote`,
+ * it does not know. The suite's `argentCloudBin` stub names `argent-cloud`,
  * found here on PATH.
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
@@ -107,7 +107,7 @@ function calls(): Array<{
 
 beforeEach(() => {
   dir = fs.mkdtempSync(path.join(os.tmpdir(), "argent-cloud-cli-"));
-  const bin = path.join(dir, "sim-remote");
+  const bin = path.join(dir, "argent-cloud");
   fs.writeFileSync(bin, FAKE, { mode: 0o755 });
   log = path.join(dir, "log");
   loggedIn = path.join(dir, "logged-in");

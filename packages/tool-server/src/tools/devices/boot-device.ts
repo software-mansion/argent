@@ -93,11 +93,11 @@ import {
 } from "../../utils/external-devices";
 import { InvalidToolInputError, isFlagOffered, MACOS_APPS_FLAG } from "../../utils/capability";
 import {
-  simctlBoot as simRemoteBoot,
-  simctlBootstatus as simRemoteBootstatus,
-  simctlListDevices as simRemoteListDevices,
-  simctlShutdown as simRemoteShutdown,
-} from "../../utils/sim-remote";
+  simctlBoot as cloudIosBoot,
+  simctlBootstatus as cloudIosBootstatus,
+  simctlListDevices as cloudIosListDevices,
+  simctlShutdown as cloudIosShutdown,
+} from "../../utils/cloud-ios";
 import { listVvdImages } from "../../utils/vega-sdk";
 import { startVvd, stopVvd, isVvdRunning, waitForVvdRunning } from "../../utils/vega-vvd";
 import { resolveRunningVvdSerial, listVegaDevices } from "../../utils/vega-devices";
@@ -883,9 +883,9 @@ async function openSimulatorWindow(udid: string): Promise<string | undefined> {
 }
 
 /**
- * Boot a remote iOS simulator through `sim-remote`. Mirrors `bootIos` but:
+ * Boot a remote iOS simulator through `argent-cloud`. Mirrors `bootIos` but:
  *
- * - Uses `sim-remote simctl` for boot/shutdown/bootstatus (no local xcrun).
+ * - Uses `argent-cloud simctl` for boot/shutdown/bootstatus (no local xcrun).
  * - Pre-warms the native-devtools blueprint so the dylib injection env is set
  *   inside the remote sim before the app launches. Accessibility defaults are
  *   applied lazily, by launch-app and restart-app before a launch and by the
@@ -900,14 +900,14 @@ async function bootIosRemote(
 ): Promise<
   { platform: "ios-remote"; udid: string; booted: true } | NativeDevtoolsInitFailedResult
 > {
-  await ensureDep("sim-remote");
+  await ensureDep("argent-cloud");
   const udid = stripRemotePrefix(id);
 
   // Lookup failures are treated as unknown state: the boot/bootstatus dance
   // below tolerates an already-booted sim.
   let simState: string | undefined;
   try {
-    const list = await simRemoteListDevices();
+    const list = await cloudIosListDevices();
     outer: for (const devices of Object.values(list.devices)) {
       for (const d of devices) {
         if (d.udid === udid) {
@@ -923,18 +923,18 @@ async function bootIosRemote(
   const booting = simState === "Booting";
   // A booting one is waited for first, so the shutdown sees it Booted.
   if (force && booting) {
-    await simRemoteBootstatus(id, { boot: true });
+    await cloudIosBootstatus(id, { boot: true });
   }
   if (force && (simState === "Booted" || booting)) {
-    await simRemoteShutdown(id).catch(() => undefined);
+    await cloudIosShutdown(id).catch(() => undefined);
   }
 
-  // A `Booted` or `Booting` error from sim-remote just means it is up or on its
+  // A `Booted` or `Booting` error from argent-cloud just means it is up or on its
   // way; bootstatus below waits for it either way.
-  await simRemoteBoot(id).catch((err: Error) => {
+  await cloudIosBoot(id).catch((err: Error) => {
     if (!/Booted|current state: Booting\b/i.test(err.message)) throw err;
   });
-  await simRemoteBootstatus(id, { boot: true });
+  await cloudIosBootstatus(id, { boot: true });
 
   const ndRef = nativeDevtoolsRef({ id, platform: "ios-remote", kind: "simulator" });
   const ndApi = await registry.resolveService<NativeDevtoolsApi>(ndRef.urn, ndRef.options);

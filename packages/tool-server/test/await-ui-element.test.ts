@@ -115,7 +115,7 @@ function iosRegistry(ax: AXServiceApi) {
 describe("await-ui-element tool", () => {
   beforeEach(() => {
     __resetDepCacheForTests();
-    __primeDepCacheForTests(["xcrun", "adb", "sim-remote"]);
+    __primeDepCacheForTests(["xcrun", "adb", "argent-cloud"]);
   });
 
   // ── iOS happy paths ──────────────────────────────────────────────────────
@@ -1525,7 +1525,7 @@ describe("await-ui-element tool", () => {
     });
   });
 
-  // ── ios-remote (a cloud sim reached through sim-remote) ──────────────────
+  // ── ios-remote (a cloud sim reached through argent-cloud) ──────────────────
   // The AX service is the same one the local branch resolves; the blueprint
   // puts it on a TCP transport across the tunnel. These pin that a remote udid
   // actually EXECUTES, not merely that the capability gate lets it through.

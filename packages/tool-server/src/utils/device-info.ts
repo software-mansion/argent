@@ -38,7 +38,7 @@ import { trackedMacosAppKind } from "./macos-app-kind";
 export { isIosPhysicalUdid };
 
 /**
- * Prefix on device ids that route through `sim-remote` to a remote iOS
+ * Prefix on device ids that route through `argent-cloud` to a remote iOS
  * simulator. The UUID after it has the same shape as a local iOS UDID, so the
  * prefix is the only thing telling the two apart.
  */
@@ -166,7 +166,7 @@ export function isAndroidEmulatorSerial(serial: string): boolean {
 /**
  * Kind is defaulted by shape (a physical-iOS-shaped UDID gets 'device');
  * platform impls can enrich the result with name/state/sdkLevel from
- * simctl/adb/sim-remote. A Mac app id has no shape for its kind, so that one
+ * simctl/adb/argent-cloud. A Mac app id has no shape for its kind, so that one
  * comes from argent's record of the app (see `macosAppKind`).
  *
  * Vega is VVD-only: the tool-server neither connects to nor detects physical

@@ -16,9 +16,9 @@ vi.mock("../src/utils/ios-device-sets", async (importOriginal) => ({
   simctlArgsForUdid: vi.fn(async (_udid: string, args: readonly string[]) => ["simctl", ...args]),
 }));
 
-// The remote branch shells out to the `sim-remote` CLI.
-vi.mock("../src/utils/sim-remote", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../src/utils/sim-remote")>()),
+// The remote branch shells out to the `argent-cloud` CLI.
+vi.mock("../src/utils/cloud-ios", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../src/utils/cloud-ios")>()),
   simctlSpawn: vi.fn(async () => ({ pid: undefined, exitCode: 0, stdout: "", stderr: "" })),
   isRemoteTvOsSimulator: vi.fn(async () => false),
 }));
@@ -62,7 +62,7 @@ import { SHAKE_NOTIFICATION } from "../src/tools/shake/platforms/ios";
 import { androidImpl, parseAcceleration } from "../src/tools/shake/platforms/android";
 import { iosRemoteImpl } from "../src/tools/shake/platforms/ios";
 import { isAndroidTv, runAdb } from "../src/utils/adb";
-import { isRemoteTvOsSimulator, simctlSpawn } from "../src/utils/sim-remote";
+import { isRemoteTvOsSimulator, simctlSpawn } from "../src/utils/cloud-ios";
 import { isTvOsSimulator } from "../src/utils/ios-devices";
 import { UnsupportedOperationError } from "../src/utils/capability";
 import { prepareHostWindowShake } from "../src/utils/window-shake";
@@ -158,7 +158,7 @@ describe("shake tool — iOS", () => {
   });
 });
 
-describe("shake tool — remote iOS (sim-remote)", () => {
+describe("shake tool — remote iOS (argent-cloud)", () => {
   const remoteUdid = "remote:9D2F4AEC-7C68-4C73-9BD9-06D1007FBF1F";
 
   it("runs the on-device notifyutil argv, uploading nothing", async () => {
@@ -178,7 +178,7 @@ describe("shake tool — remote iOS (sim-remote)", () => {
   });
 
   it("fails loudly when the remote notifyutil exits non-zero", async () => {
-    // `sim-remote spawn --json` exits 0 and reports the child's status in the
+    // `argent-cloud spawn --json` exits 0 and reports the child's status in the
     // payload, so an unchecked exit code would report a shake that never
     // happened as a success.
     vi.mocked(simctlSpawn).mockResolvedValueOnce({

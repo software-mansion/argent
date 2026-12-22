@@ -208,7 +208,7 @@ async function readListing(services: Record<string, unknown>, params: Params): P
       : notStarted("ios-native", params.bundleId);
   }
 
-  await ensureDeps(device.platform === "ios-remote" ? ["sim-remote"] : ["xcrun"]);
+  await ensureDeps(device.platform === "ios-remote" ? ["argent-cloud"] : ["xcrun"]);
   const blocked = await precheckNativeDevtools(api, params.udid, params.bundleId);
   if (blocked) return blocked;
 

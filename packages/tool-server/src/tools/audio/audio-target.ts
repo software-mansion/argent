@@ -5,7 +5,7 @@ import { ensureDeps } from "../../utils/check-deps";
 import { resolveDevice } from "../../utils/device-info";
 import { findIosSimulator, simulatorRuntimeKind } from "../../utils/ios-devices";
 import { stripRemotePrefix } from "../../utils/device-info";
-import { simctlListDevices } from "../../utils/sim-remote";
+import { simctlListDevices } from "../../utils/cloud-ios";
 import { iosRemoteAudioSessionBlueprint } from "../../blueprints/ios-remote-audio-session";
 import type { RemoteAudioSession } from "../../utils/ios-audio-remote";
 import type { AudioSession } from "../../utils/ios-audio";
@@ -43,8 +43,8 @@ function notBooted(message: string, kind: "not_found" | "validation"): FailureEr
 export async function resolveAudioDevice(toolId: string, udid: string): Promise<DeviceInfo> {
   const device = resolveDevice(udid);
   assertSupported(toolId, audioCapability, device);
-  // Only a local simulator needs xcrun: a remote one is driven through sim-remote, from any OS.
-  await ensureDeps([device.platform === "ios-remote" ? "sim-remote" : "xcrun"]);
+  // Only a local simulator needs xcrun: a remote one is driven through argent-cloud, from any OS.
+  await ensureDeps([device.platform === "ios-remote" ? "argent-cloud" : "xcrun"]);
   const simulator =
     device.platform === "ios-remote"
       ? await findRemoteSimulator(udid)

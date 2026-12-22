@@ -3,13 +3,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-// The suite-wide stub always answers `sim-remote`; resolve for real instead.
+// The suite-wide stub always answers `argent-cloud`; resolve for real instead.
 vi.unmock("../src/utils/argent-cloud-bin");
 
 import { forgetArgentCloudBin } from "../src/utils/argent-cloud-bin";
-import { simctlPbcopy } from "../src/utils/sim-remote";
+import { simctlPbcopy } from "../src/utils/cloud-ios";
 
-// `sim-remote simctl pbcopy` reads the text from stdin until it closes. A
+// `argent-cloud simctl pbcopy` reads the text from stdin until it closes. A
 // stand-in CLI that does the same shows the text arrives and stdin is closed:
 // without either, it would not exit and the call would time out.
 describe.skipIf(process.platform === "win32")("simctlPbcopy", () => {

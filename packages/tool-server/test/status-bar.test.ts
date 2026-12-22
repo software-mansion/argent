@@ -44,9 +44,9 @@ vi.mock("../src/utils/android-binary", () => ({
 // The tvOS probe lists the orchestrator's devices through the same CLI, so it is
 // replaced to keep the spawn counts below about `status_bar` alone. Only the
 // probe: `simctlStatusBar` still reaches the execFile mock above.
-vi.mock("../src/utils/sim-remote", async () => {
+vi.mock("../src/utils/cloud-ios", async () => {
   const actual =
-    await vi.importActual<typeof import("../src/utils/sim-remote")>("../src/utils/sim-remote");
+    await vi.importActual<typeof import("../src/utils/cloud-ios")>("../src/utils/cloud-ios");
   return { ...actual, isRemoteTvOsSimulator: vi.fn(async () => false) };
 });
 
@@ -69,7 +69,7 @@ import {
   pinStatusBar,
   restoreStatusBar,
 } from "../src/utils/status-bar";
-import { isRemoteTvOsSimulator } from "../src/utils/sim-remote";
+import { isRemoteTvOsSimulator } from "../src/utils/cloud-ios";
 import { getSimulatorRuntimeKind } from "../src/utils/ios-devices";
 
 const ANDROID_DEVICE: DeviceInfo = {
@@ -96,7 +96,7 @@ const IOS_REMOTE_SIMULATOR: DeviceInfo = {
   kind: "simulator",
 };
 
-/** The udid the `sim-remote` CLI sees: the `remote:` prefix is stripped first. */
+/** The udid the `argent-cloud` CLI sees: the `remote:` prefix is stripped first. */
 const REMOTE_UDID = "1B48C3B4-8E17-4E92-A4A4-4B1AC3F0BD7B";
 
 /** Shell payloads of every `adb -s <serial> shell <cmd>` call, in order. */
@@ -194,13 +194,13 @@ describe("pinStatusBar (ios)", () => {
 });
 
 describe("pinStatusBar (ios-remote)", () => {
-  it("pins a remote simulator through the sim-remote CLI and returns true", async () => {
+  it("pins a remote simulator through the argent-cloud CLI and returns true", async () => {
     execFileMock.mockReturnValue({ stdout: "", stderr: "" });
 
     expect(await pinStatusBar(IOS_REMOTE_SIMULATOR)).toBe(true);
     expect(execFileMock).toHaveBeenCalledTimes(1);
     const [cmd, args] = execFileMock.mock.calls[0]!;
-    expect(cmd).toBe("sim-remote");
+    expect(cmd).toBe("argent-cloud");
     // The `remote:` prefix is the tool-server's, not the orchestrator's.
     expect(args.slice(0, 3)).toEqual(["simctl", "status_bar", REMOTE_UDID]);
   });
@@ -231,7 +231,7 @@ describe("pinStatusBar (ios-remote)", () => {
     // crossed a network: the CLI can fail on a response whose request the far
     // host already applied, and a cloud simulator is shared, so a stuck pin
     // outlives this run. Report `true` so the caller's teardown retries.
-    execFileMock.mockReturnValue(new Error("sim-remote: connection closed"));
+    execFileMock.mockReturnValue(new Error("argent-cloud: connection closed"));
 
     await expect(pinStatusBar(IOS_REMOTE_SIMULATOR)).resolves.toBe(true);
   });
@@ -241,7 +241,7 @@ describe("pinStatusBar (ios-remote)", () => {
     // run-end restore after a `false` — so the undo has to happen here or the
     // bar stays overridden.
     execFileMock.mockImplementation((_cmd: string, args: string[]) =>
-      args.includes("override") ? new Error("sim-remote: request timed out") : { stdout: "" }
+      args.includes("override") ? new Error("argent-cloud: request timed out") : { stdout: "" }
     );
 
     await expect(pinStatusBar(IOS_REMOTE_SIMULATOR)).resolves.toBe(false);
@@ -253,7 +253,7 @@ describe("pinStatusBar (ios-remote)", () => {
     // One unresponsive tunnel fails the override, its undo and the teardown
     // restore in turn. Under the default each waited 30s, holding a two-step
     // run for 90s; a healthy call takes 0.15-0.25s on a cloud simulator.
-    execFileMock.mockReturnValue(new Error("sim-remote: timed out"));
+    execFileMock.mockReturnValue(new Error("argent-cloud: timed out"));
 
     await expect(pinStatusBar(IOS_REMOTE_SIMULATOR)).resolves.toBe(true);
     await expect(restoreStatusBar(IOS_REMOTE_SIMULATOR)).resolves.toBe(false);
@@ -365,7 +365,7 @@ describe("pinStatusBar (android)", () => {
 });
 
 describe("restoreStatusBar (ios-remote)", () => {
-  it("clears the override through the sim-remote CLI", async () => {
+  it("clears the override through the argent-cloud CLI", async () => {
     // Without this arm the pin above is never undone: the caller only calls
     // restore, and a run would leave the cloud simulator frozen at 9:37.
     execFileMock.mockReturnValue({ stdout: "", stderr: "" });
@@ -373,12 +373,12 @@ describe("restoreStatusBar (ios-remote)", () => {
     expect(await restoreStatusBar(IOS_REMOTE_SIMULATOR)).toBe(true);
     expect(execFileMock).toHaveBeenCalledTimes(1);
     const [cmd, args] = execFileMock.mock.calls[0]!;
-    expect(cmd).toBe("sim-remote");
+    expect(cmd).toBe("argent-cloud");
     expect(args).toEqual(["simctl", "status_bar", REMOTE_UDID, "clear"]);
   });
 
   it("reports failure instead of throwing when the CLI fails", async () => {
-    execFileMock.mockReturnValue(new Error("sim-remote: not logged in"));
+    execFileMock.mockReturnValue(new Error("argent-cloud: not logged in"));
 
     await expect(restoreStatusBar(IOS_REMOTE_SIMULATOR)).resolves.toBe(false);
   });

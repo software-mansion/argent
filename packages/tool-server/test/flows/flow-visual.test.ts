@@ -100,7 +100,7 @@ const env = {
   ctx: { artifacts: new ArtifactStore() },
 } as unknown as ActionEnv;
 
-/** The same simulator model, reached over sim-remote instead of locally. */
+/** The same simulator model, reached over argent-cloud instead of locally. */
 const remoteEnv = {
   device: { platform: "ios-remote", id: "remote:SIM" },
   signal: undefined,

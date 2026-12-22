@@ -84,7 +84,7 @@ vi.mock("@swmansion/argent-cloud-sdk/node", () => ({
   installNodeWebTransport: () => Promise.resolve({ available: true }),
 }));
 
-vi.mock("../src/utils/sim-remote", () => ({ moqInfo: () => Promise.resolve({}) }));
+vi.mock("../src/utils/cloud-ios", () => ({ moqInfo: () => Promise.resolve({}) }));
 
 import { openMoqClient } from "../src/utils/moq-client";
 

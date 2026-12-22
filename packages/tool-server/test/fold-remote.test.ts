@@ -1,11 +1,11 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
-// A remote foldable is folded by `sim-remote fold --json`, which answers once
+// A remote foldable is folded by `argent-cloud fold --json`, which answers once
 // the device has handed over to the other panel. These tests pin the argv and
 // the result an agent reads, which has the shape of a local iOS fold.
 const calls: Array<{ cmd: string; args: readonly string[] }> = [];
 let reply: { stdout: string } | { error: string } | "hang" = { stdout: "" };
-/** What `sim-remote simctl list devices --json` answers: the device type of every udid. */
+/** What `argent-cloud simctl list devices --json` answers: the device type of every udid. */
 let listed: Record<string, string> = {};
 /** Runs as the device listing is asked for. */
 let onListing: () => void = () => {};
@@ -87,12 +87,12 @@ describe("fold on a remote simulator", () => {
     expect(foldTool.services!({ udid: REMOTE, posture: "open" })).toEqual({});
   });
 
-  it("folds through sim-remote and names the panel the device renders to", async () => {
+  it("folds through argent-cloud and names the panel the device renders to", async () => {
     reply = { stdout: '{"hinge_angle":180.0,"live_screen":3}\n' };
 
     const result = await fold({ posture: "open" });
 
-    expect(calls).toEqual([{ cmd: "sim-remote", args: ["fold", UDID, "open", "--json"] }]);
+    expect(calls).toEqual([{ cmd: "argent-cloud", args: ["fold", UDID, "open", "--json"] }]);
     expect(result).toEqual({
       activeScreen: 3,
       screen: { id: 3, panel: "inner panel" },
@@ -165,7 +165,7 @@ describe("fold on a remote simulator", () => {
     expect(foldTool.longRunning).toBe(true);
   });
 
-  it("stops waiting for sim-remote when the call is cancelled", async () => {
+  it("stops waiting for argent-cloud when the call is cancelled", async () => {
     reply = "hang";
     const controller = new AbortController();
 
@@ -186,7 +186,7 @@ describe("fold on a remote simulator", () => {
     expect(outcome).toBe("rejected");
   });
 
-  it("classifies what sim-remote refuses as a local fold's failures are", async () => {
+  it("classifies what argent-cloud refuses as a local fold's failures are", async () => {
     const codeOf = async (error: string) => {
       reply = { error };
       const failure = await fold({ posture: "open" }).catch((err: unknown) => err);
@@ -213,7 +213,7 @@ describe("fold on a remote simulator", () => {
     expect((result as { warning?: string }).warning).toMatch(/cover panel/);
   });
 
-  it("reports a cancelled fold as cancelled, not by what sim-remote refused", async () => {
+  it("reports a cancelled fold as cancelled, not by what argent-cloud refused", async () => {
     reply = { error: "fold: timed out" };
     const controller = new AbortController();
     // The cancel lands while the device is looked up to classify the refusal.

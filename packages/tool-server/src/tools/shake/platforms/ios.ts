@@ -8,7 +8,7 @@ import {
 } from "@argent/registry";
 import type { PlatformImpl } from "../../../utils/cross-platform-tool";
 import { simctlArgsForUdid } from "../../../utils/ios-device-sets";
-import { isRemoteTvOsSimulator, simctlSpawn } from "../../../utils/sim-remote";
+import { isRemoteTvOsSimulator, simctlSpawn } from "../../../utils/cloud-ios";
 import { isTvOsSimulator } from "../../../utils/ios-devices";
 import { UnsupportedOperationError } from "../../../utils/capability";
 import { prepareHostWindowShake } from "../../../utils/window-shake";
@@ -102,7 +102,7 @@ export const iosImpl: PlatformImpl<ShakeServices, ShakeParams, ShakeResult> = {
 };
 
 /**
- * Remote analogue of `iosImpl`: the same argv, routed through `sim-remote
+ * Remote analogue of `iosImpl`: the same argv, routed through `argent-cloud
  * spawn`. Without `--bin` the trailing args are the in-simulator argv, so the
  * on-device `notifyutil` runs and nothing is uploaded.
  *
@@ -111,7 +111,7 @@ export const iosImpl: PlatformImpl<ShakeServices, ShakeParams, ShakeResult> = {
  * be reported as `{ shaken: true }`.
  */
 export const iosRemoteImpl: PlatformImpl<ShakeServices, ShakeParams, ShakeResult> = {
-  requires: ["sim-remote"],
+  requires: ["argent-cloud"],
   async handler(_services, params, device): Promise<ShakeResult> {
     const { udid } = params;
     const count = params.count ?? 1;

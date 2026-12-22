@@ -24,8 +24,8 @@ vi.mock("node:child_process", async () => {
       let result = execFileMock(cmd, args, options);
       if (result === HANG) return;
       // A test that does not model the Argent Cloud client (spawned here as
-      // `sim-remote`) gets a logged-out one, which adds no note on a Mac with Xcode.
-      if (cmd === "sim-remote" && !(result instanceof Error) && !result?.stdout) {
+      // `argent-cloud`) gets a logged-out one, which adds no note on a Mac with Xcode.
+      if (cmd === "argent-cloud" && !(result instanceof Error) && !result?.stdout) {
         result = Object.assign(new Error("Command failed"), {
           code: 1,
           stderr: "error: not logged in\n  hint: Run: argent cloud login\n",
@@ -395,7 +395,7 @@ describe("list-devices", () => {
       ],
     };
     execFileMock.mockImplementation((cmd: string, args: string[]) => {
-      if (cmd === "sim-remote" && args[0] === "simctl") {
+      if (cmd === "argent-cloud" && args[0] === "simctl") {
         return { stderr: "", stdout: JSON.stringify({ devices }) };
       }
       return { stderr: "", stdout: "" };
@@ -422,7 +422,7 @@ describe("list-devices", () => {
     };
     let listings = 0;
     execFileMock.mockImplementation((cmd: string, args: string[]) => {
-      if (cmd === "sim-remote" && args[0] === "simctl") {
+      if (cmd === "argent-cloud" && args[0] === "simctl") {
         return { stderr: "", stdout: JSON.stringify({ devices }) };
       }
       if (cmd === "xcrun" && args.includes("devicetypes")) {
@@ -456,7 +456,7 @@ describe("list-devices", () => {
       ],
     };
     execFileMock.mockImplementation((cmd: string, args: string[]) => {
-      if (cmd === "sim-remote" && args[0] === "simctl") {
+      if (cmd === "argent-cloud" && args[0] === "simctl") {
         return { stderr: "", stdout: JSON.stringify({ devices }) };
       }
       return { stderr: "", stdout: "" };
@@ -1771,7 +1771,7 @@ describe("list-devices — platform reach notes", () => {
   const REFUSED =
     "the Argent Cloud daemon is not responding: the running daemon is from a release before 1.6.0, which cannot hand its session to this client's (1.6.0); stop it with `argent cloud daemon stop` (this releases your machine, if it holds one) and retry";
 
-  afterEach(() => vi.mocked(argentCloudBin).mockReset().mockResolvedValue("sim-remote"));
+  afterEach(() => vi.mocked(argentCloudBin).mockReset().mockResolvedValue("argent-cloud"));
 
   /** The cloud client answers per `cloud`; adb lists nothing; the emulator lists one AVD. */
   function mockHost(opts: {
@@ -1786,7 +1786,7 @@ describe("list-devices — platform reach notes", () => {
       | "no-daemon"
       | "invalid-session";
   }) {
-    vi.mocked(argentCloudBin).mockReset().mockResolvedValue("sim-remote");
+    vi.mocked(argentCloudBin).mockReset().mockResolvedValue("argent-cloud");
     if (opts.cloud === "unsupported") {
       vi.mocked(argentCloudBin).mockRejectedValue(new ArgentCloudUnavailableError(NO_BUILD, true));
     }
@@ -1802,7 +1802,7 @@ describe("list-devices — platform reach notes", () => {
           ? { stderr: "", stdout: "/x/simctl\n" }
           : new Error("no simctl");
       }
-      if (cmd === "sim-remote") {
+      if (cmd === "argent-cloud") {
         if (opts.cloud === "logged-out") {
           return Object.assign(new Error("Command failed"), {
             code: 1,
@@ -1924,7 +1924,7 @@ describe("list-devices — platform reach notes", () => {
     mockHost({ simctl: "ok", cloud: "logged-in" });
     const listing = execFileMock.getMockImplementation()!;
     execFileMock.mockImplementation((cmd: string, args: string[]) =>
-      cmd === "sim-remote"
+      cmd === "argent-cloud"
         ? { stderr: "", stdout: JSON.stringify({ devices: {} }) }
         : listing(cmd, args)
     );
@@ -1946,7 +1946,7 @@ describe("list-devices — platform reach notes", () => {
     mockHost({ simctl: "ok", cloud: "logged-out" });
     const listing = execFileMock.getMockImplementation()!;
     execFileMock.mockImplementation((cmd: string, args: string[]) =>
-      cmd === "sim-remote"
+      cmd === "argent-cloud"
         ? Object.assign(new Error("Command failed"), {
             code: 1,
             stderr:
@@ -1969,7 +1969,7 @@ describe("list-devices — platform reach notes", () => {
     setPlatform("darwin");
     mockHost({ simctl: "ok", cloud: "refused" });
     execFileMock.mockImplementation((cmd: string, args: string[]) => {
-      if (cmd === "sim-remote") {
+      if (cmd === "argent-cloud") {
         return Object.assign(new Error("Command failed"), {
           code: 1,
           stderr:
@@ -2023,7 +2023,7 @@ describe("list-devices — platform reach notes", () => {
     await listDevicesTool.execute!({}, {});
     mockHost({ simctl: "ok", cloud: "logged-out" });
     execFileMock.mockImplementation((cmd: string, args: string[]) => {
-      if (cmd === "sim-remote") {
+      if (cmd === "argent-cloud") {
         return Object.assign(new Error("Command failed"), {
           code: 1,
           stderr:

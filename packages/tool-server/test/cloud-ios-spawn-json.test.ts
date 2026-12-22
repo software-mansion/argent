@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
 // `simctlSpawn` parses the CLI's stdout as one `{exit_code,stdout,stderr}` (or
-// `{pid}`) JSON object. `sim-remote spawn` only emits that object when passed
+// `{pid}`) JSON object. `argent-cloud spawn` only emits that object when passed
 // `--json`; without it a non-detached spawn streams the child's raw output live,
 // which then fails `JSON.parse` ("Unexpected end of JSON input"). These tests
 // pin `--json` onto every spawn argv so the regression that broke every
@@ -25,7 +25,7 @@ vi.mock("node:child_process", async () => {
   };
 });
 
-import { simctlSpawn } from "../src/utils/sim-remote";
+import { simctlSpawn } from "../src/utils/cloud-ios";
 
 beforeEach(() => {
   calls.length = 0;
@@ -38,7 +38,7 @@ describe("simctlSpawn --json", () => {
     });
     expect(calls).toHaveLength(1);
     const { cmd, args } = calls[0];
-    expect(cmd).toBe("sim-remote");
+    expect(cmd).toBe("argent-cloud");
     expect(args).toContain("--json");
     // `--json` must precede the `--` argv separator so it is parsed as an option.
     expect(args.indexOf("--json")).toBeLessThan(args.indexOf("--"));

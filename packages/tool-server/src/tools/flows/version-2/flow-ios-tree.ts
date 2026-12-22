@@ -795,8 +795,8 @@ async function explainTargetingFailure(
  * a competing connected app, because argent has no terminate tool.
  *
  * A remote simulator is in no local device set, so `xcrun simctl` cannot reach
- * it and the command goes through `sim-remote simctl` instead. That one spells
- * out the udid: sim-remote takes it without the `remote:` prefix, and the prefixed
+ * it and the command goes through `argent-cloud simctl` instead. That one spells
+ * out the udid: argent-cloud takes it without the `remote:` prefix, and the prefixed
  * id is the one the agent knows the device by.
  *
  * simctl scopes each operation to one device set, so a UDID from a configured

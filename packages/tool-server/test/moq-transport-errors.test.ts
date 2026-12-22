@@ -27,9 +27,9 @@ vi.mock("../src/utils/moq-client", () => ({
   openMoqClient: vi.fn(() => Promise.resolve(closedMoqClient())),
 }));
 
-// The remote paste fills the pasteboard through the `sim-remote` CLI first.
-vi.mock("../src/utils/sim-remote", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../src/utils/sim-remote")>()),
+// The remote paste fills the pasteboard through the `argent-cloud` CLI first.
+vi.mock("../src/utils/cloud-ios", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../src/utils/cloud-ios")>()),
   simctlPbcopy: () => Promise.resolve(),
 }));
 

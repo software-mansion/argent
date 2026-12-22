@@ -6,7 +6,7 @@ import {
 } from "@argent/registry";
 import { precheckNativeDevtools } from "../../../blueprints/native-devtools";
 import { enableAppAccessibilityBeforeLaunch } from "../../../utils/ios-host";
-import { SIM_REMOTE_TIMEOUT_MS, simRemoteExecError } from "../../../utils/sim-remote";
+import { CLOUD_IOS_TIMEOUT_MS, cloudIosExecError } from "../../../utils/cloud-ios";
 import {
   SIMCTL_NOTHING_TO_TERMINATE,
   tolerateNothingToTerminate,
@@ -32,11 +32,11 @@ export function buildIosRestartHandler(backend: SimctlBackend) {
       );
     } catch (err) {
       // Any other failure, timeout or transport error included, may have left the old process up.
-      const exec = simRemoteExecError(err);
+      const exec = cloudIosExecError(err);
       const timedOut = exec.killed === true;
       throw new FailureError(
         timedOut
-          ? `Terminating iOS app ${bundleId} on ${udid} did not finish within ${SIM_REMOTE_TIMEOUT_MS / 1000}s, so it was not restarted.`
+          ? `Terminating iOS app ${bundleId} on ${udid} did not finish within ${CLOUD_IOS_TIMEOUT_MS / 1000}s, so it was not restarted.`
           : `Terminating iOS app ${bundleId} on ${udid} failed, so it was not restarted.`,
         {
           error_code: FAILURE_CODES.IOS_RESTART_TERMINATE_FAILED,
@@ -52,11 +52,11 @@ export function buildIosRestartHandler(backend: SimctlBackend) {
     try {
       await backend.launch(udid, bundleId, params.launchArgs);
     } catch (err) {
-      const exec = simRemoteExecError(err);
+      const exec = cloudIosExecError(err);
       const timedOut = exec.killed === true;
       throw new FailureError(
         timedOut
-          ? `Relaunching iOS app ${bundleId} on ${udid} did not finish within ${SIM_REMOTE_TIMEOUT_MS / 1000}s.`
+          ? `Relaunching iOS app ${bundleId} on ${udid} did not finish within ${CLOUD_IOS_TIMEOUT_MS / 1000}s.`
           : `Failed to restart iOS app ${bundleId} on ${udid}.`,
         {
           error_code: FAILURE_CODES.IOS_RESTART_LAUNCH_FAILED,

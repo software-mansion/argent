@@ -13,7 +13,7 @@ const DYLIB_TVOS_DIR = path.join(DYLIB_DIR, "tvos");
 // Simulator only runs on macOS; name the root cause instead of leaving a Linux
 // caller with a confusing "file not found". The `*Tcp` accessors are
 // deliberately not gated: they are uploaded to a remote Mac orchestrator via
-// `sim-remote` (`remoteIosHost` in tool-server), so they must resolve anywhere.
+// `argent-cloud` (`remoteIosHost` in tool-server), so they must resolve anywhere.
 function requireDarwin(what: string): void {
   if (process.platform !== "darwin") {
     throw new Error(
@@ -111,7 +111,7 @@ export const keyboardPatchDylibPathTcp = () => {
 };
 
 /**
- * The audio mock for a sim-remote simulator: the same file-based hook as
+ * The audio mock for an argent-cloud simulator: the same file-based hook as
  * {@link audioDylibPath}, shipped in the platform-neutral TCP set so a
  * tool-server on any OS can upload it.
  */
@@ -126,7 +126,7 @@ export const audioDylibPathTcp = () => {
 
 /**
  * The remote audio mock's feeder, an iOS-simulator executable the tool-server
- * uploads to a sim-remote orchestrator and spawns inside the simulator, where
+ * uploads to an argent-cloud orchestrator and spawns inside the simulator, where
  * it feeds the ring libArgentAudio.dylib reads.
  */
 export const audioFeederPathTcp = () => {

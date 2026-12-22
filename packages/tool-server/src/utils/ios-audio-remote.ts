@@ -9,13 +9,13 @@ import { audioDir, parseUIKitApplicationJobs } from "./ios-host";
 import { decideHookState, parseAppStatus, type AppAudioStatus, type HookState } from "./ios-audio";
 import { STREAM_RATE } from "./ios-audio-rings";
 import { InvalidToolInputError } from "./capability";
-import { injectDylib, proxyStart, proxyStop, setSimulatorEnv, simctlSpawn } from "./sim-remote";
+import { injectDylib, proxyStart, proxyStop, setSimulatorEnv, simctlSpawn } from "./cloud-ios";
 
 /**
  * The audio mock on an Argent Cloud simulator. The hook in the app talks to its control directory on the Mac that
  * runs the simulator, which this process cannot reach, so a small helper (`argent-audio-feeder`, built for the
  * simulator) runs inside the remote simulator and does what `ios-audio.ts` and `InputFeeder` do locally: it keeps
- * the in ring topped up and writes the `input` file. It connects back to this process through a `sim-remote`
+ * the in ring topped up and writes the `input` file. It connects back to this process through an `argent-cloud`
  * reverse tunnel and takes one command at a time:
  *
  *   TONE <hz> <amplitude>         FILE <plays> <bytes> + the original audio file, decoded in the simulator

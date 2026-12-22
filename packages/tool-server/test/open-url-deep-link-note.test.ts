@@ -31,8 +31,8 @@ vi.mock("../src/utils/adb", async () => {
   return { ...actual, runAdb: (...args: unknown[]) => runAdbMock(...args) };
 });
 const simctlOpenUrlMock = vi.fn();
-vi.mock("../src/utils/sim-remote", async () => {
-  const actual = await vi.importActual<object>("../src/utils/sim-remote");
+vi.mock("../src/utils/cloud-ios", async () => {
+  const actual = await vi.importActual<object>("../src/utils/cloud-ios");
   return { ...actual, simctlOpenUrl: (...args: unknown[]) => simctlOpenUrlMock(...args) };
 });
 

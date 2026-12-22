@@ -193,7 +193,7 @@ const DISPOSE_REAP_MS = 1_000;
 // How long a teardown waits for a recording made elsewhere to end. A remote
 // release ends the runner-side recording and downloads it, which can take
 // minutes; once the stop has reached the runner it finishes there anyway and
-// the recording is kept for `sim-remote screen-record fetch`.
+// the recording is kept for `argent-cloud screen-record fetch`.
 const DISPOSE_RELEASE_GRACE_MS = 5_000;
 // A Mac app ends its recording over the connection that started it, which
 // the teardown closes next, and the app drops a video it is still writing when

@@ -95,9 +95,9 @@ Fails if the iOS ax-service predates the tree command; update argent.`,
         },
       },
       iosRemote: {
-        // ax-service routes through sim-remote for an ios-remote device, so
+        // ax-service routes through argent-cloud for an ios-remote device, so
         // only the preflight dep differs from the ios branch.
-        requires: ["sim-remote"],
+        requires: ["argent-cloud"],
         handler: async (_services, _params, device) => readIosUiTree(registry, device),
       },
       android: {

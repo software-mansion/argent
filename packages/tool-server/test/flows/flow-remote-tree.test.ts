@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { DeviceInfo, Registry } from "@argent/registry";
 
 // The flow tree on a remote (cloud) simulator. A remote sim is an iOS simulator
-// reached over the sim-remote tunnel, and the ax-service blueprint serves it -
+// reached over the argent-cloud tunnel, and the ax-service blueprint serves it -
 // so a flow reads the same accessibility tree there that it reads on a local
 // simulator.
 //
@@ -90,7 +90,7 @@ describe("a flow reads the accessibility tree on a remote simulator", () => {
 
 describe("a wait step on a remote simulator", () => {
   // The wait tool polls the same AX tree through describeIos, which the
-  // ax-service blueprint routes over the sim-remote tunnel.
+  // ax-service blueprint routes over the argent-cloud tunnel.
   it("runs: await-ui-element accepts the device", () => {
     const tool = createAwaitUiElementTool({} as Registry);
     expect(tool.capability?.appleRemote).toEqual({ simulator: true });

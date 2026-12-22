@@ -4,7 +4,7 @@ import { simulatorServerRef, type SimulatorServerApi } from "../../../blueprints
 import type { PlatformImpl } from "../../../utils/cross-platform-tool";
 import { InvalidToolInputError, UnsupportedOperationError } from "../../../utils/capability";
 import { isTvOsSimulator } from "../../../utils/ios-devices";
-import { isRemoteTvOsSimulator } from "../../../utils/sim-remote";
+import { isRemoteTvOsSimulator } from "../../../utils/cloud-ios";
 import { setSimulatorClipboardText } from "../../../utils/simulator-client";
 import { charToKeyPress } from "../../keyboard/key-codes";
 import { typeSimulatorServer } from "../../keyboard/simulator-server-keys";
@@ -121,7 +121,7 @@ export function makeIosImpl(
 }
 
 /**
- * Remote sims paste through the MoQ transport's `paste`: `sim-remote simctl
+ * Remote sims paste through the MoQ transport's `paste`: `argent-cloud simctl
  * pbcopy` fills the remote pasteboard, then ⌘V goes out as key events over MoQ.
  * The HTTP clipboard route does not exist for a remote sim.
  */
@@ -129,7 +129,7 @@ export function makeIosRemoteImpl(
   registry: Registry
 ): PlatformImpl<PasteServices, PasteParams, PasteResult> {
   return {
-    requires: ["sim-remote"],
+    requires: ["argent-cloud"],
     async handler(_services, params, device) {
       if (await isRemoteTvOsSimulator(device.id)) rejectTv(device);
       const ref = simulatorServerRef(device);

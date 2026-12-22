@@ -81,10 +81,10 @@ vi.mock("../src/utils/ios-device/devicectl", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../src/utils/ios-device/devicectl")>()),
   listIosPhysicalDevices: vi.fn(async () => []),
 }));
-vi.mock("../src/utils/sim-remote", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../src/utils/sim-remote")>()),
+vi.mock("../src/utils/cloud-ios", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../src/utils/cloud-ios")>()),
   simctlListDevices: vi.fn(async () => {
-    throw new Error("no sim-remote here");
+    throw new Error("no argent-cloud here");
   }),
 }));
 vi.mock("../src/utils/adb", async (importOriginal) => ({

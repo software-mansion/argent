@@ -128,9 +128,9 @@ function makeDescribeExecute(
     },
     iosRemote: {
       // Both the ax-service and native-devtools blueprints route through
-      // sim-remote for an ios-remote device, so only the preflight dep differs
+      // argent-cloud for an ios-remote device, so only the preflight dep differs
       // from the ios branch.
-      requires: ["sim-remote"],
+      requires: ["argent-cloud"],
       handler: async (_services, params, device, options) =>
         withDescription(
           withBootCaveatOncePerDevice(

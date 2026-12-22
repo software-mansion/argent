@@ -89,4 +89,4 @@ const handler: IosImpl["handler"] = async (services, params) => {
 export const iosImpl: IosImpl = { requires: ["xcrun"], handler };
 
 /** The app on an Argent Cloud simulator runs the same agent, so only the host binary differs. */
-export const iosRemoteImpl: IosImpl = { requires: ["sim-remote"], handler };
+export const iosRemoteImpl: IosImpl = { requires: ["argent-cloud"], handler };

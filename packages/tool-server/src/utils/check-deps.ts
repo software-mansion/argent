@@ -31,7 +31,7 @@ const INSTALL_HINTS: Record<ToolDependency, string> = {
   "emulator":
     "Android Emulator not found. Install via Android Studio → SDK Manager → Emulator, or `sdkmanager 'emulator'`. If installed, ensure `emulator` is on PATH or point `$ANDROID_HOME` (or the `android.sdkRoot` config key) at the SDK root (the resolver checks `<root>/emulator/emulator`). Only required to launch new Android emulators via `boot-device`.",
   // Replaced by the reason the bundled client cannot run; see `probe`.
-  "sim-remote": "Argent cannot run its Argent Cloud client here.",
+  "argent-cloud": "Argent cannot run its Argent Cloud client here.",
   "vega":
     "Vega SDK CLI not found. Install the Amazon Vega SDK and run `source ~/vega/env` so `vega` (or its `kepler` alias) is on PATH; the resolver also checks `~/vega/bin/vega`. Only required for Vega (Fire TV) devices.",
   "harmony-emulator":
@@ -41,7 +41,7 @@ const INSTALL_HINTS: Record<ToolDependency, string> = {
 };
 
 function installHint(dep: ToolDependency): string {
-  if (dep !== "sim-remote" || !argentCloudMissingReason) return INSTALL_HINTS[dep];
+  if (dep !== "argent-cloud" || !argentCloudMissingReason) return INSTALL_HINTS[dep];
   return `Argent cannot run its Argent Cloud client here: ${argentCloudMissingReason} Only required for remote iOS simulators.`;
 }
 
@@ -64,7 +64,7 @@ async function probe(dep: ToolDependency): Promise<boolean> {
   if (dep === "hdc") {
     return (await resolveHdc()) !== null;
   }
-  if (dep === "sim-remote") {
+  if (dep === "argent-cloud") {
     argentCloudMissingReason = await argentCloudUnavailableReason();
     return argentCloudMissingReason === null;
   }

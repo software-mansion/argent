@@ -87,7 +87,7 @@ A field is unset when it is unknown.`,
         },
       },
       iosRemote: {
-        requires: ["sim-remote"],
+        requires: ["argent-cloud"],
         handler: async (_services, _params, device) => readIosForegroundApp(registry, device),
       },
       android: {

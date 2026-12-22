@@ -82,10 +82,10 @@ function makeRegistry() {
 
 beforeEach(() => {
   execFileMock.mockClear();
-  // The local branch requires xcrun, the remote branch sim-remote; prime both
+  // The local branch requires xcrun, the remote branch argent-cloud; prime both
   // so neither probes the host toolchain (Linux CI has neither).
   __resetDepCacheForTests();
-  __primeDepCacheForTests(["xcrun", "sim-remote"]);
+  __primeDepCacheForTests(["xcrun", "argent-cloud"]);
 });
 
 describe("launch-app / restart-app — Apple system apps stay launchable (real precheck)", () => {

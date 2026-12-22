@@ -5,7 +5,7 @@ import { adbShell } from "./adb";
 import { isIosPhysicalDevice } from "./device-info";
 import { simctlArgsForUdid } from "./ios-device-sets";
 import { getSimulatorRuntimeKind } from "./ios-devices";
-import { isRemoteTvOsSimulator, simctlStatusBar } from "./sim-remote";
+import { isRemoteTvOsSimulator, simctlStatusBar } from "./cloud-ios";
 
 const execFileAsync = promisify(execFile);
 

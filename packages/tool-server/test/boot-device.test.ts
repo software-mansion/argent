@@ -1080,7 +1080,7 @@ describe("boot-device — input validation (exclusive udid/avdName)", () => {
     "remote:remote:x",
     "remote:00008110-000978540290401E",
     "remote:ext:prov:11111111-1111-1111-1111-111111111111",
-  ])("refuses %s before it reaches sim-remote", async (udid) => {
+  ])("refuses %s before it reaches argent-cloud", async (udid) => {
     mockExecFile.mockClear();
     const tool = createBootDeviceTool({
       resolveService: async () => ({}),
@@ -1095,11 +1095,11 @@ describe("boot-device — input validation (exclusive udid/avdName)", () => {
     expect(mockExecFile).not.toHaveBeenCalled();
   });
 
-  it("boots remote:<simulator udid> through sim-remote and returns the prefixed id", async () => {
+  it("boots remote:<simulator udid> through argent-cloud and returns the prefixed id", async () => {
     __resetDepCacheForTests();
-    __primeDepCacheForTests(["sim-remote"]);
+    __primeDepCacheForTests(["argent-cloud"]);
     mockExecFile.mockReset().mockImplementation((...args: unknown[]) => {
-      // sim-remote.ts promisifies execFile, so the result arrives as one value.
+      // cloud-ios.ts promisifies execFile, so the result arrives as one value.
       (getCallback(args) as (e: null, r: unknown) => void)(null, {
         stdout: JSON.stringify({ devices: {} }),
         stderr: "",
@@ -1116,15 +1116,15 @@ describe("boot-device — input validation (exclusive udid/avdName)", () => {
       booted: true,
     });
     expect(mockExecFile.mock.calls.map((c) => [c[0], ...(c[1] as string[])].join(" "))).toEqual([
-      "sim-remote simctl list devices --json",
-      "sim-remote simctl boot 11111111-1111-1111-1111-111111111111",
-      "sim-remote simctl bootstatus 11111111-1111-1111-1111-111111111111 -b",
+      "argent-cloud simctl list devices --json",
+      "argent-cloud simctl boot 11111111-1111-1111-1111-111111111111",
+      "argent-cloud simctl bootstatus 11111111-1111-1111-1111-111111111111 -b",
     ]);
   });
 
   it("retries a given-up NativeDevtools service when booting remote:<simulator udid>", async () => {
     __resetDepCacheForTests();
-    __primeDepCacheForTests(["sim-remote"]);
+    __primeDepCacheForTests(["argent-cloud"]);
     mockExecFile.mockReset().mockImplementation((...args: unknown[]) => {
       (getCallback(args) as (e: null, r: unknown) => void)(null, {
         stdout: JSON.stringify({ devices: {} }),
@@ -1145,9 +1145,9 @@ describe("boot-device — input validation (exclusive udid/avdName)", () => {
   describe("a remote simulator that is still Booting", () => {
     const id = "11111111-1111-1111-1111-111111111111";
     const udid = `remote:${id}`;
-    const simRemote = () => {
+    const cloudIos = () => {
       __resetDepCacheForTests();
-      __primeDepCacheForTests(["sim-remote"]);
+      __primeDepCacheForTests(["argent-cloud"]);
       mockExecFile.mockReset().mockImplementation((...args: unknown[]) => {
         const argv = args[1] as string[];
         const cb = getCallback(args) as (e: unknown, r?: unknown) => void;
@@ -1175,13 +1175,13 @@ describe("boot-device — input validation (exclusive udid/avdName)", () => {
       mockExecFile.mock.calls.map((c) => (c[1] as string[]).slice(1, 2).join(" "));
 
     it("waits for the boot instead of failing", async () => {
-      await expect(simRemote().execute!({}, { udid })).resolves.toMatchObject({ booted: true });
+      await expect(cloudIos().execute!({}, { udid })).resolves.toMatchObject({ booted: true });
       expect(calls()).toEqual(["list", "boot", "bootstatus"]);
     });
 
     it("waits for the boot, then reboots it on force", async () => {
       mockExecFile.mockClear();
-      await expect(simRemote().execute!({}, { udid, force: true })).resolves.toMatchObject({
+      await expect(cloudIos().execute!({}, { udid, force: true })).resolves.toMatchObject({
         booted: true,
       });
       expect(calls()).toEqual(["list", "bootstatus", "shutdown", "boot", "bootstatus"]);
@@ -1287,7 +1287,7 @@ describe("boot-device — non-iOS device id passed as `udid`", () => {
     }
   );
 
-  // `sim-remote` is not in the primed dep cache, so the cloud client's reason proves the route.
+  // `argent-cloud` is not in the primed dep cache, so the cloud client's reason proves the route.
   it("routes a `remote:` id to the remote simulator path", async () => {
     vi.mocked(argentCloudUnavailableReason).mockResolvedValueOnce("No argent-cloud build here.");
     const tool = createBootDeviceTool({ resolveService: async () => ({}) } as unknown as Registry);

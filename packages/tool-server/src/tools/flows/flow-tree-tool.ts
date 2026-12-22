@@ -57,7 +57,7 @@ Reads the current screen without settling. Fails if the target has no runner tre
       // to a read that refuses with another tool's name or a plain error.
       assertSupported("e2e-tree", capability, device);
       if (device.platform === "ios") await ensureDeps(iosRequires);
-      else if (device.platform === "ios-remote") await ensureDeps(["sim-remote"]);
+      else if (device.platform === "ios-remote") await ensureDeps(["argent-cloud"]);
       else if (device.platform === "android") await ensureDeps(androidRequires);
       else if (device.platform === "vega") await ensureDeps(vegaRequires);
       const target = recordingRunStateOn(device.id)?.treeTarget;

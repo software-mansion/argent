@@ -50,7 +50,7 @@ import { useAutoAdvancingClock } from "../helpers/auto-clock";
 useAutoAdvancingClock();
 
 const DEVICE = "00000000-0000-0000-0000-0000000000ab"; // iOS UDID shape
-/** The same simulator addressed through sim-remote — platform `ios-remote`, which reads the iOS flow tree. */
+/** The same simulator addressed through argent-cloud — platform `ios-remote`, which reads the iOS flow tree. */
 const REMOTE_DEVICE = `remote:${DEVICE}`;
 let tmpDir: string;
 
@@ -665,7 +665,7 @@ describe("a tree-source outage never fails a selector-less gesture", () => {
   }, 20_000);
 });
 
-// A remote simulator is an iOS simulator reached over the sim-remote tunnel,
+// A remote simulator is an iOS simulator reached over the argent-cloud tunnel,
 // and `fetchFlowTree` now reads the same full hierarchy there that a local one
 // reads. So none of this file's behaviour is special-cased for it: it settles
 // like a local sim, and an outage on it is reported like an outage on one. The

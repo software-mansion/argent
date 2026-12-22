@@ -32,7 +32,7 @@ import {
   externalClaimForAnyId,
   type ExternalDevice,
 } from "../utils/external-devices";
-import { simctlPbcopy } from "../utils/sim-remote";
+import { simctlPbcopy } from "../utils/cloud-ios";
 import { registerCaptureOnDemandSender } from "../utils/profiling-devices";
 import { armSimulator } from "../utils/simulator-watcher";
 import { discardHeldTouch } from "../utils/held-touch";

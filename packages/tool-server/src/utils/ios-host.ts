@@ -27,12 +27,12 @@ import { isTvOsSimulator } from "./ios-devices";
 import { prepareLocalAxPrefs } from "./ax-prefs";
 import { settleWithin } from "./timing";
 import {
-  proxyStart as simRemoteProxyStart,
-  proxyStop as simRemoteProxyStop,
-  simctlSpawn as simRemoteSpawn,
-  injectDylib as simRemoteInjectDylib,
-  setSimulatorEnv as simRemoteSetSimulatorEnv,
-} from "./sim-remote";
+  proxyStart as cloudIosProxyStart,
+  proxyStop as cloudIosProxyStop,
+  simctlSpawn as cloudIosSpawn,
+  injectDylib as cloudIosInjectDylib,
+  setSimulatorEnv as cloudIosSetSimulatorEnv,
+} from "./cloud-ios";
 
 const execFileAsync = promisify(execFile);
 
@@ -49,7 +49,7 @@ export type IosEndpoint =
  */
 interface IosHost {
   readonly kind: "local" | "remote";
-  /** When true, the host can only carry TCP traffic (sim-remote tunnel can't bridge unix sockets). */
+  /** When true, the host can only carry TCP traffic (argent-cloud tunnel can't bridge unix sockets). */
   readonly requiresTcp: boolean;
 
   // native-devtools steps
@@ -489,9 +489,9 @@ async function setupNativeDevtoolsEnvRemote(udid: string, endpoint: IosEndpoint)
   // The CDP port it is pointed at lives on the host, via the reverse tunnel.
   const dylibs = [...tcpInjectionDylibs()].sort((a, b) => Number(a.insert) - Number(b.insert));
   for (const { path: filePath, insert } of dylibs) {
-    await simRemoteInjectDylib(udid, { filePath, insert });
+    await cloudIosInjectDylib(udid, { filePath, insert });
   }
-  await simRemoteSetSimulatorEnv(udid, "NATIVE_DEVTOOLS_IOS_CDP_PORT", String(endpoint.port));
+  await cloudIosSetSimulatorEnv(udid, "NATIVE_DEVTOOLS_IOS_CDP_PORT", String(endpoint.port));
 }
 
 /**
@@ -656,7 +656,7 @@ function spawnAxDaemonRemote(udid: string, endpoint: IosEndpoint): ChildProcess 
   // self-exits after `--timeout`, so the unreachable `kill()` is acceptable.
   const noop = new EventEmitter() as unknown as ChildProcess;
   (noop as unknown as { kill: () => boolean }).kill = () => true;
-  void simRemoteSpawn(udid, {
+  void cloudIosSpawn(udid, {
     binPath: axServiceBinaryPathTcp(),
     args: ["--port", String(endpoint.port), "--timeout", "3600"],
     detach: true,
@@ -703,7 +703,7 @@ const ACCESSIBILITY_DEFAULT_FLAGS = ["AutomationEnabled", ...APP_ACCESSIBILITY_F
 async function enableAppAccessibilityRemote(udid: string): Promise<void> {
   const writes = await Promise.allSettled(
     APP_ACCESSIBILITY_FLAGS.map(async (flag) => {
-      const { exitCode, stderr } = await simRemoteSpawn(udid, {
+      const { exitCode, stderr } = await cloudIosSpawn(udid, {
         args: ["defaults", "write", "com.apple.Accessibility", flag, "-bool", "true"],
         // The launch waits no longer than this, so the write gets no longer either.
         timeoutMs: APP_ACCESSIBILITY_WAIT_MS,
@@ -735,14 +735,14 @@ export const remoteIosHost: IosHost = {
    */
   async withdrawNativeDevtoolsEnv() {},
   async listRunningBundleIds(udid) {
-    const { stdout } = await simRemoteSpawn(udid, { args: ["launchctl", "list"] });
+    const { stdout } = await cloudIosSpawn(udid, { args: ["launchctl", "list"] });
     return parseUIKitApplicationBundleIds(stdout);
   },
   // App processes live on the orchestrator, out of reach of the local process
   // table, so only running-ness is answerable; the null process keeps callers on
   // their no-evidence path.
   async inspectRunningApp(udid, bundleId) {
-    const { stdout } = await simRemoteSpawn(udid, { args: ["launchctl", "list"] });
+    const { stdout } = await cloudIosSpawn(udid, { args: ["launchctl", "list"] });
     return { running: parseUIKitApplicationJobs(stdout).has(bundleId), process: null };
   },
   enableAppAccessibility: enableAppAccessibilityRemote,
@@ -750,15 +750,15 @@ export const remoteIosHost: IosHost = {
   // The entitlement-bypass plist is assumed active on cloud sims.
   async bootstrapAx(udid) {
     for (const flag of ACCESSIBILITY_DEFAULT_FLAGS) {
-      await simRemoteSpawn(udid, {
+      await cloudIosSpawn(udid, {
         args: ["defaults", "write", "com.apple.Accessibility", flag, "-bool", "true"],
       });
     }
     return { accessibilityPrefsEnabled: true };
   },
   spawnAxDaemon: spawnAxDaemonRemote,
-  startProxy: simRemoteProxyStart,
-  stopProxy: simRemoteProxyStop,
+  startProxy: cloudIosProxyStart,
+  stopProxy: cloudIosProxyStop,
 };
 
 export function pickIosHost(device: DeviceInfo): IosHost {

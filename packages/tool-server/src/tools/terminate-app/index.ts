@@ -96,7 +96,7 @@ Succeeds when the app is not running or not installed.`,
       },
     }),
     iosRemote: forgettingUiOrientation({
-      requires: ["sim-remote"],
+      requires: ["argent-cloud"],
       handler: async (_services, { udid, bundleId }) => {
         const terminated = await tolerateNothingToTerminate(
           remoteSimctl.terminate(udid, bundleId),

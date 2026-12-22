@@ -9,7 +9,7 @@ const capability: ToolCapability = {
   // Simulator only: a physical iPhone's motion is real hardware, with no
   // host-side hook to fake it.
   apple: { simulator: true },
-  // `sim-remote spawn` runs the same in-simulator `notifyutil` argv the local
+  // `argent-cloud spawn` runs the same in-simulator `notifyutil` argv the local
   // path does.
   appleRemote: { simulator: true },
   // Emulators only, for the same reason as iOS. `unknown` is let through and

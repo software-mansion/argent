@@ -12,6 +12,10 @@ vi.mock("../src/utils/ios-devices", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../src/utils/ios-devices")>();
   return { ...actual, isTvOsSimulator: vi.fn(async () => false) };
 });
+vi.mock("../src/utils/cloud-ios", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../src/utils/cloud-ios")>();
+  return { ...actual, isRemoteTvOsSimulator: vi.fn(async () => false) };
+});
 vi.mock("../src/utils/adb", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../src/utils/adb")>();
   return { ...actual, isAndroidTv: vi.fn(async () => false) };
@@ -425,10 +429,6 @@ describe("paste tool", () => {
   it("routes an ios-remote simulator through the transport's paste primitive", async () => {
     const paste = vi.fn(async () => {});
     const api = { apiUrl: "moq+remote://x", pressKey: vi.fn(), transport: { paste } };
-    vi.doMock("../src/utils/sim-remote", async (importOriginal) => {
-      const actual = await importOriginal<typeof import("../src/utils/sim-remote")>();
-      return { ...actual, isRemoteTvOsSimulator: vi.fn(async () => false) };
-    });
     const { createPasteTool: create } = await import("../src/tools/paste");
     const tool = create({ resolveService: vi.fn(async () => api) } as any);
 
@@ -442,10 +442,6 @@ describe("paste tool", () => {
 
   it("warns when a paste on an ios-remote simulator leaves the field empty", async () => {
     const api = { ...emptyFieldScreen(undefined), transport: { paste: vi.fn(async () => {}) } };
-    vi.doMock("../src/utils/sim-remote", async (importOriginal) => {
-      const actual = await importOriginal<typeof import("../src/utils/sim-remote")>();
-      return { ...actual, isRemoteTvOsSimulator: vi.fn(async () => false) };
-    });
     const { createPasteTool: create } = await import("../src/tools/paste");
     const tool = create({ resolveService: vi.fn(async () => api) } as any);
 

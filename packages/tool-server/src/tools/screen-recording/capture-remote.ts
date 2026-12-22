@@ -13,7 +13,7 @@ import {
   screenRecordFetch,
   screenRecordStart,
   screenRecordStop,
-} from "../../utils/sim-remote";
+} from "../../utils/cloud-ios";
 import { stripRemotePrefix } from "../../utils/device-info";
 import {
   clearActiveScreenRecording,
@@ -47,7 +47,7 @@ import {
  * machine as pictures — the local path's MJPEG stream has no analogue over MoQ
  * — so the recording is done where the device is: simulator-server buffers the
  * H264 frames it is already encoding, muxes them to an mp4 on the runner, and
- * `sim-remote screen-record stop` brings that file back. The whole capture is
+ * `argent-cloud screen-record stop` brings that file back. The whole capture is
  * therefore two CLI calls with a timer between them, not a live pipeline.
  *
  * What that costs, relative to `capture.ts`: the video arrives finished, so

@@ -9,7 +9,7 @@
  * denied prompt must not fail a working shake.
  *
  * The caller fires `begin()` per gesture and `settle()` at the end. Local
- * devices only - a `sim-remote` window lives on another host.
+ * devices only - an `argent-cloud` window lives on another host.
  */
 
 import { execFile } from "node:child_process";

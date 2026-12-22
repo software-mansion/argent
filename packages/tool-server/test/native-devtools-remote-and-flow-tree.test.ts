@@ -15,8 +15,8 @@ vi.mock("@argent/native-devtools-ios", () => ({
   axServiceBinaryPathTcp: () => "/fake/ax-service-tcp",
 }));
 
-vi.mock("../src/utils/sim-remote", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../src/utils/sim-remote")>()),
+vi.mock("../src/utils/cloud-ios", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../src/utils/cloud-ios")>()),
   simctlSpawn: vi.fn(async () => {
     remote.calls += 1;
     if (remote.fail) throw new Error("tunnel down");

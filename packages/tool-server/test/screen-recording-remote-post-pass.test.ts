@@ -7,8 +7,8 @@ import os from "os";
 import path from "path";
 import type { DeviceInfo } from "@argent/registry";
 
-vi.mock("../src/utils/sim-remote", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../src/utils/sim-remote")>();
+vi.mock("../src/utils/cloud-ios", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../src/utils/cloud-ios")>();
   return {
     ...actual,
     screenRecordStart: vi.fn(),
@@ -25,7 +25,7 @@ import {
   startRemoteCapture,
   stopRemoteCapture,
 } from "../src/tools/screen-recording/capture-remote";
-import { screenRecordFetch, screenRecordStart, screenRecordStop } from "../src/utils/sim-remote";
+import { screenRecordFetch, screenRecordStart, screenRecordStop } from "../src/utils/cloud-ios";
 import { redirectTmpdir } from "./helpers/tmpdir-env";
 
 const execFileAsync = promisify(execFile);
