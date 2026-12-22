@@ -1484,7 +1484,7 @@ Argent caps a native profiler recording at 10 minutes: Instruments on iOS simula
 
 On a physical iPhone, `native-profiler-start` requires an installed development build with debugging enabled. Pass the bundle ID as `app_process` to select the app. If you omit it, Argent chooses its current app if it still runs, or the only running development app.
 
-When Argent attaches to an app on an iPhone or an iOS simulator, it defaults to Time Profiler with Leaks. Leak results include the object type and size. For allocation stacks, omit `template_path` and set `malloc_stack_logging: true`. Instruments uses the bundled template to launch the app after Argent terminates any running instance.
+When Argent attaches to an app on an iPhone or an iOS simulator, it defaults to Time Profiler with Leaks. Leak results include the object type and size. For allocation stacks, omit `template_path` and set `malloc_stack_logging: true`. Instruments uses the bundled template to launch the app after Argent terminates any running instance. On a simulator of an [additional device set](/docs/reference/configuration), Argent refuses `malloc_stack_logging: true` and leaves the app running.
 
 While stop is saving and exporting on the same target, a second stop joins the first. Start and analyze wait for it to finish. Retry `profiler-load` or `profiler-combined-report` after stop completes if the tool reports that the capture is still in progress.
 

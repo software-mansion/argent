@@ -394,7 +394,8 @@ function resolveAppForLaunch(udid: string, appProcess?: string): AppInfo {
  * malloc_stack_logging must cold-launch under `xctrace --device --launch`, so a
  * non-`device` strategy is refused. Attribute the refusal to the ACTUAL cause so
  * the message and telemetry `error_code` don't blame a degraded Xcode that may not
- * be present: `env-override` (the operator forced `ARGENT_IOS_CAPTURE`) vs
+ * be present: `env-override` (the operator forced `ARGENT_IOS_CAPTURE`),
+ * `additional-device-set` (`xctrace --device` cannot find the simulator) or
  * `degraded-xcode` (the active Xcode has the `--device` recording-start deadlock).
  */
 function mallocNonDeviceStrategyError(reason: CaptureStrategyReason): FailureError {
@@ -407,6 +408,21 @@ function mallocNonDeviceStrategyError(reason: CaptureStrategyReason): FailureErr
         `malloc_stack_logging.`,
       {
         error_code: FAILURE_CODES.NATIVE_PROFILER_MALLOC_STRATEGY_OVERRIDE,
+        failure_stage: "native_profiler_start_malloc_capability",
+        failure_area: "tool_server",
+        error_kind: "validation",
+      }
+    );
+  }
+  if (reason.kind === "additional-device-set") {
+    return new FailureError(
+      `malloc_stack_logging must launch the app under \`xctrace --device\`, which finds only the ` +
+        `simulators of the default device set. This simulator is in another device set, so the ` +
+        `recording would end your app and then fail. Re-run without malloc_stack_logging for CPU and ` +
+        `hangs, or install the app on a simulator of the default device set to record leaks with ` +
+        `allocation stacks.`,
+      {
+        error_code: FAILURE_CODES.NATIVE_PROFILER_MALLOC_ADDITIONAL_DEVICE_SET,
         failure_stage: "native_profiler_start_malloc_capability",
         failure_area: "tool_server",
         error_kind: "validation",
@@ -485,7 +501,7 @@ export async function startNativeProfilerIos(
     // the app. The SIDE-EFFECT-FREE resolver keeps selectIosCaptureStrategy()'s "using
     // the all-processes fallback" stderr line from printing right before the throw, and
     // its reason lets the refusal name the actual cause (forced override vs. Xcode).
-    const captureDecision = resolveIosCaptureStrategy();
+    const captureDecision = resolveIosCaptureStrategy(deviceSet);
     // The resolver above stays silent, so a typo'd override would be dropped without
     // a word — and the refusal below could then tell the user to "set
     // ARGENT_IOS_CAPTURE=device" while their fumbled value sits ignored.

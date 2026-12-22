@@ -92,7 +92,8 @@ All three are wired through `native-profiler-session` (per-device service, keyed
    it cannot substitute for the malloc cold start. Forcing
    `ARGENT_IOS_CAPTURE=all-processes` on a healthy host is refused the same way, but
    the error names the forced override as the cause (its own failure code) rather
-   than blaming a degraded Xcode that isn't present.
+   than blaming a degraded Xcode that isn't present. A simulator outside the default device
+   set is refused too, with its own failure code, because `xctrace --device` cannot find it.
    **Physical iPhone** (`platforms/ios-device.ts`). `devicectl device info apps` and
    `device info processes` resolve the installed development app and its PID.
    `xctrace` attaches by PID, or launches by bundle ID for malloc stack logging
