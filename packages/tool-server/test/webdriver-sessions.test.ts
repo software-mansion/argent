@@ -377,6 +377,20 @@ describe("WebDriver session lifecycle", () => {
     }
   );
 
+  it("forgets an unused device once its hub's idle timeout has passed", async () => {
+    vi.useFakeTimers();
+    try {
+      await openWebDriverSession({ provider: provider(), capabilities: {} });
+
+      await vi.advanceTimersByTimeAsync(15 * 60_000);
+      expect(listWebDriverDevices()).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(3 * 60_000);
+      expect(listWebDriverDevices()).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("reports a session the hub did not end", async () => {
     const device = await openWebDriverSession({ provider: provider(), capabilities: {} });
     wire.wireCommand.mockRejectedValueOnce(new Error("hub answered 500"));
