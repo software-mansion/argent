@@ -224,6 +224,8 @@ export type DescribeSource =
 export interface DescribeTreeData {
   tree: DescribeNode;
   source: DescribeSource;
+  /** Vega only: the device has a touchscreen input, so `gesture-*` tools work. */
+  touch?: boolean;
   /** Frontmost app bundle id when known (used to identify web-backed iOS apps like Safari). */
   bundleId?: string;
   should_restart?: boolean;

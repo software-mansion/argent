@@ -9,6 +9,8 @@ import { simulatorServerRef, type SimulatorServerApi } from "../../blueprints/si
 import { iosDeviceRunnerRef, type IosDeviceRunnerApi } from "../../blueprints/ios-device-runner";
 import { isIosPhysicalDevice, resolveDevice } from "../../utils/device-info";
 import { rotateContacts, sendTouchEvent } from "../../utils/gesture-utils";
+import { ensureDep } from "../../utils/check-deps";
+import { assertVegaTouch, injectVegaStrokes } from "../../utils/vega-input";
 import { requireCurrentIosDeviceApp } from "../../utils/ios-device/app-session";
 import { getViewport, touchPaths } from "../../utils/ios-device/runner-commands";
 import { rotatePaths } from "../../utils/ios-device/touch-paths";
@@ -34,11 +36,15 @@ const capability: ToolCapability = {
   apple: { simulator: true, device: true },
   appleRemote: { simulator: true },
   android: { emulator: true, device: true, unknown: true },
+  // A Vega device without a touchscreen input is refused in `execute`.
+  vega: { vvd: true, device: true },
 };
 
 const zodSchema = z
   .object({
-    udid: z.string().describe("Device id from `list-devices` (iOS UDID or Android serial)."),
+    udid: z
+      .string()
+      .describe("Device id from `list-devices` (iOS UDID, Android serial, or Vega id)."),
     centerX: z.number().describe("Normalized rotation center x."),
     centerY: z.number().describe("Normalized rotation center y."),
     radius: z.number().optional().describe("Normalized finger orbit radius (e.g. 0.15)."),
@@ -88,6 +94,7 @@ Returns \`{ rotated: true, timestampMs, reactivated? }\` (on physical iOS, \`rea
   longRunning: true,
   services: (params): Record<string, ServiceRef> => {
     const device = resolveDevice(params.udid);
+    if (device.platform === "vega") return {};
     return isIosPhysicalDevice(device)
       ? { iosDeviceRunner: iosDeviceRunnerRef(device) }
       : { simulatorServer: simulatorServerRef(device) };
@@ -100,8 +107,26 @@ Returns \`{ rotated: true, timestampMs, reactivated? }\` (on physical iOS, \`rea
     const radiusY = params.radiusY ?? params.radius!;
     const geometry = { ...params, radiusX, radiusY };
 
-    // Hardware fingers go through the runner as two timed paths, played at once.
     const device = resolveDevice(params.udid);
+    // Vega: `inputd-cli` moves each finger in a straight line, so the arc plays as
+    // chords of at most 45 degrees, all in one shell round trip.
+    if (device.platform === "vega") {
+      await ensureDep("vega-bridge");
+      await assertVegaTouch(device.id, "gesture-rotate", ctx?.signal);
+      const chords = Math.max(1, Math.ceil(Math.abs(params.endAngle - params.startAngle) / 45));
+      const strokes = Array.from({ length: chords }, (_, i) => {
+        const a = rotateContacts(geometry, i / chords);
+        const b = rotateContacts(geometry, (i + 1) / chords);
+        return [
+          { from: a.first, to: b.first },
+          { from: a.second, to: b.second },
+        ];
+      });
+      const timestampMs = Date.now();
+      await injectVegaStrokes(device.id, strokes, ctx?.signal);
+      return { rotated: true, timestampMs };
+    }
+    // Hardware fingers go through the runner as two timed paths, played at once.
     if (isIosPhysicalDevice(device)) {
       const runner = services.iosDeviceRunner as IosDeviceRunnerApi;
       const bundleId = requireCurrentIosDeviceApp(device.id);
