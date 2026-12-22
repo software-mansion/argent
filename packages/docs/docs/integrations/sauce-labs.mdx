@@ -1,0 +1,73 @@
+---
+sidebar_position: 2
+sidebar_label: Sauce Labs
+title: Drive Sauce Labs devices with Argent
+description: Connect Argent to Sauce Labs. The agent then reads the screen, taps, types, and runs E2E tests on Sauce Labs real devices, emulators, and simulators.
+sidebar_custom_props:
+  icon: brand-sauce-labs
+---
+
+# Sauce Labs
+
+Argent drives the Android and iOS devices of [Sauce Labs](https://saucelabs.com): real devices, Android emulators, and iOS simulators.
+
+## Prerequisites
+
+- A Sauce Labs account.
+- Your Sauce Labs user name and access key, from the **User Settings** page.
+
+## Connect Argent to Sauce Labs
+
+Set your user name and access key in the environment of the tool-server. For an MCP client, put the two variables in the `env` of the Argent server.
+
+```bash
+export SAUCE_USERNAME="<user name>"
+export SAUCE_ACCESS_KEY="<access key>"
+```
+
+After you change a variable, run `argent server stop`.
+
+Argent uses the `us-west-1` data center. If your account is in a different one, set `sauceLabs.region` to `eu-central-1` or `us-east-4`:
+
+```bash
+argent config set sauceLabs.region eu-central-1
+```
+
+Set the capabilities that every session gets with `sauceLabs.capabilities`. See [Configuration keys](/docs/reference/configuration#available-keys).
+
+## Open a device
+
+Ask the agent to open a device on Sauce Labs. The agent can give capabilities that replace the configured capabilities with the same name. These capabilities open any Google Pixel real device and install your app:
+
+```json
+{
+  "platformName": "Android",
+  "appium:automationName": "UiAutomator2",
+  "appium:deviceName": "Google Pixel.*",
+  "appium:app": "/Users/me/builds/my-app.apk"
+}
+```
+
+For an emulator or a simulator, use a name such as `Android GoogleAPI Emulator` or `iPhone Simulator`, and add the exact `appium:platformVersion`. The [Sauce Labs test configuration options](https://docs.saucelabs.com/dev/test-configuration-options/) page describes the capabilities and the options for `sauce:options`.
+
+Set `appium:app` to the absolute path of the app file on your computer. Argent uploads the file to Sauce Labs. Use one of these file types:
+
+- Android: an `.apk` or `.aab` file.
+- iOS real device: an `.ipa` file.
+- iOS simulator: a `.zip` file that contains the `.app` bundle.
+
+To use an app that is already on Sauce Labs, set `appium:app` to `storage:<file ID>` or `storage:filename=<file name>`.
+
+To let the app reach a server on your computer, start a [Sauce Connect](https://docs.saucelabs.com/secure-connections/sauce-connect-5/) tunnel and set `tunnelName` in `sauce:options`.
+
+## What the agent can do
+
+The agent uses the same tools as on an [Appium server](/docs/integrations/appium#what-the-agent-can-do), with the same limits. Argent needs Appium 2 or later. For Android 12 and earlier emulators and iOS 15 and earlier simulators, set `appiumVersion` in `sauce:options` to `2.0.0`.
+
+Sauce Labs keeps the video and the logs of each session.
+
+## Release the device
+
+Ask the agent to release the device, or stop the tool-server. An open session uses the minutes and the concurrency of your account. After 15 minutes without a tool call, Argent stops keeping the session open and Sauce Labs ends it.
+
+Sauce Labs also ends an emulator or simulator session after 30 minutes. To keep it longer, set `maxDuration` in `sauce:options`, up to 10800 seconds.

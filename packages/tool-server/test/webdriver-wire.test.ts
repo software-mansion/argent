@@ -65,4 +65,26 @@ describe("WebDriver new session", () => {
       newSession({ url: `http://127.0.0.1:${port}/wd/hub`, headers: {} }, {}, 200)
     ).rejects.toThrow(/did not start a session within .*queues new sessions/);
   });
+
+  it("follows the redirects a hub answers until the session is ready", async () => {
+    const requests: string[] = [];
+    server = createServer((req, res) => {
+      requests.push(`${req.method} ${req.url} ${req.headers.authorization}`);
+      if (requests.length < 3) {
+        res.writeHead(303, { Location: `/wd/hub/starting/${requests.length}` }).end();
+        return;
+      }
+      res.end(JSON.stringify({ value: { sessionId: "s1", capabilities: {} } }));
+    });
+    await new Promise<void>((resolve) => server!.listen(0, "127.0.0.1", resolve));
+    const { port } = server.address() as { port: number };
+    const hub = { url: `http://127.0.0.1:${port}/wd/hub`, headers: { Authorization: "key" } };
+
+    await expect(newSession(hub, {}, 5_000)).resolves.toMatchObject({ sessionId: "s1" });
+    expect(requests).toEqual([
+      "POST /wd/hub/session key",
+      "GET /wd/hub/starting/1 key",
+      "GET /wd/hub/starting/2 key",
+    ]);
+  });
 });

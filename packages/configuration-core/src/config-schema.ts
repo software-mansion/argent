@@ -94,6 +94,8 @@ function asPlainObject(raw: unknown): Record<string, unknown> | undefined {
     : undefined;
 }
 
+const SAUCE_LABS_REGIONS = ["us-west-1", "eu-central-1", "us-east-4"];
+
 function isHttpUrl(value: string): boolean {
   try {
     const url = new URL(value);
@@ -239,6 +241,33 @@ export const CONFIG_SCHEMA: readonly ConfigDefinition[] = [
     expected: "a JSON object",
     merge: "prioritize-local",
     example: '{"platformName":"Android","appium:automationName":"UiAutomator2"}',
+  },
+  {
+    key: "sauceLabs.region",
+    description:
+      "Sauce Labs data center that `webdriver:saucelabs` sessions and app uploads go to.",
+    scopes: ["project", "global"],
+    parse: (raw) => {
+      const value = asString(raw);
+      return SAUCE_LABS_REGIONS.find((region) => region === value);
+    },
+    expected: `one of ${SAUCE_LABS_REGIONS.join(", ")}`,
+    merge: "prioritize-local",
+    default: "us-west-1",
+    example: "eu-central-1",
+  },
+  {
+    key: "sauceLabs.capabilities",
+    description:
+      "Capabilities sent with every `webdriver:saucelabs` session, such as `platformName`, " +
+      "`appium:deviceName`, and `appium:platformVersion`. The capabilities `boot-device` passes " +
+      "win key by key, also inside `sauce:options`.",
+    scopes: ["project", "global"],
+    parse: asPlainObject,
+    expected: "a JSON object",
+    merge: "prioritize-local",
+    example:
+      '{"platformName":"Android","appium:automationName":"UiAutomator2","appium:deviceName":"Google Pixel.*"}',
   },
   {
     key: "recordings.directory",

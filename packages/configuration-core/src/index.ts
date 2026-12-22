@@ -113,6 +113,8 @@ export {
   getAppiumCapabilities,
   getAppiumUrl,
   getE2eBaselinesDirectory,
+  getSauceLabsCapabilities,
+  getSauceLabsRegion,
   isAutoUpdateEnabled,
   UnknownConfigKeyError,
   ConfigScopeError,

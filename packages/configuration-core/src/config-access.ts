@@ -312,6 +312,19 @@ export function getAppiumCapabilities(
   return typeof value === "object" && value !== null ? (value as Record<string, unknown>) : null;
 }
 
+/** The `sauceLabs.region` data center (its schema default when unset). */
+export function getSauceLabsRegion(options: ConfigPathOptions = {}): string {
+  return getConfigValueByKey("sauceLabs.region", options) as string;
+}
+
+/** The `sauceLabs.capabilities` object, or null when unset. */
+export function getSauceLabsCapabilities(
+  options: ConfigPathOptions = {}
+): Record<string, unknown> | null {
+  const value = getConfigValueByKey("sauceLabs.capabilities", options);
+  return typeof value === "object" && value !== null ? (value as Record<string, unknown>) : null;
+}
+
 const E2E_BASELINES_DIRECTORY_KEY = "e2e.baselinesDirectory";
 
 /**
