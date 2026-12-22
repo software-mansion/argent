@@ -7,6 +7,7 @@ import { promisify } from "node:util";
 import { FAILURE_CODES, FailureError } from "@argent/registry";
 import { scheduleGroupSigkill, signalGroupThenPid } from "../process-kill";
 import { sleep } from "../timing";
+import { createLockedPhoneCheck } from "./locked-phone";
 import { argentHomeDir } from "@argent/configuration-core";
 
 const execFileAsync = promisify(execFile);
@@ -172,9 +173,10 @@ const LISTENING_POLL_INTERVAL_MS = 250;
  */
 export async function waitForRunnerListeningPort(
   logPath: string,
-  opts: { timeoutMs: number }
+  opts: { udid: string; timeoutMs: number }
 ): Promise<number> {
   const expiresAt = Date.now() + opts.timeoutMs;
+  const failIfPhoneStaysLocked = createLockedPhoneCheck(opts.udid);
 
   for (;;) {
     const logText = await fsp.readFile(logPath, "utf8").catch(() => "");
@@ -183,6 +185,8 @@ export async function waitForRunnerListeningPort(
     if (port > 0) {
       return port;
     }
+
+    await failIfPhoneStaysLocked(logText);
 
     if (Date.now() >= expiresAt) {
       throw new Error(`the runner did not log a listening port within ${opts.timeoutMs}ms`);

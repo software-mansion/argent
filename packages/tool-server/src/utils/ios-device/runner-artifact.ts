@@ -6,7 +6,12 @@ import * as fsp from "node:fs/promises";
 import * as path from "node:path";
 import { FAILURE_CODES, subprocessFailureMetadata, withFailureSignal } from "@argent/registry";
 import { withKeyedLock } from "../keyed-lock";
-import { resolveSigningHint, type RunnerSigningConfig } from "./runner-signing";
+import { parseProvisioningProfile } from "./provisioning-profiles";
+import {
+  isDeviceOutsideProfileFailure,
+  resolveSigningHint,
+  type RunnerSigningConfig,
+} from "./runner-signing";
 import { argentHomeDir } from "@argent/configuration-core";
 
 /**
@@ -333,6 +338,14 @@ const PROFILE_RENEWAL_MARGIN_MS = 60 * 60 * 1000;
  * build.
  */
 async function readRunnerExpiryDate(derivedDataPath: string): Promise<Date | null> {
+  const text = await readEmbeddedProfile(derivedDataPath);
+  const match = text ? EXPIRY_RE.exec(text) : null;
+  const date = match ? new Date(match[1]!) : null;
+
+  return date && Number.isFinite(date.getTime()) ? date : null;
+}
+
+async function readEmbeddedProfile(derivedDataPath: string): Promise<string | null> {
   const file = path.join(
     runnerProductsDir(derivedDataPath),
     "Debug-iphoneos",
@@ -340,11 +353,21 @@ async function readRunnerExpiryDate(derivedDataPath: string): Promise<Date | nul
     "embedded.mobileprovision"
   );
 
-  const text = await fsp.readFile(file, "latin1").catch(() => null);
-  const match = text ? EXPIRY_RE.exec(text) : null;
-  const date = match ? new Date(match[1]!) : null;
+  return fsp.readFile(file, "latin1").catch(() => null);
+}
 
-  return date && Number.isFinite(date.getTime()) ? date : null;
+/**
+ * True when the built runner's profile lists devices and this one is not among
+ * them, so iOS would refuse to install the runner. False when the profile
+ * cannot be read or names no devices, as an enterprise profile does.
+ */
+export async function profileOmitsDevice(artifact: RunnerArtifact, udid: string): Promise<boolean> {
+  const profile = await readEmbeddedProfile(artifact.derivedDataPath);
+  const devices = profile ? parseProvisioningProfile(profile).devices : [];
+
+  return (
+    devices.length > 0 && !devices.some((device) => device.toLowerCase() === udid.toLowerCase())
+  );
 }
 
 /** True when the profile expires within the renewal margin, or already has. */
@@ -454,7 +477,8 @@ async function buildRunnerArtifact(
       new Error(
         `Building the iOS device runner failed.${hint ? ` Signing team: ${teamId}. ${hint}` : ""}\n\n` +
           `xcodebuild reported:\n${xcodebuildFailureSummary(output)}`,
-        { cause: error }
+        // xcodebuild prints nothing more about this failure than the summary's error lines.
+        isDeviceOutsideProfileFailure(output) ? {} : { cause: error }
       ),
       {
         error_code: FAILURE_CODES.IOS_DEVICE_RUNNER_NOT_READY,

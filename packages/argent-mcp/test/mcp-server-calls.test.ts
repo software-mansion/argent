@@ -938,6 +938,7 @@ describe("startMcpServer screen capture after an interaction", () => {
   let settled: boolean;
   let idleStatus: number;
   let screenshotStatus: number;
+  let screenshotErrorCode: string | undefined;
   let describeHint: string | undefined;
   let describeText: string;
   let waitResult: Record<string, unknown>;
@@ -967,6 +968,7 @@ describe("startMcpServer screen capture after an interaction", () => {
     settled = true;
     idleStatus = 200;
     screenshotStatus = 200;
+    screenshotErrorCode = undefined;
     describeHint = undefined;
     describeText = "button Done (0.1,0.2,0.3,0.1)";
     waitResult = { success: true, elapsed: 120 };
@@ -994,7 +996,10 @@ describe("startMcpServer screen capture after an interaction", () => {
         },
         "/tools/screenshot": slow("screenshot", (res) =>
           screenshotStatus !== 200
-            ? send(res, screenshotStatus, { error: "screenshot failed" })
+            ? send(res, screenshotStatus, {
+                error: "screenshot failed",
+                error_code: screenshotErrorCode,
+              })
             : shotAsArtifact
               ? send(res, 200, {
                   data: {
@@ -1645,6 +1650,19 @@ describe("startMcpServer screen capture after an interaction", () => {
     expect(text).toContain('"tapped":true');
     expect(text).toContain("--- Screen after action ---");
     expect(text).not.toContain(AUTO_DESCRIBE_HEADER);
+  });
+
+  it("reports a runner that cannot start beside the action's own result", async () => {
+    settled = false;
+    screenshotStatus = 500;
+    screenshotErrorCode = "IOS_DEVICE_RUNNER_NOT_READY";
+
+    const result = await tap();
+
+    expect(result.isError).toBeFalsy();
+    const text = textOf(result);
+    expect(text).toContain('"tapped":true');
+    expect(text).toContain("--- Screen not read after action ---\nscreenshot failed");
   });
 
   it("captures the screen after a settle wait that never answers", async () => {

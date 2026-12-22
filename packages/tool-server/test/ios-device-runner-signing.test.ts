@@ -114,6 +114,16 @@ describe("resolveSigningHint", () => {
     ).toBeNull();
   });
 
+  it("says what the user must do when the profile does not list the phone", () => {
+    expect(
+      resolveSigningHint(
+        'ArgentRunner.xcodeproj: error: Provisioning profile "iOS Team Provisioning Profile: *" ' +
+          'doesn\'t include the currently selected device "iPhone" (identifier ' +
+          "00008120-000000000000001E). (in target 'ArgentRunner' from project 'ArgentRunner')"
+      )
+    ).toContain("Apple ID that can register devices for this team");
+  });
+
   it("maps a real provisioning error line to the sign-in hint", () => {
     expect(
       resolveSigningHint('error: Provisioning profile "X" doesn\'t include signing certificate')

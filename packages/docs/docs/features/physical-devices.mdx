@@ -23,9 +23,9 @@ You need:
 - Developer Mode on the iPhone: Settings > Privacy & Security > Developer Mode.
 - An Apple Development certificate. If you have none, open Xcode > Settings > Accounts, then select Manage Certificates > + > Apple Development.
 
-Connect the iPhone to the Mac with a USB cable one time, then tap **Trust** on the iPhone. After that, Argent also reaches the iPhone over Wi-Fi on the same network. Keep the iPhone unlocked while the agent works.
+Connect the iPhone to the Mac with a USB cable one time, then tap **Trust** on the iPhone. After that, Argent also reaches the iPhone over Wi-Fi on the same network. Keep the iPhone unlocked while the agent works. If it stays locked when Argent Runner starts, Argent stops the start after 20 seconds, and the agent asks you to unlock it.
 
-If your certificates come from several teams, set `ARGENT_IOS_TEAM_ID` in the [configuration](/docs/reference/configuration#devices) to select one.
+If your certificates come from several teams, set `ARGENT_IOS_TEAM_ID` in the [configuration](/docs/reference/configuration#devices) to select one. The team must include the iPhone. Xcode adds it when your Apple ID can register devices for the team.
 
 ### The first run {#the-first-run}
 

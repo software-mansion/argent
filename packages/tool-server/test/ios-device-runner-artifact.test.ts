@@ -8,6 +8,7 @@ import {
   ensureRunnerArtifact,
   isProfileExpiredFailure,
   isProfileMissingDeviceFailure,
+  profileOmitsDevice,
   resolveRunnerProjectPath,
   runnerBuildLocationArgs,
   runnerBuildStaticArgs,
@@ -250,7 +251,11 @@ describe("ensureRunnerArtifact", () => {
   });
 
   /** Plant a fake embedded profile where the cached runner app keeps it. */
-  async function writeFakeProfile(derivedDataPath: string, expiresAt: string): Promise<void> {
+  async function writeFakeProfile(
+    derivedDataPath: string,
+    expiresAt: string,
+    devices: string[] = []
+  ): Promise<void> {
     const app = path.join(
       derivedDataPath,
       "Build",
@@ -260,13 +265,32 @@ describe("ensureRunnerArtifact", () => {
     );
     await fsp.mkdir(app, { recursive: true });
     // A real .mobileprovision is a CMS blob with the plist inline; the reader
-    // only needs the ExpirationDate pair to be present as plain text.
+    // only needs its keys to be present as plain text.
+    const provisionedDevices =
+      devices.length > 0
+        ? `<key>ProvisionedDevices</key>\n\t<array>\n\t\t<string>${devices.join("</string>\n\t\t<string>")}</string>\n\t</array>`
+        : "";
     await fsp.writeFile(
       path.join(app, "embedded.mobileprovision"),
-      `\u0000cms\u0000<plist><dict><key>ExpirationDate</key>\n\t<date>${expiresAt}</date></dict></plist>`,
+      `\u0000cms\u0000<plist><dict><key>ExpirationDate</key>\n\t<date>${expiresAt}</date>${provisionedDevices}</dict></plist>`,
       "latin1"
     );
   }
+
+  it("finds a phone missing from the built runner's profile, and trusts a profile without a device list", async () => {
+    await withEnsureEnv("profile-devices", async () => {
+      const artifact = await ensureRunnerArtifact(CONFIG, { build: fakeBuild({ builds: 0 }) });
+      const omits = (udid: string) => profileOmitsDevice(artifact, udid);
+      const listed = "00008120-000000000000001E";
+
+      expect(await omits(listed)).toBe(false);
+      await writeFakeProfile(artifact.derivedDataPath, "2999-01-01T00:00:00Z");
+      expect(await omits(listed)).toBe(false);
+      await writeFakeProfile(artifact.derivedDataPath, "2999-01-01T00:00:00Z", [listed]);
+      expect(await omits(listed)).toBe(false);
+      expect(await omits("00008130-000000000000001C")).toBe(true);
+    });
+  });
 
   it("re-signs in place when the cached profile is within an hour of expiry", async () => {
     await withEnsureEnv("profile-expiring", async () => {

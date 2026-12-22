@@ -18,6 +18,7 @@ import {
   isProfileMissingDeviceFailure,
   killRunnerProcess,
   launchRunner,
+  profileOmitsDevice,
   resolveRunnerSigningConfig,
   waitForRunnerListeningPort,
 } from "../../src/utils/ios-device/runner-build";
@@ -26,17 +27,19 @@ import { readRunnerCrashSummary } from "../../src/utils/ios-device/runner-crash"
 vi.mock("../../src/utils/ios-device/devicectl", () => ({
   ensureDeviceReady: vi.fn(async () => null),
 }));
+const ARTIFACT = {
+  xctestrunPath: "/tmp/argent-test/base.xctestrun",
+  derivedDataPath: "/tmp/argent-test/derived",
+  fromCache: true,
+};
 vi.mock("../../src/utils/ios-device/runner-build", () => ({
-  ensureRunnerArtifact: vi.fn(async () => ({
-    xctestrunPath: "/tmp/argent-test/base.xctestrun",
-    derivedDataPath: "/tmp/argent-test/derived",
-    fromCache: true,
-  })),
+  ensureRunnerArtifact: vi.fn(async () => ARTIFACT),
   isProfileExpiredFailure: vi.fn(() => false),
   isProfileMissingDeviceFailure: vi.fn(() => false),
   killRunnerProcess: vi.fn(),
   killStaleRunnersForDevice: vi.fn(async () => {}),
   launchRunner: vi.fn(),
+  profileOmitsDevice: vi.fn(async () => false),
   resolveRunnerSigningConfig: vi.fn(async () => SIGNING_CONFIG),
   waitForRunnerListeningPort: vi.fn(async () => RUNNER_PORT),
 }));
@@ -317,6 +320,26 @@ describe("ios-device-runner blueprint: launch child exits during the readiness w
     expect(launchRunner).toHaveBeenCalledTimes(1);
   });
 
+  it("skips the launch when the profile omits the phone, then starts once a rebuild can sign for it", async () => {
+    stubLaunch();
+    vi.mocked(profileOmitsDevice).mockResolvedValueOnce(true).mockResolvedValueOnce(true);
+    vi.mocked(ensureRunnerArtifact)
+      .mockResolvedValueOnce(ARTIFACT)
+      .mockRejectedValueOnce(
+        new Error("Provisioning profile doesn't include the currently selected device")
+      );
+
+    await expect(callFactory()).rejects.toThrow("doesn't include the currently selected device");
+    expect(launchRunner).not.toHaveBeenCalled();
+
+    await callFactory();
+    expect(ensureRunnerArtifact).toHaveBeenLastCalledWith(SIGNING_CONFIG, {
+      destinationUdid: DEVICE_UDID,
+      force: true,
+    });
+    expect(launchRunner).toHaveBeenCalledTimes(1);
+  });
+
   it("does not retry a build failure the predicate does not recognize", async () => {
     stubLaunch();
     vi.mocked(ensureRunnerArtifact).mockRejectedValueOnce(new Error("No Accounts"));
@@ -381,7 +404,10 @@ describe("ios-device-runner blueprint: the runner's port", () => {
 
     await callFactory();
 
-    expect(waitForRunnerListeningPort).toHaveBeenCalledWith(LOG_PATH, { timeoutMs: 120_000 });
+    expect(waitForRunnerListeningPort).toHaveBeenCalledWith(LOG_PATH, {
+      udid: DEVICE_UDID,
+      timeoutMs: 120_000,
+    });
     expect(createRunnerClient).toHaveBeenCalledWith(
       expect.objectContaining({ udid: DEVICE_UDID, port: RUNNER_PORT })
     );

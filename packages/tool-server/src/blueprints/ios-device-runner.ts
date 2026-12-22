@@ -17,6 +17,7 @@ import {
   killRunnerProcess,
   killStaleRunnersForDevice,
   launchRunner,
+  profileOmitsDevice,
   resolveRunnerSigningConfig,
   waitForRunnerListeningPort,
   type LaunchedRunner,
@@ -198,7 +199,7 @@ async function startRunner(
     // The runner binds a system-assigned port on the device and logs it.
     // Nothing on the Mac can pick that port, so the client waits for the line.
     const port = await Promise.race([
-      waitForRunnerListeningPort(launched.logPath, { timeoutMs: RUNNER_READY_TIMEOUT_MS }),
+      waitForRunnerListeningPort(launched.logPath, { udid, timeoutMs: RUNNER_READY_TIMEOUT_MS }),
       exited,
     ]);
 
@@ -272,6 +273,10 @@ async function buildAndStartRunner(
     // A new team cannot mint a profile from the generic build. Rebuild against this device to register it.
     const message = error instanceof Error ? error.message : String(error);
     if (!isProfileMissingDeviceFailure(message)) throw error;
+    artifact = await ensureRunnerArtifact(signing, { destinationUdid: udid, force: true });
+  }
+
+  if (await profileOmitsDevice(artifact, udid)) {
     artifact = await ensureRunnerArtifact(signing, { destinationUdid: udid, force: true });
   }
 

@@ -575,6 +575,19 @@ async function deviceInfoDetails(
   };
 }
 
+/** Whether the phone is locked right now. False when devicectl cannot tell. */
+export async function isPhoneLocked(udid: string): Promise<boolean> {
+  const { json } = await runDevicectl(
+    ["device", "info", "lockState", "--device", udid, "--timeout", "10"],
+    "read the lock state",
+    { json: true, timeoutMs: 15_000 }
+  ).catch(() => ({ json: null }));
+
+  return (
+    (json as { result?: { passcodeRequired?: boolean } } | null)?.result?.passcodeRequired === true
+  );
+}
+
 /** Signal for a readiness verdict devicectl answered without itself failing. */
 function readyFailureSignal(error_kind: FailureKind): FailureSignal {
   return {
