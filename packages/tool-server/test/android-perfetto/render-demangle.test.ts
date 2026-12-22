@@ -167,15 +167,17 @@ describe("renderNativeProfilerReport — general native-frame demangling", () =>
     expect(report).not.toContain(MANGLED_LEAK);
   });
 
-  it("demangles a hang's suspectedFunctions in BOTH the detail list and Suggested Improvements", async () => {
+  it("demangles a hang's functions in BOTH the detail list and Suggested Improvements", async () => {
     const { report } = await renderNativeProfilerReport({
-      payload: payloadOf([uiHang({ suspectedFunctions: [MANGLED, MANGLED_LEAK] })]),
+      payload: payloadOf([
+        uiHang({ suspectedFunctions: [MANGLED, MANGLED_LEAK], hangThreadFunction: MANGLED }),
+      ]),
       traceFile: null,
     });
     // Detail bullet (the `else if (suspectedFunctions)` branch, no appCallChains):
     expect(report).toContain(`- \`${DEMANGLED}\``);
     expect(report).toContain(`- \`${DEMANGLED_LEAK}\``);
-    // Suggested Improvements → UI Hangs "Likely caused by: `…`" uses [0].
+    // Suggested Improvements → UI Hangs "Likely caused by: `…`" uses hangThreadFunction.
     expect(report).toContain(`Likely caused by: \`${DEMANGLED}\`.`);
     // No mangled name anywhere in the report.
     expect(report).not.toContain(MANGLED);
@@ -202,6 +204,7 @@ describe("renderNativeProfilerReport — general native-frame demangling", () =>
         uiHang({
           appCallChains: [{ chain: [hangFn], sampleCount: 12 }],
           suspectedFunctions: [hangFn],
+          hangThreadFunction: hangFn,
         }),
         memoryLeak({ responsibleFrame: leakFrame }),
       ]),

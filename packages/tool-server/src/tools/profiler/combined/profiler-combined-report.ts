@@ -386,7 +386,7 @@ Fails if either react-profiler-analyze or native-profiler-analyze has not been c
           const { hang } = corr;
           lines.push(
             `- **${hang.hangType}** at ${hang.startTimeFormatted} (${hang.durationMs}ms${hangSuspendedNote(hang)})` +
-              (hang.suspectedFunctions.length > 0 ? ` — \`${hang.suspectedFunctions[0]}\`` : "")
+              (hang.hangThreadFunction ? ` — \`${hang.hangThreadFunction}\`` : "")
           );
         }
         lines.push("");

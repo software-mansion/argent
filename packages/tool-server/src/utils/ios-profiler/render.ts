@@ -38,6 +38,15 @@ function waitedToolHangNote(hang: UiHang): string {
   );
 }
 
+function likelyCauseNote(hang: UiHang): string {
+  if (hang.hangThreadFunction) {
+    return ` Likely caused by: \`${hangFunctionName(hang, hang.hangThreadFunction)}\`.`;
+  }
+  return hang.suspectedFunctions.length > 0
+    ? " No CPU samples of the main thread were found in this hang, so its cause is not known."
+    : "";
+}
+
 /**
  * Follows a hang's recorded duration when macOS held the app suspended during the
  * hang: the suspended part, and the range of the app's own hang (app-suspensions.ts).
@@ -570,11 +579,7 @@ function renderFullReport(
     lines.push(`### UI Hangs`, ``);
     for (const b of uiHangs) {
       const waitedNote = waitedToolHangNote(b);
-      const funcNote = waitedNote
-        ? ` ${waitedNote}`
-        : b.suspectedFunctions.length > 0
-          ? ` Likely caused by: \`${hangFunctionName(b, b.suspectedFunctions[0]!)}\`.`
-          : "";
+      const funcNote = waitedNote ? ` ${waitedNote}` : likelyCauseNote(b);
       const reasonNote = b.jankReason ? ` Reason: \`${b.jankReason}\`.` : "";
       lines.push(
         `- ${severityEmoji(b.severity)} ${b.hangType} at ${b.startTimeFormatted} (${b.durationMs}ms${hangSuspendedNote(b)}): ${hangCoreAdvice(b)}${reasonNote}${funcNote}`

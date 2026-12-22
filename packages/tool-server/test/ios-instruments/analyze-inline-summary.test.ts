@@ -118,6 +118,7 @@ const hang: UiHang = {
   startNs: 12_345_000_000,
   endNs: 12_995_000_000,
   suspectedFunctions: [REACT_INSTANCE_LAMBDA, YOGA_LAYOUT_IMPL],
+  hangThreadFunction: REACT_INSTANCE_LAMBDA,
   appCallChains: [
     { chain: LAYOUT_CHAIN, sampleCount: 40 },
     { chain: [...repeat([YOGA_ROUND], 25), PERFORM_OPS, ...JS_TAIL], sampleCount: 22 },
