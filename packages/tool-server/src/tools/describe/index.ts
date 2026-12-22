@@ -194,7 +194,7 @@ function makeDescribeExecute(
 }
 
 const zodSchema = z.object({
-  udid: z.string().min(1).describe("Id from `list-devices`."),
+  udid: z.string().min(1).describe("Target device id from `list-devices`."),
   bundleId: z
     .string()
     .optional()

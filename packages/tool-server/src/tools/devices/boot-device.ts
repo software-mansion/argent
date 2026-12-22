@@ -3029,8 +3029,8 @@ export function createBootDeviceTool(
     // Boots routinely run past the 30s MCP fetch timeout.
     longRunning: true,
     description: `Start a stopped device or app and wait until it is ready.
-Pass exactly one target: \`udid\`, \`avdName\`, \`vvdImage\`, <flag:harmonyos>\`harmonyInstance\`, </flag:harmonyos><flag:macos-apps>\`macosAppPath\`, </flag:macos-apps>or \`electronAppPath\`. For TV, physical iPhone, <flag:macos-apps>Mac, </flag:macos-apps><flag:harmonyos>HarmonyOS, </flag:harmonyos>foldables, or a boot problem, load skill \`argent-targets\` (or call \`get-skill\`) first.
-Returns the id for other tools (\`udid\`, \`serial\`, or \`id\`), \`booted\`, and \`note?\`.<flag:harmonyos> HarmonyOS images are served only in mainland China; \`note\` explains any unproven key/readiness.</flag:harmonyos>`,
+Use when no running device fits. Pass exactly one target: \`udid\`, \`avdName\`, \`vvdImage\`, <flag:harmonyos>\`harmonyInstance\`, </flag:harmonyos><flag:macos-apps>\`macosAppPath\`, </flag:macos-apps>or \`electronAppPath\`. For TV, physical iPhone, <flag:macos-apps>Mac, </flag:macos-apps><flag:harmonyos>HarmonyOS, </flag:harmonyos>foldables, or a boot problem, load skill \`argent-targets\` (or call \`get-skill\`) first.
+Returns the id for other tools (\`udid\`, \`serial\`, or \`id\`), \`booted\`, and \`note?\`. Fails if the target does not exist or cannot boot.<flag:harmonyos> HarmonyOS images are served only in mainland China; \`note\` explains any unproven key/readiness.</flag:harmonyos>`,
     zodSchema,
     alwaysLoad: true,
     searchHint:

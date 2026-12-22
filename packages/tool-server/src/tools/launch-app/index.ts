@@ -39,7 +39,7 @@ const capability: ToolCapability = {
 };
 
 const zodSchema = z.object({
-  udid: z.string().min(1).describe("Id from `list-devices`."),
+  udid: z.string().min(1).describe("Target device id from `list-devices`."),
   bundleId: z
     .string()
     .regex(BUNDLE_ID_PATTERN, BUNDLE_ID_MESSAGE)
@@ -80,7 +80,7 @@ export function createLaunchAppTool(registry: Registry): ToolDefinition<Params, 
     longRunning: true,
     description: `Open an installed app, or refresh a Chromium target.<flag:macos-apps> A Mac app starts in the background.</flag:macos-apps>
 Use when starting an app; never tap a home-screen icon. On a physical iPhone, \`describe\` reads only the app launched here; launch \`com.apple.springboard\` to read a system dialog.
-Returns { launched, bundleId, <flag:macos-apps>kind?, appPath?, args?, </flag:macos-apps>note?, networkCapture? }.
+Returns { launched, bundleId, <flag:macos-apps>kind?, appPath?, args?, </flag:macos-apps>note?, networkCapture? }. Fails if the app is not installed.
 iOS ids: com.apple.Preferences, com.apple.mobilesafari, com.apple.MobileSMS, com.apple.Maps, com.apple.mobileslideshow, com.apple.MobileAddressBook. Android: com.android.settings, com.android.chrome.`,
     zodSchema,
     alwaysLoad: true,

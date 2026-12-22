@@ -255,7 +255,7 @@ export async function downscalePngInPlace(
 }
 
 const zodSchema = z.object({
-  udid: z.string().describe("Id from `list-devices`."),
+  udid: z.string().describe("Target device id from `list-devices`."),
   rotation: z
     .enum(["Portrait", "LandscapeLeft", "LandscapeRight", "PortraitUpsideDown"])
     .optional()
@@ -292,7 +292,7 @@ type Params = z.infer<typeof zodSchema>;
 export function createScreenshotTool(registry: Registry): ToolDefinition<Params, Result> {
   return {
     id: "screenshot",
-    description: `Take a picture of the screen.
+    description: `Capture a picture of the screen.
 Use when the element tree cannot tell: colors, layout, images, charts, or a baseline. Actions attach one when the screen needs it. Returns { image }.`,
     zodSchema,
     alwaysLoad: true,

@@ -87,7 +87,7 @@ const capability: ToolCapability = {
 };
 
 const zodSchema = z.object({
-  udid: z.string().describe("Id from `list-devices`, for all steps."),
+  udid: z.string().describe("Target device id from `list-devices`, for all steps."),
   steps: z
     .array(
       z

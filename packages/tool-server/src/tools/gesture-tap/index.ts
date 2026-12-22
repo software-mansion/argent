@@ -134,7 +134,7 @@ async function tapHarmony(
 }
 
 const zodSchema = z.object({
-  udid: z.string().describe("Id from `list-devices`."),
+  udid: z.string().describe("Target device id from `list-devices`."),
   x: z.number().min(0).max(1).describe("From the left, 0-1."),
   y: z.number().min(0).max(1).describe("From the top, 0-1."),
   clickCount: z
@@ -163,7 +163,7 @@ type Params = z.infer<typeof zodSchema>;
 
 export const gestureTapTool: ToolDefinition<Params, Result> = {
   id: "gesture-tap",
-  description: `Tap (click on Chromium<flag:macos-apps> and Mac</flag:macos-apps>) at a 0-1 point from the element tree.
+  description: `Press (tap, or click on Chromium<flag:macos-apps> and Mac</flag:macos-apps>) at a 0-1 point from the element tree.
 Use when pressing a button, link, or control. Returns { tapped, timestampMs, reactivated?, warning? }. \`reactivated: true\` (physical iPhone) means that the app was brought back to the front; read the screen again.`,
   zodSchema,
   alwaysLoad: true,

@@ -35,7 +35,7 @@ const capability: ToolCapability = {
 };
 
 const zodSchema = z.object({
-  udid: z.string().min(1).describe("Id from `list-devices`."),
+  udid: z.string().min(1).describe("Target device id from `list-devices`."),
   bundleId: z
     .string()
     .min(1)
@@ -66,7 +66,7 @@ export function createRestartAppTool(registry: Registry): ToolDefinition<Params,
     // Android's device probes, force-stop and `am start -W` can outlast the 30s MCP fetch timeout.
     longRunning: true,
     description: `Stop an app and open it again. Its saved data stays.<flag:macos-apps> A Mac app restarts in the background.</flag:macos-apps>
-Use when you need a clean in-memory state. Returns { restarted, bundleId, <flag:macos-apps>kind?, appPath?, args?, </flag:macos-apps>note?, networkCapture? }.`,
+Use when you need a clean in-memory state. Returns { restarted, bundleId, <flag:macos-apps>kind?, appPath?, args?, </flag:macos-apps>note?, networkCapture? }. Fails if the app is not installed.`,
     zodSchema,
     alwaysLoad: true,
     searchHint:

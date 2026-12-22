@@ -41,7 +41,7 @@ const REPEAT_WITHOUT_KEY =
 
 const zodSchema = z
   .object({
-    udid: z.string().describe("Id from `list-devices`."),
+    udid: z.string().describe("Target device id from `list-devices`."),
     text: z
       .string()
       .optional()
