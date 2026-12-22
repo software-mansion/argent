@@ -74,12 +74,11 @@ describe("renderCombinedMemoryLeaks", () => {
     expect(out).toContain("🟡");
     expect(out).toContain("1 unattributed leak group(s)");
     expect(out).toContain("`<Call stack limit reached>`");
-    expect(out).toContain("benign system allocations rather than confirmed app leaks");
+    expect(out).toContain("They can be app leaks or benign system allocations");
 
     // Nothing attributed → the capture was `--attach` (no malloc history), so the
     // hint DOES advise capturing with malloc stack logging.
-    expect(out).toContain("capture with malloc");
-    expect(out).toContain("stack logging enabled at launch");
+    expect(out).toContain("record again with `malloc_stack_logging: true`");
 
     // With no attributed leaks, it says so explicitly.
     expect(out).toContain("No attributed leaks");
@@ -99,11 +98,11 @@ describe("renderCombinedMemoryLeaks", () => {
 
     // Attributed + unattributed leaks coexist ONLY when malloc stack logging was
     // active, so the caveat must NOT tell the user to enable the thing they just
-    // used. It names the active malloc capture and drops the "capture with malloc
-    // stack logging enabled at launch" advice.
+    // used. It names the active malloc capture and drops the advice to record
+    // again with it.
     expect(out).toContain("malloc stack logging was active");
-    expect(out).not.toContain("capture with malloc");
-    expect(out).not.toContain("stack logging enabled at launch");
+    expect(out).not.toContain("record again with");
+    expect(out).not.toContain("Argent attached to a running app");
 
     // No "no attributed leaks" line when an attributed leak exists.
     expect(out).not.toContain("No attributed leaks");
@@ -116,8 +115,7 @@ describe("renderCombinedMemoryLeaks", () => {
     const out = renderCombinedMemoryLeaks([UNATTRIBUTED], new Set(), true).join("\n");
 
     expect(out).toContain("1 unattributed leak group(s)");
-    expect(out).not.toContain("--attach");
-    expect(out).not.toContain("stack logging enabled at launch");
+    expect(out).not.toContain("Argent attached to a running app");
     expect(out).toContain("ran with malloc stack logging enabled");
   });
 

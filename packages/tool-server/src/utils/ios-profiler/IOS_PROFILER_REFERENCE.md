@@ -256,7 +256,7 @@ For each iOS hang the tool maps `[hangStart, hangEnd]` → wall-clock and looks 
 - **Run-to-run variance.** Treat changes < ~15 % across a single run as noise.
 - **Live data variance.** Different API responses change rendering work — record an e2e test (`argent-create-e2e`) for stable before/after comparisons.
 - **xctrace requirement.** Needs Xcode CLT installed (`xcrun xctrace version`).
-- **Leak attribution is limited under `--attach`.** Argent attaches to the already-running app, so the `Leaks`/`Allocations` instruments have no malloc-stack history. On the simulator this means leaked objects come back with `responsible-frame = "<Call stack limit reached>"`, an empty library, and the list is dominated by untracked system allocations (`Malloc N Bytes`, `xpc_*`). Treat the simulator leak list as a coarse signal, not a set of attributed app bugs — actionable stacks need malloc stack logging enabled at launch.
+- **Leak attribution is limited under `--attach`.** Argent attaches to the already-running app, so the `Leaks`/`Allocations` instruments have no malloc-stack history. On the simulator this means leaked objects come back with `responsible-frame = "<Call stack limit reached>"`, an empty library, and the list is dominated by untracked system allocations (`Malloc N Bytes`, `xpc_*`). An app class in the list is an app leak, but the list doesn't say where it was allocated: actionable stacks need malloc stack logging enabled at launch.
 
 ---
 

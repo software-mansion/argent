@@ -37,7 +37,7 @@ describe("leak attribution rendering", () => {
       traceFile: null,
     });
     expect(res.report).toContain("unattributed leak group");
-    expect(res.report).toContain("malloc stack logging enabled at launch");
+    expect(res.report).toContain("record again with `malloc_stack_logging: true`");
   });
 
   it("does not advise re-running with malloc when the capture already attributed some leaks", async () => {
@@ -53,7 +53,7 @@ describe("leak attribution rendering", () => {
       traceFile: null,
     });
     expect(res.report).toContain("unattributed leak group");
-    expect(res.report).not.toContain("capture with malloc stack logging enabled at launch");
+    expect(res.report).not.toContain("Argent attached to a running app");
     expect(res.report).toContain("malloc stack logging was active");
   });
 
@@ -70,7 +70,7 @@ describe("leak attribution rendering", () => {
     });
     expect(res.report).toContain("unattributed leak group");
     expect(res.report).not.toContain("--attach");
-    expect(res.report).not.toContain("stack logging enabled at launch");
+    expect(res.report).not.toContain("Argent attached to a running app");
     expect(res.report).toContain("ran with malloc stack logging enabled");
   });
 
@@ -90,7 +90,7 @@ describe("leak attribution rendering", () => {
     });
     expect(res.report).toContain("malloc stack logging was active");
     expect(res.report).not.toContain("--attach");
-    expect(res.report).not.toContain("stack logging enabled at launch");
+    expect(res.report).not.toContain("Argent attached to a running app");
   });
 
   it("keeps the --attach hint when the capture mode is explicitly attach", async () => {
@@ -100,8 +100,8 @@ describe("leak attribution rendering", () => {
       mallocStackLogging: false,
     });
     expect(res.report).toContain("unattributed leak group");
-    expect(res.report).toContain("xctrace --attach");
-    expect(res.report).toContain("malloc stack logging enabled at launch");
+    expect(res.report).toContain("Argent attached to a running app");
+    expect(res.report).toContain("record again with `malloc_stack_logging: true`");
   });
 
   it("falls back to the attributed-count inference when the capture mode is unknown", async () => {
@@ -117,7 +117,7 @@ describe("leak attribution rendering", () => {
       mallocStackLogging: null,
     });
     expect(res.report).toContain("malloc stack logging was active");
-    expect(res.report).not.toContain("stack logging enabled at launch");
+    expect(res.report).not.toContain("Argent attached to a running app");
   });
 
   it("does not surface an unattributed leak as an attributed one", async () => {

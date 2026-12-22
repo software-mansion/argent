@@ -310,12 +310,12 @@ export function renderLeakStacksIos(
     const cause = mallocWasOn
       ? "the capture ran with malloc stack logging, but no allocation backtrace was recorded " +
         "for these (freed-region reuse, truncated stack logs, or allocations outside the " +
-        "instrumented malloc zones)"
-      : "captured under `xctrace --attach`, which has no malloc-stack history";
+        "instrumented malloc zones). Most likely benign system allocations, not confirmed app leaks."
+      : "captured under `xctrace --attach`, which has no malloc-stack history. " +
+        "An app class here is an app leak; the others can be benign system allocations.";
     lines.push(
       `> 🟡 ${unattributedCount} of ${sorted.length} group(s) are unattributed ` +
-        `(\`<Call stack limit reached>\`, no library) — ${cause}. ` +
-        "Most likely benign system allocations, not confirmed app leaks.",
+        `(\`<Call stack limit reached>\`, no library) — ${cause}`,
       ""
     );
   }

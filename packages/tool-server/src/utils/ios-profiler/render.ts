@@ -687,9 +687,10 @@ export function renderUnattributedLeaksNote(
           `backtrace — the allocator recorded no usable stack for them (freed-region reuse, truncated stack ` +
           `logs, or allocations outside the instrumented malloc zones). Most likely benign system allocations ` +
           `rather than confirmed app leaks; re-running with malloc stack logging again is unlikely to attribute them.`
-        : `Argent records via \`xctrace --attach\`, which has no malloc-stack history, so these are most likely ` +
-          `benign system allocations rather than confirmed app leaks. For attributed stacks, capture with malloc ` +
-          `stack logging enabled at launch.`;
+        : `Argent attached to a running app, so these leaks have no allocation stack. They can be app ` +
+          `leaks or benign system allocations: list their types with \`profiler-stack-query\` ` +
+          `mode=\`leak_stacks\`, where an app class is an app leak. For stacks, record again with ` +
+          `\`malloc_stack_logging: true\`.`;
   return (
     `> ${severityEmoji("YELLOW")} **${unattributedLeaks.length} unattributed leak group(s)** ` +
     `(${objs} object(s), ${formatBytes(bytes)}): responsible frame \`<Call stack limit reached>\`, no library. ` +
