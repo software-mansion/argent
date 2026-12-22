@@ -113,6 +113,7 @@ export {
   getAppiumCapabilities,
   getAppiumUrl,
   getE2eBaselinesDirectory,
+  getTestMuAiCapabilities,
   isAutoUpdateEnabled,
   UnknownConfigKeyError,
   ConfigScopeError,

@@ -312,6 +312,14 @@ export function getAppiumCapabilities(
   return typeof value === "object" && value !== null ? (value as Record<string, unknown>) : null;
 }
 
+/** The `testmuai.capabilities` object, or null when unset. */
+export function getTestMuAiCapabilities(
+  options: ConfigPathOptions = {}
+): Record<string, unknown> | null {
+  const value = getConfigValueByKey("testmuai.capabilities", options);
+  return typeof value === "object" && value !== null ? (value as Record<string, unknown>) : null;
+}
+
 const E2E_BASELINES_DIRECTORY_KEY = "e2e.baselinesDirectory";
 
 /**

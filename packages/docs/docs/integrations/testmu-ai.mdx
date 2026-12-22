@@ -1,0 +1,57 @@
+---
+sidebar_position: 2
+sidebar_label: TestMu AI
+title: Drive TestMu AI devices with Argent
+description: Connect Argent to the TestMu AI real device cloud, formerly LambdaTest. The agent then reads the screen, taps, types, and runs E2E tests on real Android phones and iPhones at TestMu AI.
+sidebar_custom_props:
+  icon: brand-testmu-ai
+---
+
+# TestMu AI
+
+Argent drives real Android phones and iPhones on the [TestMu AI](https://www.testmuai.com) real device cloud. TestMu AI was formerly LambdaTest.
+
+## Prerequisites
+
+- A TestMu AI account with App Automation on real devices.
+- Your TestMu AI user name and access key, from the Automation Dashboard.
+
+## Connect Argent to TestMu AI
+
+Set your user name and access key in the environment of the tool-server. For an MCP client, put the two variables in the `env` of the Argent server.
+
+```bash
+export LT_USERNAME="<user name>"
+export LT_ACCESS_KEY="<access key>"
+```
+
+After you change a variable, run `argent server stop`.
+
+Set the capabilities that every session gets with `testmuai.capabilities`. See [Configuration keys](/docs/reference/configuration#available-keys).
+
+## Open a device
+
+Ask the agent to open a device on TestMu AI. The agent can give capabilities that replace the configured capabilities with the same name. These capabilities open an iPhone and install your app:
+
+```json
+{
+  "platformName": "iOS",
+  "appium:deviceName": "iPhone 16",
+  "appium:platformVersion": "18",
+  "appium:app": "/Users/me/builds/MyApp.ipa"
+}
+```
+
+The [TestMu AI capabilities](https://www.testmuai.com/support/docs/desired-capabilities-in-appium/) page describes the other options. Put them in `LT:Options`.
+
+Set `appium:app` to the absolute path of an `.apk`, `.aab`, or `.ipa` file on your computer. For an iPhone, use an `.ipa` built for real devices. Argent uploads the file to TestMu AI. To use an app that is already on TestMu AI, set `appium:app` to its `lt://` URL.
+
+To let the app reach a server on your computer, start the [TestMu AI tunnel](https://www.testmuai.com/support/docs/testing-locally-hosted-apps/) and add `"tunnel": true` to `LT:Options`.
+
+## What the agent can do
+
+The agent uses the same tools as on an [Appium server](/docs/integrations/appium#what-the-agent-can-do), with the same limits. The TestMu AI dashboard shows the video and the logs of each session.
+
+## Release the device
+
+Ask the agent to release the device, or stop the tool-server. TestMu AI bills the time that a session is open. After 15 minutes without a tool call, Argent stops keeping the session open and TestMu AI ends it.

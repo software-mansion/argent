@@ -241,6 +241,19 @@ export const CONFIG_SCHEMA: readonly ConfigDefinition[] = [
     example: '{"platformName":"Android","appium:automationName":"UiAutomator2"}',
   },
   {
+    key: "testmuai.capabilities",
+    description:
+      "Capabilities sent with every `webdriver:testmuai` session, such as `platformName`, " +
+      "`appium:deviceName`, and `appium:platformVersion`. The capabilities `boot-device` passes " +
+      "win key by key, also inside `LT:Options`.",
+    scopes: ["project", "global"],
+    parse: asPlainObject,
+    expected: "a JSON object",
+    merge: "prioritize-local",
+    example:
+      '{"platformName":"Android","appium:deviceName":"Pixel 8","appium:platformVersion":"14"}',
+  },
+  {
     key: "recordings.directory",
     description:
       "Directory where finished screen recordings (mp4) are saved on the client host. " +
