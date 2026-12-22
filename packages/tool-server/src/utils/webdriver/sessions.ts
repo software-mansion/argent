@@ -22,6 +22,8 @@ const WEBDRIVER_BOOT_PREFIX = "webdriver:";
 
 const APP_CAPABILITY = "appium:app";
 const UDID_CAPABILITY = "appium:udid";
+/** Without it XCUITest reads and taps the app under a system alert, and never shows the alert. */
+const SYSTEM_ALERTS_CAPABILITY = "appium:settings[respectSystemAlerts]";
 const DEFAULT_NEW_SESSION_TIMEOUT_S = 10 * 60;
 const COMMAND_TIMEOUT_MS = 90_000;
 const RELEASE_TIMEOUT_MS = 15_000;
@@ -455,7 +457,8 @@ async function startSession(
   { signal, session: openedBy }: Pick<OpenWebDriverSessionOptions, "signal" | "session">
 ): Promise<WebDriverDevice> {
   const app = await uploadLocalApp(provider, hub, merged, signal);
-  const request = provider.prepareCapabilities(app.capabilities);
+  const iosDefaults = osOf(merged) === "ios" ? { [SYSTEM_ALERTS_CAPABILITY]: true } : {};
+  const request = provider.prepareCapabilities({ ...iosDefaults, ...app.capabilities });
   // Not aborted with the call: the hub opens the session anyway, and only its answer has the id to end it.
   const session = await requestSession(provider, hub, request).catch((err: unknown) => {
     // The hub may have deleted the uploaded app: the next boot-device sends it again.
