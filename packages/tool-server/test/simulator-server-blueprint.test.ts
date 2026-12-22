@@ -987,7 +987,7 @@ describe("simulatorServerBlueprint — reaps the on-device screen-sharing agent 
   it("starts a phone that sends no frame in time, and notices a late one", async () => {
     const stream = {
       latest: null as Buffer | null,
-      waitForFirstFrame: vi.fn(async (_timeoutMs: number): Promise<Buffer> => {
+      waitForFirstFrame: vi.fn(async (_timeoutMs: number): Promise<Buffer<ArrayBuffer>> => {
         throw new Error("No frame arrived");
       }),
       close: vi.fn(),
@@ -1008,7 +1008,7 @@ describe("simulatorServerBlueprint — reaps the on-device screen-sharing agent 
     const proc = exitingProc();
     openMjpegStreamMock.mockImplementationOnce(async () => ({
       latest: null,
-      waitForFirstFrame: vi.fn(async (_timeoutMs: number): Promise<Buffer> => {
+      waitForFirstFrame: vi.fn(async (_timeoutMs: number): Promise<Buffer<ArrayBuffer>> => {
         proc.emit("exit", 7, null);
         throw new Error("the stream dropped");
       }),
