@@ -1,15 +1,15 @@
 ---
 sidebar_position: 1
-sidebar_label: Appium
+sidebar_label: Devices on an Appium server
 title: Drive devices on an Appium server with Argent
 description: Connect Argent to an Appium server. The agent then reads the screen, taps, types, and runs e2e tests on the Android and iOS devices of that server.
 sidebar_custom_props:
   icon: brand-appium
 ---
 
-# Appium
+# Devices on an Appium server
 
-Argent drives Android and iOS devices that an [Appium](https://appium.io) server controls. The server can run on your computer, in your network, or at a device cloud.
+Argent drives Android and iOS devices that an [Appium](https://appium.io) server controls. The server can run on your computer, in your network, or at a device cloud. For the opposite direction, see [Run Appium tests on Argent Cloud](/docs/cloud/integrations/test-frameworks/appium).
 
 ## Prerequisites
 
@@ -49,12 +49,12 @@ To install your app at the start of the session, set `appium:app` to the absolut
 
 The agent reads the screen, takes screenshots, taps, swipes, types, and presses buttons. The agent also starts and restarts apps, opens URLs, and runs [e2e tests](/docs/reference/e2e-yaml). These limits apply:
 
-- Logs, network capture, profiling, screen recording, JavaScript debugging, pinch, and rotation do not work.
+- Logs, network capture, profiling, screen recording, JavaScript debugging, long press, pinch, and rotation do not work.
 - Apps start without launch arguments, and on Android with their launcher activity.
 - On iOS, `button` presses only `home`, `volumeUp`, and `volumeDown`.
 - The agent taps a text field before it types.
 - A device has one session at a time. While a session is open, the agent gives `appium:udid` to open another device.
-- When the server ends the session, for example after a long pause, the agent must open the device again.
+- When the server ends the session, for example, after 15 minutes without a tool call, the agent must open the device again.
 
 ## Release the device
 
