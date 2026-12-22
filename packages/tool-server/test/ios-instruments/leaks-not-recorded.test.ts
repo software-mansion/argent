@@ -22,6 +22,7 @@ import {
   clearCachedProfilerPaths,
 } from "../../src/blueprints/react-profiler-session";
 import {
+  LEAK_CHECK_HANG_NOTE,
   LEAKS_NOT_RECORDED,
   renderNativeProfilerReport,
 } from "../../src/utils/ios-profiler/render";
@@ -335,6 +336,15 @@ describe("iOS reports when no leak data was recorded", () => {
 
     expect(out).toContain("**Native Profiler:** 1 hangs, leaks not recorded");
     expect(out).not.toContain("0 leaks");
+    expect(out).toContain("likely pure native work");
+
+    api.parsedData.hangsCanBeLeakChecks = true;
+    const withLeakChecks = await profilerCombinedReportTool.execute(
+      { nativeSession: api } as never,
+      { port: PORT, device_id: DEVICE }
+    );
+    expect(withLeakChecks).toContain(LEAK_CHECK_HANG_NOTE);
+    expect(withLeakChecks).toContain("likely native work or a leak check's pause");
   });
 });
 

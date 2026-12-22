@@ -231,7 +231,7 @@ When both `react-profiler-analyze` and `native-profiler-analyze` ran on the same
 For each iOS hang the tool maps `[hangStart, hangEnd]` → wall-clock and looks for React commits whose `[timestamp, timestamp + totalRenderMs]` overlap (200 ms tolerance for jitter). The output report includes:
 
 - **Hang ↔ Commit correlations** — top overlapping commit per hang with its root-cause component, top components, JS CPU hotspots, and native CPU "suspects".
-- **Hangs without React commit match** — likely pure native work.
+- **Hangs without React commit match** — likely pure native work, or a leak check's pause when the recording checked for leaks.
 - **Memory leaks** — same attribution split as the analyze report: attributed leaks are listed individually (and heuristically tied to a recently-mounted React component when `objectType`/`responsibleFrame` matches its name), while unattributed leaks collapse into a single low-confidence YELLOW caveat.
 
 ---

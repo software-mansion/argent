@@ -53,7 +53,7 @@ On iOS and Mac, the native profiler finds leaked objects and, when it can, the c
 
 ## The render that caused a hang
 
-When both profilers record at the same time, the agent can ask for a combined report. For each hang, it lists the React updates that ran around the same time and highlights the longest render. A hang with no React update nearby likely comes from native work. The report matches by time only, so an unrelated update can overlap a hang.
+When both profilers record at the same time, the agent can ask for a combined report. For each hang, it lists the React updates that ran around the same time and highlights the longest render. A hang with no React update nearby likely comes from native work, or from a leak check on iOS and Mac. The report matches by time only, so an unrelated update can overlap a hang.
 
 ## Profiling app launches
 
