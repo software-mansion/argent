@@ -652,6 +652,8 @@ function collapseSoftwareKeyboard(
 }
 
 const ANDROID_MIN_CHARACTER_KEYS = 8;
+const ANDROID_MIN_KEYS_IN_ROW = 3;
+const GBOARD_KEY_ID = /:id\/key_pos_/;
 const GBOARD_ACTION_KEY_ID = /:id\/key_pos_ime_action$/;
 const ANDROID_ACTION_KEY_LABELS = new Set([
   "enter",
@@ -661,6 +663,16 @@ const ANDROID_ACTION_KEY_LABELS = new Set([
   "done",
   "next",
   "send",
+]);
+// Buttons of the strip above the keys that open a page of the keyboard itself.
+const ANDROID_TOOLBAR_ID = /:id\/(key_pos_header_\w+|bee_item_layout|toolbar_expand)$/;
+const ANDROID_TOOLBAR_LABELS = new Set([
+  "sticker keyboard",
+  "gif keyboard",
+  "clipboard",
+  "settings",
+  "theme settings",
+  "expand toolbar",
 ]);
 
 function flattenNodes(roots: readonly DescribeNode[]): DescribeNode[] {
@@ -674,21 +686,68 @@ function flattenNodes(roots: readonly DescribeNode[]): DescribeNode[] {
   return out;
 }
 
+function isAndroidToolbarButton(n: DescribeNode): boolean {
+  return (
+    ANDROID_TOOLBAR_ID.test(n.identifier ?? "") ||
+    ANDROID_TOOLBAR_LABELS.has(n.label?.trim().toLowerCase() ?? "")
+  );
+}
+
+/** Where the keys start. A word suggestion can be one character too, but not a row of them. */
+function androidKeysTop(nodes: readonly DescribeNode[]): number | undefined {
+  const characters = nodes.filter((n) => n.label !== undefined && isSingleCharacter(n.label));
+  const identified = characters.filter((n) => GBOARD_KEY_ID.test(n.identifier ?? ""));
+  const keys = identified.length > 0 ? identified : characters;
+  if (keys.length < ANDROID_MIN_CHARACTER_KEYS) return undefined;
+  const tops = keys
+    .map((key) => key.frame.y)
+    .filter(
+      (top) =>
+        keys.filter((other) => Math.abs(other.frame.y - top) <= CONTAIN_EPS).length >=
+        ANDROID_MIN_KEYS_IN_ROW
+    );
+  return tops.length > 0 ? Math.min(...tops) : undefined;
+}
+
+/** What the keyboard offers above its keys: word suggestions, saved logins, one-time codes. */
+function androidKeyboardOffers(roots: readonly DescribeNode[], keysTop: number): DescribeNode[] {
+  const offers: DescribeNode[] = [];
+  const stack = roots.slice().reverse();
+  while (stack.length > 0) {
+    const node = stack.pop()!;
+    if (isAndroidToolbarButton(node)) continue;
+    const isAboveKeys = node.frame.y + node.frame.height <= keysTop + CONTAIN_EPS;
+    if (node.label && isAboveKeys) offers.push(node);
+    else stack.push(...node.children.slice().reverse());
+  }
+  return offers;
+}
+
 /**
- * The summary line and action key that stand for an Android keyboard, or
- * undefined to print the window in full: an input method without character keys
- * (voice input, a password picker).
+ * The summary line that stands for the keys of an Android keyboard, and the
+ * elements that stay beside it. Undefined to print the window in full: an input
+ * method without character keys (voice input, a password picker).
  */
 function summarizeAndroidKeyboard(
   windowRoots: readonly DescribeNode[]
-): { summary: string; actionKey: DescribeNode | undefined } | undefined {
+): { summary: string; kept: DescribeNode[] } | undefined {
   const nodes = flattenNodes(windowRoots);
-  const characterKeys = nodes.filter((n) => n.label !== undefined && isSingleCharacter(n.label));
-  if (characterKeys.length < ANDROID_MIN_CHARACTER_KEYS) return undefined;
+  const keysTop = androidKeysTop(nodes);
+  if (keysTop === undefined) return undefined;
+  const keys = nodes.filter((n) => n.frame.y >= keysTop - CONTAIN_EPS);
   const actionKey =
-    nodes.find((n) => GBOARD_ACTION_KEY_ID.test(n.identifier ?? "")) ??
-    nodes.filter((n) => ANDROID_ACTION_KEY_LABELS.has(n.label?.trim().toLowerCase() ?? "")).at(-1);
-  return { summary: keyboardSummaryLine(nodes), actionKey };
+    keys.find((n) => GBOARD_ACTION_KEY_ID.test(n.identifier ?? "")) ??
+    keys
+      .filter(
+        (n) =>
+          n.role !== "StaticText" &&
+          ANDROID_ACTION_KEY_LABELS.has(n.label?.trim().toLowerCase() ?? "")
+      )
+      .at(-1);
+  return {
+    summary: keyboardSummaryLine(keys),
+    kept: [...androidKeyboardOffers(windowRoots, keysTop), ...(actionKey ? [actionKey] : [])],
+  };
 }
 
 const FLAT_CONTROL_ROLES = new Set(["AXButton", "AXLink", "AXTextField"]);
@@ -768,13 +827,10 @@ function renderNested(
   const stack: Frame[] = [];
   const keyboardRoots = raw ? [] : root.children.filter((n) => n.inputMethodWindow);
   const keyboard = summarizeAndroidKeyboard(keyboardRoots);
-  if (keyboard) {
-    lines.push(keyboard.summary);
-    if (keyboard.actionKey) {
-      lines.push(formatLine({ ...keyboard.actionKey, children: [] }, 1, source, raw));
-    }
-  }
-  const printed = keyboard ? root.children.filter((n) => !n.inputMethodWindow) : root.children;
+  if (keyboard) lines.push(keyboard.summary);
+  const printed = keyboard
+    ? [...keyboard.kept, ...root.children.filter((n) => !n.inputMethodWindow)]
+    : root.children;
   for (let i = printed.length - 1; i >= 0; i--) {
     stack.push({ node: printed[i]!, depth: 1 });
   }

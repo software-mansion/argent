@@ -2050,6 +2050,56 @@ describe("formatDescribeTree with an Android software keyboard", () => {
     expect(out.join("\n")).not.toContain('"q"');
   });
 
+  it("prints the text on the action key when its name differs", () => {
+    const next = `<node class="android.view.ViewGroup" content-desc="Search" bounds="[800,1700][900,1900]"><node class="android.widget.TextView" text="Next" bounds="[820,1750][880,1850]" /></node>`;
+    const xml = dump('package="com.example.ime" window-type="2"', letters + next);
+    const out = formatDescribeTree(parseUiAutomatorDump(xml, 1080, 2400), {
+      source: "android-devtools",
+    });
+
+    expect(out).toMatch(/ViewGroup "Search" @\(0.787,0.75\)\n +StaticText "Next"/);
+  });
+
+  describe("with a strip above the keys", () => {
+    const chip = (label: string, index: number, attrs = "") =>
+      `<node class="android.widget.FrameLayout" content-desc="${label}" clickable="true" ${attrs} bounds="[${index * 200},1550][${index * 200 + 200},1650]" />`;
+    const renderStrip = (strip: string) =>
+      render(dump('package="com.example.ime" window-type="2"', strip + letters));
+
+    it("keeps word suggestions, also one that is a single letter or an action name", () => {
+      const out = renderStrip(chip("I", 0) + chip("done", 1) + chip("hello", 2));
+
+      expect(out.slice(0, 4)).toEqual([
+        "  [software keyboard visible (0,0.708,0.926,0.083) — use `keyboard` tool]",
+        '  FrameLayout "I" [clickable] @(0.093,0.667)',
+        '  FrameLayout "done" [clickable] @(0.278,0.667)',
+        '  FrameLayout "hello" [clickable] @(0.463,0.667)',
+      ]);
+      expect(out.join("\n")).not.toContain('"q"');
+    });
+
+    it("keeps an autofill chip that the password manager draws inside the strip", () => {
+      const login = `<node class="android.view.ViewGroup" content-desc="ada@example.com, saved login" clickable="true" bounds="[200,1550][800,1650]" />`;
+      const strip = `<node class="android.widget.FrameLayout" bounds="[0,1500][1080,1680]"><node class="android.view.SurfaceView" bounds="[200,1550][800,1650]">${login}</node></node>`;
+
+      expect(renderStrip(strip)).toContain(
+        '  ViewGroup "ada@example.com, saved login" [clickable] @(0.463,0.667)'
+      );
+    });
+
+    it("folds the buttons that open a page of the keyboard", () => {
+      const strip =
+        chip("Menu", 0, 'resource-id="com.example.ime:id/key_pos_header_access_points_menu"') +
+        chip("Emojis", 1, 'resource-id="com.example.ime:id/bee_item_layout"') +
+        chip("Clipboard", 2) +
+        chip("482913", 3);
+
+      expect(renderStrip(strip).filter((l) => l.includes("0.667"))).toEqual([
+        '  FrameLayout "482913" [clickable] @(0.648,0.667)',
+      ]);
+    });
+  });
+
   it.each([
     ["an app window with a keyboard package", 'package="com.example.keyboard" window-type="1"'],
     ["a window of unknown type", 'package="com.google.android.inputmethod.latin"'],
