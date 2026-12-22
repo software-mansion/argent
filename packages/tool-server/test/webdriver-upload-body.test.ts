@@ -1,15 +1,16 @@
-import { mkdtempSync, truncateSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, truncateSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, describe, expect, it } from "vitest";
 import { uploadFile, uploadMultipart } from "../src/utils/webdriver/upload-body";
 
 const dir = mkdtempSync(join(tmpdir(), "argent-upload-body-"));
 let close = () => {};
 
 afterEach(() => close());
+afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
 /** A hub that runs `onRequest` before it reads the body, and answers with what it got. */
 async function hub(onRequest: () => void = () => {}) {

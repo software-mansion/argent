@@ -1,9 +1,9 @@
-import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { WebDriverProvider } from "../src/utils/webdriver/provider";
 import {
   listWebDriverDevices,
@@ -96,6 +96,7 @@ describe("WebDriver capability merge", () => {
 
 describe("WebDriver app upload", () => {
   const dir = mkdtempSync(join(tmpdir(), "argent-webdriver-app-"));
+  afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
   it("refuses an .app folder and a file type the provider does not install, with its hint", async () => {
     const folder = join(dir, "Device.app");
