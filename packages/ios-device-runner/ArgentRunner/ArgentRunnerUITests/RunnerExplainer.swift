@@ -28,7 +28,7 @@ private struct RunnerExplainerView: View {
             Section {
                 row("arrow.triangle.2.circlepath", .blue, "Runs while Argent controls this iPhone")
                 row("checkmark", .green, "Nothing to do here")
-                row("trash", .gray, "Safe to delete. Argent reinstalls it when needed")
+                row("pin.fill", .gray, "Keep it installed while you use Argent")
             } header: {
                 header
             }
