@@ -61,9 +61,9 @@
         "yaml": "^2.9.1",
       },
       "optionalDependencies": {
-        "@moq/web-transport-darwin-arm64": "0.1.6",
-        "@moq/web-transport-linux-arm64-gnu": "0.1.6",
-        "@moq/web-transport-linux-x64-gnu": "0.1.6",
+        "@moq/web-transport-darwin-arm64": "0.2.0",
+        "@moq/web-transport-linux-arm64-gnu": "0.2.0",
+        "@moq/web-transport-linux-x64-gnu": "0.2.0",
         "electron": "^44.8.0",
         "node-pty": "^1.1.0",
       },
@@ -253,7 +253,7 @@
         "@argent/telemetry": "file:../telemetry",
         "@argent/update-core": "file:../update-core",
         "@moq/net": "^0.3.5",
-        "@moq/web-transport": "0.1.6",
+        "@moq/web-transport": "0.2.0",
         "@swmansion/argent-cloud-sdk": "^0.3.5",
         "bunyan": "^1.8.15",
         "bytes": "^3.1.2",
@@ -313,9 +313,6 @@
     "tree-sitter-typescript",
     "tree-sitter-javascript",
   ],
-  "patchedDependencies": {
-    "@moq/web-transport@0.1.6": "patches/@moq%2Fweb-transport@0.1.6.patch",
-  },
   "packages": {
     "@argent/archive": ["@argent/archive@workspace:packages/archive"],
 
@@ -507,17 +504,17 @@
 
     "@moq/web-socket-stream": ["@moq/web-socket-stream@0.1.1", "", {}, "sha512-VKi/GE/CLqmbEZlgNbBLbAFk2pQTxT+KUD2DjCSoxqZxbS3KBe5BBZ0m3fila4fEGyll2JT5MmgEyVr4zkZEVA=="],
 
-    "@moq/web-transport": ["@moq/web-transport@0.1.6", "", { "optionalDependencies": { "@moq/web-transport-darwin-arm64": "0.1.6", "@moq/web-transport-darwin-x64": "0.1.6", "@moq/web-transport-linux-arm64-gnu": "0.1.6", "@moq/web-transport-linux-x64-gnu": "0.1.6", "@moq/web-transport-win32-x64-msvc": "0.1.6" } }, "sha512-ojNDQEO9EnTyaPgiqng9cll/JNh6eDAe6LS6zeEEx9ZVwKRikeb2wSFJA/hErrMmCmuE2YYmcXHPf0BIqcOASg=="],
+    "@moq/web-transport": ["@moq/web-transport@0.2.0", "", { "optionalDependencies": { "@moq/web-transport-darwin-arm64": "0.2.0", "@moq/web-transport-darwin-x64": "0.2.0", "@moq/web-transport-linux-arm64-gnu": "0.2.0", "@moq/web-transport-linux-x64-gnu": "0.2.0", "@moq/web-transport-win32-x64-msvc": "0.2.0" } }, "sha512-nKOA/j/ZrONmaciqSi4vEdTdXPpYI/4i//1i57Ac6iDcu2aFoIOhj10mQJ1/3DuWOEmIrTI3JI+Fw6CxJn++og=="],
 
-    "@moq/web-transport-darwin-arm64": ["@moq/web-transport-darwin-arm64@0.1.6", "", { "os": "darwin", "cpu": "arm64" }, "sha512-OQ+mYCvlXYoTN5qPqd91B+L6AHZ0P6MZNGrA5Y47bk/seoPZ2zyUYkJd/6vyNX6XXmLmNTZfvnjLedRxl6zefA=="],
+    "@moq/web-transport-darwin-arm64": ["@moq/web-transport-darwin-arm64@0.2.0", "", { "os": "darwin", "cpu": "arm64" }, "sha512-oCEzdIhRS5PBvUYrII2tF6w/41YgUPmgkZs7uoIQRqaB7ODat5ZG/E5U2IojL5c57XGbxPk4Xv67aOtqH/ruTA=="],
 
-    "@moq/web-transport-darwin-x64": ["@moq/web-transport-darwin-x64@0.1.6", "", { "os": "darwin", "cpu": "x64" }, "sha512-W1yu5D/21jivvWtwdxIeZVyta4uaMByBNVRYCACZKCUMudyy8J7wmAgJPdloeHyjSIl6om6hsQHxKYIpANKnmA=="],
+    "@moq/web-transport-darwin-x64": ["@moq/web-transport-darwin-x64@0.2.0", "", { "os": "darwin", "cpu": "x64" }, "sha512-/VdlDxScR0uzYX7gW9jn3LWlxQmB0YY3Yl4BCeYEFp6gmDCvsGl0DBmPQCbD5HEd50fipSg/mA4o2kgv4j+25w=="],
 
-    "@moq/web-transport-linux-arm64-gnu": ["@moq/web-transport-linux-arm64-gnu@0.1.6", "", { "os": "linux", "cpu": "arm64", "libc": "glibc" }, "sha512-tCUVQudEaU7en7ltQLbDTEsGt73v9SIt0cACHZS4Ba8EFahTLifBCms7D+rvI7PsYBIEuK+oEisH5hJ1j2yd7A=="],
+    "@moq/web-transport-linux-arm64-gnu": ["@moq/web-transport-linux-arm64-gnu@0.2.0", "", { "os": "linux", "cpu": "arm64", "libc": "glibc" }, "sha512-bnp5649X7h2cFEmjF83SqpRD/TOPgDlG31kXiVPhS1d9WqH2xQcSn4ER4b61eXQOiOnrv/hewFUZCYErwzOLxg=="],
 
-    "@moq/web-transport-linux-x64-gnu": ["@moq/web-transport-linux-x64-gnu@0.1.6", "", { "os": "linux", "cpu": "x64", "libc": "glibc" }, "sha512-WfcaCW4WgymUPZ8MckKD2MLOI6Xdyswki4U8wnGTj8jvmM413ppb/Y2lkfolMoehfYr+F+sZELfdy/nBzZAmaQ=="],
+    "@moq/web-transport-linux-x64-gnu": ["@moq/web-transport-linux-x64-gnu@0.2.0", "", { "os": "linux", "cpu": "x64", "libc": "glibc" }, "sha512-bh/SPf1kB6JZ8FSDjLp3xzqFwVW5wEz/24OBOJv5hGsmT/CTViAMm4dTiblwXA8CtFxMDhAi7S8TEYpxMlBFyA=="],
 
-    "@moq/web-transport-win32-x64-msvc": ["@moq/web-transport-win32-x64-msvc@0.1.6", "", { "os": "win32", "cpu": "x64" }, "sha512-V/4Euf+J+qcbedX5OfJlYzshvD+WedZVfLsQ3Hu3sXhLXDvbKjipC+MJAGWayKvK+n57fugVEr9SIJZj6BpAxQ=="],
+    "@moq/web-transport-win32-x64-msvc": ["@moq/web-transport-win32-x64-msvc@0.2.0", "", { "os": "win32", "cpu": "x64" }, "sha512-pfqYPAn0AG1CaBP1GMQWU7u3ds9ZdxvieIlJIjyLznZw6InS0pC4KunaYNY8Uo4YhWOQnsAWAszYIiSGNAMl6Q=="],
 
     "@napi-rs/wasm-runtime": ["@napi-rs/wasm-runtime@1.1.6", "", { "dependencies": { "@tybys/wasm-util": "^0.10.3" }, "peerDependencies": { "@emnapi/core": "^1.7.1", "@emnapi/runtime": "^1.7.1" } }, "sha512-ZLv/JdUfkvOy9eCnnBaGfiO+XimbjebAeO+MRQqD/B+FR1tnRN0tpKSJHRbE8sFfS6aqsXZ67TQjfwfsxULVbg=="],
 

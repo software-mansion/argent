@@ -23,7 +23,7 @@
     "@argent/telemetry": "file:../telemetry",
     "@argent/update-core": "file:../update-core",
     "@moq/net": "^0.3.5",
-    "@moq/web-transport": "0.1.6",
+    "@moq/web-transport": "0.2.0",
     "@swmansion/argent-cloud-sdk": "^0.3.5",
     "bunyan": "^1.8.15",
     "bytes": "^3.1.2",

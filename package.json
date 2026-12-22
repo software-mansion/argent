@@ -51,8 +51,5 @@
     "tree-sitter",
     "tree-sitter-javascript",
     "tree-sitter-typescript"
-  ],
-  "patchedDependencies": {
-    "@moq/web-transport@0.1.6": "patches/@moq%2Fweb-transport@0.1.6.patch"
-  }
+  ]
 }

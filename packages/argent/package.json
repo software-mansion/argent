@@ -74,9 +74,9 @@
     "tree-sitter-typescript": "^0.23.2"
   },
   "optionalDependencies": {
-    "@moq/web-transport-darwin-arm64": "0.1.6",
-    "@moq/web-transport-linux-arm64-gnu": "0.1.6",
-    "@moq/web-transport-linux-x64-gnu": "0.1.6",
+    "@moq/web-transport-darwin-arm64": "0.2.0",
+    "@moq/web-transport-linux-arm64-gnu": "0.2.0",
+    "@moq/web-transport-linux-x64-gnu": "0.2.0",
     "electron": "^44.8.0",
     "node-pty": "^1.1.0"
   },
