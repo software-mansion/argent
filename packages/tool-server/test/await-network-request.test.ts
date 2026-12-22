@@ -53,12 +53,12 @@ import { resolveDevice } from "../src/utils/device-info";
 import { AWAIT_NETWORK_REQUEST_TOOL_ID } from "../src/utils/wait-result";
 import { toolResultVerdict } from "../src/utils/tool-result-verdict";
 
-// The sim-remote tunnel that the JS layer of a remote simulator opens to Metro before it connects.
+// The argent-cloud tunnel that the JS layer of a remote simulator opens to Metro before it connects.
 const tunnel = vi.hoisted(() => ({
   open: undefined as ((udid: string, port: number) => Promise<void>) | undefined,
 }));
-vi.mock("../src/utils/sim-remote", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../src/utils/sim-remote")>()),
+vi.mock("../src/utils/cloud-ios", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../src/utils/cloud-ios")>()),
   proxyStart: async (udid: string, port: number) => tunnel.open?.(udid, port),
 }));
 

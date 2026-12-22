@@ -51,7 +51,7 @@ const FLOW_TREE_SOURCES: Record<Platform, FlowTreeSource | null> = {
     device.kind === "device"
       ? queryIosDeviceFlowTree(registry, device)
       : queryFullHierarchyTree(registry, device, target),
-  // A remote sim is an iOS simulator reached over the sim-remote tunnel, and
+  // A remote sim is an iOS simulator reached over the argent-cloud tunnel, and
   // the native-devtools blueprint routes `getFullHierarchy` over TCP for one.
   // So it is the local simulator source with no `kind === "device"` arm:
   // `ios-remote` is always kind "simulator" (utils/device-info.ts) and has no

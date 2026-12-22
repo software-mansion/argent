@@ -132,9 +132,9 @@ Returns \`{ status: "ok", layers }\` with each layer's \`armed\` state and any \
           device.platform === "macos"
             ? await macosAppOfCall(registry, device, "network-capture-start", params.bundleId)
             : undefined;
-        // The JS layer also reaches a remote simulator's Metro over the sim-remote
+        // The JS layer also reaches a remote simulator's Metro over the argent-cloud
         // tunnel. adb and xcrun serve only the native layer, which checks them.
-        if (device.platform === "ios-remote") await ensureDeps(["sim-remote"]);
+        if (device.platform === "ios-remote") await ensureDeps(["argent-cloud"]);
         // Only the iOS native layer needs simctl to arm.
         if (run.native && device.platform === "ios" && isInjectableBundleId(params.bundleId)) {
           await refuseWhileXcodeInstalls(registry, device, params.bundleId);
@@ -258,7 +258,7 @@ function unavailable(layer: StartedLayer["layer"], reason: string): StartedLayer
  * layer needs neither adb nor xcrun, so a missing one leaves it running.
  */
 async function missingNativeDep(device: DeviceInfo): Promise<DependencyMissingError | undefined> {
-  // execute checks sim-remote before both layers, and a Mac app's layers need neither tool.
+  // execute checks argent-cloud before both layers, and a Mac app's layers need neither tool.
   if (device.platform === "ios-remote" || device.platform === "macos") return undefined;
   try {
     await ensureDeps([device.platform === "android" ? "adb" : "xcrun"]);

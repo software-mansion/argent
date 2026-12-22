@@ -12,7 +12,7 @@ import { withKeyedLock } from "../../utils/keyed-lock";
 import { BUNDLE_ID_MESSAGE, BUNDLE_ID_PATTERN } from "../../utils/bundle-id";
 import { settleWithin } from "../../utils/timing";
 import { classifyDevice } from "../../utils/device-info";
-import { proxyStart } from "../../utils/sim-remote";
+import { proxyStart } from "../../utils/cloud-ios";
 import type { JsRuntimeDebuggerApi } from "../../blueprints/js-runtime-debugger";
 import { macosAppRef, type MacosAppApi } from "../../blueprints/macos-app";
 import { resolveDebuggerService } from "../debugger/not-connected";
@@ -349,7 +349,7 @@ export function isLiveService(registry: Pick<Registry, "getSnapshot">, urn: stri
 /**
  * The debugger of the app's JS runtime. With `logicalDeviceId`, Metro's target
  * goes by that id, while the device itself still goes by its udid: a
- * provider's grant and socket, and a remote simulator's sim-remote tunnel to
+ * provider's grant and socket, and a remote simulator's argent-cloud tunnel to
  * Metro. The debugger opens that tunnel only for an id of a remote simulator,
  * so it is opened here.
  */

@@ -34,8 +34,8 @@ export const DEBUGGER_TOOL_CAPABILITY: ToolCapability = {
  * field makes the capability gate reject them with a clear "not supported on
  * chromium app" before they ever run.
  *
- * Remote (cloud) sims ARE supported: the JsRuntimeDebugger blueprint opens a
- * sim-remote reverse tunnel to the developer's local Metro lazily, so no
+ * Remote (cloud) sims ARE supported: the JsRuntimeDebugger blueprint opens an
+ * argent-cloud reverse tunnel to the developer's local Metro lazily, so no
  * per-tool transport plumbing is needed here.
  *
  * Mac apps are supported: a Debug build of a react-native-macos app, or of

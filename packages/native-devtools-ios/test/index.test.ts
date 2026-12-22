@@ -91,7 +91,7 @@ describe("requireDarwin gating", () => {
 
   it("resolves TCP dylibs on linux (remote upload artifacts, not gated)", async () => {
     // TCP variants are payloads uploaded to a remote Mac orchestrator via
-    // sim-remote, so a Linux host must be able to resolve them. They are guarded
+    // argent-cloud, so a Linux host must be able to resolve them. They are guarded
     // only by the file-existence check below, NOT by requireDarwin.
     setPlatform("linux");
     const dir = fs.mkdtempSync(path.join(tmpRoot, "tcp-dylibs-"));

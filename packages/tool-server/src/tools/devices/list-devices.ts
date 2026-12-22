@@ -24,7 +24,7 @@ import {
 } from "../../utils/ios-devices";
 import { listIosPhysicalDevices } from "../../utils/ios-device/devicectl";
 import { xcodeFirstLaunchHint, xcodeFirstLaunchPending } from "../../utils/xcode-first-launch";
-import { simctlListDevices, simRemoteExecError } from "../../utils/sim-remote";
+import { simctlListDevices, cloudIosExecError } from "../../utils/cloud-ios";
 import { ArgentCloudUnavailableError, argentCloudCommand } from "../../utils/argent-cloud-bin";
 import {
   rememberArgentCloudLogin,
@@ -369,7 +369,7 @@ function iosReachNote(
 const sentence = (text: string): string => (/[.!?]$/.test(text) ? text : `${text}.`);
 
 /**
- * The client's own words in a `sim-remote.ts` error: its `error:` line and its
+ * The client's own words in a `cloud-ios.ts` error: its `error:` line and its
  * hints, without the command. A hint about a running daemon is left out: the
  * note gives its own advice there (`daemonAdvice`).
  */
@@ -596,7 +596,7 @@ async function listRemoteIosSimulators(): Promise<{
         cloud: { state: "unavailable", reason: err.message, unsupportedHere: err.unsupportedHere },
       };
     }
-    if ((simRemoteExecError(err) as { code?: unknown }).code === "ENOENT") {
+    if ((cloudIosExecError(err) as { code?: unknown }).code === "ENOENT") {
       return {
         devices: [],
         cloud: {
@@ -606,7 +606,7 @@ async function listRemoteIosSimulators(): Promise<{
         },
       };
     }
-    if ((simRemoteExecError(err) as { killed?: boolean }).killed) {
+    if ((cloudIosExecError(err) as { killed?: boolean }).killed) {
       return {
         devices: [],
         cloud: { state: "unknown", reason: "the Argent Cloud client did not answer in time." },

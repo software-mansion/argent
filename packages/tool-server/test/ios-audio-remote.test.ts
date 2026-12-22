@@ -10,7 +10,7 @@ import {
 } from "../src/blueprints/ios-remote-audio-session";
 import { createStopAllSimulatorServersTool } from "../src/tools/simulator/stop-all-simulator-servers";
 import { InvalidToolInputError } from "../src/utils/capability";
-import { proxyStop, simctlSpawn } from "../src/utils/sim-remote";
+import { proxyStop, simctlSpawn } from "../src/utils/cloud-ios";
 import {
   clearRemoteAudioInput,
   createRemoteAudioSession,
@@ -75,7 +75,7 @@ function startFeeder(port: number, token: string): void {
   });
 }
 
-vi.mock("../src/utils/sim-remote", () => ({
+vi.mock("../src/utils/cloud-ios", () => ({
   proxyStart: vi.fn(async () => {}),
   proxyStop: vi.fn(async () => {}),
   injectDylib: vi.fn(async () => {}),

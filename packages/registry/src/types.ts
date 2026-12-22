@@ -375,7 +375,7 @@ export interface ToolCapability {
   };
   /**
    * Remote-iOS support. A matrix separate from `apple` because remote sims need
-   * the `sim-remote` binary instead of `xcrun` and a MoQ transport instead of the
+   * the `argent-cloud` binary instead of `xcrun` and a MoQ transport instead of the
    * local WebSocket + HTTP one.
    */
   appleRemote?: {
@@ -423,7 +423,7 @@ export interface ToolCapability {
  * can surface verbatim.
  */
 export type ToolDependency =
-  "adb" | "xcrun" | "emulator" | "sim-remote" | "vega" | "harmony-emulator" | "hdc";
+  "adb" | "xcrun" | "emulator" | "argent-cloud" | "vega" | "harmony-emulator" | "hdc";
 
 export interface ToolDefinition<TParams = void, TResult = unknown> {
   id: string;

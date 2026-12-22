@@ -24,25 +24,25 @@ import {
 } from "./argent-cloud-bin";
 import { simulatorRuntimeKind } from "./ios-devices";
 
-export const SIM_REMOTE_TIMEOUT_MS = 30_000;
+export const CLOUD_IOS_TIMEOUT_MS = 30_000;
 
 /** The `execFile` rejection behind a `run()` failure, which holds `killed`, `code` and `signal`. */
-export function simRemoteExecError(err: unknown): { killed?: boolean } {
+export function cloudIosExecError(err: unknown): { killed?: boolean } {
   return ((err as { cause?: unknown }).cause ?? err) as { killed?: boolean };
 }
 
-interface SimRemoteOptions {
+interface CloudIosOptions {
   timeoutMs?: number;
   stdin?: string;
   /** Kills the CLI when it aborts. */
   signal?: AbortSignal;
 }
 
-async function run(args: string[], options?: SimRemoteOptions): Promise<{ stdout: string }> {
+async function run(args: string[], options?: CloudIosOptions): Promise<{ stdout: string }> {
   const bin = await argentCloudBin();
   try {
     const pending = execFileAsync(bin, args, {
-      timeout: options?.timeoutMs ?? SIM_REMOTE_TIMEOUT_MS,
+      timeout: options?.timeoutMs ?? CLOUD_IOS_TIMEOUT_MS,
       maxBuffer: 16 * 1024 * 1024,
       encoding: "utf8",
       signal: options?.signal,
@@ -70,7 +70,7 @@ async function run(args: string[], options?: SimRemoteOptions): Promise<{ stdout
  * Shape of the client's `simctl list devices --json`, mirroring Apple's
  * `xcrun simctl list devices --json`.
  */
-interface SimRemoteDevice {
+interface CloudIosDevice {
   udid: string;
   name: string;
   state: string; // "Booted" | "Shutdown" | ...
@@ -78,17 +78,17 @@ interface SimRemoteDevice {
   deviceTypeIdentifier?: string;
 }
 
-interface SimRemoteListDevicesResult {
-  devices: Record<string, SimRemoteDevice[]>;
+interface CloudIosListDevicesResult {
+  devices: Record<string, CloudIosDevice[]>;
 }
 
 export async function simctlListDevices(options?: {
   timeoutMs?: number;
   signal?: AbortSignal;
-}): Promise<SimRemoteListDevicesResult> {
+}): Promise<CloudIosListDevicesResult> {
   const { stdout } = await run(["simctl", "list", "devices", "--json"], options);
   try {
-    return JSON.parse(stdout) as SimRemoteListDevicesResult;
+    return JSON.parse(stdout) as CloudIosListDevicesResult;
   } catch (err) {
     throw new Error(
       `${argentCloudCommand()} simctl list devices --json returned non-JSON output: ${(err as Error).message}`,
@@ -442,7 +442,7 @@ export type MoqInfo = z.infer<typeof moqInfoSchema>;
  * a client that dropped it.
  */
 function isUnsupportedStreamCommand(err: unknown): boolean {
-  const { code, stderr } = simRemoteExecError(err) as { code?: unknown; stderr?: string };
+  const { code, stderr } = cloudIosExecError(err) as { code?: unknown; stderr?: string };
   const text = stderr ?? "";
   return /unrecognized subcommand/i.test(text) || (code === 1 && /has no lease API/i.test(text));
 }

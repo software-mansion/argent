@@ -3,7 +3,7 @@ import type { DeviceInfo, Registry } from "@argent/registry";
 import type { PlatformImpl } from "../../../utils/cross-platform-tool";
 import { InvalidToolInputError, UnsupportedOperationError } from "../../../utils/capability";
 import { isTvOsSimulator } from "../../../utils/ios-devices";
-import { isRemoteTvOsSimulator } from "../../../utils/sim-remote";
+import { isRemoteTvOsSimulator } from "../../../utils/cloud-ios";
 import { fillIos } from "../../fill/ios";
 import { charToKeyPress } from "../key-codes";
 import type { KeyboardParams, KeyboardResult } from "../types";

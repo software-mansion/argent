@@ -203,7 +203,7 @@ xcrun --sdk iphonesimulator clang \
 
 # The audio mock is its own dylib, inserted by the tool-server into every process of a locally armed simulator at
 # arming time (ios-audio-always-inserted, on by default; off, only once an audio tool is used). No tvOS variant. The
-# hook talks through files only, so the tcp set carries the same build for sim-remote simulators.
+# hook talks through files only, so the tcp set carries the same build for argent-cloud simulators.
 echo "Building libArgentAudio.dylib..."
 # CoreAudio is not linked: the hook binds to it by flat lookup, so a process that never loads it stays clean.
 xcrun --sdk iphonesimulator clang \
@@ -219,7 +219,7 @@ xcrun --sdk iphonesimulator clang \
   "${SRC_DIR}/ArgentAudio.c" \
   -o "${DEST_FILE_AU}"
 
-# The remote audio mock's feeder: spawned by the tool-server inside a sim-remote simulator, where it feeds the ring
+# The remote audio mock's feeder: spawned by the tool-server inside an argent-cloud simulator, where it feeds the ring
 # that libArgentAudio.dylib reads (the local tool-server feeds it itself). tcp only.
 DEST_FILE_FEEDER="${DEST_DIR}/argent-audio-feeder"
 if [[ "$TRANSPORT" == "tcp" ]]; then

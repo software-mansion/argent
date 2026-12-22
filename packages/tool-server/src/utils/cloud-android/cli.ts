@@ -153,7 +153,7 @@ async function run(
     };
     child.on("error", (err: NodeJS.ErrnoException) => {
       done();
-      // Resolve the client again next time, as `sim-remote.ts` does.
+      // Resolve the client again next time, as `cloud-ios.ts` does.
       if (err.code === "ENOENT") forgetArgentCloudBin();
       reject(
         new ArgentCloudCliError(

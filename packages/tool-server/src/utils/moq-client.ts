@@ -7,7 +7,7 @@
 
 import { MoqDeviceSession, connectMoq, type InputMessage } from "@swmansion/argent-cloud-sdk";
 import { installNodeWebTransport } from "@swmansion/argent-cloud-sdk/node";
-import { moqInfo, type MoqInfo } from "./sim-remote";
+import { moqInfo, type MoqInfo } from "./cloud-ios";
 
 const PUBLISH_PATH = "argent";
 

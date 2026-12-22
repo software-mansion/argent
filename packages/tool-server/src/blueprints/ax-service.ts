@@ -562,7 +562,7 @@ export const axServiceBlueprint: ServiceBlueprint<AXServiceApi, DeviceInfo> = {
 
     const udid = device.id;
     const host = pickIosHost(device);
-    // Unix sockets don't bridge the sim-remote tunnel, so remote is TCP-only.
+    // Unix sockets don't bridge the argent-cloud tunnel, so remote is TCP-only.
     const transport: AXServiceTransport = host.requiresTcp ? "tcp" : (opts.transport ?? "unix");
     const endpoint: IosEndpoint =
       transport === "tcp"

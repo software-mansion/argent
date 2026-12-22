@@ -76,7 +76,7 @@ beforeEach(() => {
   shellCalls.length = 0;
   vegaCalls.length = 0;
   __resetDepCacheForTests();
-  __primeDepCacheForTests(["xcrun", "sim-remote", "adb", "vega"]);
+  __primeDepCacheForTests(["xcrun", "argent-cloud", "adb", "vega"]);
 });
 
 describe("terminate-app", () => {
@@ -118,13 +118,13 @@ describe("terminate-app", () => {
     });
   });
 
-  it("runs simctl terminate over sim-remote with the remote: prefix stripped", async () => {
+  it("runs simctl terminate over argent-cloud with the remote: prefix stripped", async () => {
     await expect(run(`remote:${IOS_UDID}`)).resolves.toEqual({
       terminated: true,
       bundleId: BUNDLE_ID,
     });
     expect(execFileMock.mock.calls.map(([cmd, args]) => [cmd, args])).toEqual([
-      ["sim-remote", ["simctl", "terminate", IOS_UDID, BUNDLE_ID]],
+      ["argent-cloud", ["simctl", "terminate", IOS_UDID, BUNDLE_ID]],
     ]);
   });
 

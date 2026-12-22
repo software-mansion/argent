@@ -48,7 +48,7 @@ import {
  */
 function stubProbe(missing: readonly string[]): void {
   vi.mocked(argentCloudUnavailableReason).mockResolvedValue(
-    missing.includes("sim-remote") ? "There is no argent-cloud build for Windows." : null
+    missing.includes("argent-cloud") ? "There is no argent-cloud build for Windows." : null
   );
   commandOnPathMock.mockImplementation(async (name: string) =>
     missing.includes(name) ? null : `/usr/bin/${name}`
@@ -139,7 +139,7 @@ describe("check-deps", () => {
 describe("install hints are runnable wherever they are read", () => {
   // `vega` resolves through its own SDK-aware lookup, which this file's probe
   // stub does not intercept; its hint names no package manager anyway.
-  const DEPS = ["adb", "xcrun", "emulator", "sim-remote"] as const;
+  const DEPS = ["adb", "xcrun", "emulator", "argent-cloud"] as const;
 
   // `brew` on Linux, `apt` on macOS: fine as a labelled example, wrong as the
   // instruction. Each must sit next to the platform it belongs to.

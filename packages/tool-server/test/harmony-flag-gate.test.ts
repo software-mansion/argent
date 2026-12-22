@@ -20,8 +20,8 @@ vi.mock("../src/utils/ios-devices", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../src/utils/ios-devices")>()),
   scanIosSimulators: vi.fn(async () => ({ simulators: [], timedOut: false })),
 }));
-vi.mock("../src/utils/sim-remote", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../src/utils/sim-remote")>()),
+vi.mock("../src/utils/cloud-ios", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../src/utils/cloud-ios")>()),
   simctlListDevices: vi.fn(async () => ({ devices: {} })),
 }));
 vi.mock("../src/utils/chromium-discovery", async (importOriginal) => ({

@@ -60,7 +60,7 @@ beforeEach(() => {
   hierarchyCalls.length = 0;
   resolved.length = 0;
   __resetDepCacheForTests();
-  __primeDepCacheForTests(["xcrun", "sim-remote", "adb"]);
+  __primeDepCacheForTests(["xcrun", "argent-cloud", "adb"]);
   cacheSimulatorRuntimeKind(IOS_UDID, "mobile");
   cacheSimulatorRuntimeKind(TV_UDID, "tv");
 });

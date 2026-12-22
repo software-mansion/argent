@@ -1,11 +1,11 @@
 import type { PlatformImpl } from "../../../utils/cross-platform-tool";
 import { InvalidToolInputError } from "../../../utils/capability";
-import { simctlOpenUrl } from "../../../utils/sim-remote";
+import { simctlOpenUrl } from "../../../utils/cloud-ios";
 import type { OpenUrlParams, OpenUrlResult, OpenUrlServices } from "../types";
 import { httpDeepLinkNote } from "../deep-link-note";
 
 export const iosRemoteImpl: PlatformImpl<OpenUrlServices, OpenUrlParams, OpenUrlResult> = {
-  requires: ["sim-remote"],
+  requires: ["argent-cloud"],
   handler: async (_services, params) => {
     // Its client cannot read the installed app's Info.plist, which the scheme check needs.
     if (params.bundleId !== undefined) {

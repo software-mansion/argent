@@ -52,7 +52,7 @@ const content = () => axResponse([{ label: "Settings", frame: FRAME, traits: ["b
 describe("await-screen-idle tool", () => {
   beforeEach(() => {
     __resetDepCacheForTests();
-    __primeDepCacheForTests(["xcrun", "adb", "sim-remote"]);
+    __primeDepCacheForTests(["xcrun", "adb", "argent-cloud"]);
   });
 
   it("settles once content renders and holds still", async () => {
@@ -189,7 +189,7 @@ describe("await-screen-idle tool", () => {
     expect(result.polls).toBe(1);
   });
 
-  // ── ios-remote (a cloud sim reached through sim-remote) ──────────────────
+  // ── ios-remote (a cloud sim reached through argent-cloud) ──────────────────
   // The AX service is the same one the local branch resolves; the blueprint
   // puts it on a TCP transport across the tunnel. These pin that a remote udid
   // actually EXECUTES, not merely that the capability gate lets it through.

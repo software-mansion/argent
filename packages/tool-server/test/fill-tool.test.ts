@@ -14,8 +14,8 @@ vi.mock("../src/utils/ios-devices", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../src/utils/ios-devices")>();
   return { ...actual, isTvOsSimulator: vi.fn(async () => false) };
 });
-vi.mock("../src/utils/sim-remote", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../src/utils/sim-remote")>();
+vi.mock("../src/utils/cloud-ios", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../src/utils/cloud-ios")>();
   return { ...actual, isRemoteTvOsSimulator: vi.fn(async () => false) };
 });
 vi.mock("../src/utils/adb", async (importOriginal) => {
@@ -34,7 +34,7 @@ import { createFillTool } from "../src/tools/fill";
 import { redactTypedSecrets } from "../src/utils/typed-secrets";
 import { KEY_TIMING } from "../src/tools/fill/keys";
 import { isTvOsSimulator } from "../src/utils/ios-devices";
-import { isRemoteTvOsSimulator } from "../src/utils/sim-remote";
+import { isRemoteTvOsSimulator } from "../src/utils/cloud-ios";
 import { isAndroidTv } from "../src/utils/adb";
 import { typeText } from "../src/utils/ios-device/runner-commands";
 import { RunnerCommandError } from "../src/utils/ios-device/runner-client";

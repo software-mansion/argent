@@ -70,7 +70,7 @@ import { CHROMIUM_CDP_NAMESPACE } from "../src/blueprints/chromium-cdp";
 import { createNetworkManager, type NetworkManager } from "../src/chromium-server/network";
 import { useMacosAppsFlag } from "./helpers/macos-apps-flag";
 import { localIosHost, remoteIosHost } from "../src/utils/ios-host";
-import { proxyStart } from "../src/utils/sim-remote";
+import { proxyStart } from "../src/utils/cloud-ios";
 
 // The device's process table, which a stop reads when it cannot reach the app's JS runtime.
 vi.mock("../src/blueprints/android-network-inspector-device", async (importOriginal) => ({
@@ -106,7 +106,7 @@ vi.mock("../src/utils/android-binary", async (importOriginal) => {
   };
 });
 
-// Whether the host lacks adb, xcrun and sim-remote, and the commands a test removes from
+// Whether the host lacks adb, xcrun and argent-cloud, and the commands a test removes from
 // PATH; the others resolve as on this host. The suite-wide setup marks them present.
 const hostTools = vi.hoisted(() => ({ missing: false }));
 const notOnPath = vi.hoisted(() => new Set<string>());
@@ -119,9 +119,9 @@ vi.mock("../src/utils/command-on-path", async (importOriginal) => {
   };
 });
 
-// The sim-remote tunnel from a remote simulator to this host's Metro.
-vi.mock("../src/utils/sim-remote", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../src/utils/sim-remote")>()),
+// The argent-cloud tunnel from a remote simulator to this host's Metro.
+vi.mock("../src/utils/cloud-ios", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../src/utils/cloud-ios")>()),
   proxyStart: vi.fn(async () => {}),
 }));
 
@@ -543,7 +543,7 @@ beforeEach(() => {
     return new Set(running);
   });
   vi.mocked(remoteIosHost.listRunningBundleIds).mockImplementation(async () => {
-    if (!running) throw new Error("sim-remote spawn timed out");
+    if (!running) throw new Error("argent-cloud spawn timed out");
     return new Set(running);
   });
   registry = new Registry();
@@ -569,7 +569,7 @@ beforeEach(() => {
   adbLookup.reached = false;
   adbLookup.missing = false;
   notOnPath.clear();
-  __primeDepCacheForTests(["xcrun", "adb", "sim-remote"]);
+  __primeDepCacheForTests(["xcrun", "adb", "argent-cloud"]);
 });
 
 afterEach(async () => {
@@ -765,7 +765,7 @@ describe("network-capture-start", () => {
     ios.connected.add(APP);
     notOnPath.add("xcrun");
     __resetDepCacheForTests();
-    __primeDepCacheForTests(["adb", "sim-remote"]);
+    __primeDepCacheForTests(["adb", "argent-cloud"]);
 
     const result = await start(IOS_UDID, APP);
 
@@ -785,7 +785,7 @@ describe("network-capture-start", () => {
     expect(ios.calls).toEqual([]);
   });
 
-  it("fails without sim-remote on a remote iOS simulator before it reaches either layer", async () => {
+  it("fails without argent-cloud on a remote iOS simulator before it reaches either layer", async () => {
     const rt = new FakeRuntime(APP);
     serve(PORT, REMOTE_UDID, rt);
     vi.mocked(argentCloudUnavailableReason).mockResolvedValueOnce("No argent-cloud build here.");
@@ -797,9 +797,9 @@ describe("network-capture-start", () => {
       (e: unknown) => e as Error
     );
 
-    // The JS layer reaches a remote simulator's Metro over the sim-remote tunnel too.
+    // The JS layer reaches a remote simulator's Metro over the argent-cloud tunnel too.
     expect(err?.cause).toBeInstanceOf(DependencyMissingError);
-    expect((err?.cause as DependencyMissingError).missing).toEqual(["sim-remote"]);
+    expect((err?.cause as DependencyMissingError).missing).toEqual(["argent-cloud"]);
     expect(rt.evaluated).toEqual([]);
     expect(ios.calls).toEqual([]);
   });
@@ -1721,7 +1721,7 @@ describe("network-capture-start", () => {
       }
     );
 
-    it("starts an app on a remote simulator while this Mac's Xcode first launch is pending, as it arms through sim-remote", async () => {
+    it("starts an app on a remote simulator while this Mac's Xcode first launch is pending, as it arms through argent-cloud", async () => {
       serve(PORT, REMOTE_UDID, new FakeRuntime(APP));
       xcode.pending = true;
 
@@ -3339,7 +3339,7 @@ describe("a Metro that several devices share", () => {
     ).toMatchObject({ armed: false });
   });
 
-  it("opens a remote simulator's sim-remote tunnel by its udid, and finds the runtime by logicalDeviceId", async () => {
+  it("opens a remote simulator's argent-cloud tunnel by its udid, and finds the runtime by logicalDeviceId", async () => {
     const rt = new FakeRuntime(APP);
     serve(PORT, REMOTE_UDID, FAILURE_CODES.DEBUGGER_TARGET_DEVICE_MISMATCH);
     serve(PORT, SHARED_ID, rt);
@@ -4038,7 +4038,7 @@ describe("a Mac app", () => {
 });
 
 describe("the layer option", () => {
-  describe("on a host without adb, xcrun and sim-remote", () => {
+  describe("on a host without adb, xcrun and argent-cloud", () => {
     beforeEach(() => {
       hostTools.missing = true;
       vi.mocked(argentCloudUnavailableReason).mockResolvedValue("No argent-cloud build here.");
@@ -4113,20 +4113,20 @@ describe("the layer option", () => {
       {
         platform: "a remote iOS simulator",
         udid: REMOTE_UDID,
-        tool: "sim-remote",
+        tool: "argent-cloud",
         layer: undefined,
       },
       {
         platform: "a remote iOS simulator",
         udid: REMOTE_UDID,
-        tool: "sim-remote",
+        tool: "argent-cloud",
         layer: "native" as const,
       },
-      // Its JS runtime reaches Metro over a sim-remote tunnel.
+      // Its JS runtime reaches Metro over an argent-cloud tunnel.
       {
         platform: "a remote iOS simulator",
         udid: REMOTE_UDID,
-        tool: "sim-remote",
+        tool: "argent-cloud",
         layer: "js" as const,
       },
     ])(

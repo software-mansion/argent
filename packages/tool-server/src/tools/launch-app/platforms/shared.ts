@@ -6,7 +6,7 @@ import {
 } from "@argent/registry";
 import { precheckNativeDevtools } from "../../../blueprints/native-devtools";
 import { enableAppAccessibilityBeforeLaunch } from "../../../utils/ios-host";
-import { SIM_REMOTE_TIMEOUT_MS, simRemoteExecError } from "../../../utils/sim-remote";
+import { CLOUD_IOS_TIMEOUT_MS, cloudIosExecError } from "../../../utils/cloud-ios";
 import {
   SIMCTL_NOTHING_TO_TERMINATE,
   tolerateNothingToTerminate,
@@ -34,11 +34,11 @@ export function buildIosLaunchHandler(backend: SimctlBackend) {
         );
       } catch (err) {
         // Any other failure, timeout or transport error included, may leave the app running to drop the args.
-        const exec = simRemoteExecError(err);
+        const exec = cloudIosExecError(err);
         const timedOut = exec.killed === true;
         throw new FailureError(
           timedOut
-            ? `Terminating iOS app ${params.bundleId} on ${params.udid} to apply launchArgs did not finish within ${SIM_REMOTE_TIMEOUT_MS / 1000}s.`
+            ? `Terminating iOS app ${params.bundleId} on ${params.udid} to apply launchArgs did not finish within ${CLOUD_IOS_TIMEOUT_MS / 1000}s.`
             : `Terminating iOS app ${params.bundleId} on ${params.udid} to apply launchArgs failed.`,
           {
             error_code: FAILURE_CODES.IOS_LAUNCH_SIMCTL_FAILED,
@@ -55,11 +55,11 @@ export function buildIosLaunchHandler(backend: SimctlBackend) {
     try {
       await backend.launch(params.udid, params.bundleId, params.launchArgs);
     } catch (err) {
-      const exec = simRemoteExecError(err);
+      const exec = cloudIosExecError(err);
       const timedOut = exec.killed === true;
       throw new FailureError(
         timedOut
-          ? `Launching iOS app ${params.bundleId} on ${params.udid} did not finish within ${SIM_REMOTE_TIMEOUT_MS / 1000}s.`
+          ? `Launching iOS app ${params.bundleId} on ${params.udid} did not finish within ${CLOUD_IOS_TIMEOUT_MS / 1000}s.`
           : `Failed to launch iOS app ${params.bundleId} on ${params.udid}.`,
         {
           error_code: FAILURE_CODES.IOS_LAUNCH_SIMCTL_FAILED,

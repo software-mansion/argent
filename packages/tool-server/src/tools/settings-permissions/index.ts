@@ -17,7 +17,7 @@ const capability: ToolCapability = {
   // `simctl privacy` edits the simulator's TCC store; physical iPhones have no
   // equivalent host-side switch, hence no `device: true`.
   apple: { simulator: true },
-  // sim-remote exposes the same `simctl privacy` verb, so remote sims can
+  // argent-cloud exposes the same `simctl privacy` verb, so remote sims can
   // pre-set permissions too.
   appleRemote: { simulator: true },
   android: { emulator: true, device: true, unknown: true },

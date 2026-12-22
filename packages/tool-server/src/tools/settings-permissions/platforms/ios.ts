@@ -5,7 +5,7 @@ import { InvalidToolInputError } from "../../../utils/capability";
 import type { PlatformImpl } from "../../../utils/cross-platform-tool";
 import { simctlArgsForUdid } from "../../../utils/ios-device-sets";
 import { XcodeFirstLaunchPendingError } from "../../../utils/dependency-errors";
-import { simctlPrivacy as remoteSimctlPrivacy } from "../../../utils/sim-remote";
+import { simctlPrivacy as remoteSimctlPrivacy } from "../../../utils/cloud-ios";
 import type {
   PermissionAction,
   PermissionName,
@@ -56,9 +56,9 @@ const NON_TCC_GRANT_NEEDS_INSTALL: ReadonlySet<PermissionName> = new Set([
   "location-always",
 ]);
 
-// Lets one handler serve local (`xcrun simctl`) and remote (`sim-remote`) sims
+// Lets one handler serve local (`xcrun simctl`) and remote (`argent-cloud`) sims
 // without an `isRemote` branch. Only local can probe install state
-// (`get_app_container`); sim-remote has no such verb, so it omits the probe and
+// (`get_app_container`); argent-cloud has no such verb, so it omits the probe and
 // the location pre-grant guard and the not-installed note are skipped there.
 interface IosPrivacyBackend {
   run(udid: string, simctlAction: string, service: string, bundleId: string): Promise<void>;
@@ -222,13 +222,13 @@ export const iosImpl: PlatformImpl<
   handler: buildIosHandler(localBackend),
 };
 
-// Routes `simctl privacy` through `sim-remote` instead of `xcrun`; no install
+// Routes `simctl privacy` through `argent-cloud` instead of `xcrun`; no install
 // probe remotely, so the location pre-grant guard is skipped.
 export const iosRemoteImpl: PlatformImpl<
   SettingsPermissionsServices,
   SettingsPermissionsParams,
   SettingsPermissionsResult
 > = {
-  requires: ["sim-remote"],
+  requires: ["argent-cloud"],
   handler: buildIosHandler(remoteBackend),
 };

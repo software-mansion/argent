@@ -10,7 +10,7 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 type Call = { cmd: string; args: readonly string[]; timeout?: number };
 const calls: Call[] = [];
 let failDefaultsWrites = false;
-/** What `defaults` exits with inside a cloud simulator; `sim-remote spawn` itself still succeeds. */
+/** What `defaults` exits with inside a cloud simulator; `argent-cloud spawn` itself still succeeds. */
 let remoteDefaultsExit = { code: 0, stderr: "" };
 /** While set, a defaults write does not answer until released. */
 let heldWrites: Array<() => void> | null = null;
@@ -36,7 +36,7 @@ vi.mock("node:child_process", async () => {
         callback(new Error("Invalid device or device pair"), { stdout: "", stderr: "" });
         return;
       }
-      // `sim-remote spawn --json` answers with one JSON object; everything else ignores stdout.
+      // `argent-cloud spawn --json` answers with one JSON object; everything else ignores stdout.
       const stdout = args.includes("--json")
         ? JSON.stringify({
             exit_code: isDefaultsWrite(args) ? remoteDefaultsExit.code : 0,
@@ -112,7 +112,7 @@ beforeEach(() => {
   remoteDefaultsExit = { code: 0, stderr: "" };
   heldWrites = null;
   __resetDepCacheForTests();
-  __primeDepCacheForTests(["xcrun", "sim-remote"]);
+  __primeDepCacheForTests(["xcrun", "argent-cloud"]);
 });
 
 describe("launch-app / restart-app turn app accessibility on before the app process starts", () => {

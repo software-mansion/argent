@@ -882,7 +882,7 @@ export const nativeDevtoolsBlueprint: ServiceBlueprint<NativeDevtoolsApi, Device
     }
 
     const host = pickIosHost(device);
-    // Remote sims can't use unix sockets: the sim-remote tunnel only bridges
+    // Remote sims can't use unix sockets: the argent-cloud tunnel only bridges
     // TCP streams.
     const transport: NativeDevtoolsTransport = host.requiresTcp
       ? "tcp"

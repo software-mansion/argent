@@ -160,7 +160,7 @@ const STATUS_BAR_MASK_FRACTION = 0.06;
  * provides, the same pairing `await-screen-idle` resolves once per call. Both
  * are memoized per device, and this is resolved once per step, not per poll.
  *
- * `ios-remote` is an iOS simulator driven through sim-remote and has the same
+ * `ios-remote` is an iOS simulator driven through argent-cloud and has the same
  * status bar, so it masks like a local one. It is not probed for tvOS: the probe
  * reads the LOCAL simulator list, which cannot see a device on another machine,
  * so it would answer "not a TV" without having looked.

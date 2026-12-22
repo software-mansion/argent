@@ -393,7 +393,7 @@ describe("statusBarMaskFraction", () => {
   });
 
   it("masks the band on a remote iOS simulator too", async () => {
-    // sim-remote drives an ordinary iOS simulator, so it has the same status
+    // argent-cloud drives an ordinary iOS simulator, so it has the same status
     // bar to mask. The mask's one production reader is `waitForIdle`, which the
     // run-level `pinStatusBar` does not cover on its own (see
     // STATUS_BAR_MASK_FRACTION); a snapshot masks the band through the differ

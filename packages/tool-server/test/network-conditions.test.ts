@@ -527,7 +527,7 @@ describe("network-conditions on an iOS simulator", () => {
       bundleId,
       expect.objectContaining({ conditions: expect.objectContaining({ offline: true }) })
     );
-    expect(vi.mocked(ensureDeps).mock.calls.at(-1)).toEqual([["sim-remote"]]);
+    expect(vi.mocked(ensureDeps).mock.calls.at(-1)).toEqual([["argent-cloud"]]);
   });
 
   it("rejects a physical iOS device", async () => {

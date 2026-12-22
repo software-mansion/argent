@@ -4,7 +4,7 @@ import { dispatchByPlatform } from "../../utils/cross-platform-tool";
 import { UnsupportedOperationError } from "../../utils/capability";
 import { isAndroidTv } from "../../utils/adb";
 import { isTvOsSimulator } from "../../utils/ios-devices";
-import { isRemoteTvOsSimulator } from "../../utils/sim-remote";
+import { isRemoteTvOsSimulator } from "../../utils/cloud-ios";
 import { redactSecretsFromError, resolveSecretPlaceholders } from "../../utils/secrets";
 import { noteTypedSecrets } from "../../utils/typed-secrets";
 import { iosRequires } from "../describe/platforms/ios";
@@ -57,7 +57,7 @@ export function createFillTool(registry: Registry): ToolDefinition<Params, FillR
       },
     },
     iosRemote: {
-      requires: ["sim-remote"],
+      requires: ["argent-cloud"],
       handler: async (_services, params, device) => {
         if (await isRemoteTvOsSimulator(device.id)) {
           throw new UnsupportedOperationError("fill", device, "tvOS");

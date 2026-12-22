@@ -2987,7 +2987,7 @@ function namedLaunchPlatforms(): string[] {
 /**
  * The platform a flow AUTHOR names, for a device the runner resolved.
  *
- * `ios-remote` is an iOS simulator reached over the sim-remote tunnel: same OS,
+ * `ios-remote` is an iOS simulator reached over the argent-cloud tunnel: same OS,
  * same app, same UI. Only the host differs, and a flow file names neither host
  * nor device — so every surface that reads what the author wrote folds it to
  * `ios`, which is why `ios-remote` stays out of {@link LAUNCH_PLATFORMS}.

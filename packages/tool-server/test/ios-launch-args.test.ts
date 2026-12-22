@@ -68,7 +68,7 @@ function makeRegistry() {
   return { resolveService: vi.fn(async () => makeNativeApi() as unknown) } as any;
 }
 
-function expectLaunchCall(command: "xcrun" | "sim-remote") {
+function expectLaunchCall(command: "xcrun" | "argent-cloud") {
   const call = execFileMock.mock.calls.find(
     ([executable, args]) =>
       executable === command && Array.isArray(args) && args[0] === "simctl" && args[1] === "launch"
@@ -80,7 +80,7 @@ function expectLaunchCall(command: "xcrun" | "sim-remote") {
   ]);
 }
 
-function simctlCalls(command: "xcrun" | "sim-remote", subcommand: "launch" | "terminate") {
+function simctlCalls(command: "xcrun" | "argent-cloud", subcommand: "launch" | "terminate") {
   return execFileMock.mock.calls.filter(
     ([executable, args]) =>
       executable === command &&
@@ -90,7 +90,7 @@ function simctlCalls(command: "xcrun" | "sim-remote", subcommand: "launch" | "te
   );
 }
 
-function expectTerminateBeforeLaunch(command: "xcrun" | "sim-remote") {
+function expectTerminateBeforeLaunch(command: "xcrun" | "argent-cloud") {
   const subcommands = execFileMock.mock.calls
     .filter(([executable, args]) => executable === command && args[0] === "simctl")
     .map(([, args]) => args[1])
@@ -109,7 +109,7 @@ beforeEach(() => {
   execFileMock.mockClear();
   execFileMock.mockImplementation(succeed);
   __resetDepCacheForTests();
-  __primeDepCacheForTests(["xcrun", "sim-remote"]);
+  __primeDepCacheForTests(["xcrun", "argent-cloud"]);
 });
 
 describe("iOS launch arguments", () => {
@@ -137,7 +137,7 @@ describe("iOS launch arguments", () => {
       { udid: REMOTE_UDID, bundleId: BUNDLE_ID, launchArgs: LAUNCH_ARGS }
     );
 
-    expectLaunchCall("sim-remote");
+    expectLaunchCall("argent-cloud");
   });
 
   it("restart-app forwards arguments to remote simctl launch", async () => {
@@ -148,7 +148,7 @@ describe("iOS launch arguments", () => {
       { udid: REMOTE_UDID, bundleId: BUNDLE_ID, launchArgs: LAUNCH_ARGS }
     );
 
-    expectLaunchCall("sim-remote");
+    expectLaunchCall("argent-cloud");
   });
 
   it("launch-app terminates a running app before launching with arguments (local)", async () => {
@@ -167,7 +167,7 @@ describe("iOS launch arguments", () => {
       { udid: REMOTE_UDID, bundleId: BUNDLE_ID, launchArgs: LAUNCH_ARGS }
     );
 
-    expectTerminateBeforeLaunch("sim-remote");
+    expectTerminateBeforeLaunch("argent-cloud");
   });
 
   it.each([
@@ -183,14 +183,14 @@ describe("iOS launch arguments", () => {
     );
 
     expect(simctlCalls("xcrun", "terminate")).toHaveLength(0);
-    expect(simctlCalls("sim-remote", "terminate")).toHaveLength(0);
+    expect(simctlCalls("argent-cloud", "terminate")).toHaveLength(0);
     expect(simctlCalls("xcrun", "launch")[0]?.[1]).toEqual([
       "simctl",
       "launch",
       IOS_UDID,
       BUNDLE_ID,
     ]);
-    expect(simctlCalls("sim-remote", "launch")[0]?.[1]).toEqual([
+    expect(simctlCalls("argent-cloud", "launch")[0]?.[1]).toEqual([
       "simctl",
       "launch",
       IOS_UDID,
@@ -200,7 +200,7 @@ describe("iOS launch arguments", () => {
 
   it.each([
     ["local", IOS_UDID, "xcrun"],
-    ["remote", REMOTE_UDID, "sim-remote"],
+    ["remote", REMOTE_UDID, "argent-cloud"],
   ] as const)(
     "launch-app ignores a terminate failure and still launches (%s)",
     async (_label, udid, command) => {
@@ -228,13 +228,16 @@ found nothing to terminate`;
 
   function failRemote(sub: "terminate" | "launch", failure: Record<string, unknown>) {
     execFileMock.mockImplementation((cmd, args, opts, cb) => {
-      if (cmd !== "sim-remote" || args[1] !== sub) return succeed(cmd, args, opts, cb);
+      if (cmd !== "argent-cloud" || args[1] !== sub) return succeed(cmd, args, opts, cb);
       const callback = typeof opts === "function" ? opts : cb!;
       const stderr = typeof failure.stderr === "string" ? failure.stderr : "";
-      callback(Object.assign(new Error(`Command failed: sim-remote ${args.join(" ")}`), failure), {
-        stdout: "",
-        stderr,
-      });
+      callback(
+        Object.assign(new Error(`Command failed: argent-cloud ${args.join(" ")}`), failure),
+        {
+          stdout: "",
+          stderr,
+        }
+      );
     });
   }
 
@@ -285,12 +288,12 @@ found nothing to terminate`;
         failure_command: "sim_remote",
         failure_exit_code: 1,
       });
-      expect(simctlCalls("sim-remote", "launch")).toHaveLength(0);
+      expect(simctlCalls("argent-cloud", "launch")).toHaveLength(0);
     }
   );
 
   it.each(remoteTerminateCases)(
-    "%s on a remote simulator fails as a timeout when terminate outlives sim-remote's limit",
+    "%s on a remote simulator fails as a timeout when terminate outlives argent-cloud's limit",
     async (_id, run, code, stage) => {
       failRemote("terminate", { killed: true, signal: "SIGTERM" });
 
@@ -307,7 +310,7 @@ found nothing to terminate`;
         failure_command: "sim_remote",
         failure_signal: "SIGTERM",
       });
-      expect(simctlCalls("sim-remote", "launch")).toHaveLength(0);
+      expect(simctlCalls("argent-cloud", "launch")).toHaveLength(0);
     }
   );
 
@@ -317,7 +320,7 @@ found nothing to terminate`;
       failRemote("terminate", { code: 3, stderr: NOT_RUNNING_STDERR });
 
       await expect(run()).resolves.toEqual(ok);
-      expect(simctlCalls("sim-remote", "launch")).toHaveLength(1);
+      expect(simctlCalls("argent-cloud", "launch")).toHaveLength(1);
     }
   );
 
@@ -325,7 +328,7 @@ found nothing to terminate`;
     ["launch-app", remoteTerminateCases[0][1], "IOS_LAUNCH_SIMCTL_FAILED"],
     ["restart-app", remoteTerminateCases[1][1], "IOS_RESTART_LAUNCH_FAILED"],
   ] as const)(
-    "%s on a remote simulator tags a failed launch with sim-remote's exit code",
+    "%s on a remote simulator tags a failed launch with argent-cloud's exit code",
     async (_id, run, code) => {
       failRemote("launch", { code: 4, stderr: "launch refused" });
 
@@ -352,7 +355,7 @@ found nothing to terminate`;
       /^Relaunching iOS app/,
     ],
   ] as const)(
-    "%s on a remote simulator fails as a timeout when launch outlives sim-remote's limit",
+    "%s on a remote simulator fails as a timeout when launch outlives argent-cloud's limit",
     async (_id, run, code, message) => {
       failRemote("launch", { killed: true, signal: "SIGTERM" });
 

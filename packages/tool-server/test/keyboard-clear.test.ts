@@ -51,8 +51,8 @@ vi.mock("../src/utils/ios-devices", async (importOriginal) => ({
 const { isRemoteTvOsSimulator } = vi.hoisted(() => ({
   isRemoteTvOsSimulator: vi.fn(async () => false),
 }));
-vi.mock("../src/utils/sim-remote", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../src/utils/sim-remote")>()),
+vi.mock("../src/utils/cloud-ios", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../src/utils/cloud-ios")>()),
   isRemoteTvOsSimulator,
 }));
 

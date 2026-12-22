@@ -9,7 +9,7 @@ import { resolveDevice } from "../../utils/device-info";
 import { refuseOnApksim } from "../../utils/apksim";
 import { assertSupported } from "../../utils/capability";
 import { isTvOsSimulator } from "../../utils/ios-devices";
-import { isRemoteTvOsSimulator } from "../../utils/sim-remote";
+import { isRemoteTvOsSimulator } from "../../utils/cloud-ios";
 import { isCallerFeatureEnabled } from "@argent/configuration-core";
 import { setPointerTrail, setPointerVisible } from "../../utils/simulator-client";
 import { resolveLivePanel, streamUrlForScreen, unresolvedPanelNote } from "../../utils/foldable";

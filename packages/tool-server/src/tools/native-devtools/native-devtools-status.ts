@@ -104,7 +104,7 @@ Fails if the simulator server is not running for the given UDID.`,
   }),
   async execute(services, params) {
     const device = resolveDevice(params.udid);
-    await ensureDeps(device.platform === "ios-remote" ? ["sim-remote"] : ["xcrun"]);
+    await ensureDeps(device.platform === "ios-remote" ? ["argent-cloud"] : ["xcrun"]);
 
     const api = services.nativeDevtools as NativeDevtoolsApi;
 

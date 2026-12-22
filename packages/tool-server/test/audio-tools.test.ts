@@ -25,8 +25,8 @@ vi.mock("../src/utils/ios-devices", async (importOriginal) => ({
 // Argent Cloud: the orchestrator's listing, keyed by runtime like `simctl list devices --json`.
 const REMOTE_TV = "1111AAAA-0000-0000-0000-00000000A77E";
 const REMOTE_SHUTDOWN = "1111DDDD-0000-0000-0000-000000000000";
-vi.mock("../src/utils/sim-remote", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../src/utils/sim-remote")>()),
+vi.mock("../src/utils/cloud-ios", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../src/utils/cloud-ios")>()),
   simctlListDevices: async () => ({
     devices: {
       "com.apple.CoreSimulator.SimRuntime.tvOS-26-5": [
@@ -39,7 +39,7 @@ vi.mock("../src/utils/sim-remote", async (importOriginal) => ({
   }),
 }));
 
-// The remote listing above stands in for sim-remote, which CI does not have.
+// The remote listing above stands in for argent-cloud, which CI does not have.
 vi.mock("../src/utils/check-deps", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../src/utils/check-deps")>()),
   ensureDeps: async () => {},

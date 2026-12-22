@@ -8,6 +8,6 @@ export const iosRemoteImpl: PlatformImpl<
   RestartAppParams,
   RestartAppResult
 > = {
-  requires: ["sim-remote"],
+  requires: ["argent-cloud"],
   handler: buildIosRestartHandler(remoteSimctl),
 };

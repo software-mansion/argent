@@ -100,7 +100,7 @@ export async function queryViewHierarchyFor<T, R>(
       timeoutMs: VIEW_HIERARCHY_TIMEOUT_MS,
     });
   } else {
-    await ensureDeps(device.platform === "ios-remote" ? ["sim-remote"] : ["xcrun"]);
+    await ensureDeps(device.platform === "ios-remote" ? ["argent-cloud"] : ["xcrun"]);
     const api = services.nativeDevtools as NativeDevtoolsApi;
     const blocked = await precheckNativeDevtools(api, udid, bundleId);
     if (blocked) return blocked;

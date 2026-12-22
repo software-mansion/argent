@@ -94,7 +94,7 @@ A file starts playing on this call, so call it right before the action that make
       failedMsg: ({ failureSignal }) => `Failed to set audio input: ${failureSignal.error_code}`,
     },
     capability: audioCapability,
-    // No `requires`: resolveAudioDevice checks xcrun or sim-remote, whichever the device needs.
+    // No `requires`: resolveAudioDevice checks xcrun or argent-cloud, whichever the device needs.
     fileInputs,
     // afconvert decodes a long file for up to a minute, past the 30s MCP fetch timeout.
     longRunning: true,

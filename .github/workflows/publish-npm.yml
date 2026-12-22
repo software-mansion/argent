@@ -241,9 +241,9 @@ jobs:
       # Simulator launch helper: without it a launch with both a URL and launch
       # arguments fails on an iOS or tvOS simulator.
       - run: test -x packages/argent/bin/darwin/sim-launcher
-      # TCP-transport (sim-remote / ios-remote) binaries — the ax-service and
-      # native-devtools variants the remote code path spawns/injects over a
-      # sim-remote-tunnelled TCP socket. bin/tcp is platform-NEUTRAL:
+      # TCP-transport (argent-cloud / ios-remote) binaries — the ax-service and
+      # native-devtools variants the remote code path spawns/injects over an
+      # argent-cloud-tunnelled TCP socket. bin/tcp is platform-NEUTRAL:
       # axServiceBinaryPathTcp() resolves bin/tcp on every host, never a
       # bin/<platform>/tcp subdir.
       - run: test -x packages/argent/bin/tcp/ax-service

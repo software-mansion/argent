@@ -8,7 +8,7 @@ import {
   panelName,
 } from "../../../utils/foldable";
 import { isRemoteFoldableDeviceType } from "../../../utils/ios-devices";
-import { fold, simctlListDevices } from "../../../utils/sim-remote";
+import { fold, simctlListDevices } from "../../../utils/cloud-ios";
 import { sleepOrAbort } from "../../../utils/timing";
 
 /**
@@ -90,7 +90,7 @@ async function foldFailure(
 }
 
 export const iosRemoteImpl: PlatformImpl<unknown, RemoteFoldParams, RemoteFoldResult> = {
-  requires: ["sim-remote"],
+  requires: ["argent-cloud"],
   async handler(_services, params, _device, ctx) {
     ctx?.signal?.throwIfAborted();
     const target = params.posture ?? String(params.angle);

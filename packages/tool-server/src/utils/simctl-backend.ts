@@ -1,4 +1,4 @@
-import { simctlLaunch, simctlTerminate } from "./sim-remote";
+import { simctlLaunch, simctlTerminate } from "./cloud-ios";
 
 /**
  * The simctl verbs a tool handler shells out to, behind one interface so the

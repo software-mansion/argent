@@ -68,11 +68,11 @@ vi.mock("@argent/native-devtools-ios", async (importActual) => ({
   },
 }));
 
-const simRemote = vi.hoisted(() => ({ opened: [] as string[] }));
-vi.mock("../src/utils/sim-remote", async (importActual) => ({
-  ...(await importActual<typeof import("../src/utils/sim-remote")>()),
+const cloudIos = vi.hoisted(() => ({ opened: [] as string[] }));
+vi.mock("../src/utils/cloud-ios", async (importActual) => ({
+  ...(await importActual<typeof import("../src/utils/cloud-ios")>()),
   simctlOpenUrl: vi.fn(async (_udid: string, url: string) => {
-    simRemote.opened.push(url);
+    cloudIos.opened.push(url);
   }),
 }));
 
@@ -476,6 +476,6 @@ describe("open-url with bundleId on an Argent Cloud simulator", () => {
     );
 
     expect(getFailureSignal(err)?.failure_stage).toBe("open_url_bundle_id_platform");
-    expect(simRemote.opened).toEqual([]);
+    expect(cloudIos.opened).toEqual([]);
   });
 });
