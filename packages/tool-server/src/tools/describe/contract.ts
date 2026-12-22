@@ -227,6 +227,12 @@ export type DescribeSource =
 // Adapter-internal: `tree` is rendered by `format-tree.ts` and then dropped —
 // callers get `DescribeResult` below, i.e. only the rendered text.
 export interface DescribeTreeData {
+  /** Android: a progress indicator is on screen. */
+  loading?: boolean;
+  /** Android: a text field has focus and no keyboard is on screen. */
+  awaitsKeyboard?: boolean;
+  /** Android: the bounds each window reports to accessibility, which trail a window that moves. */
+  windowBounds?: string[];
   tree: DescribeNode;
   source: DescribeSource;
   /** Frontmost app bundle id when known (used to identify web-backed iOS apps like Safari). */

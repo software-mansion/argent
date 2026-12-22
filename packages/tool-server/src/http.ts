@@ -24,6 +24,7 @@ import {
   LATE_STREAM_HEADER,
   LINKED_CALL_HEADER,
   REUSE_SETTLED_TREE_HEADER,
+  AFTER_ACTION_HEADER,
   COMPACT_TREE_HEADER,
   SESSION_HEADER,
   ToolParamAliasError,
@@ -1483,6 +1484,7 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
             ...(firstHeader(req.headers[REUSE_SETTLED_TREE_HEADER]) === "1"
               ? { reuseSettledTree: true }
               : {}),
+            ...(firstHeader(req.headers[AFTER_ACTION_HEADER]) === "1" ? { afterAction: true } : {}),
             ...(firstHeader(req.headers[COMPACT_TREE_HEADER]) === "1" ? { compactTree: true } : {}),
             ...(clientSecrets ? { clientSecrets } : {}),
             ...(clientFlags ? { clientFlags } : {}),

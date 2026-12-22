@@ -10,10 +10,12 @@ import {
   orientScreenSize,
   parseDumpRotation,
 } from "../../../../utils/android-screen";
+import { rememberAndroidTree } from "./last-tree";
 import { parseUiAutomatorDump } from "./uiautomator-parser";
 import {
   androidDevtoolsRef,
   type AndroidDevtoolsApi,
+  type GetHierarchyOptions,
 } from "../../../../blueprints/android-devtools";
 import {
   androidChromeCdpRef,
@@ -26,6 +28,16 @@ import {
   mapWebTree,
   type ChromeView,
 } from "./chrome-tab";
+
+const LOADING_INDICATOR = /class="android\.widget\.ProgressBar"/;
+const FOCUSED_TEXT_FIELD = /<node (?=[^>]* class="android\.widget\.EditText")[^>]* focused="true"/;
+const KEYBOARD_WINDOW = /<node [^>]*window-type="2"/;
+
+function windowBoundsOf(xml: string): string[] {
+  return [...xml.matchAll(/<node [^>]*window-type=[^>]*>/g)].flatMap(
+    ([tag]) => / bounds="([^"]*)"/.exec(tag)?.[1] ?? []
+  );
+}
 
 export const androidRequires: ToolDependency[] = ["adb"];
 
@@ -50,7 +62,8 @@ export async function describeAndroid(
   // Verdict from a caller that already probed: `getAndroidRuntimeKind` shells out
   // to `adb devices` even on a cache hit and `describe` is an alwaysLoad hot
   // path. `undefined` means "unknown, probe".
-  isTv?: boolean
+  isTv?: boolean,
+  readOptions: Pick<GetHierarchyOptions, "waitForIdleMs" | "overlap"> = {}
 ): Promise<DescribeTreeData> {
   const hint = (isTv ?? (await isAndroidTv(serial))) ? ANDROID_TV_HINT : undefined;
   const readTab = registry
@@ -68,8 +81,8 @@ export async function describeAndroid(
       // clearCache: the helper's node cache outlives a scroll in Jetpack Compose,
       // so a cached read still shows the rows from before the scroll.
       const [{ xml }, size] = await Promise.all([
-        devtools.getHierarchy({ clearCache: true }),
-        devtools.getScreenSize(),
+        devtools.getHierarchy({ ...readOptions, clearCache: true }),
+        devtools.getScreenSize({ overlap: readOptions.overlap }),
       ]);
       const capture = (x: string): Capture => ({
         tree: parseUiAutomatorDump(x, size.width, size.height),
@@ -77,11 +90,18 @@ export async function describeAndroid(
       });
       const read = await awaitWebViewPublished(
         capture(xml),
-        async () => capture((await devtools.getHierarchy({ clearCache: true })).xml),
+        async () =>
+          capture((await devtools.getHierarchy({ ...readOptions, clearCache: true })).xml),
         size,
         readTab
       );
-      return withTabHint(read, "android-devtools", hint);
+      rememberAndroidTree(serial, read.tree);
+      return {
+        ...withTabHint(read, "android-devtools", hint),
+        windowBounds: windowBoundsOf(xml),
+        loading: LOADING_INDICATOR.test(xml),
+        awaitsKeyboard: FOCUSED_TEXT_FIELD.test(xml) && !KEYBOARD_WINDOW.test(xml),
+      };
     } catch (serviceErr) {
       if (isApksimServiceFailure(serviceErr)) throw serviceErr;
       // Debug level: the legacy path below is expected to recover, so this

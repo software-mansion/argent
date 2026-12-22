@@ -52,6 +52,7 @@ export { fetchDeviceUsage, readDeviceUsageReport } from "./device-usage.js";
 export {
   CALLER_DEADLINE_HEADER,
   REUSE_SETTLED_TREE_HEADER,
+  AFTER_ACTION_HEADER,
   COMPACT_TREE_HEADER,
   SESSION_HEADER,
   canonicalToolId,

@@ -6,6 +6,7 @@ import { Server } from "@modelcontextprotocol/sdk/server";
 import {
   SESSION_HEADER,
   REUSE_SETTLED_TREE_HEADER,
+  AFTER_ACTION_HEADER,
   COMPACT_TREE_HEADER,
   canonicalToolId,
   assertPrivateArgentHome,
@@ -201,7 +202,7 @@ export async function startMcpServer(options: StartMcpServerOptions): Promise<vo
   });
 
   const callForCapture: CaptureToolCall = async (name, args, signal) =>
-    (await callTool(name, args, { signal })).result;
+    (await callTool(name, args, { signal, headers: { [AFTER_ACTION_HEADER]: "1" } })).result;
 
   async function logReadiness(toolName: string, settled: ScreenSettledResult): Promise<void> {
     if (!settled.readiness) return;

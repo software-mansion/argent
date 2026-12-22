@@ -82,6 +82,13 @@ export const SESSION_HEADER = "x-argent-session";
 export const REUSE_SETTLED_TREE_HEADER = "x-argent-reuse-settled-tree";
 
 /**
+ * Request header set to `1` on the calls that capture the screen after an
+ * action. `await-screen-idle` may then outlast `timeoutMs` on an Android page
+ * that still moves.
+ */
+export const AFTER_ACTION_HEADER = "x-argent-after-action";
+
+/**
  * Request header set to `1` by a caller that shows the tree to an agent:
  * `describe` adds `compact`, the same tree in fewer characters.
  */
@@ -278,6 +285,8 @@ export interface InvokeToolOptions {
    * `await-screen-idle` just settled on.
    */
   reuseSettledTree?: boolean;
+  /** True when the call came over HTTP with `x-argent-after-action: 1`. */
+  afterAction?: boolean;
   /** True when the call came over HTTP with `x-argent-compact-tree: 1`. */
   compactTree?: boolean;
   /**

@@ -528,6 +528,14 @@ Except on Windows, a tool-server that cannot use the folder writes a message abo
 
 `await-screen-idle` reads the element tree every 50 ms, and every 200 ms on an Apple TV simulator. The screen is settled when the tree stays the same for `minStableMs` (250 ms by default).
 
+On Android, it reads the tree every 100 ms, and a screen must hold still for longer:
+
+- 400 ms when all windows are in their final position.
+- 600 ms when a window can still be moving.
+- 1 second when the screen is the same as before the wait, or a text field has focus and the keyboard is not on the screen.
+
+When the timeout ends, 250 ms is enough for a changed screen with all windows in their final position. A larger `minStableMs` replaces these times. With `minStableMs: 0`, the first tree with content settles the wait. The screen does not settle while a progress indicator is on it.
+
 On Android, when the screen does not settle, `unchangedMs` in the result tells for how long the last tree stayed the same. The result does not have this field while a progress indicator is on the screen.
 
 On an Apple TV simulator, `await-screen-idle` checks focus during keyboard transitions. tvOS can still report the old control after the keyboard opens or closes.
@@ -720,6 +728,7 @@ Through the MCP server and `argent run` with `--capture`, an interaction tool an
 Enable the `always-auto-screenshot` flag to capture an automatic screenshot after every MCP interaction tool. These limits apply:
 
 - After `run-sequence`, Argent waits at most 1.5 seconds for the screen to stop changing, as after a tap.
+- On Android, when most of the page still moves at the end of that wait, for example in a list that scrolls, Argent waits up to 2.5 more seconds for it to stop. When the page does not stop, the next actions on that page do not get this extra time. A direct call to `await-screen-idle` always keeps to its `timeoutMs`.
 - Argent waits at most 15 seconds for the screenshot and the element tree together. If a capture takes longer, the result does not include it.
 - Argent does not send a capture call again after a timeout.
 

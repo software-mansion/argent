@@ -10,7 +10,8 @@ import type {
 import { chromiumCdpRef, type ChromiumCdpApi } from "../../blueprints/chromium-cdp";
 import { resolveDevice, harmonyConnectKey } from "../../utils/device-info";
 import { isTvOsSimulator } from "../../utils/ios-devices";
-import { adbShell, isAndroidTv } from "../../utils/adb";
+import { isAndroidTv } from "../../utils/adb";
+import { readAndroidWindowFrames } from "../../utils/android-window-frames";
 import { assertSupported } from "../../utils/capability";
 import { ensureDeps } from "../../utils/check-deps";
 import { pollDescribeTree } from "../../utils/poll-describe-tree";
@@ -31,6 +32,8 @@ import { resolveTvApi } from "../tv/tv-service";
 import type { TvControlApi } from "../../blueprints/tv-control-types";
 import { pollHarmonyTree, harmonyRequires } from "../describe/platforms/harmony";
 import { describeMacosForJudging } from "../flows/flow-macos-tree";
+import { settleAndroid } from "./android-settle";
+import { lastAndroidTree } from "../describe/platforms/android/last-tree";
 
 const AWAIT_SCREEN_IDLE_TOOL_ID = "await-screen-idle";
 
@@ -125,12 +128,7 @@ function unsettledNote(
 // from the tap until the app draws its first frame. It holds no accessibility
 // nodes, so the tree under it can look settled: the launcher, or nothing.
 async function splashScreenShowing(serial: string): Promise<boolean> {
-  try {
-    const windows = await adbShell(serial, "dumpsys window visible", { timeoutMs: 2000 });
-    return windows.includes("Splash Screen ");
-  } catch {
-    return false;
-  }
+  return (await readAndroidWindowFrames(serial))?.splash === true;
 }
 
 const zodSchema = z
@@ -285,42 +283,68 @@ Returns { settled, waitedMs, polls, launching?, unchangedMs?, note? }. If that i
         return data;
       };
 
-      const poll = await pollDescribeTree<true>({
-        fetchTree: timedReadScreen,
-        timeoutMs: params.timeoutMs ?? DEFAULT_TIMEOUT_MS,
-        pollIntervalMs,
-        signal: ctx?.signal,
-        onSample: (data, nowMs) => {
-          lastReadAt = nowMs;
-          // An empty tree (blank/loading, or a degraded AX read) is not settled.
-          if (data.tree.children.length === 0) {
-            stableSignature = undefined;
-            stableSince = 0;
-            return { done: false };
-          }
-          // The window starts when the read that showed the tree came back: a
-          // slow read may show a screen that appeared at its end.
-          const signature = treeSignature(data.tree);
-          if (signature !== stableSignature) {
-            stableSignature = signature;
-            stableSince = nowMs;
-            if (minStableMs === 0) return { done: true, result: true };
-          }
-          const requiredMs =
-            tvApi && !hasTvCursor(data)
-              ? Math.max(minStableMs, TV_NO_CURSOR_STABLE_MS)
-              : minStableMs;
-          if (nowMs - stableSince >= requiredMs) return { done: true, result: true };
-          // Read again after the poll interval, or when the window ends if that
-          // is sooner. A read sent when the window ends comes back after it, so
-          // it confirms a static screen, and reads inside the window are never
-          // more than one poll interval apart.
-          return {
-            done: false,
-            waitMs: Math.min(stableSince + requiredMs - nowMs, pollIntervalMs),
-          };
-        },
-      });
+      const pollTree = () =>
+        pollDescribeTree<true>({
+          fetchTree: timedReadScreen,
+          timeoutMs: params.timeoutMs ?? DEFAULT_TIMEOUT_MS,
+          pollIntervalMs,
+          signal: ctx?.signal,
+          onSample: (data, nowMs) => {
+            lastReadAt = nowMs;
+            // An empty tree (blank/loading, or a degraded AX read) is not settled.
+            if (data.tree.children.length === 0) {
+              stableSignature = undefined;
+              stableSince = 0;
+              return { done: false };
+            }
+            // The window starts when the read that showed the tree came back: a
+            // slow read may show a screen that appeared at its end.
+            const signature = treeSignature(data.tree);
+            if (signature !== stableSignature) {
+              stableSignature = signature;
+              stableSince = nowMs;
+              if (minStableMs === 0) return { done: true, result: true };
+            }
+            const requiredMs =
+              tvApi && !hasTvCursor(data)
+                ? Math.max(minStableMs, TV_NO_CURSOR_STABLE_MS)
+                : minStableMs;
+            if (nowMs - stableSince >= requiredMs) return { done: true, result: true };
+            // Read again after the poll interval, or when the window ends if that
+            // is sooner. A read sent when the window ends comes back after it, so
+            // it confirms a static screen, and reads inside the window are never
+            // more than one poll interval apart.
+            return {
+              done: false,
+              waitMs: Math.min(stableSince + requiredMs - nowMs, pollIntervalMs),
+            };
+          },
+        });
+
+      const settleAndroidScreen = async () => {
+        const before = lastAndroidTree(device.id);
+        const result = await settleAndroid({
+          registry,
+          serial: device.id,
+          timeoutMs: params.timeoutMs ?? DEFAULT_TIMEOUT_MS,
+          minStableMs,
+          signal: ctx?.signal,
+          mayOutlastTimeout: ctx?.afterAction === true,
+          before: before && treeSignature(before),
+          signatureOf: (data) => treeSignature(data.tree),
+          beforeRead: () => {
+            lastToken = currentMutationToken(device.id);
+          },
+        });
+        lastReadAt = result.lastReadAt;
+        slowestReadMs = result.slowestReadMs;
+        stableSignature = result.signature;
+        stableSince = result.changedAt;
+        return result;
+      };
+      const poll = await (device.platform === "android" && !androidIsTv
+        ? settleAndroidScreen()
+        : pollTree());
 
       const settled = poll.result === true;
       // Hand off the freshly settled tree so an immediate `describe` (such as
