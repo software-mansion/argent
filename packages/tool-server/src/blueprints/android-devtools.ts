@@ -20,6 +20,7 @@ import { apksimDevtoolsInstance, isApksim, isApksimDeviceChanged } from "../util
 import {
   connectAndroidDevtoolsClient,
   type AndroidDevtoolsClient,
+  type AndroidDevtoolsRequestOptions,
 } from "../utils/android-devtools-client";
 
 export const ANDROID_DEVTOOLS_NAMESPACE = "AndroidDevtools";
@@ -41,7 +42,7 @@ export function androidDevtoolsRef(device: DeviceInfo): {
   };
 }
 
-export interface GetHierarchyOptions {
+export interface GetHierarchyOptions extends AndroidDevtoolsRequestOptions {
   waitForIdleMs?: number;
   maxDepth?: number;
   maxNodes?: number;
@@ -93,7 +94,9 @@ export interface SetTextResult {
 export interface AndroidDevtoolsApi {
   isReady(): boolean;
   getHierarchy(options?: GetHierarchyOptions): Promise<HierarchyResult>;
-  getScreenSize(): Promise<{ width: number; height: number; rotation: number }>;
+  getScreenSize(
+    opts?: AndroidDevtoolsRequestOptions
+  ): Promise<{ width: number; height: number; rotation: number }>;
   ping(): Promise<{ ok: boolean; idleMs: number; protocol: string }>;
   /**
    * Set the input-focused node's text ("" clears it) with ACTION_SET_TEXT,
@@ -625,10 +628,11 @@ export const androidDevtoolsBlueprint: ServiceBlueprint<AndroidDevtoolsApi, Devi
     const send = async <T>(
       current: AndroidDevtoolsClient,
       method: string,
-      params?: Record<string, unknown>
+      params?: Record<string, unknown>,
+      options?: AndroidDevtoolsRequestOptions
     ): Promise<T> => {
       try {
-        return await current.request<T>(method, params);
+        return await current.request<T>(method, params, options);
       } catch (err) {
         // The helper answers `ping` with UiAutomation unregistered (#1442) and
         // then fails every read. Before reconnecting, the 60 s close was what
@@ -672,8 +676,11 @@ export const androidDevtoolsBlueprint: ServiceBlueprint<AndroidDevtoolsApi, Devi
     };
     armIdleRelease();
 
-    const request = <T>(method: string, params?: Record<string, unknown>): Promise<T> =>
-      tracked(async () => send<T>(await connected(), method, params));
+    const request = <T>(
+      method: string,
+      params?: Record<string, unknown>,
+      options?: AndroidDevtoolsRequestOptions
+    ): Promise<T> => tracked(async () => send<T>(await connected(), method, params, options));
 
     const sendSetText = async (
       text: string,
@@ -720,16 +727,24 @@ export const androidDevtoolsBlueprint: ServiceBlueprint<AndroidDevtoolsApi, Devi
     const api: AndroidDevtoolsApi = {
       isReady: () => ready && !disposed,
       getHierarchy(getOpts: GetHierarchyOptions = {}) {
-        return request<HierarchyResult>("getHierarchy", {
-          waitForIdleMs: getOpts.waitForIdleMs ?? 500,
-          maxDepth: getOpts.maxDepth ?? 128,
-          maxNodes: getOpts.maxNodes ?? 5000,
-          clearCache: getOpts.clearCache ?? false,
-          hitData: getOpts.hitData ?? false,
-        });
+        return request<HierarchyResult>(
+          "getHierarchy",
+          {
+            waitForIdleMs: getOpts.waitForIdleMs ?? 500,
+            maxDepth: getOpts.maxDepth ?? 128,
+            maxNodes: getOpts.maxNodes ?? 5000,
+            clearCache: getOpts.clearCache ?? false,
+            hitData: getOpts.hitData ?? false,
+          },
+          { overlap: getOpts.overlap }
+        );
       },
-      getScreenSize() {
-        return request<{ width: number; height: number; rotation: number }>("getScreenSize");
+      getScreenSize(sizeOpts: AndroidDevtoolsRequestOptions = {}) {
+        return request<{ width: number; height: number; rotation: number }>(
+          "getScreenSize",
+          undefined,
+          sizeOpts
+        );
       },
       ping() {
         return request<{ ok: boolean; idleMs: number; protocol: string }>("ping");

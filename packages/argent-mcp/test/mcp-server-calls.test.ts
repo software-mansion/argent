@@ -440,6 +440,7 @@ describe("startMcpServer tool calls", () => {
       udid: "emulator-5554",
       timeoutMs: getAutoScreenshotDelayMs("gesture-tap"),
     });
+    expect(toolCalls()[1]!.headers["x-argent-after-action"]).toBe("1");
 
     const described = await client.callTool({
       name: "describe",

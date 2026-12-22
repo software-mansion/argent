@@ -5,8 +5,17 @@ import { attachNdjsonReader, reportDroppedFrameToStderr } from "./ndjson-socket"
 /** Newline-delimited JSON socket client for the android-devtools helper. */
 
 export interface AndroidDevtoolsClient {
-  request<T = unknown>(method: string, params?: Record<string, unknown>): Promise<T>;
+  request<T = unknown>(
+    method: string,
+    params?: Record<string, unknown>,
+    options?: AndroidDevtoolsRequestOptions
+  ): Promise<T>;
   close(): void;
+}
+
+export interface AndroidDevtoolsRequestOptions {
+  /** Send at once instead of after the previous answer. The helper still runs one request at a time. */
+  overlap?: boolean;
 }
 
 interface PendingRequest {
@@ -100,7 +109,11 @@ export function connectAndroidDevtoolsClient(
       socket.on("close", () => cleanup());
 
       resolve({
-        request<T>(method: string, params: Record<string, unknown> = {}): Promise<T> {
+        request<T>(
+          method: string,
+          params: Record<string, unknown> = {},
+          options: AndroidDevtoolsRequestOptions = {}
+        ): Promise<T> {
           const send = (): Promise<T> => {
             if (closed) {
               return Promise.reject(
@@ -147,7 +160,7 @@ export function connectAndroidDevtoolsClient(
           };
           // Swallow the chain pointer's rejection so one failure doesn't
           // poison subsequent requests.
-          const result = chain.then(send, send);
+          const result = options.overlap ? send() : chain.then(send, send);
           chain = result.catch(() => undefined);
           return result;
         },

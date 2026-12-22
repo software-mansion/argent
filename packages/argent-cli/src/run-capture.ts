@@ -5,6 +5,7 @@ import {
   CAPTURE_TIMEOUT_MS,
   PROFILING_CAPTURE_SKIPPED_NOTE,
   REUSE_SETTLED_TREE_HEADER,
+  AFTER_ACTION_HEADER,
   SECRET_CAPTURE_SKIPPED_NOTE,
   artifactDir,
   awaitScreenSettled,
@@ -55,7 +56,8 @@ export async function captureAfterAction(
   if (containsSecretPlaceholder(payload)) return { lines: [], note: SECRET_CAPTURE_SKIPPED_NOTE };
 
   const call: CaptureToolCall = async (name, args, s) =>
-    (await client.callTool(name, args, { signal: s })).data;
+    (await client.callTool(name, args, { signal: s, headers: { [AFTER_ACTION_HEADER]: "1" } }))
+      .data;
 
   if (profiling) {
     await awaitScreenSettled(call, udid, toolName, NEVER_ABORTED, CAPTURE_TIMEOUT_MS);

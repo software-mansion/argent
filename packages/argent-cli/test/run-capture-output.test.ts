@@ -101,6 +101,8 @@ describe("argent run after an interaction tool", () => {
       expect(logs).toEqual([JSON.stringify({ tapped: true }, null, 2)]);
       expect(errs).toContain("Screen after action: /tmp/after.png");
       expect(errs).toContain("button Done (0.1,0.2,0.3,0.1)");
+      const settle = client.callTool.mock.calls.find(([name]) => name === "await-screen-idle");
+      expect(settle![2].headers).toEqual({ "x-argent-after-action": "1" });
     }
   );
 
