@@ -241,6 +241,18 @@ export const CONFIG_SCHEMA: readonly ConfigDefinition[] = [
     example: '{"platformName":"Android","appium:automationName":"UiAutomator2"}',
   },
   {
+    key: "browserstack.capabilities",
+    description:
+      "Capabilities sent with every `webdriver:browserstack` session, such as `platformName`, " +
+      "`appium:deviceName`, and `appium:platformVersion`. The capabilities `boot-device` passes " +
+      "win key by key, also inside `bstack:options`.",
+    scopes: ["project", "global"],
+    parse: asPlainObject,
+    expected: "a JSON object",
+    merge: "prioritize-local",
+    example: '{"platformName":"Android","appium:deviceName":"Google Pixel 8"}',
+  },
+  {
     key: "recordings.directory",
     description:
       "Directory where finished screen recordings (mp4) are saved on the client host. " +
