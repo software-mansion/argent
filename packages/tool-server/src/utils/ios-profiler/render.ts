@@ -43,6 +43,19 @@ export function longestHangIndex(hangs: UiHang[]): number {
   return hangs.findIndex((hang) => hang.durationMs === longestMs);
 }
 
+function fileOnlyDetail({ bottlenecks }: ProfilerPayload): string {
+  const hangs = bottlenecks.filter((b): b is UiHang => b.type === "ui_hang");
+  const details: string[] = [];
+  if (bottlenecks.some((b) => b.type === "cpu_hotspot")) {
+    details.push("the call chains and active times of each hotspot");
+  }
+  if (hangs.length > 0) details.push("the call chains and details of each hang");
+  if (hangs.some((hang) => hang.toolingLabels)) {
+    details.push("which hang functions belong to Argent or Instruments");
+  }
+  return new Intl.ListFormat("en").format(details);
+}
+
 function likelyCauseNote(hang: UiHang): string {
   if (hang.hangThreadFunction) {
     return ` Likely caused by: \`${hangFunctionName(hang, hang.hangThreadFunction)}\`.`;
@@ -189,7 +202,7 @@ export async function renderNativeProfilerReport(
   const detailNote =
     summary === fullReport
       ? ""
-      : " For call chains and hang details, use the Read tool on the `reportFile` path in this result.";
+      : ` Use the Read tool on the \`reportFile\` path in this result for ${fileOnlyDetail(payload)}.`;
   const report =
     summary +
     `\n\n> Full report saved: ${bottlenecksTotal} bottleneck(s) total, ${shownSummary}.${detailNote}`;

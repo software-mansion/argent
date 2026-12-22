@@ -45,7 +45,7 @@ export function correlateHangsWithCpu(
     }
 
     const chainCounts = new Map<string, { chain: string[]; count: number }>();
-    // Only the report shows the labels: profiler-stack-query matches the plain names.
+    // Kept apart from the names: profiler-stack-query matches the plain names.
     const toolingLabels: Record<string, string> = {};
 
     for (const sample of windowSamples) {

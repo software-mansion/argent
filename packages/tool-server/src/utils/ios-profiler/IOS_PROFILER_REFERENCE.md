@@ -186,7 +186,7 @@ RawLeak   = { objectType, sizeBytes, responsibleFrame, responsibleLibrary, count
 6. **Suggested Improvements** — a one-liner per finding with a templated remediation hint.
 7. **Next Steps** — concrete `profiler-stack-query` invocations the agent can chain into. The `hang_stacks` one has the `hang_index` of the longest hang.
 
-The full report is written to `<trace>-report.md`. The inline report then lists every finding without call chains or hang details. With no report file (a session reopened with `profiler-load`, or a failed write), the inline report has call chains for the top 5 hotspots and top 3 hangs.
+The full report is written to `<trace>-report.md`. The inline report then lists every finding without call chains, hotspot active times or hang details, and its closing note names what only the file has. With no report file (a session reopened with `profiler-load`, or a failed write), the inline report has call chains for the top 5 hotspots and top 3 hangs.
 
 With no findings, the report is a short all clear instead. Without leak data it keeps the header warning and says only that no CPU hotspots or UI hangs were detected.
 
@@ -196,12 +196,12 @@ With no findings, the report is a short all clear instead. Without leak data it 
 
 Reads the cached `parsedData` on the session — no XML re-parse. Modes:
 
-| Mode               | Inputs                        | What you get                                                                                                                                                                   |
-| ------------------ | ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `hang_stacks`      | `hang_index`                  | The hang's suspected functions, app call chains during the hang, plus all unique stacks across CPU samples whose dominant function matches a suspect.                          |
-| `function_callers` | `function_name`               | Frames immediately above (callers) and below (callees) the named frame across all samples, ranked by frequency. Effectively a poor-man's call graph for a hot native function. |
-| `thread_breakdown` | optional `thread` filter      | Per-thread weight (ms/%) and sample count. With a filter, also lists hotspots on that thread.                                                                                  |
-| `leak_stacks`      | optional `object_type` filter | Filtered, sorted memory leak table, or a note that no leak data was recorded.                                                                                                  |
+| Mode               | Inputs                        | What you get                                                                                                                                                                                                     |
+| ------------------ | ----------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `hang_stacks`      | `hang_index`                  | The hang's suspected functions (labeled when Argent's or Instruments' library holds them), app call chains during the hang, plus all unique stacks across CPU samples whose dominant function matches a suspect. |
+| `function_callers` | `function_name`               | Frames immediately above (callers) and below (callees) the named frame across all samples, ranked by frequency. Effectively a poor-man's call graph for a hot native function.                                   |
+| `thread_breakdown` | optional `thread` filter      | Per-thread weight (ms/%) and sample count. With a filter, also lists hotspots on that thread.                                                                                                                    |
+| `leak_stacks`      | optional `object_type` filter | Filtered, sorted memory leak table, or a note that no leak data was recorded.                                                                                                                                    |
 
 Top-N is configurable (default 15).
 
