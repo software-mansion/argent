@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import supertest from "supertest";
-import { REUSE_SETTLED_TREE_HEADER, Registry } from "@argent/registry";
+import { COMPACT_TREE_HEADER, REUSE_SETTLED_TREE_HEADER, Registry } from "@argent/registry";
 import type { DescribeTreeData } from "../src/tools/describe/contract";
 import {
   SETTLED_TREE_TTL_MS,
@@ -254,6 +254,28 @@ describe("settled-tree-cache HTTP wiring", () => {
       expect(describeIosMock).toHaveBeenCalledTimes(5);
     } finally {
       nowSpy.mockRestore();
+      handle.dispose();
+    }
+  });
+
+  it("adds the compact tree only for a caller that asks for it, and never to a raw one", async () => {
+    const handle = setupApp();
+    const describeWith = (headers: Record<string, string>, params = {}) =>
+      supertest(handle.app)
+        .post("/tools/describe")
+        .set(headers)
+        .send({ udid: SIM_UDID, ...params });
+    try {
+      const plain = await describeWith({});
+      expect(plain.body.data).not.toHaveProperty("compact");
+
+      const asked = await describeWith({ [COMPACT_TREE_HEADER]: "1" });
+      expect(asked.body.data.description).toBe(plain.body.data.description);
+      expect(asked.body.data.compact).toMatch(/^button "LiveButton"/i);
+
+      const raw = await describeWith({ [COMPACT_TREE_HEADER]: "1" }, { raw: true });
+      expect(raw.body.data).not.toHaveProperty("compact");
+    } finally {
       handle.dispose();
     }
   });

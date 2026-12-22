@@ -6,6 +6,7 @@ import { Server } from "@modelcontextprotocol/sdk/server";
 import {
   SESSION_HEADER,
   REUSE_SETTLED_TREE_HEADER,
+  COMPACT_TREE_HEADER,
   canonicalToolId,
   assertPrivateArgentHome,
   ensureToolsServer,
@@ -22,6 +23,7 @@ import {
   isVisualActionTool,
   evaluateAdaptiveScreenshot,
   describedTree,
+  compactDescribedTree,
   awaitScreenSettled,
   captureSettledScreen,
   AUTO_DESCRIBE_HEADER,
@@ -60,6 +62,8 @@ import { listDevicesText } from "./list-devices-text.js";
 import { nativeNetworkLogsText } from "./native-network-logs-text.js";
 import { debuggerLogRegistryText } from "./debugger-log-registry-text.js";
 import { getSkillText } from "./get-skill-text.js";
+import { actionReceipt } from "./action-receipt.js";
+import { describeText } from "./describe-text.js";
 import { showsSchemaKeywords } from "./keyword-facts.js";
 import { SERVER_INSTRUCTIONS } from "./instructions.js";
 import { getInstalledVersion } from "./installed-version.js";
@@ -87,6 +91,10 @@ export interface StartMcpServerOptions {
   transport?: Transport;
   /** Cap of the post-action capture. Defaults to CAPTURE_TIMEOUT_MS; a test passes a short one. */
   captureTimeoutMs?: number;
+}
+
+function readSteadyTree(describeResult: unknown): boolean {
+  return (describeResult as { steady?: unknown } | undefined)?.steady === true;
 }
 
 export async function startMcpServer(options: StartMcpServerOptions): Promise<void> {
@@ -280,16 +288,16 @@ export async function startMcpServer(options: StartMcpServerOptions): Promise<vo
   ): Promise<ContentBlock[]> {
     const t1 = Date.now();
     try {
-      const d = await callTool(
+      const { result } = await callTool(
         "describe",
         { udid },
-        { signal, headers: { [REUSE_SETTLED_TREE_HEADER]: "1" } }
+        { signal, headers: { [REUSE_SETTLED_TREE_HEADER]: "1", [COMPACT_TREE_HEADER]: "1" } }
       );
-      const tree = describedTree(d.result);
+      const tree = compactDescribedTree(result);
       const shown = tree === undefined ? undefined : trees.afterAction(udid, tree, toolName);
       onOutcome?.({
-        describeResult: d.result,
-        treeText: tree,
+        describeResult: result,
+        treeText: describedTree(result),
         unchangedFromPrevious: shown?.unchangedFromPrevious ?? false,
       });
       await spyLog({
@@ -384,7 +392,7 @@ export async function startMcpServer(options: StartMcpServerOptions): Promise<vo
       const { result, outputHint, note, profiling, failure } = await callTool(
         params.name,
         params.arguments,
-        { signal: callSignal }
+        { signal: callSignal, headers: { [COMPACT_TREE_HEADER]: "1" } }
       );
 
       await spyLog({
@@ -415,7 +423,9 @@ export async function startMcpServer(options: StartMcpServerOptions): Promise<vo
               ? debuggerLogRegistryText(result)
               : toolId === "get-skill"
                 ? getSkillText(result)
-                : undefined;
+                : toolId === "describe"
+                  ? describeText(result)
+                  : actionReceipt(toolId, result, params.arguments);
       let content: ContentBlock[];
       if (compactText !== undefined) {
         content = [{ type: "text" as const, text: escapeControlChars(compactText) }];
@@ -456,7 +466,7 @@ export async function startMcpServer(options: StartMcpServerOptions): Promise<vo
         // with it. The id lets a later note name it. Raw describes are skipped
         // so the next pruned auto-describe stays diffed against the last pruned
         // tree instead of emitting spurious removals for pruned lines.
-        const tree = describedTree(result);
+        const tree = compactDescribedTree(result);
         if (tree !== undefined) {
           treeUdid = udid;
           const id = trees.sent(udid, tree, "describe");
@@ -528,7 +538,7 @@ export async function startMcpServer(options: StartMcpServerOptions): Promise<vo
                   toolName: params.name,
                   args: params.arguments,
                   alwaysFlag: alwaysAutoScreenshotOn,
-                  settled: settledOutcome,
+                  settled: settledOutcome || readSteadyTree(treeOutcome?.describeResult),
                   treeEnabled: wantTree,
                   describeResult: treeOutcome?.describeResult,
                   treeText: treeOutcome?.treeText,

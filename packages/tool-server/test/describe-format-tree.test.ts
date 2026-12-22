@@ -2010,6 +2010,79 @@ describe("formatDescribeTree", () => {
       expect(compact.filter((l) => / id="[^a-zA-Z]/.test(l))).toHaveLength(32);
     });
   });
+
+  describe("compact tree", () => {
+    const frame = { x: 0.1, y: 0.2, width: 0.4, height: 0.05 };
+    const screen = (...children: DescribeNode[]): DescribeNode => ({
+      role: "Screen",
+      frame: { x: 0, y: 0, width: 1, height: 1 },
+      children,
+    });
+    const compact = (root: DescribeNode) =>
+      formatDescribeTree(root, { source: "android-devtools", compact: true });
+
+    it("puts one element on a line, with its tap point and no lead line", () => {
+      const row: DescribeNode = {
+        role: "LinearLayout",
+        label: "Battery / 80%",
+        clickable: true,
+        frame,
+        children: [
+          leaf({ role: "TextView", label: "Battery", frame }),
+          leaf({ role: "TextView", label: "80%", frame }),
+        ],
+      };
+
+      expect(compact(screen(row))).toBe('"Battery / 80%" @(0.3,0.225)');
+    });
+
+    it("keeps a repeated text that carries state or its own id", () => {
+      const row: DescribeNode = {
+        role: "LinearLayout",
+        label: "Wi-Fi / On",
+        clickable: true,
+        frame,
+        children: [
+          leaf({ role: "TextView", label: "Wi-Fi", identifier: "com.example:id/title", frame }),
+          leaf({ role: "TextView", label: "On", selected: true, frame }),
+        ],
+      };
+
+      const out = compact(screen(row));
+      expect(out).toContain('text "Wi-Fi" id="title"');
+      expect(out).toMatch(/text "On" \[.*selected.*\]/);
+    });
+
+    it("keeps the state, value, and long press an agent acts on", () => {
+      const out = compact(
+        screen(
+          leaf({ role: "Switch", label: "Wi-Fi", clickable: true, checked: true, frame }),
+          leaf({ role: "EditText", label: "Name", value: "Ada", focused: true, frame }),
+          leaf({ role: "TextView", label: "Photo", clickable: true, longClickable: true, frame }),
+          leaf({ role: "Button", label: "Save", clickable: true, disabled: true, frame })
+        )
+      );
+
+      expect(out).toMatch(/Switch "Wi-Fi" \[.*checked.*\]/);
+      expect(out).toMatch(/EditText "Name" value="Ada" \[.*focused.*\]/);
+      expect(out).toMatch(/"Photo" \[long-clickable\]/);
+      expect(out).toMatch(/Button "Save" \[.*disabled.*\]/);
+    });
+
+    it("keeps an unlabeled tap target, with its role", () => {
+      const out = compact(screen(leaf({ role: "ImageView", clickable: true, frame })));
+      expect(out).toContain("ImageView [clickable] @(0.3,0.225)");
+    });
+
+    it("keeps the lead lines of a Mac app, whose coordinates differ", () => {
+      const out = formatDescribeTree(screen(leaf({ role: "AXButton", label: "Save", frame })), {
+        source: "macos-devtools",
+        compact: true,
+      });
+      expect(out).toContain("app window");
+      expect(out).toContain("Mouse only");
+    });
+  });
 });
 
 describe("formatDescribeTree with an Android software keyboard", () => {

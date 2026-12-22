@@ -82,6 +82,12 @@ export const SESSION_HEADER = "x-argent-session";
 export const REUSE_SETTLED_TREE_HEADER = "x-argent-reuse-settled-tree";
 
 /**
+ * Request header set to `1` by a caller that shows the tree to an agent:
+ * `describe` adds `compact`, the same tree in fewer characters.
+ */
+export const COMPACT_TREE_HEADER = "x-argent-compact-tree";
+
+/**
  * UI element roles representing opaque graphical surfaces whose contents are not
  * exposed in the accessibility tree (shared by the `describe` formatter and the
  * adaptive post-action screenshot evaluator).
@@ -272,6 +278,8 @@ export interface InvokeToolOptions {
    * `await-screen-idle` just settled on.
    */
   reuseSettledTree?: boolean;
+  /** True when the call came over HTTP with `x-argent-compact-tree: 1`. */
+  compactTree?: boolean;
   /**
    * Secret values by name from the header `x-argent-client-secrets`, which
    * `{{secret:NAME}}` resolves against ahead of the tool-server's own sources,

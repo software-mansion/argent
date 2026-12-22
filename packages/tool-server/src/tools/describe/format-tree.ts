@@ -178,7 +178,7 @@ function formatAttr(name: string, value: string | undefined): string {
 /** Sources whose platform cannot long-press, so `long-clickable` would be a dead end. */
 const NO_LONG_PRESS_SOURCES: ReadonlySet<DescribeSource> = new Set(["harmony-uitest"]);
 
-function formatFlags(n: DescribeNode, source: DescribeSource): string {
+function flagsOf(n: DescribeNode, source: DescribeSource): string[] {
   const flags: string[] = [];
   if (n.clickable) flags.push("clickable");
   if (n.longClickable && !NO_LONG_PRESS_SOURCES.has(source)) flags.push("long-clickable");
@@ -194,6 +194,10 @@ function formatFlags(n: DescribeNode, source: DescribeSource): string {
   if (typeof n.scrollHidden === "number" && n.scrollHidden > 0) {
     flags.push(`scrollHidden=${n.scrollHidden}`);
   }
+  return flags;
+}
+
+function formatFlags(flags: readonly string[]): string {
   return flags.length === 0 ? "" : ` [${flags.join(",")}]`;
 }
 
@@ -271,10 +275,73 @@ function formatLine(
   const valuePart = formatAttr("value", dedupedValue);
   const idPart = formatAttr("id", n.identifier);
   const hintPart = formatAttr("hint", dedupedHint);
-  const flagPart = formatFlags(n, source);
+  const flagPart = formatFlags(flagsOf(n, source));
   const annotations = `${labelPart}${valuePart}${idPart}${hintPart}${flagPart}`.trim();
   const annotated = annotations ? ` ${annotations}` : "";
   return `${pad}${n.role}${annotated} ${fmtLocation(n, fullFrame)}`;
+}
+
+// Views that only lay out others. With a tap handler, their label says it all.
+const PLAIN_ROLE_RE =
+  /^(LinearLayout|LinearLayoutCompat|FrameLayout|RelativeLayout|ConstraintLayout|ViewGroup|View|ComposeView|div|span|li)$/;
+const TEXT_ROLE_RE = /^(StaticText|TextView|text)$/;
+const TAPPABLE_ROLE_RE = /button|textfield|edittext|input|switch|toggle|check|radio|link/i;
+const TAP_FLAGS = new Set(["clickable", "long-clickable"]);
+
+// The release build of an Android app can rename every resource to this.
+const OBFUSCATED_ID = "0_resource_name_obfuscated";
+
+/** A selector matches an Android resource id without its `package:id/` prefix. */
+function compactId(n: DescribeNode): string | undefined {
+  const id = n.identifier?.replace(/^[\w.]+:id\//, "");
+  return id === OBFUSCATED_ID || id === n.label ? undefined : id;
+}
+
+/**
+ * One element of the compact tree: its role, label, state, and tap point. A
+ * labeled line with no role is a plain view that takes a tap.
+ */
+function formatCompactLine(
+  n: DescribeNode,
+  indent: number,
+  source: DescribeSource,
+  fullFrame: boolean
+): string {
+  const role = n.role.replace(/^AX(?=[A-Z])/, "");
+  const isText = TEXT_ROLE_RE.test(role);
+  const isBareTapTarget = Boolean(n.clickable && n.label) && (isText || PLAIN_ROLE_RE.test(role));
+  const impliesTap = isBareTapTarget || TAPPABLE_ROLE_RE.test(role);
+  const flags = flagsOf(n, source).filter(
+    (flag) =>
+      !(impliesTap && flag === "clickable") && !(TAPPABLE_ROLE_RE.test(role) && TAP_FLAGS.has(flag))
+  );
+  const roleName = isText ? "text" : role;
+  const name = [isBareTapTarget ? "" : roleName, formatLabel(n.label)].filter(Boolean).join(" ");
+  const value = n.value !== n.label ? formatAttr("value", n.value) : "";
+  const hint = n.hint !== n.label ? formatAttr("hint", n.hint) : "";
+  const id = formatAttr("id", compactId(n));
+  return `${"  ".repeat(indent)}${name}${value}${id}${hint}${formatFlags(flags)} ${fmtLocation(n, fullFrame)}`;
+}
+
+/** Whether a child only repeats text its parent's line already shows. */
+function repeatsParent(parent: DescribeNode, child: DescribeNode, source: DescribeSource): boolean {
+  if (!child.label || child.value || child.hint || compactId(child)) return false;
+  if (flagsOf(child, source).length > 0) return false;
+  return (
+    child.label === parent.label || (parent.label?.split(" / ").includes(child.label) ?? false)
+  );
+}
+
+/** Whether a node only wraps others: its line would name a container and nothing else. */
+function isBareWrapper(n: DescribeNode, source: DescribeSource): boolean {
+  return (
+    n.children.length > 0 &&
+    !n.label &&
+    !n.value &&
+    !n.hint &&
+    flagsOf(n, source).length === 0 &&
+    !needsBounds(n)
+  );
 }
 
 // Small normalized tolerance (~2pt on a phone) for iOS cells whose inner
@@ -787,8 +854,9 @@ function renderFlat(
   root: DescribeNode,
   contentRoles: ReadonlySet<string>,
   source: DescribeSource,
-  raw: boolean
+  detail: TreeDetail
 ): string[] {
+  const raw = detail === "raw";
   const sorted = root.children
     .filter((n) => (raw || !isIosScrollBar(n)) && (shouldEmit(n, contentRoles) || hasIosState(n)))
     .slice()
@@ -798,6 +866,11 @@ function renderFlat(
   }
   const kept = pruneFlatDuplicates(sorted);
   const containers = new Set(kept.filter((n) => isFlatContainerGroup(n, kept)));
+  if (detail === "compact") {
+    return collapseSoftwareKeyboard(kept, (n) =>
+      formatCompactLine(n, 0, source, containers.has(n))
+    ).map((line) => line.trimStart());
+  }
   return collapseSoftwareKeyboard(kept, (n) => formatLine(n, 1, source, containers.has(n)));
 }
 
@@ -813,8 +886,10 @@ function renderNested(
   root: DescribeNode,
   contentRoles: ReadonlySet<string>,
   source: DescribeSource,
-  raw: boolean
+  detail: TreeDetail
 ): string[] {
+  const raw = detail === "raw";
+  const compact = detail === "compact";
   const lines: string[] = [];
   const suppressBrowserSurface =
     !raw &&
@@ -822,21 +897,25 @@ function renderNested(
       source === "android-devtools+cdp" ||
       hasPopulatedWebView(root));
   // Iterative DFS so very deep Compose / RN trees can't overflow the stack.
-  // Start at depth 1 so body lines keep their leading two-space indent.
+  // Start at depth 1 so body lines keep their leading two-space indent. The
+  // compact tree has no header to set them apart from.
   type Frame = { node: DescribeNode; depth: number; parent?: DescribeNode };
   const stack: Frame[] = [];
   const keyboardRoots = raw ? [] : root.children.filter((n) => n.inputMethodWindow);
   const keyboard = summarizeAndroidKeyboard(keyboardRoots);
-  if (keyboard) lines.push(keyboard.summary);
+  if (keyboard) lines.push(compact ? keyboard.summary.trimStart() : keyboard.summary);
   const printed = keyboard
     ? [...keyboard.kept, ...root.children.filter((n) => !n.inputMethodWindow)]
     : root.children;
   for (let i = printed.length - 1; i >= 0; i--) {
-    stack.push({ node: printed[i]!, depth: 1 });
+    stack.push({ node: printed[i]!, depth: compact ? 0 : 1 });
   }
   while (stack.length > 0) {
     const { node, depth, parent } = stack.pop()!;
     if (!raw && parent && isRedundantChildImage(parent, node)) {
+      continue;
+    }
+    if (compact && parent && node.children.length === 0 && repeatsParent(parent, node, source)) {
       continue;
     }
     const meaningful =
@@ -845,9 +924,15 @@ function renderNested(
       (node.children.length > 0 &&
         (STRUCTURAL_CONTAINER_ROLES.has(node.role) ||
           Boolean(node.selected || node.disabled || node.hint)));
-    const emit = raw ? shouldEmit(node, contentRoles) || node.children.length > 0 : meaningful;
+    const emit = raw
+      ? shouldEmit(node, contentRoles) || node.children.length > 0
+      : meaningful && !(compact && isBareWrapper(node, source));
     if (emit) {
-      lines.push(formatLine(node, depth, source, raw));
+      lines.push(
+        compact
+          ? formatCompactLine(node, depth, source, false)
+          : formatLine(node, depth, source, raw)
+      );
     }
     const childDepth = emit ? depth + 1 : depth;
     const nextParent = emit ? node : parent;
@@ -858,10 +943,17 @@ function renderNested(
   return lines;
 }
 
+/**
+ * How much the text says: `raw` keeps bare structural wrappers and contained
+ * duplicate child nodes; `compact` drops what repeats or what every tree says.
+ */
+type TreeDetail = "raw" | "full" | "compact";
+
 interface FormatDescribeOptions {
   source: DescribeSource;
-  /** Keep bare structural wrappers and contained duplicate child nodes. */
   raw?: boolean;
+  /** For an agent that has the tool descriptions at hand. */
+  compact?: boolean;
 }
 
 function isDefaultRoot(root: DescribeNode): boolean {
@@ -888,6 +980,7 @@ export function frameLegend(source: DescribeSource): string {
 
 export function formatDescribeTree(root: DescribeNode, opts: FormatDescribeOptions): string {
   const raw = opts.raw === true;
+  const detail: TreeDetail = raw ? "raw" : opts.compact ? "compact" : "full";
   const isMacos = isMacosSource(opts.source);
   // The iOS providers emit a flat list of leaves under a synthetic root; the
   // sources below return a real parent/child tree, whose descendants beyond
@@ -908,8 +1001,12 @@ export function formatDescribeTree(root: DescribeNode, opts: FormatDescribeOptio
       : "flat";
   const isVega = opts.source === "vega-automation";
   const header: string[] = [];
+  const pushLegend = (line: string): void => {
+    // The tool descriptions tell how to read coordinates, except for a Mac app's.
+    if (detail !== "compact" || isMacos) header.push(line);
+  };
   if (isVega) {
-    header.push(
+    pushLegend(
       raw
         ? `Source: ${opts.source} | Mode: ${mode} | Frame: (x,y,w,h) [0,1]`
         : `Source: ${opts.source} | Mode: ${mode} | Coords: @(x,y) center, (x,y,w,h) bounds [0,1]`
@@ -919,7 +1016,7 @@ export function formatDescribeTree(root: DescribeNode, opts: FormatDescribeOptio
     );
   } else if (isMacos) {
     // A Mac app has no touch gestures at all.
-    header.push(
+    pushLegend(
       raw
         ? `Source: ${opts.source} | Mode: ${mode} | ${frameLegend(opts.source)}`
         : `Source: ${opts.source} | Mode: ${mode} | Coords: @(x,y) click, (x,y,w,h) bounds [0,1] app window`
@@ -928,7 +1025,7 @@ export function formatDescribeTree(root: DescribeNode, opts: FormatDescribeOptio
       "Mouse only (gesture-tap / gesture-drag / gesture-scroll / gesture-hover); menu bar via menu-bar."
     );
   } else {
-    header.push(
+    pushLegend(
       raw
         ? `Source: ${opts.source} | Mode: ${mode} | ${frameLegend(opts.source)}`
         : `Source: ${opts.source} | Mode: ${mode} | Coords: @(x,y) tap, (x,y,w,h) bounds [0,1]`
@@ -942,7 +1039,7 @@ export function formatDescribeTree(root: DescribeNode, opts: FormatDescribeOptio
   const contentRoles = isVega ? VEGA_CONTENT_ROLES : CONTENT_ROLES;
   const body =
     mode === "flat"
-      ? renderFlat(root, contentRoles, opts.source, raw)
-      : renderNested(root, contentRoles, opts.source, raw);
+      ? renderFlat(root, contentRoles, opts.source, detail)
+      : renderNested(root, contentRoles, opts.source, detail);
   return [...header, ...body].join("\n").replace(/\n+$/, "\n");
 }

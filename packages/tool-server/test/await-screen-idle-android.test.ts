@@ -1,7 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createAwaitScreenIdleTool } from "../src/tools/await-screen-idle";
+import { createDescribeTool } from "../src/tools/describe";
 import { adbShell } from "../src/utils/adb";
 import { __primeDepCacheForTests, __resetDepCacheForTests } from "../src/utils/check-deps";
+import { resetSettledTreeCache } from "../src/utils/settled-tree-cache";
 
 vi.mock("../src/utils/adb", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../src/utils/adb")>()),
@@ -9,12 +11,19 @@ vi.mock("../src/utils/adb", async (importOriginal) => ({
   adbShell: vi.fn(),
 }));
 
-const screen = vi.hoisted(() => ({ changingReads: 0, reads: 0, labels: [] as string[] }));
+const screen = vi.hoisted(() => ({
+  changingReads: 0,
+  reads: 0,
+  readMs: 0,
+  labels: [] as string[],
+  role: "StaticText",
+}));
 
 vi.mock("../src/tools/describe/platforms/android", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../src/tools/describe/platforms/android")>()),
   describeAndroid: async () => {
     screen.reads++;
+    await new Promise((resolve) => setTimeout(resolve, screen.readMs));
     return {
       source: "uiautomator",
       tree: {
@@ -22,7 +31,7 @@ vi.mock("../src/tools/describe/platforms/android", async (importOriginal) => ({
         frame: { x: 0, y: 0, width: 1, height: 1 },
         children: [
           {
-            role: "StaticText",
+            role: screen.role,
             label:
               screen.labels.shift() ??
               (screen.changingReads > 0 ? `Frame ${screen.changingReads--}` : "Phone"),
@@ -45,7 +54,10 @@ describe("await-screen-idle on Android", () => {
     adbShellMock.mockReset();
     screen.changingReads = 0;
     screen.reads = 0;
+    screen.readMs = 0;
     screen.labels = [];
+    screen.role = "StaticText";
+    resetSettledTreeCache();
   });
 
   it("waits while an app's splash screen shows over a still launcher", async () => {
@@ -107,5 +119,44 @@ describe("await-screen-idle on Android", () => {
     await tool.execute({}, params, { signal: controller.signal } as never);
 
     expect(probesAfterAbort).toBe(0);
+  });
+
+  describe("on a phone that answers one tree read within the wait", () => {
+    const slowParams = { udid: "emulator-5554", timeoutMs: 200 };
+    const readAfterWait = () =>
+      createDescribeTool({} as never).execute({}, { udid: "emulator-5554" }, {
+        reuseSettledTree: true,
+      } as never);
+
+    beforeEach(() => {
+      adbShellMock.mockResolvedValue("");
+      screen.readMs = 120;
+    });
+
+    it("reports how long the tree has held, and the next read tells if it still does", async () => {
+      const wait = await createAwaitScreenIdleTool({} as never).execute({}, slowParams);
+
+      expect(wait.settled).toBe(false);
+      expect(wait.unchangedMs).toBeGreaterThanOrEqual(50);
+      expect(wait.unchangedMs).toBeLessThan(120);
+      expect(await readAfterWait()).toMatchObject({ steady: true });
+    });
+
+    it("does not call a screen steady that changed after the wait", async () => {
+      screen.labels = ["Loading", "Loading"];
+
+      await createAwaitScreenIdleTool({} as never).execute({}, slowParams);
+
+      expect(await readAfterWait()).not.toHaveProperty("steady");
+    });
+
+    it("says nothing about a screen that shows progress", async () => {
+      screen.role = "ProgressBar";
+
+      const wait = await createAwaitScreenIdleTool({} as never).execute({}, slowParams);
+
+      expect(wait).not.toHaveProperty("unchangedMs");
+      expect(await readAfterWait()).not.toHaveProperty("steady");
+    });
   });
 });

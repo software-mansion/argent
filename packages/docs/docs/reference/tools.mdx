@@ -528,6 +528,8 @@ Except on Windows, a tool-server that cannot use the folder writes a message abo
 
 `await-screen-idle` reads the element tree every 50 ms, and every 200 ms on an Apple TV simulator. The screen is settled when the tree stays the same for `minStableMs` (250 ms by default).
 
+On Android, when the screen does not settle, `unchangedMs` in the result tells for how long the last tree stayed the same. The result does not have this field while a progress indicator is on the screen.
+
 On an Apple TV simulator, `await-screen-idle` checks focus during keyboard transitions. tvOS can still report the old control after the keyboard opens or closes.
 
 On Android, `await-screen-idle` does not settle while an app's splash screen is showing, and returns `launching: true`. The screenshot and element tree after an action then wait up to 3 more seconds for the app to draw.
@@ -581,6 +583,15 @@ On a physical iPhone, `describe` includes a web sign-in sheet or an in-app Safar
 While an iOS simulator or an Android device still boots, `describe` fails with `DESCRIBE_SCREEN_NOT_READY` when the accessibility tree is empty. Call `describe` again a moment later. For an iOS simulator that is shut down or does not exist, `describe` fails with `DEVICE_NOT_CONNECTED`.
 
 By default, `describe` omits bare structural wrapper containers and redundant child elements whose text is already in an enclosing control. On an iOS simulator, `describe` also replaces the character and utility keys of the software keyboard with one line that shows the keyboard bounds. This occurs for Latin and non-Latin letter layouts, such as Cyrillic and Greek, and for the number and symbol pages. The action keys, such as Return, Search, and Delete, stay in the tree. On Android, `describe` replaces the keys and the toolbar buttons of the keyboard with the same line. The action key, such as Done or Search, stays in the tree. The offers above the keys also stay: word suggestions, saved logins, one-time codes, and copied text. Selectors still match every key. `describe` prints the keyboard in full when it has fewer than 8 character keys or when Argent cannot read the window type. Pass `raw: true` to keep all elements and print full `(x,y,w,h)` frames on every node.
+
+Through the MCP server, the element tree has a shorter form, with one line for each element:
+
+- A line gives the role, the label, the state, and the tap point. A line with a label and no role is a plain view that you can tap.
+- `[clickable]` shows only on an element whose role does not already tell that you can tap it.
+- An Android resource ID has no `package:id/` prefix. Selectors accept the ID in both forms.
+- Containers without a label, and text that the line of the parent already shows, are absent.
+
+`argent run`, the SDK, and `raw: true` return the longer form.
 
 ### Screenshot comparisons
 
@@ -697,7 +708,8 @@ On a screen that keeps changing, each wait adds up to 1 second. Set the top-leve
 
 Through the MCP server and `argent run` with `--capture`, an interaction tool and `await-ui-element` return the element tree after the screen stops changing. `argent run` with `--capture` or `--out` also saves a screenshot. `argent run` with `--out` alone does not read the element tree. Through MCP, Argent attaches a screenshot adaptively when the screen needs visual inspection:
 
-- The screen did not settle before the timeout.
+- The screen did not settle before the timeout. There is one exception on Android, because a phone can be too slow to read the element tree two times in this wait. When the tree stays the same for 500 ms at the end of this wait, and the next read gives the same tree, the other conditions in this list apply. This exception does not apply while a progress indicator is on the screen.
+- An app still starts.
 - Auto-describe is disabled or returned no tree.
 - The action is a visual or layout gesture (`gesture-pinch`, `gesture-rotate`, `gesture-drag`, `gesture-custom`, `gesture-hover`, `rotate`, `fold`, or a `run-sequence` containing one).
 - The tree is degraded, partial, stale, or focus-only (`should_restart`, `partial`, `stale`, a degraded `hint`, `macos-fallback`, or `tv-focus`).
@@ -711,6 +723,8 @@ Enable the `always-auto-screenshot` flag to capture an automatic screenshot afte
 - Argent waits at most 15 seconds for the screenshot and the element tree together. If a capture takes longer, the result does not include it.
 - Argent does not send a capture call again after a timeout.
 
+Through the MCP server, the result of a successful interaction tool starts with `ok`. After `ok`, the result shows only the fields that tell more than the call, for example a `warning`, a `note`, or `verified`. For `run-sequence`, `ok` comes with the number of steps, and a step has a line only when it returns such a field. An unsuccessful result shows all fields. `argent run` and the SDK always return all fields.
+
 Argent does not repeat an element tree that the agent already has. Each full element tree starts with a `Tree id` line. Argent compares the element tree with the last full element tree that the MCP server returned for the same device. That element tree comes from an earlier action or from a `describe` call.
 
 - When the two are identical, the result contains a note in place of the element tree. The note gives the id of the full element tree and the tool that returned it.
@@ -723,7 +737,7 @@ All agents on one MCP connection share this comparison. An agent that does not h
 Argent sends the full element tree again in these cases:
 
 - The diff is more than 60% of the length of the full element tree (for example, on a new screen or after a scroll).
-- The `Hint`, `Source`, or `Mode` header line of `describe` changed.
+- A header line of `describe` changed, for example `Hint`.
 - Argent sent 3 short results (notes or diffs) in a row.
 - The last full element tree is more than 5 minutes old.
 - The client canceled the call that returned the last full element tree.
