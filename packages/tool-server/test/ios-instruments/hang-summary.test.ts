@@ -130,6 +130,9 @@ describe("hangs in the native-profiler-analyze summary", () => {
     const note = closingNote(summary);
     expect(note).toContain("active times");
     expect(note).toContain("Argent or Instruments");
+    expect(note).toContain(
+      "If `reportFile` is null, its download failed: use `profiler-stack-query`"
+    );
 
     expect(closingNote((await render([hotspot])).summary)).not.toContain("hang");
   });

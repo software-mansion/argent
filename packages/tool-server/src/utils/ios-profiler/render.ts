@@ -202,7 +202,8 @@ export async function renderNativeProfilerReport(
   const detailNote =
     summary === fullReport
       ? ""
-      : ` Use the Read tool on the \`reportFile\` path in this result for ${fileOnlyDetail(payload)}.`;
+      : ` Use the Read tool on the \`reportFile\` path in this result for ${fileOnlyDetail(payload)}. ` +
+        "If `reportFile` is null, its download failed: use `profiler-stack-query` instead.";
   const report =
     summary +
     `\n\n> Full report saved: ${bottlenecksTotal} bottleneck(s) total, ${shownSummary}.${detailNote}`;
