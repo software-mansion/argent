@@ -7,6 +7,7 @@ import ElementTreeExplorer from "@site/src/components/ElementTreeExplorer";
 import InstallBuilder from "@site/src/components/InstallBuilder";
 import InstallCommand from "@site/src/components/InstallCommand";
 import IntegrationVote from "@site/src/components/IntegrationVote";
+import PlatformTabs from "@site/src/components/PlatformTabs";
 import Prompt from "@site/src/components/Prompt";
 import PromptList from "@site/src/components/PromptList";
 import Video from "@site/src/components/Video";
@@ -22,6 +23,7 @@ export default {
   InstallBuilder,
   InstallCommand,
   IntegrationVote,
+  PlatformTabs,
   Prompt,
   PromptList,
   Video,
