@@ -532,7 +532,7 @@ export function requireWebDriverDevice(id: string): WebDriverDevice {
 function sessionNotOpen(id: string): FailureError {
   const provider = id.slice(WEBDRIVER_ID_PREFIX.length).split("-", 1)[0] ?? "";
   return failure(
-    `No WebDriver session is open for ${id}: its hub ended it (for example, after 15 minutes without a tool call), ` +
+    `No WebDriver session is open for ${id}: its hub ended it (for example, after 15 minutes without a tool call), its device disconnected, ` +
       `it was released, or the tool-server restarted. ` +
       `Open a new one with boot-device \`${WEBDRIVER_BOOT_PREFIX}${provider}\`.`,
     FAILURE_CODES.WEBDRIVER_SESSION_NOT_FOUND,

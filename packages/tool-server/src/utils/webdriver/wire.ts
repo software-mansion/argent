@@ -40,9 +40,13 @@ export function isAuthRejected(err: unknown): boolean {
   return err instanceof WebDriverCommandError && (err.status === 401 || err.status === 403);
 }
 
-/** The hub no longer knows the session: it timed out, crashed, or someone ended it. */
+/** UiAutomator2's answer to every command after its helper on the phone died, such as when the phone disconnected. */
+const ANDROID_HELPER_DIED = "instrumentation process is not running";
+
+/** The session takes no more commands: it timed out, crashed, or someone ended it. */
 export function isSessionGone(err: unknown): boolean {
-  return err instanceof WebDriverCommandError && err.wireError === "invalid session id";
+  if (!(err instanceof WebDriverCommandError)) return false;
+  return err.wireError === "invalid session id" || err.message.includes(ANDROID_HELPER_DIED);
 }
 
 /**
