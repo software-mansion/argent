@@ -555,6 +555,8 @@ On Android, Chrome 158 and later does not give the page of a regular tab to the 
 
 On Android emulators and physical devices, `describe`, `fill`, E2E tests, and other tools use the Argent Android helper. The helper holds the UiAutomation connection of the device. Android allows only one UiAutomation connection for each device. While the helper runs, `uiautomator dump`, instrumented tests, and other UiAutomation tools on the device fail. Argent stops the helper after 3 minutes without a call that uses it. The next call starts the helper again. The first call after a stop takes approximately 1 second longer. While the helper runs, `screenshot` and `screenshot-diff` also use the helper and keep it running. To stop the helper at once, call `stop-all-simulator-servers` with the serial of the device in `devices`.
 
+On Android, an app with a busy or frozen main thread does not answer `describe`. In this case, `describe` can take approximately 20 seconds. It then returns no elements and a `hint`, or an error. Both tell that the app did not answer. Use `screenshot` to see the screen.
+
 On Android, the panel of an alert dialog shows `(x,y,w,h)` in `describe`. Argent finds the panel by its `parentPanel` resource ID, because Android reports no dialog role.
 
 On Android, `describe` shows `(x,y,w,h)` for an element that its container or the screen cuts, such as a partly scrolled list row. These bounds cover only the visible part of the element. Scroll to show the rest of the element before you tap it. `describe` still shows `@(x,y)` for such elements in `uiautomator dump` (`source: "uiautomator"`), Jetpack Compose, and WebView pages.
