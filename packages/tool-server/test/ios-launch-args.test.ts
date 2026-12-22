@@ -20,6 +20,10 @@ vi.mock("node:child_process", async () => {
 vi.mock("../src/utils/ios-devices", () => ({
   isTvOsSimulator: vi.fn(async () => false),
 }));
+vi.mock("../src/utils/sim-remote", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../src/utils/sim-remote")>()),
+  isRemoteTvOsSimulator: vi.fn(async () => false),
+}));
 
 import { getFailureSignal } from "@argent/registry";
 import type { NativeDevtoolsApi } from "../src/blueprints/native-devtools";
