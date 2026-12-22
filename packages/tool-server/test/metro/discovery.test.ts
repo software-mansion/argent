@@ -2,8 +2,12 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import { mkdtempSync, mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { getFailureSignal, FAILURE_CODES } from "@argent/registry";
-import { __resetAppWaitsForTesting, discoverMetro } from "../../src/utils/debugger/discovery";
+import { getFailureSignal, FAILURE_CODES, Registry } from "@argent/registry";
+import {
+  __resetAppWaitsForTesting,
+  discoverMetro,
+  waitInFullAfterAppLaunch,
+} from "../../src/utils/debugger/discovery";
 
 const mockFetch = vi.fn();
 vi.stubGlobal("fetch", mockFetch);
@@ -202,6 +206,37 @@ describe("discoverMetro", () => {
 
       attachesAt = Date.now() + 3_000;
       expect((await timed(discoverMetro(8081, { waitForApp: true }))).ok).toBe(true);
+    });
+
+    describe("when Argent launches the app", () => {
+      let registry: Registry;
+
+      beforeEach(() => {
+        registry = new Registry();
+        waitInFullAfterAppLaunch(registry);
+        registry.registerTool({ id: "restart-app", services: () => ({}), execute: async () => {} });
+      });
+
+      async function restartApp(): Promise<void> {
+        await vi.advanceTimersByTimeAsync(3_000);
+        await registry.invokeTool("restart-app", {});
+        attachesAt = Date.now() + 8_000;
+      }
+
+      it("waits in full again after an expired wait", async () => {
+        const expired = expect(discoverMetro(8081, { waitForApp: true })).rejects.toThrow();
+        await vi.advanceTimersByTimeAsync(15_250);
+        await expired;
+        await restartApp();
+        expect((await timed(discoverMetro(8081, { waitForApp: true }))).ok).toBe(true);
+      });
+
+      it("extends a wait in progress", async () => {
+        const waiting = discoverMetro(8081, { waitForApp: true });
+        await vi.advanceTimersByTimeAsync(9_000);
+        await restartApp();
+        expect((await timed(waiting)).ok).toBe(true);
+      });
     });
   });
 

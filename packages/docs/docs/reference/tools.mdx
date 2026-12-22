@@ -790,7 +790,7 @@ Then the app writes a marker to its device log, and Argent reads the log of the 
 
 A simulator name with `&` or `+` never matches, because Metro lists it differently: `Dev&QA` as `Dev`, and `Pro+Max` as `Pro Max`. Argent also compares the other booted simulators by the names that Metro lists for them.
 
-An app needs a few seconds after a launch to attach to Metro. While Metro lists no app, `debugger-connect`, `debugger-evaluate`, `debugger-component-tree`, `debugger-inspect-element`, and `debugger-reload-metro` wait up to 15 seconds for one, then fail with `DEBUGGER_METRO_NO_TARGETS`. After a wait that finds no app, the next wait lasts at most as long as the time since then, so repeated calls fail soon. `debugger-status` and `debugger-log-registry` do not wait.
+An app needs a few seconds after a launch to attach to Metro. While Metro lists no app, `debugger-connect`, `debugger-evaluate`, `debugger-component-tree`, `debugger-inspect-element`, and `debugger-reload-metro` wait up to 15 seconds for one, then fail with `DEBUGGER_METRO_NO_TARGETS`. After a wait that finds no app, the next wait lasts at most as long as the time since then, so repeated calls fail soon. After `launch-app`, `restart-app`, or `open-url`, the wait is up to 15 seconds again. `debugger-status` and `debugger-log-registry` do not wait.
 
 `debugger-connect` fails with `DEBUGGER_TARGET_DEVICE_MISMATCH` when another device has the same name, when the marker is in the log of another device, or when Argent cannot find the marker. The error lists the `logicalDeviceId` of each device on the Metro, and `debugger-status` and `debugger-log-registry` return `not_connected` with the same list. Give that `logicalDeviceId` as `device_id` in the next calls.
 

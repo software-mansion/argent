@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { FAILURE_CODES, FailureError } from "@argent/registry";
+import { FAILURE_CODES, FailureError, type Registry } from "@argent/registry";
 
 export interface CDPTarget {
   id: string;
@@ -111,6 +111,16 @@ const APP_ATTACH_POLL_MS = 250;
 
 const appWaits = new Map<number, Promise<CDPTarget[]>>();
 const expiredWaitAt = new Map<number, number>();
+let appLaunchedAt = -Infinity;
+
+const APP_LAUNCH_TOOLS = new Set(["launch-app", "restart-app", "open-url"]);
+
+/** Allow a full wait again after each app launch, also one that an E2E test makes. */
+export function waitInFullAfterAppLaunch(registry: Registry): void {
+  registry.events.on("toolCompleted", (toolId) => {
+    if (APP_LAUNCH_TOOLS.has(toolId)) appLaunchedAt = Date.now();
+  });
+}
 
 /** Whether a call is waiting for an app to attach to the Metro on `port`. */
 export function isWaitingForApp(port: number): boolean {
@@ -120,18 +130,26 @@ export function isWaitingForApp(port: number): boolean {
 export function __resetAppWaitsForTesting(): void {
   appWaits.clear();
   expiredWaitAt.clear();
+  appLaunchedAt = -Infinity;
+}
+
+function waitLimit(port: number): number {
+  const expiredAt = expiredWaitAt.get(port);
+  if (expiredAt === undefined || appLaunchedAt >= expiredAt) return APP_ATTACH_WAIT_MS;
+  return Math.min(APP_ATTACH_WAIT_MS, Date.now() - expiredAt);
 }
 
 /**
  * Poll until an app attaches; empty when none does. After a wait that found
- * none, the next one lasts at most the time since then: calls in a row return
- * soon, and a call made after a launch waits again.
+ * none, the next one lasts at most the time since then, so calls in a row return
+ * soon. A launch through Argent allows the full time again, also to a wait in
+ * progress.
  */
 async function pollForTargets(port: number): Promise<CDPTarget[]> {
-  const sinceExpired = Date.now() - (expiredWaitAt.get(port) ?? -Infinity);
-  const deadline = Date.now() + Math.min(APP_ATTACH_WAIT_MS, sinceExpired);
+  const limit = Date.now() + waitLimit(port);
+  const deadline = () => Math.max(limit, appLaunchedAt + APP_ATTACH_WAIT_MS);
   let targets: CDPTarget[] = [];
-  while (targets.length === 0 && Date.now() < deadline) {
+  while (targets.length === 0 && Date.now() < deadline()) {
     await new Promise((resolve) => setTimeout(resolve, APP_ATTACH_POLL_MS));
     targets = await listTargets(port);
   }
