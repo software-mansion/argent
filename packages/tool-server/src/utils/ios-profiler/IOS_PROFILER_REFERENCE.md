@@ -181,10 +181,10 @@ RawLeak   = { objectType, sizeBytes, responsibleFrame, responsibleLibrary, count
 1. **Header** — trace filename, platform, timestamp, any export warnings. When the trace has no leak data (the `all-processes` capture, or a leaks export that failed), a warning that memory leaks were not checked and that the app must not be reported as leak-free.
 2. **Summary table** — counts and severity rollup per category (CPU Hotspots / UI Hangs / Memory Leaks). Memory Leaks reads `not recorded` when the trace has no leak data.
 3. **CPU Hotspots** — table of dominant function, thread, weight (ms / %), sample count, `duringHang` flag, severity. Per hotspot: top 3 call chains and either burst windows or active range.
-4. **UI Hangs** — table of type / start (`MM:SS.mmm`) / duration / severity. Per hang: top app call chains during the hang window with sample counts (or top suspected functions if chain extraction was empty).
+4. **UI Hangs** — table of `hang_index` (0-based, as `profiler-stack-query` takes it) / type / start (`MM:SS.mmm`) / duration / severity. Per hang: top app call chains during the hang window with sample counts (or top suspected functions if chain extraction was empty).
 5. **Memory Leaks** — table of object type, count, total size, responsible frame, library.
 6. **Suggested Improvements** — a one-liner per finding with a templated remediation hint.
-7. **Next Steps** — concrete `profiler-stack-query` invocations the agent can chain into.
+7. **Next Steps** — concrete `profiler-stack-query` invocations the agent can chain into. The `hang_stacks` one has the `hang_index` of the longest hang.
 
 The full report is written to `<trace>-report.md`. The inline report then lists every finding without call chains or hang details. With no report file (a session reopened with `profiler-load`, or a failed write), the inline report has call chains for the top 5 hotspots and top 3 hangs.
 

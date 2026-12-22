@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { renderHangStacksIos } from "../../src/tools/profiler/query/profiler-stack-query";
 import { correlateHangsWithCpu } from "../../src/utils/ios-profiler/pipeline/01-correlate";
 import { renderNativeProfilerReport } from "../../src/utils/ios-profiler/render";
 import type { CpuSample, RawHang, StackFrame, UiHang } from "../../src/utils/ios-profiler/types";
@@ -73,5 +74,21 @@ describe("hangs in the native-profiler-analyze summary", () => {
     const { summary } = await render(uiHangs);
     expect(summary).not.toContain("Likely caused by");
     expect(summary).toContain("No CPU samples of the main thread were found in this hang");
+  });
+
+  it("numbers hangs by hang_index and suggests the longest one", async () => {
+    const { uiHangs } = correlateHangsWithCpu(
+      [rawHang(3_000, 935), rawHang(6_000, 2_007), rawHang(9_000, 910)],
+      []
+    );
+    const { summary, file } = await render(uiHangs);
+    for (const report of [summary, file]) {
+      expect(report).toContain("| hang_index | Type | Start | Duration | Severity |");
+      expect(report).toContain("| 1 | Severe Hang | 00:06.000 | 2007ms | 🔴 |");
+      expect(report).toContain("mode=`hang_stacks` hang_index=1:");
+    }
+    expect(renderHangStacksIos([], uiHangs, 1, 5)).toContain(
+      "## Hang #1 — Severe Hang (2007ms at 00:06.000)"
+    );
   });
 });

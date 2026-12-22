@@ -415,11 +415,11 @@ describe("the analyze report's note on the app's suspensions", () => {
     expect(report).not.toContain(OLD_NOTE);
     // Both hangs stay in the table, with their recorded lengths and labels.
     expect(report).toContain(
-      "| 1 | Severe Hang | 00:03.644 | 13827ms, 13771ms of it while the app was suspended " +
+      "| 0 | Severe Hang | 00:03.644 | 13827ms, 13771ms of it while the app was suspended " +
         "(the app's own hang: 56 to 13827ms) | 🔴 |"
     );
     expect(report).toContain(
-      "| 2 | Severe Hang | 00:20.000 | 11000ms, 10000ms of it while the app was suspended " +
+      "| 1 | Severe Hang | 00:20.000 | 11000ms, 10000ms of it while the app was suspended " +
         "(the app's own hang: 1000 to 11000ms) | 🔴 |"
     );
     // The frozen data the drill-downs read has the same hangs.
@@ -433,7 +433,7 @@ describe("the analyze report's note on the app's suspensions", () => {
     const { report } = await analyzeNativeProfilerIos(makeApi("macos", [LEAK_CHECKS[1]!]));
     expect(report).toContain(NOTE);
     expect(report).toMatch(/10\.0 s.*overlaps 1 hang/s);
-    expect(report).toContain("| 1 | Severe Hang | 00:03.644 | 13827ms | 🔴 |");
+    expect(report).toContain("| 0 | Severe Hang | 00:03.644 | 13827ms | 🔴 |");
   });
 
   it("does not name the leak check when the recording did not check for leaks", async () => {
@@ -458,7 +458,7 @@ describe("the analyze report's note on the app's suspensions", () => {
     const none = await analyzeNativeProfilerIos(makeApi("macos", []));
     expect(none.report).not.toContain(NOTE);
     expect(none.report).not.toContain(OLD_NOTE);
-    expect(none.report).toContain("| 1 | Severe Hang | 00:03.644 | 13827ms |");
+    expect(none.report).toContain("| 0 | Severe Hang | 00:03.644 | 13827ms |");
   });
 
   it("keeps the leak-check warning when argent did not watch the app", async () => {
@@ -468,7 +468,7 @@ describe("the analyze report's note on the app's suspensions", () => {
         `app for leaks, about every 11 s.`
     );
     expect(report).not.toContain(NOTE);
-    expect(report).toContain("| 1 | Severe Hang | 00:03.644 | 13827ms |");
+    expect(report).toContain("| 0 | Severe Hang | 00:03.644 | 13827ms |");
   });
 
   it("leaves an iOS simulator's hangs as recorded", async () => {
@@ -517,12 +517,12 @@ describe("the suspended time next to a hang's duration", () => {
       },
       traceFile: null,
     });
-    expect(report).toContain(`| 1 | Severe Hang | 00:20.000 | 11000ms${SUSPENDED} | 🔴 |`);
+    expect(report).toContain(`| 0 | Severe Hang | 00:20.000 | 11000ms${SUSPENDED} | 🔴 |`);
     expect(report).toContain(`**Severe Hang at 00:20.000 (11000ms${SUSPENDED})**`);
     expect(report).toContain(
       `- 🔴 Severe Hang at 00:20.000 (11000ms${SUSPENDED}): Main thread stalled`
     );
-    expect(report).toContain("| 2 | Hang | 00:40.000 | 700ms | 🔴 |");
+    expect(report).toContain("| 1 | Hang | 00:40.000 | 700ms | 🔴 |");
     expect(report).toContain("**Hang at 00:40.000 (700ms)**");
     expect(report.split(SUSPENDED)).toHaveLength(4);
   });

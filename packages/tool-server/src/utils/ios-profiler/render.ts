@@ -38,6 +38,11 @@ function waitedToolHangNote(hang: UiHang): string {
   );
 }
 
+export function longestHangIndex(hangs: UiHang[]): number {
+  const longestMs = Math.max(...hangs.map((hang) => hang.durationMs));
+  return hangs.findIndex((hang) => hang.durationMs === longestMs);
+}
+
 function likelyCauseNote(hang: UiHang): string {
   if (hang.hangThreadFunction) {
     return ` Likely caused by: \`${hangFunctionName(hang, hang.hangThreadFunction)}\`.`;
@@ -433,19 +438,19 @@ function renderFullReport(
     const headerHasJank = uiHangs.some((h) => h.jankReason);
     if (headerHasJank) {
       lines.push(
-        `| # | Type | Reason | Start | Duration | Severity |`,
+        `| hang_index | Type | Reason | Start | Duration | Severity |`,
         `|---|---|---|---|---|---|`
       );
       uiHangs.forEach((b, i) => {
         lines.push(
-          `| ${i + 1} | ${b.hangType} | ${b.jankReason ?? "—"} | ${b.startTimeFormatted} | ${hangDuration(b, i)} | ${severityEmoji(b.severity)} |`
+          `| ${i} | ${b.hangType} | ${b.jankReason ?? "—"} | ${b.startTimeFormatted} | ${hangDuration(b, i)} | ${severityEmoji(b.severity)} |`
         );
       });
     } else {
-      lines.push(`| # | Type | Start | Duration | Severity |`, `|---|---|---|---|---|`);
+      lines.push(`| hang_index | Type | Start | Duration | Severity |`, `|---|---|---|---|---|`);
       uiHangs.forEach((b, i) => {
         lines.push(
-          `| ${i + 1} | ${b.hangType} | ${b.startTimeFormatted} | ${hangDuration(b, i)} | ${severityEmoji(b.severity)} |`
+          `| ${i} | ${b.hangType} | ${b.startTimeFormatted} | ${hangDuration(b, i)} | ${severityEmoji(b.severity)} |`
         );
       });
     }
@@ -606,7 +611,7 @@ function renderFullReport(
   );
   if (uiHangs.length > 0) {
     lines.push(
-      `   - mode=\`hang_stacks\` hang_index=0 — main-thread state + any on-CPU stacks for the worst hang`
+      `   - mode=\`hang_stacks\` hang_index=${longestHangIndex(uiHangs)}: main-thread state + any on-CPU stacks for the longest hang`
     );
   }
   if (cpuHotspots.length > 0) {
