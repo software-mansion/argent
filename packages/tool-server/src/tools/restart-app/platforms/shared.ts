@@ -7,7 +7,7 @@ import {
   type Registry,
 } from "@argent/registry";
 import { precheckNativeDevtools } from "../../../blueprints/native-devtools";
-import { awaitIosAppInFront } from "../../../utils/ios-front-app";
+import { awaitRemoteIosAppInFront, startIosFrontAppReader } from "../../../utils/ios-front-app";
 import { enableAppAccessibilityBeforeLaunch } from "../../../utils/ios-host";
 import { SIM_REMOTE_TIMEOUT_MS, simRemoteExecError } from "../../../utils/sim-remote";
 import {
@@ -25,6 +25,7 @@ export function buildIosRestartHandler(registry: Registry, backend: SimctlBacken
     options?: InvokeToolOptions
   ): Promise<RestartAppResult> => {
     const { udid, bundleId } = params;
+    startIosFrontAppReader(registry, device);
     const blocked = await precheckNativeDevtools(services.nativeDevtools, udid);
     if (blocked) return blocked;
     // Alongside the terminate below: the launch needs both done, neither needs the other.
@@ -72,7 +73,13 @@ export function buildIosRestartHandler(registry: Registry, backend: SimctlBacken
         { cause: err instanceof Error ? err : new Error(String(err)) }
       );
     }
-    await awaitIosAppInFront(registry, device, bundleId, options?.signal);
-    return { restarted: true, bundleId };
+    const front = await awaitRemoteIosAppInFront(
+      registry,
+      device,
+      bundleId,
+      services.nativeDevtools,
+      options?.signal
+    );
+    return { restarted: true, bundleId, ...front };
   };
 }

@@ -69,11 +69,13 @@ const registry = {
   }),
 } as unknown as Registry;
 
+const isAppRunning = vi.fn(async () => true);
+
 const LOCAL = { host: "an iOS simulator", udid: UDID, services: {}, capMs: 5_000 };
 const CLOUD = {
   host: "an Argent Cloud iOS simulator",
   udid: `remote:${UDID}`,
-  services: { nativeDevtools: {} },
+  services: { nativeDevtools: { isAppRunning } },
   capMs: 8_000,
 };
 
@@ -113,6 +115,7 @@ beforeEach(() => {
   vi.mocked(isTvOsSimulator).mockImplementation(async () => tvOs.value);
   vi.mocked(isRemoteTvOsSimulator).mockImplementation(async () => tvOs.value);
   foregroundApp.mockClear();
+  isAppRunning.mockReset().mockResolvedValue(true);
   __resetDepCacheForTests();
   __primeDepCacheForTests(["xcrun", "sim-remote"]);
 });
@@ -195,12 +198,34 @@ describe.each([...toolsOn(LOCAL), ...toolsOn(CLOUD)])("$name on $host", ({ run, 
 
     expect(events).not.toContain("ax");
   });
-});
 
-describe.each(toolsOn(LOCAL))("$name on $host", ({ run, ok }) => {
   it("starts the accessibility service before the launch", async () => {
     await expect(run()).resolves.toEqual(ok);
 
     expect(events.indexOf("ax")).toBeLessThan(events.indexOf("launch"));
+  });
+});
+
+describe.each(toolsOn(CLOUD))("$name on $host", ({ run, ok }) => {
+  it("stops the wait with a note when the app no longer runs", async () => {
+    vi.useFakeTimers();
+    fronts = [PREVIOUS];
+    isAppRunning.mockResolvedValue(false);
+    const result = run();
+
+    await vi.advanceTimersByTimeAsync(6_100);
+
+    await expect(result).resolves.toEqual({
+      ...ok,
+      note: `${APP} is not running: it stopped right after the launch.`,
+    });
+  });
+
+  it("does not ask if the app runs when it comes to the front", async () => {
+    fronts = [PREVIOUS, APP];
+
+    await expect(run()).resolves.toEqual(ok);
+
+    expect(isAppRunning).not.toHaveBeenCalled();
   });
 });

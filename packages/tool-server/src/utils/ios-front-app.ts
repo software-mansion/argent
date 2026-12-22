@@ -4,6 +4,7 @@ import {
   type AXForegroundAppResponse,
   type AXServiceApi,
 } from "../blueprints/ax-service";
+import type { NativeDevtoolsApi } from "../blueprints/native-devtools";
 import { isTvOsSimulator } from "./ios-devices";
 import { isRemoteTvOsSimulator } from "./sim-remote";
 import { settleWithin, sleepOrAbort } from "./timing";
@@ -16,8 +17,9 @@ import { settleWithin, sleepOrAbort } from "./timing";
  * front, such as one that crashes at launch, costs the launch this much.
  */
 const IN_FRONT_TIMEOUT_MS = 5_000;
-/** The same wait on Argent Cloud, where a stopped app took up to 5.7 s to be named. */
-const REMOTE_IN_FRONT_TIMEOUT_MS = 8_000;
+/** On Argent Cloud a stopped app took up to 5.7 s to be named, so only a longer wait asks if it still runs. */
+const REMOTE_IN_FRONT_TIMEOUT_MS = 6_000;
+const REMOTE_STILL_RUNNING_TIMEOUT_MS = 2_000;
 const IN_FRONT_POLL_MS = 100;
 /** The system app: named in front for the home screen, and under a system alert there. */
 export const SYSTEM_APP = "com.apple.springboard";
@@ -33,7 +35,7 @@ function isAppleTv(device: DeviceInfo): Promise<boolean> {
  * up while the launch arms the simulator. An Apple TV runs none.
  */
 export function startIosFrontAppReader(registry: Registry, device: DeviceInfo): void {
-  void isTvOsSimulator(device.id)
+  void isAppleTv(device)
     .then((tv) => {
       if (tv) return;
       const ref = axServiceRef(device);
@@ -64,8 +66,7 @@ export interface IosFrontHold {
 
 /**
  * Wait until the accessibility service names `bundleId` as the app in front of
- * an iOS simulator, for at most `timeoutMs` (by default {@link IN_FRONT_TIMEOUT_MS},
- * or {@link REMOTE_IN_FRONT_TIMEOUT_MS} on Argent Cloud).
+ * an iOS simulator, for at most `timeoutMs` ({@link IN_FRONT_TIMEOUT_MS} by default).
  *
  * `simctl launch` returns before the app is up, and until it is, the service
  * still resolves the app that was in front. Whatever is read through it then
@@ -92,7 +93,7 @@ export async function awaitIosAppInFront(
   device: DeviceInfo,
   bundleId: string,
   signal?: AbortSignal,
-  timeoutMs = device.platform === "ios-remote" ? REMOTE_IN_FRONT_TIMEOUT_MS : IN_FRONT_TIMEOUT_MS,
+  timeoutMs = IN_FRONT_TIMEOUT_MS,
   hold?: IosFrontHold
 ): Promise<IosFrontVerdict> {
   const deadline = Date.now() + timeoutMs;
@@ -151,4 +152,21 @@ export async function awaitIosAppInFront(
     if (!(await sleepOrAbort(delay, signal))) return "unknown";
   }
   return last ? verdictOf(last) : "unknown";
+}
+
+/** {@link awaitIosAppInFront} for Argent Cloud. Ends early, with a note, for an app that no longer runs. */
+export async function awaitRemoteIosAppInFront(
+  registry: Registry,
+  device: DeviceInfo,
+  bundleId: string,
+  nativeDevtools: NativeDevtoolsApi,
+  signal?: AbortSignal
+): Promise<{ note?: string }> {
+  const wait = (ms: number) => awaitIosAppInFront(registry, device, bundleId, signal, ms);
+  const verdict = await wait(REMOTE_IN_FRONT_TIMEOUT_MS);
+  if (typeof verdict === "string" || "covered" in verdict) return {};
+  const running = await nativeDevtools.isAppRunning(bundleId).catch(() => true);
+  if (!running) return { note: `${bundleId} is not running: it stopped right after the launch.` };
+  await wait(REMOTE_STILL_RUNNING_TIMEOUT_MS);
+  return {};
 }
