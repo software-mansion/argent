@@ -35,19 +35,16 @@ export async function screenSize(device: WebDriverDevice): Promise<ScreenSize> {
   return { width, height };
 }
 
-function toScreenPoint(rect: ScreenSize, x: number, y: number): Point {
+function toScreenPoint(size: ScreenSize, x: number, y: number): Point {
   const clamp = (v: number, max: number) => Math.max(0, Math.min(max - 1, Math.round(v * max)));
-  return { x: clamp(x, rect.width), y: clamp(y, rect.height) };
+  return { x: clamp(x, size.width), y: clamp(y, size.height) };
 }
 
-function touchActions(id: string, steps: unknown[]): unknown {
-  return {
-    actions: [{ type: "pointer", id, parameters: { pointerType: "touch" }, actions: steps }],
-  };
-}
-
-async function performActions(device: WebDriverDevice, actions: unknown): Promise<void> {
-  await webDriverCommand(device, "POST", "/actions", actions);
+async function performTouch(device: WebDriverDevice, steps: unknown[]): Promise<void> {
+  const parameters = { pointerType: "touch" };
+  await webDriverCommand(device, "POST", "/actions", {
+    actions: [{ type: "pointer", id: "finger", parameters, actions: steps }],
+  });
 }
 
 export async function webDriverScreenshotPng(
@@ -83,36 +80,31 @@ export async function webDriverTap(
       { type: "pointerUp", button: 0 }
     );
   }
-  await performActions(device, touchActions("finger", steps));
+  await performTouch(device, steps);
 }
 
-export interface WebDriverStroke {
-  points: Point[];
+interface WebDriverSwipe {
+  from: Point;
+  to: Point;
   durationMs: number;
   /** Rest at the last point before lifting, so the release has no fling. */
   endHoldMs?: number;
 }
 
-/** A one-finger drag through `points` (fractions of the screen) over `durationMs`. */
-export async function webDriverStroke(
+/** A one-finger drag between two points (fractions of the screen) over `durationMs`. */
+export async function webDriverSwipe(
   device: WebDriverDevice,
-  { points, durationMs, endHoldMs = 0 }: WebDriverStroke
+  { from, to, durationMs, endHoldMs = 0 }: WebDriverSwipe
 ): Promise<void> {
   const size = await screenSize(device);
-  const [first, ...rest] = points.map((p) => toScreenPoint(size, p.x, p.y));
-  if (!first) return;
-  const stepMs = rest.length > 0 ? Math.max(1, Math.round(durationMs / rest.length)) : 0;
-  await performActions(
-    device,
-    touchActions("finger", [
-      { type: "pointerMove", duration: 0, x: first.x, y: first.y },
-      { type: "pointerDown", button: 0 },
-      { type: "pause", duration: 20 },
-      ...rest.map((p) => ({ type: "pointerMove", duration: stepMs, x: p.x, y: p.y })),
-      ...(endHoldMs > 0 ? [{ type: "pause", duration: endHoldMs }] : []),
-      { type: "pointerUp", button: 0 },
-    ])
-  );
+  await performTouch(device, [
+    { type: "pointerMove", duration: 0, ...toScreenPoint(size, from.x, from.y) },
+    { type: "pointerDown", button: 0 },
+    { type: "pause", duration: 20 },
+    { type: "pointerMove", duration: durationMs, ...toScreenPoint(size, to.x, to.y) },
+    { type: "pause", duration: endHoldMs },
+    { type: "pointerUp", button: 0 },
+  ]);
 }
 
 /** W3C key codes (WebDriver spec, "keyboard actions"). */
@@ -209,7 +201,9 @@ async function webDriverKeyActions(device: WebDriverDevice, values: string[]): P
     { type: "keyDown", value },
     { type: "keyUp", value },
   ]);
-  await performActions(device, { actions: [{ type: "key", id: "keyboard", actions }] });
+  await webDriverCommand(device, "POST", "/actions", {
+    actions: [{ type: "key", id: "keyboard", actions }],
+  });
 }
 
 /** Presses a named key. iOS keys go to the focused field, the only target XCUITest has for them. */
