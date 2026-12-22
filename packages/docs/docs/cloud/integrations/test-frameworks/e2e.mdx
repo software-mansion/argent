@@ -1,22 +1,28 @@
 ---
 sidebar_position: 3
 sidebar_label: e2e
-title: Run e2e tests on Argent Cloud iOS simulators
-description: The e2e testing framework runs its mobile tests on hosted iOS simulators with the @e2e-dev/argent-cloud package. Each worker reserves a session, installs your app, and releases the session after the run.
+title: Run e2e tests on Argent Cloud iOS simulators and Android emulators
+description: The e2e testing framework runs its mobile tests on hosted iOS simulators and Android emulators with the @e2e-dev/argent-cloud package. Each worker reserves a device, installs your app, and releases the device after the run.
 sidebar_custom_props:
   icon: brand-e2e
 ---
 
 # e2e
 
-[e2e](https://e2e.com) runs its mobile tests on hosted iOS simulators with the `@e2e-dev/argent-cloud` package. Each e2e worker reserves its own session, installs your app on a simulator, and releases the session when the run ends.
+[e2e](https://e2e.com) runs its mobile tests on hosted iOS simulators and Android emulators with the `@e2e-dev/argent-cloud` package. Each e2e worker reserves its own device, installs your app on it, and releases the device when the run ends:
+
+- For an iOS target, the worker reserves a session and uses a simulator in it.
+- For an Android target, the worker reserves a hosted Android emulator.
 
 ## Prerequisites
 
 - An Argent Cloud API key. Generate it in the [dashboard](https://dashboard.argent.swmansion.com/). e2e logs in with the API key only. It does not use the login of `argent cloud login`.
 - macOS with Apple silicon, or Linux on x86_64 or arm64 with glibc 2.35 or later. You do not need Xcode to run the tests.
 - Node.js 22.22.3 or later, or 24.8.0 or later.
-- Your app, built for the iOS simulator.
+- Your app, built for the iOS simulator or as an Android APK.
+- For Android targets:
+  - `@e2e-dev/argent-cloud` newer than 0.0.1. Version 0.0.1 runs iOS targets only.
+  - adb from the [Android SDK Platform Tools](https://developer.android.com/tools/releases/platform-tools), on `PATH` or in the Android SDK. You do not need a local emulator.
 
 `@e2e-dev/argent-cloud` installs the Argent Cloud CLI as a dependency. You do not need to install Argent or the CLI.
 
@@ -36,7 +42,9 @@ sidebar_custom_props:
 
    Without the key, the run stops with `argent() requires ARGENT_CLOUD_API_KEY in the run environment`. In CI, store the key as a secret.
 
-3. Build the app for the iOS simulator. For example, on a Mac with Xcode:
+3. Build the app.
+
+   For iOS, build the app for the iOS simulator. For example, on a Mac with Xcode:
 
    ```bash
    xcodebuild build -scheme HelloApp -sdk iphonesimulator \
@@ -46,7 +54,15 @@ sidebar_custom_props:
 
    The app is at `build/Build/Products/Debug-iphonesimulator/HelloApp.app`.
 
-4. Create `e2e.config.ts` with an iOS target. Set `device: argent()` on the mobile engine and `appPath` to your build:
+   For Android, build an APK with Gradle:
+
+   ```bash
+   ./gradlew assembleDebug
+   ```
+
+   The app is at `app/build/outputs/apk/debug/app-debug.apk`.
+
+4. Create `e2e.config.ts` with a target for each platform. Set `device: argent()` on the mobile engine and `appPath` to your build:
 
    ```ts title="e2e.config.ts"
    import type { E2EConfig } from "e2e";
@@ -63,16 +79,47 @@ sidebar_custom_props:
            appPath: "build/Build/Products/Debug-iphonesimulator/HelloApp.app",
          },
        },
+       {
+         name: "android",
+         engine: mobile({ platform: "android", device: argent() }),
+         app: {
+           bundleId: "dev.e2e.examples.compose",
+           appPath: "app/build/outputs/apk/debug/app-debug.apk",
+         },
+       },
      ],
      workers: 1,
    } satisfies E2EConfig;
    ```
 
-   Each worker reserves one session. A worker waits up to 10 minutes for a free session.
+   Each worker reserves one device: a session for iOS or an emulator for Android. A worker waits up to 10 minutes for a free device.
+
+   To select an Android emulator, pass options to `argent()`:
+
+   ```ts
+   argent({ device: "pixel_tablet", apiLevel: 35 });
+   ```
+
+   | Option     | Purpose                                                 |
+   | ---------- | ------------------------------------------------------- |
+   | `device`   | The Android preset ID. See the list of presets below.   |
+   | `apiLevel` | The Android API level. Use it only for Android targets. |
+
+   Without the options, Argent Cloud uses its default phone preset and API level.
+
+   To list the presets and the API levels, log in with your API key, then run `configs`:
+
+   ```bash
+   npx argent-cloud login
+   npx argent-cloud configs --platform android
+   ```
 
 ## Write a test
 
-This test finds the elements by their test IDs. In SwiftUI, the test ID is the `accessibilityIdentifier`.
+This test finds the elements by their test IDs:
+
+- In SwiftUI, the test ID is the `accessibilityIdentifier`.
+- In Jetpack Compose, the test ID is the `testTag`. Set `testTagsAsResourceId = true` on a root composable, or e2e does not find the tags.
 
 ```ts title="tests/greeting.e2e.ts"
 import { expect } from "e2e";
@@ -96,7 +143,12 @@ test("greets the name you type", async ({ app, screen }) => {
 npx e2e run
 ```
 
-e2e reserves a session, installs the app on an iPhone simulator, and runs the tests. The output names the session and the simulator. At the end of the run, e2e releases the session, also when a test fails.
+e2e reserves the devices, installs the app, and runs the tests. The output names each device:
+
+- For iOS, the output names the session and the iPhone simulator.
+- For Android, the output names the emulator preset, the API level, and the adb serial.
+
+To run one platform only, pass `--target ios` or `--target android`. At the end of the run, e2e releases each device, also when a test fails.
 
 <Video
   src="/video/e2e-argent-cloud.mp4"
@@ -107,8 +159,10 @@ e2e reserves a session, installs the app on an iPhone simulator, and runs the te
 
 When an assertion fails, e2e prints the locator, the expected text, and the text on the screen. It also writes a trace for each failed test to `.e2e/results/`.
 
-## Limits
+## Android emulators
 
-- `@e2e-dev/argent-cloud` runs iOS targets only. An Android target stops before it reserves a session. To test on a hosted Android emulator, use [Argent](/docs/cloud/integrations/argent#android-emulators).
+- Each emulator starts with a clean state.
+- e2e connects the emulator to adb on your computer, and disconnects it when it releases the emulator.
+- Without adb, the run stops with `argent() reaches Android emulators through adb, which it cannot find`.
 
 The [e2e Argent Cloud page](https://e2e.com/docs/integrations/argent) lists the provider options and the CI setup.
