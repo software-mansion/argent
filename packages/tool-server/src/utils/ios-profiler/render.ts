@@ -15,8 +15,9 @@ import type {
 } from "./types";
 import { summarizeHangBlocking } from "../profiler-shared/native-frame-class";
 
-const MAX_INLINE_HOTSPOTS = 5;
-const MAX_INLINE_HANGS = 3;
+const FILE_DETAIL: InlineCap = { hotspotLimit: Infinity, hangLimit: Infinity };
+const SUMMARY_DETAIL: InlineCap = { hotspotLimit: 0, hangLimit: 0 };
+const NO_FILE_INLINE_DETAIL: InlineCap = { hotspotLimit: 5, hangLimit: 3 };
 
 /** A function of a hang as the report shows it, marked when a tool's library holds it. */
 function hangFunctionName(hang: UiHang, fn: string): string {
@@ -124,7 +125,7 @@ export async function renderNativeProfilerReport(
   const cpuHotspotsCount = payload.bottlenecks.filter((b) => b.type === "cpu_hotspot").length;
   const uiHangsCount = payload.bottlenecks.filter((b) => b.type === "ui_hang").length;
 
-  const fullReport =
+  const renderWithDetail = (detail: InlineCap) =>
     bottlenecksTotal === 0
       ? renderAllClear(
           payload,
@@ -137,65 +138,51 @@ export async function renderNativeProfilerReport(
       : renderFullReport(
           payload,
           exportErrors,
-          {
-            hotspotLimit: Infinity,
-            hangLimit: Infinity,
-          },
+          detail,
           freshnessNote,
           mallocStackLogging,
           cpuDiagnostic,
           leaksRecorded
         );
 
+  const fullReport = renderWithDetail(FILE_DETAIL);
   const reportFile = traceFile ? deriveReportPath(traceFile) : null;
   const wroteFile = reportFile ? await writeReport(reportFile, fullReport) : false;
 
-  const inlineReport =
-    bottlenecksTotal === 0
-      ? renderAllClear(
-          payload,
-          exportErrors,
-          freshnessNote,
-          cpuDiagnostic,
-          leaksRecorded,
-          mayMissFindings
-        )
-      : renderFullReport(
-          payload,
-          exportErrors,
-          {
-            hotspotLimit: MAX_INLINE_HOTSPOTS,
-            hangLimit: MAX_INLINE_HANGS,
-          },
-          freshnessNote,
-          mallocStackLogging,
-          cpuDiagnostic,
-          leaksRecorded
-        );
+  if (!wroteFile || bottlenecksTotal === 0) {
+    return {
+      report: wroteFile ? fullReport : renderWithDetail(NO_FILE_INLINE_DETAIL),
+      reportFile: wroteFile ? reportFile : null,
+      bottlenecksTotal,
+      status,
+      exportErrors,
+    };
+  }
 
-  const shownHotspots = Math.min(MAX_INLINE_HOTSPOTS, cpuHotspotsCount);
-  const shownHangs = Math.min(MAX_INLINE_HANGS, uiHangsCount);
   // Name only the categories actually shown — "top 0 hangs" reads as a report
   // artifact. Both can be 0 at once (an RSS-growth-only trace still has
   // bottlenecks), hence the fallback.
   const shownParts = [
-    ...(shownHotspots > 0 ? [`top ${shownHotspots} CPU hotspots`] : []),
-    ...(shownHangs > 0 ? [`top ${shownHangs} hangs`] : []),
+    ...(cpuHotspotsCount > 0 ? [`top ${cpuHotspotsCount} CPU hotspots`] : []),
+    ...(uiHangsCount > 0 ? [`top ${uiHangsCount} hangs`] : []),
   ];
   const shownSummary =
     shownParts.length > 0 ? `showing ${shownParts.join(" and ")} inline` : `summary inline`;
+  const summary = renderWithDetail(SUMMARY_DETAIL);
   // Point at the result field, not the host path: `reportFile` is registered
   // as an artifact the client materializes locally, so the server path would
   // dangle when the tool-server runs remotely.
+  const detailNote =
+    summary === fullReport
+      ? ""
+      : " For call chains and hang details, use the Read tool on the `reportFile` path in this result.";
   const report =
-    wroteFile && reportFile
-      ? inlineReport +
-        `\n\n> Full report saved — ${bottlenecksTotal} bottleneck(s) total, ${shownSummary}. Use the Read tool on the \`reportFile\` path in this result to view all details.`
-      : inlineReport;
+    summary +
+    `\n\n> Full report saved: ${bottlenecksTotal} bottleneck(s) total, ${shownSummary}.${detailNote}`;
 
   return {
     report,
-    reportFile: wroteFile ? reportFile : null,
+    reportFile,
     bottlenecksTotal,
     status,
     exportErrors,
@@ -297,6 +284,14 @@ function renderAllClear(
     );
   }
   return lines.join("\n");
+}
+
+function hasHiddenDetail(limit: number, count: number): boolean {
+  return limit > 0 && count > limit;
+}
+
+function gcOverlapNote(hang: UiHang): string {
+  return hang.gcOverlapMs && hang.gcOverlapMs > 0 ? `+${Math.round(hang.gcOverlapMs)}ms in GC` : "";
 }
 
 function renderFullReport(
@@ -412,7 +407,7 @@ function renderFullReport(
         lines.push(``);
       }
     }
-    if (isFinite(cap.hotspotLimit) && cpuHotspots.length > cap.hotspotLimit) {
+    if (hasHiddenDetail(cap.hotspotLimit, cpuHotspots.length)) {
       lines.push(
         `> ... and ${cpuHotspots.length - cap.hotspotLimit} more hotspot(s). See full report for details.`,
         ``
@@ -422,6 +417,10 @@ function renderFullReport(
 
   if (uiHangs.length > 0) {
     lines.push(``, `---`, ``, `## UI Hangs`, ``);
+    const hangDuration = (hang: UiHang, i: number) => {
+      const gcNote = i < cap.hangLimit ? "" : gcOverlapNote(hang);
+      return `${hang.durationMs}ms${hangSuspendedNote(hang)}${gcNote ? `, ${gcNote}` : ""}`;
+    };
     const headerHasJank = uiHangs.some((h) => h.jankReason);
     if (headerHasJank) {
       lines.push(
@@ -430,14 +429,14 @@ function renderFullReport(
       );
       uiHangs.forEach((b, i) => {
         lines.push(
-          `| ${i + 1} | ${b.hangType} | ${b.jankReason ?? "—"} | ${b.startTimeFormatted} | ${b.durationMs}ms${hangSuspendedNote(b)} | ${severityEmoji(b.severity)} |`
+          `| ${i + 1} | ${b.hangType} | ${b.jankReason ?? "—"} | ${b.startTimeFormatted} | ${hangDuration(b, i)} | ${severityEmoji(b.severity)} |`
         );
       });
     } else {
       lines.push(`| # | Type | Start | Duration | Severity |`, `|---|---|---|---|---|`);
       uiHangs.forEach((b, i) => {
         lines.push(
-          `| ${i + 1} | ${b.hangType} | ${b.startTimeFormatted} | ${b.durationMs}ms${hangSuspendedNote(b)} | ${severityEmoji(b.severity)} |`
+          `| ${i + 1} | ${b.hangType} | ${b.startTimeFormatted} | ${hangDuration(b, i)} | ${severityEmoji(b.severity)} |`
         );
       });
     }
@@ -445,12 +444,11 @@ function renderFullReport(
     const hangDetailSlice = isFinite(cap.hangLimit) ? uiHangs.slice(0, cap.hangLimit) : uiHangs;
     for (const hang of hangDetailSlice) {
       const waitedNote = waitedToolHangNote(hang);
+      const gcNote = gcOverlapNote(hang);
       const header =
         `**${hang.hangType} at ${hang.startTimeFormatted} (${hang.durationMs}ms${hangSuspendedNote(hang)})**` +
         (hang.jankReason ? ` — reason: \`${hang.jankReason}\`` : "") +
-        (hang.gcOverlapMs && hang.gcOverlapMs > 0
-          ? ` — +${Math.round(hang.gcOverlapMs)}ms in GC`
-          : "");
+        (gcNote ? ` — ${gcNote}` : "");
 
       if (hang.platform === "android" && hang.stateBreakdown && hang.stateBreakdown.length > 0) {
         lines.push(``);
@@ -491,7 +489,7 @@ function renderFullReport(
         lines.push(header);
       }
     }
-    if (isFinite(cap.hangLimit) && uiHangs.length > cap.hangLimit) {
+    if (hasHiddenDetail(cap.hangLimit, uiHangs.length)) {
       lines.push(
         ``,
         `> ... and ${uiHangs.length - cap.hangLimit} more hang(s). See full report for details.`

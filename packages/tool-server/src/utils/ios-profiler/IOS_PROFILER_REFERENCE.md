@@ -186,7 +186,7 @@ RawLeak   = { objectType, sizeBytes, responsibleFrame, responsibleLibrary, count
 6. **Suggested Improvements** — a one-liner per finding with a templated remediation hint.
 7. **Next Steps** — concrete `profiler-stack-query` invocations the agent can chain into.
 
-The inline report is capped (top 5 hotspots, top 3 hangs); the full report is always written to `<trace>-report.md` for re-read.
+The full report is written to `<trace>-report.md`. The inline report then lists every finding without call chains or hang details. With no report file (a session reopened with `profiler-load`, or a failed write), the inline report has call chains for the top 5 hotspots and top 3 hangs.
 
 With no findings, the report is a short all clear instead. Without leak data it keeps the header warning and says only that no CPU hotspots or UI hangs were detected.
 
