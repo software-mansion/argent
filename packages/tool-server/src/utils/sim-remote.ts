@@ -31,6 +31,18 @@ export function simRemoteExecError(err: unknown): { killed?: boolean } {
   return ((err as { cause?: unknown }).cause ?? err) as { killed?: boolean };
 }
 
+/** What the client printed when it failed, stderr first; empty when it printed nothing. */
+function clientOutput(err: unknown): string {
+  const { stderr, stdout } = simRemoteExecError(err) as { stderr?: string; stdout?: string };
+  return asArgentCloudCommand((stderr ?? "").trim() || (stdout ?? "").trim());
+}
+
+/** Ends a tool's failure message with what the client printed, or with a full stop. */
+export function withClientOutput(message: string, err: unknown): string {
+  const output = clientOutput(err);
+  return output ? `${message}: ${output}` : `${message}.`;
+}
+
 interface SimRemoteOptions {
   timeoutMs?: number;
   stdin?: string;
@@ -57,11 +69,9 @@ async function run(args: string[], options?: SimRemoteOptions): Promise<{ stdout
     const { stdout } = await pending;
     return { stdout };
   } catch (err) {
-    const e = err as NodeJS.ErrnoException & { stderr?: string; stdout?: string };
+    const e = err as NodeJS.ErrnoException;
     if (e.code === "ENOENT") forgetArgentCloudBin();
-    const stderr = (e.stderr ?? "").trim();
-    const stdout = (e.stdout ?? "").trim();
-    const suffix = asArgentCloudCommand(stderr || stdout || e.message);
+    const suffix = clientOutput(err) || asArgentCloudCommand(e.message);
     throw new Error(`${argentCloudCommand()} ${args.join(" ")} failed: ${suffix}`, { cause: err });
   }
 }

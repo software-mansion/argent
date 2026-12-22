@@ -6,7 +6,11 @@ import {
 } from "@argent/registry";
 import { precheckNativeDevtools } from "../../../blueprints/native-devtools";
 import { enableAppAccessibilityBeforeLaunch } from "../../../utils/ios-host";
-import { SIM_REMOTE_TIMEOUT_MS, simRemoteExecError } from "../../../utils/sim-remote";
+import {
+  SIM_REMOTE_TIMEOUT_MS,
+  simRemoteExecError,
+  withClientOutput,
+} from "../../../utils/sim-remote";
 import {
   SIMCTL_NOTHING_TO_TERMINATE,
   tolerateNothingToTerminate,
@@ -37,7 +41,10 @@ export function buildIosRestartHandler(backend: SimctlBackend) {
       throw new FailureError(
         timedOut
           ? `Terminating iOS app ${bundleId} on ${udid} did not finish within ${SIM_REMOTE_TIMEOUT_MS / 1000}s, so it was not restarted.`
-          : `Terminating iOS app ${bundleId} on ${udid} failed, so it was not restarted.`,
+          : withClientOutput(
+              `Terminating iOS app ${bundleId} on ${udid} failed, so it was not restarted`,
+              err
+            ),
         {
           error_code: FAILURE_CODES.IOS_RESTART_TERMINATE_FAILED,
           failure_stage: "ios_restart_app_simctl_terminate",
@@ -57,7 +64,7 @@ export function buildIosRestartHandler(backend: SimctlBackend) {
       throw new FailureError(
         timedOut
           ? `Relaunching iOS app ${bundleId} on ${udid} did not finish within ${SIM_REMOTE_TIMEOUT_MS / 1000}s.`
-          : `Failed to restart iOS app ${bundleId} on ${udid}.`,
+          : withClientOutput(`Failed to restart iOS app ${bundleId} on ${udid}`, err),
         {
           error_code: FAILURE_CODES.IOS_RESTART_LAUNCH_FAILED,
           failure_stage: "ios_restart_app_simctl_launch",

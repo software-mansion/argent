@@ -276,7 +276,9 @@ found nothing to terminate`;
         (e: unknown) => e
       );
 
-      expect((err as Error).message).toMatch(/^Terminating iOS app dev\.example\.app .* failed/);
+      expect((err as Error).message).toMatch(
+        /^Terminating iOS app dev\.example\.app .* failed.*: orchestrator: connection reset by peer$/
+      );
       expect(getFailureSignal(err)).toEqual({
         error_code: code,
         failure_stage: stage,
@@ -340,6 +342,7 @@ found nothing to terminate`;
         failure_command: "sim_remote",
         failure_exit_code: 4,
       });
+      expect((err as Error).message).toMatch(/: launch refused$/);
     }
   );
 
