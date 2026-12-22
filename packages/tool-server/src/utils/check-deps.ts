@@ -1,6 +1,7 @@
 import type { ToolDependency } from "@argent/registry";
 import { resolveAndroidBinary } from "./android-binary";
 import { resolveVegaBinary } from "./vega-cli";
+import { resolveVegaBridge } from "./vega-bridge";
 import { resolveHarmonyEmulator } from "./harmony-cli";
 import { resolveHdc } from "./harmony-hdc";
 import { commandOnPath } from "./command-on-path";
@@ -34,6 +35,8 @@ const INSTALL_HINTS: Record<ToolDependency, string> = {
   "sim-remote": "Argent cannot run its Argent Cloud client here.",
   "vega":
     "Vega SDK CLI not found. Install the Amazon Vega SDK and run `source ~/vega/env` so `vega` (or its `kepler` alias) is on PATH; the resolver also checks `~/vega/bin/vega`. Only required for Vega (Fire TV) devices.",
+  "vega-bridge":
+    "No adb-protocol client for Vega devices found. Install Android SDK Platform Tools so `adb` is on PATH (or point `$ANDROID_HOME` at the SDK root), or install the Amazon Vega SDK, which ships `vda` (`vega which vda` prints its path). Only required for Vega (Fire TV) devices.",
   "harmony-emulator":
     "HarmonyOS emulator manager not found. Install DevEco Studio; a macOS install at `/Applications/DevEco-Studio.app` is found automatically, and anywhere else set `$DEVECO_STUDIO_HOME` to the directory holding `tools/emulator/Emulator` (the resolver also checks that path under `Contents/`, so a macOS app bundle works too). Only required to list or launch HarmonyOS emulators.",
   "hdc":
@@ -56,6 +59,10 @@ async function probe(dep: ToolDependency): Promise<boolean> {
   // resolver check the SDK's default install location.
   if (dep === "vega") {
     return (await resolveVegaBinary()) !== null;
+  }
+  // `adb`, else the Vega SDK's `vda`.
+  if (dep === "vega-bridge") {
+    return (await resolveVegaBridge()) !== null;
   }
   // Both ship inside DevEco Studio rather than on PATH.
   if (dep === "harmony-emulator") {

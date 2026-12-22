@@ -610,16 +610,16 @@ describe("capturePixels routing", () => {
     expect(signal?.aborted).toBe(true);
   });
 
-  it("routes Vega to the emulator console, and never probes the iOS runtime for it", async () => {
+  it("routes Vega to its own capture for the device, and never probes the iOS runtime for it", async () => {
     vi.mocked(captureVegaScreenshotPng).mockImplementation(async () => pngAt(tmpDir, "vega.png"));
     const resolveService = vi.fn(() => {
       throw new Error("simulator-server must not be resolved for vega");
     });
 
     await expect(
-      capture(envFor({ platform: "vega", kind: "vvd", id: "vega-serial" }, resolveService))
+      capture(envFor({ platform: "vega", kind: "vvd", id: "amazon-vvd" }, resolveService))
     ).resolves.toMatchObject({ width: 2, height: 1 });
-    expect(captureVegaScreenshotPng).toHaveBeenCalledWith({ scale: 0.25 });
+    expect(captureVegaScreenshotPng).toHaveBeenCalledWith("amazon-vvd", { scale: 0.25 });
     expect(isTvOsSimulator).not.toHaveBeenCalled();
     expect(resolveService).not.toHaveBeenCalled();
   });

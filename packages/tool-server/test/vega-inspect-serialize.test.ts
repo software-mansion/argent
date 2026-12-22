@@ -8,30 +8,25 @@ import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { once } from "node:events";
 
-const runAdb = vi.fn(async (..._a: unknown[]) => ({ stdout: "", stderr: "", code: 0 }));
-const emulatorSerial = vi.fn();
-vi.mock("../src/utils/adb", () => ({
-  runAdb: (...a: unknown[]) => runAdb(...a),
-  // Logs through `runAdb`, as the real one does, so adds and removes share one order.
-  adbForward: async (serial: string, hostPort: number, devicePort: number) => {
-    await runAdb(["-s", serial, "forward", `tcp:${hostPort}`, `tcp:${devicePort}`]);
-    return "";
-  },
+// The forward "returns" the fake toolkit's port.
+let toolkitPort = 0;
+const vegaForward = vi.fn(async (..._a: unknown[]) => toolkitPort);
+vi.mock("../src/utils/vega-bridge", () => ({
+  vegaForward: (...a: unknown[]) => vegaForward(...a),
 }));
-vi.mock("../src/utils/vega-automation", () => ({
-  emulatorSerial: (...a: unknown[]) => emulatorSerial(...a),
+vi.mock("../src/utils/vega-target", () => ({
+  resolveVegaTarget: async () => ({ kind: "vvd", serial: "emulator-5554", consolePort: 5554 }),
 }));
 
-import { fetchVegaPageSource } from "../src/utils/vega-inspect";
+import { __resetVegaForwardsForTests, fetchVegaPageSource } from "../src/utils/vega-inspect";
 
-// Must match HOST_PORT_OFFSET in vega-inspect.ts.
-const HOST_PORT_OFFSET = 10_000;
 const PAGE = '<root><window width="1920" height="1080"></window></root>';
 
 let server: Server | undefined;
 
 afterEach(async () => {
-  runAdb.mockClear();
+  vegaForward.mockClear();
+  __resetVegaForwardsForTests();
   if (server) {
     server.close();
     await once(server, "close").catch(() => {});
@@ -60,11 +55,7 @@ async function singleFlightToolkit(): Promise<{ maxInFlight: () => number }> {
   });
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
-  const hostPort = (server.address() as AddressInfo).port;
-  emulatorSerial.mockResolvedValue({
-    serial: "emulator-5554",
-    consolePort: hostPort - HOST_PORT_OFFSET,
-  });
+  toolkitPort = (server.address() as AddressInfo).port;
   return { maxInFlight: () => max };
 }
 
@@ -73,9 +64,9 @@ describe("fetchVegaPageSource serializes reads of one VVD", () => {
     const toolkit = await singleFlightToolkit();
 
     const results = await Promise.allSettled([
-      fetchVegaPageSource(2000),
-      fetchVegaPageSource(2000),
-      fetchVegaPageSource(2000),
+      fetchVegaPageSource("amazon-test", 2000),
+      fetchVegaPageSource("amazon-test", 2000),
+      fetchVegaPageSource("amazon-test", 2000),
     ]);
 
     expect(toolkit.maxInFlight()).toBe(1);
@@ -97,21 +88,18 @@ describe("fetchVegaPageSource serializes reads of one VVD", () => {
     });
     server.listen(0, "127.0.0.1");
     await once(server, "listening");
-    emulatorSerial.mockResolvedValue({
-      serial: "emulator-5554",
-      consolePort: (server.address() as AddressInfo).port - HOST_PORT_OFFSET,
-    });
+    toolkitPort = (server.address() as AddressInfo).port;
     const hung = new Promise<string>((r) => setTimeout(() => r("hung"), 1000));
 
     const [cut, next] = await Promise.all([
       Promise.race([
-        fetchVegaPageSource(2000).then(
+        fetchVegaPageSource("amazon-test", 2000).then(
           () => "ok",
           () => "rejected"
         ),
         hung,
       ]),
-      Promise.race([fetchVegaPageSource(2000), hung]),
+      Promise.race([fetchVegaPageSource("amazon-test", 2000), hung]),
     ]);
 
     expect(cut).toBe("rejected");
@@ -119,14 +107,29 @@ describe("fetchVegaPageSource serializes reads of one VVD", () => {
     expect(requests).toBe(2);
   });
 
-  it("removes each read's forward before the next read adds it", async () => {
+  it("forwards once per device and reuses the port across reads", async () => {
     await singleFlightToolkit();
 
-    await Promise.allSettled([fetchVegaPageSource(2000), fetchVegaPageSource(2000)]);
+    await fetchVegaPageSource("amazon-test", 2000);
+    await fetchVegaPageSource("amazon-test", 2000);
 
-    const verbs = runAdb.mock.calls.map((c) =>
-      (c[0] as string[])[3] === "--remove" ? "rm" : "add"
-    );
-    expect(verbs).toEqual(["add", "rm", "add", "rm"]);
+    expect(vegaForward).toHaveBeenCalledTimes(1);
+  });
+
+  it("forwards again when the cached port refuses the connection", async () => {
+    await singleFlightToolkit();
+    const livePort = toolkitPort;
+    vegaForward.mockReset();
+    // A port nothing listens on: the cached forward of a reconnected device.
+    const dead = createServer();
+    dead.listen(0, "127.0.0.1");
+    await once(dead, "listening");
+    const deadPort = (dead.address() as AddressInfo).port;
+    dead.close();
+    await once(dead, "close");
+    vegaForward.mockResolvedValueOnce(deadPort).mockResolvedValueOnce(livePort);
+
+    await expect(fetchVegaPageSource("amazon-test", 2000)).resolves.toBe(PAGE);
+    expect(vegaForward).toHaveBeenCalledTimes(2);
   });
 });

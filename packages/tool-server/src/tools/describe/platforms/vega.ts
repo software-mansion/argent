@@ -6,7 +6,7 @@ import { parseVegaPageSource } from "./vega/source-parser";
 
 // Runs entirely over `adb` and never touches the `vega`/`kepler` CLI, so a running
 // VVD with an unsourced `~/vega/env` is still describable.
-export const vegaRequires: ToolDependency[] = ["adb"];
+export const vegaRequires: ToolDependency[] = ["vega-bridge"];
 
 const EMPTY_TREE: DescribeNode = {
   role: "Screen",
@@ -31,13 +31,12 @@ const DISCOVERY_FAILURES = new Set<string>([
 /**
  * Describe the current Vega screen from the automation toolkit's `getPageSource`
  * XML. An unreachable toolkit yields an empty tree + relaunch hint; a VVD that is
- * missing, ambiguous or not yet on adb is rethrown. `_serial` is unused — the
- * fetch targets the single running VVD.
+ * missing, ambiguous or not yet on adb is rethrown.
  */
-export async function describeVega(_serial: string): Promise<DescribeTreeData> {
+export async function describeVega(udid: string): Promise<DescribeTreeData> {
   let xml: string;
   try {
-    xml = (await fetchVegaPageSource()).trim();
+    xml = (await fetchVegaPageSource(udid)).trim();
   } catch (err) {
     const code = getFailureSignal(err)?.error_code;
     if (code && DISCOVERY_FAILURES.has(code)) throw err;

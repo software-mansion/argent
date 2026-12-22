@@ -27,7 +27,7 @@ vi.mock("../src/utils/apksim", async (importOriginal) => ({
   isApksim: async () => false,
 }));
 
-// The android and vega branches declare `requires: ["adb"]`; stub the preflight
+// The android and vega branches declare their host binaries; stub the preflight
 // so these tests don't depend on an adb binary on the host.
 vi.mock("../src/utils/check-deps", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../src/utils/check-deps")>()),
@@ -111,7 +111,7 @@ const BACKENDS = [
     injections: () =>
       vi.mocked(injectVegaText).mock.calls.length + vi.mocked(injectVegaNamedKey).mock.calls.length,
     pressedBackspace: () =>
-      vi.mocked(injectVegaNamedKey).mock.calls.some((c) => c[0] === "backspace"),
+      vi.mocked(injectVegaNamedKey).mock.calls.some((c) => c[1] === "backspace"),
   },
   {
     platform: "harmony",
@@ -493,7 +493,10 @@ describe("keyboard — repeating a named key", () => {
       { udid: "amazon-4a27df03c9777152", key: "backspace", repeat: 3 }
     );
     expect(vegaRes).toEqual({ typed: "backspace", keys: 3 });
-    expect(vi.mocked(injectVegaNamedKey)).toHaveBeenCalledTimes(3);
+    // Vega sends all repeats in one shell round trip.
+    expect(vi.mocked(injectVegaNamedKey).mock.calls.map((c) => c.slice(1))).toEqual([
+      ["backspace", 3],
+    ]);
 
     const harmonyRes = await tool.execute(
       {},

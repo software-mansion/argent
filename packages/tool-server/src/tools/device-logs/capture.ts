@@ -10,9 +10,12 @@ import { InvalidToolInputError } from "../../utils/capability";
 export const deviceLogsCapability: ToolCapability = {
   apple: { simulator: true },
   android: { emulator: true, device: true, unknown: true },
+  // The system log (`loggingctl`, else `journalctl`) of the VVD or a `vega-<serial>` device.
+  vega: { vvd: true, device: true },
 };
 
-export const udidSchemaText = "iOS simulator UDID or Android serial from `list-devices`.";
+export const udidSchemaText =
+  "iOS simulator UDID, Android serial, or Vega device id from `list-devices`.";
 
 export function grepPattern(grep: string): RegExp {
   try {

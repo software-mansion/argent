@@ -12,7 +12,7 @@ const BUTTONS = [...REMOTE_BUTTONS] as [RemoteButton, ...RemoteButton[]];
 const capability: ToolCapability = {
   apple: { simulator: true },
   android: { emulator: true, device: true, unknown: true },
-  vega: { vvd: true },
+  vega: { vvd: true, device: true },
 };
 
 // Some MCP clients serialize array arguments as a JSON (or comma-separated)

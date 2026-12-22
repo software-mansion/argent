@@ -24,6 +24,8 @@ export const FAILURE_COMMANDS = [
   "adb",
   "emulator",
   "vega",
+  // The Vega SDK's adb-protocol client, used when `adb` is not installed.
+  "vda",
   "hdc",
   "deveco_emulator",
   "xcrun_simctl",

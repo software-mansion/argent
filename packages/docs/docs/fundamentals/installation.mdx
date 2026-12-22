@@ -37,9 +37,9 @@ Each platform needs its own tools:
 </TabItem>
 <TabItem value="fire-tv" label="Fire TV">
 
-- Argent drives Vega Virtual Devices only, not physical Fire TV devices.
-- The **Vega SDK** (`vega` CLI) on `PATH`.
-- **Android SDK Platform Tools** (`adb`) on `PATH`.
+- Argent drives Vega Virtual Devices and Vega devices that adb can reach, for example a Fire TV on USB or after `adb connect`.
+- An adb client: **Android SDK Platform Tools** (`adb`) on `PATH`, or `vda`, which ships with the Vega SDK.
+- The **Vega SDK** (`vega` CLI) on `PATH`, to list, boot, and stop Vega Virtual Devices. A Vega device on adb does not need it.
 
 </TabItem>
 <TabItem value="harmonyos" label="HarmonyOS">

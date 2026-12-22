@@ -54,8 +54,8 @@ function consolePortFromVvdArgs(line: string): number | null {
 
 // Backstop for the local `ps` read against a pathologically-loaded host, not a wedged
 // device. Exported so list-devices' BRANCH_DEADLINE_MS accounting can include it: one
-// `listVegaDevices()` recovery runs two of these serially (the recovery gate plus the
-// `-d emulator-<port>` selector probe).
+// `listVegaDevices()` recovery runs two of these serially (the running-VVD scan plus
+// the `-d emulator-<port>` selector probe).
 export const VVD_PS_PROBE_TIMEOUT_MS = 5_000;
 
 /**
@@ -63,7 +63,19 @@ export const VVD_PS_PROBE_TIMEOUT_MS = 5_000;
  * identity as `parseVvdConsolePorts`; the stop path kills by pid.
  */
 export function parseVvdPids(psOutput: string): number[] {
-  const pids: number[] = [];
+  return parseVvds(psOutput).map((v) => v.pid);
+}
+
+/** A running VVD emulator process. `command` is its full command line. */
+export interface VvdProcess {
+  pid: number;
+  port: number;
+  command: string;
+}
+
+/** Running VVDs from `ps -o pid=,command=` output. */
+export function parseVvds(psOutput: string): VvdProcess[] {
+  const vvds: VvdProcess[] = [];
   for (const line of psOutput.split("\n")) {
     const m = line.match(/^\s*(\d+)\s+(.*)$/);
     if (!m) continue;
@@ -72,10 +84,11 @@ export function parseVvdPids(psOutput: string): number[] {
     // name: the pid feeds SIGTERM/SIGKILL, so a process that merely mentions a
     // `…/vega-virtual-device` path (e.g. a git command on a branch of that name) must
     // not be mistaken for the device and signalled.
-    if (!VVD_PROCESS_RE.test(argv) || consolePortFromVvdArgs(argv) === null) continue;
-    pids.push(parseInt(m[1]!, 10));
+    if (!VVD_PROCESS_RE.test(argv)) continue;
+    const port = consolePortFromVvdArgs(argv);
+    if (port !== null) vvds.push({ pid: parseInt(m[1]!, 10), port, command: argv });
   }
-  return pids;
+  return vvds;
 }
 
 /**
@@ -110,6 +123,25 @@ export async function listRunningVvdPids(): Promise<number[]> {
   } catch (err) {
     process.stderr.write(
       `[vega-process] ps (pid) probe failed; cannot enumerate VVD pids: ${String(err)}\n`
+    );
+    return [];
+  }
+}
+
+/**
+ * Running VVDs (empty if none / `ps` unavailable). The pid tells a restarted VVD from
+ * the one that ran on the same port before; the command holds the image path.
+ */
+export async function listRunningVvds(): Promise<VvdProcess[]> {
+  try {
+    const { stdout } = await execFileAsync(PS_BIN, [...PS_ARGS_WITH_PID], {
+      timeout: VVD_PS_PROBE_TIMEOUT_MS,
+      maxBuffer: 16 * 1024 * 1024,
+    });
+    return parseVvds(stdout);
+  } catch (err) {
+    process.stderr.write(
+      `[vega-process] ps probe failed; assuming no running VVD: ${String(err)}\n`
     );
     return [];
   }

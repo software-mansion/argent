@@ -208,7 +208,7 @@ export function envWithoutAdbTrace(): NodeJS.ProcessEnv {
  */
 export async function runAdb(
   args: string[],
-  options: { timeoutMs?: number } = {}
+  options: { timeoutMs?: number; signal?: AbortSignal } = {}
 ): Promise<AdbRunResult> {
   const adbPath = await resolveAdbOrThrow();
   /**
@@ -220,6 +220,7 @@ export async function runAdb(
   try {
     const { stdout, stderr } = await execFileAsync(adbPath, argv, {
       timeout: options.timeoutMs ?? 30_000,
+      signal: options.signal,
       killSignal: ADB_KILL_SIGNAL,
       maxBuffer: 64 * 1024 * 1024,
       encoding: "utf-8",
