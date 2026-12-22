@@ -13,6 +13,10 @@ vi.mock("../src/utils/webdriver/sessions", () => ({
   requireWebDriverDevice: (id: string) => ({ id, os: "ios" }),
 }));
 
+vi.mock("../src/utils/webdriver/wire", () => ({
+  hubError: (err: unknown) => (err as { answer?: unknown }).answer ?? null,
+}));
+
 const IOS = { id: "webdriver-appium-abc123", os: "ios" } as WebDriverDevice;
 
 function screenshotBase64(): string {
@@ -71,7 +75,17 @@ describe("WebDriver Android typing", () => {
     });
   }
 
-  it("types at the cursor: UiAutomator2's element value command replaces the field", async () => {
+  it("types ASCII as key events, which leave the phone's keyboard in place", async () => {
+    hub({ "/element": () => FIELD, "/actions": () => null });
+
+    await webDriverType(android, "a@B");
+
+    const [, , , body] = command.mock.calls.at(-1)!;
+    const typed = body.actions[0].actions.filter((a: { type: string }) => a.type === "keyDown");
+    expect(typed.map((a: { value: string }) => a.value)).toEqual(["a", "@", "B"]);
+  });
+
+  it("types other text at the cursor: UiAutomator2's element value command replaces the field", async () => {
     hub({ "/element": () => FIELD, "mobile: type": () => null });
 
     await webDriverType(android, "zażółć");
@@ -85,12 +99,22 @@ describe("WebDriver Android typing", () => {
   it("refuses to type when no field has focus: mobile: type would type nowhere", async () => {
     hub({
       "/element": () => {
-        throw new Error("no such element");
+        throw Object.assign(new Error("not found"), { answer: { error: "no such element" } });
       },
       "mobile: type": () => null,
     });
 
     await expect(webDriverType(android, "lost")).rejects.toThrow(/No text field has focus/);
     expect(command).toHaveBeenCalledTimes(1);
+  });
+
+  it("reports an ended session as such, not as a missing focus", async () => {
+    hub({
+      "/element": () => {
+        throw new Error("No WebDriver session is open");
+      },
+    });
+
+    await expect(webDriverType(android, "lost")).rejects.toThrow(/No WebDriver session is open/);
   });
 });

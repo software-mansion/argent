@@ -6,6 +6,7 @@ import { FAILURE_CODES } from "@argent/registry";
 import { InvalidToolInputError } from "../capability";
 import { scaleDecodedPng } from "../png-scale";
 import { webDriverCommand, type WebDriverDevice } from "./sessions";
+import { hubError } from "./wire";
 
 interface WindowRect {
   width: number;
@@ -142,8 +143,9 @@ export function webDriverKeyValue(key: string): string {
 
 const W3C_ELEMENT_KEY = "element-6066-11e4-a52e-4f735466cecf";
 
-/** Android's focused element can be a launcher icon; only an EditText takes text. */
-const ANDROID_FOCUSED_FIELD = 'new UiSelector().focused(true).className("android.widget.EditText")';
+/** Android's focused element can be a launcher icon; only these classes take text. */
+const ANDROID_FOCUSED_FIELD =
+  'new UiSelector().focused(true).classNameMatches(".*(EditText|AutoCompleteTextView)")';
 
 /** The focused text field, or null when none has focus. */
 async function focusedFieldId(device: WebDriverDevice): Promise<string | null> {
@@ -157,8 +159,9 @@ async function focusedFieldId(device: WebDriverDevice): Promise<string | null> {
   try {
     const element = (await lookup) as Record<string, string> | null;
     return element?.[W3C_ELEMENT_KEY] ?? element?.ELEMENT ?? null;
-  } catch {
-    return null;
+  } catch (err) {
+    if (hubError(err)?.error === "no such element") return null;
+    throw err;
   }
 }
 
@@ -176,15 +179,18 @@ async function setElementValue(device: WebDriverDevice, element: string, text: s
   });
 }
 
+const PRINTABLE_ASCII = /^[\x20-\x7e]*$/;
+
 /**
- * Types at the cursor of the focused field. UiAutomator2 runs the element value
- * command as a replace of the whole text, and its key actions cannot type
- * non-ASCII characters. iOS (XCUITest) types only through the focused element.
+ * Types at the cursor of the focused field. UiAutomator2's element value command
+ * replaces the whole text, its key actions type only ASCII, and `mobile: type`
+ * switches the phone's keyboard while it types.
  */
 export async function webDriverType(device: WebDriverDevice, text: string): Promise<void> {
   const element = await focusedFieldId(device);
   if (!element) throw noFocusedField();
   if (device.os === "ios") await setElementValue(device, element, text);
+  else if (PRINTABLE_ASCII.test(text)) await webDriverKeyActions(device, [...text]);
   else await mobile(device, "type", { text });
 }
 
@@ -205,10 +211,7 @@ export async function webDriverPressKey(device: WebDriverDevice, key: string): P
   }
   const element = await focusedFieldId(device);
   if (!element) throw noFocusedField();
-  await webDriverCommand(device, "POST", `/element/${element}/value`, {
-    text: value,
-    value: [value],
-  });
+  await setElementValue(device, element, value);
 }
 
 /** Empties the focused field. */
@@ -242,11 +245,16 @@ export async function webDriverActivateApp(device: WebDriverDevice, appId: strin
   await mobile(device, "activateApp", appArgs(device, appId));
 }
 
+/** UiAutomator2 fails when the app still runs after `timeout`, 500 ms by default. */
+const ANDROID_TERMINATE_TIMEOUT_MS = 10_000;
+
 export async function webDriverTerminateApp(
   device: WebDriverDevice,
   appId: string
 ): Promise<boolean> {
-  return (await mobile(device, "terminateApp", appArgs(device, appId))) !== false;
+  const timeout = device.os === "android" ? { timeout: ANDROID_TERMINATE_TIMEOUT_MS } : {};
+  const answer = await mobile(device, "terminateApp", { ...appArgs(device, appId), ...timeout });
+  return answer !== false;
 }
 
 export async function webDriverOpenUrl(
