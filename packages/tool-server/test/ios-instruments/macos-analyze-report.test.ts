@@ -331,17 +331,13 @@ describe("the closing line of a report with no finding", () => {
     }
   });
 
-  it("says all clear without such a note, on a Mac app and on iOS", async () => {
+  it("says all clear without such a note", async () => {
     pipeline({});
     const mac = makeApi("macos");
     mac.recordedMs = 30_000;
-    const ios = makeApi("ios");
-    ios.recordedMs = 8_000;
-    for (const api of [mac, ios]) {
-      const { report } = await analyzeNativeProfilerIos(api);
-      expect(report).toContain(ALL_CLEAR);
-      expect(report).not.toContain(MAY_MISS);
-    }
+    const { report } = await analyzeNativeProfilerIos(mac);
+    expect(report).toContain(ALL_CLEAR);
+    expect(report).not.toContain(MAY_MISS);
   });
 });
 

@@ -28,7 +28,11 @@ import {
   type CaptureStrategyReason,
 } from "../../../../utils/ios-profiler/capture-strategy";
 import type { NativeProfilerAnalyzeResult } from "../../../../utils/ios-profiler/types";
-import { renderNativeProfilerReport } from "../../../../utils/ios-profiler/render";
+import { readLeakChecks } from "../../../../utils/ios-profiler/leak-checks";
+import {
+  LEAK_CHECK_HANG_NOTE,
+  renderNativeProfilerReport,
+} from "../../../../utils/ios-profiler/render";
 import { formatTraceFreshness } from "../../../../utils/profiler-shared/freshness";
 import {
   isCaptureInFlight,
@@ -922,17 +926,6 @@ const APP_ENDED_NOTE =
   "of what the app did before that, so the report can miss CPU work, hangs and leaks of that " +
   "time. Profile the scenario again with the app running until native-profiler-stop.";
 
-// Measured on two Mac apps that argent drove: each check held up taps and describe for about
-// 10 s, and the report showed hangs of 11 to 14 s where the app did no heavy work. The same
-// actions under the Time Profiler template showed no hang, and that template still found a
-// 1.5 s and a 2 s hang of the app. On an iOS 27.0 simulator, about half of the 45 s
-// recordings showed a check as a hang of 1 to 6 s, or stretched a real one.
-const LEAK_CHECK_HANG_NOTE =
-  "Instruments pauses the app for up to several seconds while it checks for leaks, about " +
-  "every 11 s. A hang, mainly one that began at a tap or a describe, can be this pause and not " +
-  "the app's own work. To check a hang, record the same actions again with `template_path: \"Time " +
-  'Profiler"`, which records hangs and CPU samples but does not check for leaks.';
-
 /**
  * Says how the Mac app's suspensions bear on the hangs when argent watched them, in
  * place of LEAK_CHECK_HANG_NOTE. Each leak check suspended the whole app, so a hang
@@ -977,19 +970,9 @@ function shortLeakRecordingNote(recordedMs: number): string {
   );
 }
 
-/**
- * Whether a leaks export holds the trace's Leaks detail, also when it has no row.
- * Measured with `template_path: "Time Profiler"`, which has no Leaks instrument: the
- * xctrace of Xcode 26.6 (Mac app) and 27.1 (iOS simulator) exports `<trace-query-result>`
- * with no node in it and exits 0. The xctrace of Xcode 27.2 fails that export.
- */
-async function leaksDetailExported(filePath: string): Promise<boolean> {
-  try {
-    return /<node[\s>]/.test(await fs.readFile(filePath, "utf8"));
-  } catch {
-    return false;
-  }
-}
+const UNFINISHED_LEAK_CHECK_NOTE =
+  "The trace holds no finished leak check, most likely because the recording was too short. To " +
+  "check for leaks, record again and keep recording about 25 s after the action to check.";
 
 async function checkExportFileMissing(filePath: string | null): Promise<string | null> {
   if (!filePath) return null;
@@ -1057,15 +1040,9 @@ export async function analyzeNativeProfilerIos(
     appSuspensions,
   });
 
-  // No leaks export means no leak data, not zero leaks: a trace whose template
-  // has the Leaks instrument exports an empty table when nothing leaked. The
-  // all-processes fallback records the built-in Time Profiler template, which
-  // has none. A leaks file that stop wrote but is now gone or unreadable is no
-  // leak data either, and so is a leaks export with no Leaks detail in it.
-  const leaksRecorded =
-    api.exportedFiles.leaks != null &&
-    !leaksMissing &&
-    (memoryLeaks.length > 0 || (await leaksDetailExported(api.exportedFiles.leaks)));
+  const leakChecks = await readLeakChecks(api.platform, api.exportedFiles.leaks, memoryLeaks);
+  const leaksRecorded = leakChecks.finished;
+  const hangsCanBeLeakChecks = leakChecks.instrumented && appSuspensions === null;
 
   api.parsedData = {
     cpuSamples,
@@ -1074,6 +1051,7 @@ export async function analyzeNativeProfilerIos(
     cpuHotspots,
     memoryLeaks,
     leaksRecorded,
+    hangsCanBeLeakChecks,
     // Freeze the capture mode with the parsed data so drill-down consumers
     // (leak_stacks, combined report) stay paired with it after a newer capture
     // re-stamps the session fields.
@@ -1151,11 +1129,12 @@ export async function analyzeNativeProfilerIos(
         api.appEndedDuringCapture
           ? `> ⚠️ **The app ended during the recording:** ${APP_ENDED_NOTE}`
           : null,
-        appSuspensions === null && leaksRecorded && uiHangs.length > 0
-          ? `> ⚠️ **Hangs and the leak check:** ${LEAK_CHECK_HANG_NOTE}`
-          : null,
+        hangsCanBeLeakChecks && uiHangs.length > 0 ? LEAK_CHECK_HANG_NOTE : null,
         suspensionAdjustment ? suspensionNote(suspensionAdjustment, leaksRecorded) : null,
         shortLeakNote ? `> ⚠️ **Memory leaks:** ${shortLeakNote}` : null,
+        leakChecks.instrumented && !leakChecks.finished
+          ? `> ⚠️ **Leak check:** ${UNFINISHED_LEAK_CHECK_NOTE}`
+          : null,
       ]
         .filter(Boolean)
         .join("\n\n") || undefined,

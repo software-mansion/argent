@@ -49,6 +49,7 @@ function frozenParsedData(): NativeProfilerParsedData {
     memoryLeaks: [],
     hangsRecorded: true,
     leaksRecorded: true,
+    hangsCanBeLeakChecks: false,
     mallocStackLogging: true,
     wallClockStartMs: 1_000_000,
   };

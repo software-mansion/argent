@@ -586,6 +586,7 @@ describe("the suspended time next to a hang's duration", () => {
         memoryLeaks: [],
         hangsRecorded: true,
         leaksRecorded: true,
+        hangsCanBeLeakChecks: false,
         mallocStackLogging: null,
         wallClockStartMs: START,
       };

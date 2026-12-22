@@ -61,6 +61,7 @@ function parsedDataA(): NativeProfilerParsedData {
     memoryLeaks: [],
     hangsRecorded: true,
     leaksRecorded: true,
+    hangsCanBeLeakChecks: false,
     mallocStackLogging: true,
     wallClockStartMs: A_START, // frozen at analyze — the anchor that must be used
   };

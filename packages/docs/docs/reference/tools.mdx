@@ -1486,6 +1486,8 @@ On a physical iPhone, `native-profiler-start` requires an installed development 
 
 When Argent attaches to an app on an iPhone or an iOS simulator, it defaults to Time Profiler with Leaks. Leak results include the object type and size. For allocation stacks, omit `template_path` and set `malloc_stack_logging: true`. Instruments uses the bundled template to launch the app after Argent terminates any running instance. On a simulator of an [additional device set](/docs/reference/configuration), Argent refuses `malloc_stack_logging: true` and leaves the app running.
 
+A leak check pauses the app, so it can show up as a hang or make one longer. To measure hangs without leak checks, record with `template_path: "Time Profiler"`. If the recording ends before the first leak check finishes, the report says that memory leaks were not checked. Record again and [allow time for a leak check](/docs/features/profiling#memory).
+
 While stop is saving and exporting on the same target, a second stop joins the first. Start and analyze wait for it to finish. Retry `profiler-load` or `profiler-combined-report` after stop completes if the tool reports that the capture is still in progress.
 
 Instruments reports exclude CPU time attributed to Argent and Instruments from app hotspots. Percentages still use all sampled CPU time with call stacks. Hang reports label suspect functions from either tool. If the report says the main thread likely waited, treat those functions as context for the wait.
