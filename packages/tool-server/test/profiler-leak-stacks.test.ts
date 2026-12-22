@@ -58,6 +58,19 @@ describe("renderLeakStacksIos — attributed-first ordering", () => {
     expect(out).toContain("-[MyViewController loadData]");
   });
 
+  it("counts the groups that top_n cuts and says that they are missing", () => {
+    const leaks = [
+      ...Array.from({ length: 20 }, (_, i) => noise(i)),
+      leak({ objectType: "MyApp" }),
+    ];
+
+    const out = renderLeakStacksIos(leaks, undefined, 15);
+
+    expect(out).toContain("21 of 21 group(s) are unattributed");
+    expect(out).toContain("The table shows 15 of 21 group(s)");
+    expect(renderLeakStacksIos(leaks, undefined, 21)).not.toContain("The table shows");
+  });
+
   it("renders the attributed leak as the first table row", () => {
     const leaks = [noise(0), noise(1), ATTRIBUTED_SMALL];
 

@@ -281,12 +281,11 @@ export function renderLeakStacksIos(
 
   // Attributed first so a small real leak survives the top-N slice ahead of
   // larger unattributed system noise.
-  const sorted = [...filtered]
-    .sort((a, b) => {
-      if (a.attributed !== b.attributed) return a.attributed ? -1 : 1;
-      return b.totalSizeBytes - a.totalSizeBytes;
-    })
-    .slice(0, topN);
+  const sorted = [...filtered].sort((a, b) => {
+    if (a.attributed !== b.attributed) return a.attributed ? -1 : 1;
+    return b.totalSizeBytes - a.totalSizeBytes;
+  });
+  const shown = sorted.slice(0, topN);
 
   const totalBytes = sorted.reduce((s, l) => s + l.totalSizeBytes, 0);
   const totalCount = sorted.reduce((s, l) => s + l.count, 0);
@@ -320,12 +319,20 @@ export function renderLeakStacksIos(
     );
   }
 
+  if (shown.length < sorted.length) {
+    lines.push(
+      `> The table shows ${shown.length} of ${sorted.length} group(s), so an app class can be ` +
+        `missing from it. Raise \`top_n\` or set \`object_type\` to see the others.`,
+      ""
+    );
+  }
+
   lines.push(
     "| Object Type | Size | Count | Responsible Frame | Library |",
     "|---|---|---|---|---|"
   );
 
-  for (const l of sorted) {
+  for (const l of shown) {
     lines.push(
       `| \`${escapeMarkdownTableCell(l.objectType)}\` | ${formatBytes(l.totalSizeBytes)} | ${l.count} | \`${escapeMarkdownTableCell(demangleSymbol(l.responsibleFrame))}\` | ${escapeMarkdownTableCell(l.responsibleLibrary) || "—"} |`
     );
