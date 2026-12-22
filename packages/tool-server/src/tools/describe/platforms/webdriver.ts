@@ -1,5 +1,5 @@
 import type { RunnerSnapshotNode } from "../../../utils/ios-device/runner-commands";
-import { windowRect, webDriverPageSource } from "../../../utils/webdriver/actions";
+import { screenSize, webDriverPageSource } from "../../../utils/webdriver/actions";
 import type { WebDriverDevice } from "../../../utils/webdriver/sessions";
 import type { DescribeTreeData } from "../contract";
 import {
@@ -43,13 +43,17 @@ function overlaps(a: Rect, b: Rect): boolean {
 
 /**
  * Flattens XCUITest page source into the runner snapshot shape, dropping
- * elements outside the app's frame. The `visible` attribute is ignored: on
+ * elements outside the screen. The root gets the size of the screen, since the
+ * app's own frame can be narrower. The `visible` attribute is ignored: on
  * some simulators XCUITest reports every element on screen as not visible.
  */
-export function xcuiTestSourceToSnapshot(xml: string): RunnerSnapshotNode[] {
+export function xcuiTestSourceToSnapshot(
+  xml: string,
+  screenSize: { width: number; height: number }
+): RunnerSnapshotNode[] {
   const root = parseUiAutomatorXml(xml);
   const nodes: RunnerSnapshotNode[] = [];
-  let appRect: Rect | null = null;
+  const screen = { x: 0, y: 0, ...screenSize };
   const walk = (
     node: ParsedXmlNode,
     parentIndex: number | null,
@@ -59,10 +63,9 @@ export function xcuiTestSourceToSnapshot(xml: string): RunnerSnapshotNode[] {
     const isElement = node.tag.startsWith(XCUI_PREFIX);
     const type = isElement ? node.tag.slice(XCUI_PREFIX.length) : node.tag;
     const inKeyboard = keyboard || type === "Keyboard";
-    const rect = rectOf(node);
-    if (isElement) appRect ??= rect;
+    const rect = isElement && nodes.length === 0 ? screen : rectOf(node);
     let index = parentIndex;
-    if (isElement && overlaps(rect, appRect!)) {
+    if (isElement && overlaps(rect, screen)) {
       index = nodes.length;
       const { name, label, value } = node.attrs;
       nodes.push({
@@ -100,7 +103,7 @@ export async function describeWebDriver(
     device.os === "android"
       ? await describeAndroidSource(device)
       : adaptRunnerSnapshot(
-          xcuiTestSourceToSnapshot(await webDriverPageSource(device)),
+          xcuiTestSourceToSnapshot(await webDriverPageSource(device), await screenSize(device)),
           markKeyboard,
           unclamped
         );
@@ -115,7 +118,7 @@ export async function webDriverAndroidSource(
   device: WebDriverDevice
 ): Promise<{ xml: string; width: number; height: number }> {
   const xml = uiAutomator2SourceToDump(await webDriverPageSource(device));
-  return { xml, ...(await windowRect(device)) };
+  return { xml, ...(await screenSize(device)) };
 }
 
 async function describeAndroidSource(device: WebDriverDevice): Promise<DescribeTreeData> {

@@ -6,9 +6,10 @@ import { FAILURE_CODES } from "@argent/registry";
 import { InvalidToolInputError } from "../capability";
 import { scaleDecodedPng } from "../png-scale";
 import { webDriverCommand, type WebDriverDevice } from "./sessions";
+import type { WebDriverOs } from "./provider";
 import { hubError } from "./wire";
 
-interface WindowRect {
+interface ScreenSize {
   width: number;
   height: number;
 }
@@ -21,13 +22,20 @@ interface Point {
 const TAP_HOLD_MS = 50;
 const MULTI_TAP_GAP_MS = 100;
 
-/** The screen size in the units W3C actions take (Android pixels, iOS points). */
-export async function windowRect(device: WebDriverDevice): Promise<WindowRect> {
-  const rect = (await webDriverCommand(device, "GET", "/window/rect")) as Partial<WindowRect>;
-  return { width: rect.width ?? 0, height: rect.height ?? 0 };
+/**
+ * The screen size in the units W3C actions take (Android pixels, iOS points).
+ * On iOS `/window/rect` is the app's window, which can be narrower than the screen.
+ */
+export async function screenSize(device: WebDriverDevice): Promise<ScreenSize> {
+  if (device.os === "ios") {
+    const info = (await mobile(device, "deviceScreenInfo", {})) as { screenSize?: ScreenSize };
+    if (info.screenSize) return info.screenSize;
+  }
+  const { width, height } = (await webDriverCommand(device, "GET", "/window/rect")) as ScreenSize;
+  return { width, height };
 }
 
-function toWindowPoint(rect: WindowRect, x: number, y: number): Point {
+function toScreenPoint(rect: ScreenSize, x: number, y: number): Point {
   const clamp = (v: number, max: number) => Math.max(0, Math.min(max - 1, Math.round(v * max)));
   return { x: clamp(x, rect.width), y: clamp(y, rect.height) };
 }
@@ -64,7 +72,7 @@ export async function webDriverTap(
   y: number,
   clickCount: number
 ): Promise<void> {
-  const point = toWindowPoint(await windowRect(device), x, y);
+  const point = toScreenPoint(await screenSize(device), x, y);
   const steps: unknown[] = [];
   for (let i = 0; i < clickCount; i++) {
     if (i > 0) steps.push({ type: "pause", duration: MULTI_TAP_GAP_MS });
@@ -90,8 +98,8 @@ export async function webDriverStroke(
   device: WebDriverDevice,
   { points, durationMs, endHoldMs = 0 }: WebDriverStroke
 ): Promise<void> {
-  const rect = await windowRect(device);
-  const [first, ...rest] = points.map((p) => toWindowPoint(rect, p.x, p.y));
+  const size = await screenSize(device);
+  const [first, ...rest] = points.map((p) => toScreenPoint(size, p.x, p.y));
   if (!first) return;
   const stepMs = rest.length > 0 ? Math.max(1, Math.round(durationMs / rest.length)) : 0;
   await performActions(
@@ -122,15 +130,17 @@ const WEBDRIVER_KEYS: Record<string, string> = {
   "arrow-down": "",
 };
 
-const WEBDRIVER_KEY_NAMES = Object.keys(WEBDRIVER_KEYS);
+/** XCUITest types the other key codes as text. */
+const IOS_KEYS = ["enter", "return", "backspace", "delete", "space"];
 
-export function webDriverKeyValue(key: string): string {
+export function webDriverKeyValue(os: WebDriverOs, key: string): string {
   const lower = key.toLowerCase();
-  const value = Object.hasOwn(WEBDRIVER_KEYS, lower) ? WEBDRIVER_KEYS[lower] : undefined;
+  const supported = os === "ios" ? IOS_KEYS : Object.keys(WEBDRIVER_KEYS);
+  const value = supported.includes(lower) ? WEBDRIVER_KEYS[lower] : undefined;
   if (value === undefined) {
     throw new InvalidToolInputError(
-      `Key '${key}' is not available on a WebDriver device. Supported: ` +
-        `${WEBDRIVER_KEY_NAMES.join(", ")}.`,
+      `Key '${key}' is not available on a WebDriver ${os === "ios" ? "iOS" : "Android"} device. ` +
+        `Supported: ${supported.join(", ")}.`,
       {
         error_code: FAILURE_CODES.KEYBOARD_KEY_UNSUPPORTED,
         failure_stage: "webdriver_keyboard_resolve_key",
@@ -204,7 +214,7 @@ async function webDriverKeyActions(device: WebDriverDevice, values: string[]): P
 
 /** Presses a named key. iOS keys go to the focused field, the only target XCUITest has for them. */
 export async function webDriverPressKey(device: WebDriverDevice, key: string): Promise<void> {
-  const value = webDriverKeyValue(key);
+  const value = webDriverKeyValue(device.os, key);
   if (device.os === "android") {
     await webDriverKeyActions(device, [value]);
     return;
