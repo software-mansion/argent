@@ -25,7 +25,7 @@
   background-color: var(--swm-white-transparent-dark);
 }
 
-.option:global(.tabs__item--active) {
+:global(.markdown) .option:global(.tabs__item--active) {
   background-color: var(--ifm-font-color-base);
   color: var(--ifm-background-color);
 }
