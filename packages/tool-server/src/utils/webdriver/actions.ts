@@ -181,19 +181,24 @@ async function setElementValue(device: WebDriverDevice, element: string, text: s
   });
 }
 
-const PRINTABLE_ASCII = /^[\x20-\x7e]*$/;
-
 /**
  * Types at the cursor of the focused field. UiAutomator2's element value command
- * replaces the whole text, its key actions type only ASCII, and `mobile: type`
- * switches the phone's keyboard while it types.
+ * replaces the whole text, and the phone's autocorrect changes its key actions.
  */
 export async function webDriverType(device: WebDriverDevice, text: string): Promise<void> {
   const element = await focusedFieldId(device);
+  if (device.os === "android") {
+    if (!element && !(await isAndroidKeyboardShown(device))) throw noFocusedField();
+    await mobile(device, "type", { text });
+    return;
+  }
   if (!element) throw noFocusedField();
-  if (device.os === "ios") await setElementValue(device, element, text);
-  else if (PRINTABLE_ASCII.test(text)) await webDriverKeyActions(device, [...text]);
-  else await mobile(device, "type", { text });
+  await setElementValue(device, element, text);
+}
+
+/** In landscape a full-screen keyboard can cover the focused field, so the lookup does not find it. */
+async function isAndroidKeyboardShown(device: WebDriverDevice): Promise<boolean> {
+  return (await mobile(device, "isKeyboardShown", {})) === true;
 }
 
 async function webDriverKeyActions(device: WebDriverDevice, values: string[]): Promise<void> {
@@ -221,6 +226,12 @@ export async function webDriverPressKey(device: WebDriverDevice, key: string): P
 /** Empties the focused field. */
 export async function webDriverClearFocused(device: WebDriverDevice): Promise<void> {
   const element = await focusedFieldId(device);
+  if (!element && device.os === "android" && (await isAndroidKeyboardShown(device))) {
+    throw new InvalidToolInputError(
+      "The keyboard covers the text field, so it cannot be cleared. Press the back button to close the keyboard, then try again.",
+      { failure_stage: "webdriver_keyboard_covers_field" }
+    );
+  }
   if (!element) throw noFocusedField();
   await webDriverCommand(device, "POST", `/element/${element}/clear`);
 }
