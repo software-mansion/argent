@@ -434,7 +434,7 @@ async function requestSession(
   } catch (err) {
     if (hubError(err)?.error === "unknown command") {
       throw failure(
-        `${provider.name} takes no sessions at ${hub.url}. Check the path of its URL.`,
+        `${provider.name} takes no sessions at ${new URL(hub.url).host}. Check the path of its URL.`,
         FAILURE_CODES.WEBDRIVER_SESSION_START_FAILED,
         "webdriver_hub_path",
         "validation"
