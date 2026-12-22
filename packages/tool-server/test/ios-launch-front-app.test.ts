@@ -71,19 +71,17 @@ const registry = {
 
 const isAppRunning = vi.fn(async () => true);
 
-const LOCAL = { host: "an iOS simulator", udid: UDID, services: {}, capMs: 5_000 };
+const LOCAL = { host: "an iOS simulator", udid: UDID, services: {} };
 const CLOUD = {
   host: "an Argent Cloud iOS simulator",
   udid: `remote:${UDID}`,
   services: { nativeDevtools: { isAppRunning } },
-  capMs: 8_000,
 };
 
-const toolsOn = ({ host, udid, services, capMs }: typeof LOCAL | typeof CLOUD) => [
+const toolsOn = ({ host, udid, services }: typeof LOCAL | typeof CLOUD) => [
   {
     name: "launch-app",
     host,
-    capMs,
     run: (signal?: AbortSignal) =>
       createLaunchAppTool(registry).execute!(
         services,
@@ -95,7 +93,6 @@ const toolsOn = ({ host, udid, services, capMs }: typeof LOCAL | typeof CLOUD) =
   {
     name: "restart-app",
     host,
-    capMs,
     run: (signal?: AbortSignal) =>
       createRestartAppTool(registry).execute!(
         services,
@@ -124,7 +121,7 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-describe.each([...toolsOn(LOCAL), ...toolsOn(CLOUD)])("$name on $host", ({ run, ok, capMs }) => {
+describe.each([...toolsOn(LOCAL), ...toolsOn(CLOUD)])("$name on $host", ({ run, ok }) => {
   it("answers once the accessibility service names the started app in front", async () => {
     // The service still resolves the app that was in front for a while after
     // `simctl launch` returns; what is read then (the orientation captures and
@@ -150,13 +147,13 @@ describe.each([...toolsOn(LOCAL), ...toolsOn(CLOUD)])("$name on $host", ({ run, 
     expect(events.at(-1)).toBe(`front ${APP}`);
   });
 
-  it("stops waiting for an app that never comes to the front, and still succeeds", async () => {
+  it("stops waiting after 5 s for an app that never comes to the front", async () => {
     vi.useFakeTimers();
     fronts = [PREVIOUS];
     let settled = false;
     const result = run().finally(() => (settled = true));
 
-    await vi.advanceTimersByTimeAsync(capMs - 100);
+    await vi.advanceTimersByTimeAsync(4_900);
     expect(settled).toBe(false);
     await vi.advanceTimersByTimeAsync(200);
 
@@ -184,7 +181,7 @@ describe.each([...toolsOn(LOCAL), ...toolsOn(CLOUD)])("$name on $host", ({ run, 
       await vi.advanceTimersByTimeAsync(100);
       expect(settled).toBe(false);
       if (end === "abort") controller.abort();
-      await vi.advanceTimersByTimeAsync(end === "abort" ? 0 : capMs - 100);
+      await vi.advanceTimersByTimeAsync(end === "abort" ? 0 : 4_900);
       expect(settled).toBe(true);
       await expect(result).resolves.toEqual(ok);
       expect(foregroundApp).not.toHaveBeenCalled();
@@ -207,13 +204,13 @@ describe.each([...toolsOn(LOCAL), ...toolsOn(CLOUD)])("$name on $host", ({ run, 
 });
 
 describe.each(toolsOn(CLOUD))("$name on $host", ({ run, ok }) => {
-  it("stops the wait with a note when the app no longer runs", async () => {
+  it("adds a note when the app no longer runs", async () => {
     vi.useFakeTimers();
     fronts = [PREVIOUS];
     isAppRunning.mockResolvedValue(false);
     const result = run();
 
-    await vi.advanceTimersByTimeAsync(6_100);
+    await vi.advanceTimersByTimeAsync(5_100);
 
     await expect(result).resolves.toEqual({
       ...ok,

@@ -17,9 +17,6 @@ import { settleWithin, sleepOrAbort } from "./timing";
  * front, such as one that crashes at launch, costs the launch this much.
  */
 const IN_FRONT_TIMEOUT_MS = 5_000;
-/** On Argent Cloud a stopped app took up to 5.7 s to be named, so only a longer wait asks if it still runs. */
-const REMOTE_IN_FRONT_TIMEOUT_MS = 6_000;
-const REMOTE_STILL_RUNNING_TIMEOUT_MS = 2_000;
 const IN_FRONT_POLL_MS = 100;
 /** The system app: named in front for the home screen, and under a system alert there. */
 export const SYSTEM_APP = "com.apple.springboard";
@@ -154,7 +151,7 @@ export async function awaitIosAppInFront(
   return last ? verdictOf(last) : "unknown";
 }
 
-/** {@link awaitIosAppInFront} for Argent Cloud. Ends early, with a note, for an app that no longer runs. */
+/** {@link awaitIosAppInFront} for Argent Cloud, with a note for an app that no longer runs. */
 export async function awaitRemoteIosAppInFront(
   registry: Registry,
   device: DeviceInfo,
@@ -162,11 +159,8 @@ export async function awaitRemoteIosAppInFront(
   nativeDevtools: NativeDevtoolsApi,
   signal?: AbortSignal
 ): Promise<{ note?: string }> {
-  const wait = (ms: number) => awaitIosAppInFront(registry, device, bundleId, signal, ms);
-  const verdict = await wait(REMOTE_IN_FRONT_TIMEOUT_MS);
+  const verdict = await awaitIosAppInFront(registry, device, bundleId, signal);
   if (typeof verdict === "string" || "covered" in verdict) return {};
   const running = await nativeDevtools.isAppRunning(bundleId).catch(() => true);
-  if (!running) return { note: `${bundleId} is not running: it stopped right after the launch.` };
-  await wait(REMOTE_STILL_RUNNING_TIMEOUT_MS);
-  return {};
+  return running ? {} : { note: `${bundleId} is not running: it stopped right after the launch.` };
 }
