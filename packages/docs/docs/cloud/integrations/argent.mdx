@@ -29,7 +29,7 @@ The agent reserves a hosted Android emulator when your task needs Android, so yo
 1. Run `argent cloud login`.
 2. Install the [Android SDK Platform Tools](https://developer.android.com/tools/releases/platform-tools). Argent connects the emulator to adb on your computer.
 
-When your account has Android access, `list-devices` shows each available preset as a stopped cloud target (`argent-cloud:android:<preset>`). Each preset entry includes its name, form factor, screen size, supported API levels, and `foldable: true` on foldable presets. When the client or server does not return a catalog, `list-devices` shows a single generic stopped target (`argent-cloud:android`) while no hosted Android emulator is running.
+After you log in, `list-devices` shows each available preset as a stopped cloud target (`argent-cloud:android:<preset>`). Each preset entry includes its name, form factor, screen size, supported API levels, and `foldable: true` on foldable presets. When the client or server does not return a catalog, `list-devices` shows a single generic stopped target (`argent-cloud:android`) while no hosted Android emulator is running.
 
 Pass `udid: "argent-cloud:android"` (for the default preset) or `udid: "argent-cloud:android:<preset>"` to `boot-device` to reserve a clean emulator. You can also pass `androidApiLevel` and `androidScreen` (`width`, `height`, and optional `density`) to select a configuration.
 
