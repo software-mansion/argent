@@ -19,21 +19,39 @@ describe("WebDriver hub that is down", () => {
   });
 });
 
+/** The error of a command that the hub refuses with `message`. */
+async function refusedWith(message: string): Promise<Error> {
+  server = createServer((_request, response) => {
+    response.writeHead(500).end(JSON.stringify({ value: { error: "unknown error", message } }));
+  });
+  await new Promise<void>((resolve) => server!.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address() as { port: number };
+  const hub = { url: `http://127.0.0.1:${port}`, headers: {} };
+  return wireCommand(hub, "GET", "/source", undefined, 5_000).then(
+    () => expect.unreachable("the hub refused the command"),
+    (err) => err
+  );
+}
+
+describe("WebDriver error text", () => {
+  it("leaves out the typed text of an adb command that Appium quotes", async () => {
+    const error = await refusedWith(
+      "Error executing adbExec. Original error: 'Command 'adb -P 5037 shell input text " +
+        "p&-ss%sword1' exited with code 1'; Command output: bad argument p&-ss%sword1"
+    );
+
+    expect(error.message).toContain("Error executing adbExec");
+    expect(error.message).not.toContain("word1");
+  });
+});
+
 describe("WebDriver session that takes no more commands", () => {
   it("counts a session as gone after UiAutomator2's helper on the phone died", async () => {
     const message =
       "'GET /source' cannot be proxied to UiAutomator2 server because the instrumentation " +
       "process is not running (probably crashed)";
-    server = createServer((_request, response) => {
-      response.writeHead(500).end(JSON.stringify({ value: { error: "unknown error", message } }));
-    });
-    await new Promise<void>((resolve) => server!.listen(0, "127.0.0.1", resolve));
-    const { port } = server.address() as { port: number };
-    const hub = { url: `http://127.0.0.1:${port}`, headers: {} };
 
-    const error = await wireCommand(hub, "GET", "/source", undefined, 5_000).catch((err) => err);
-
-    expect(isSessionGone(error)).toBe(true);
+    expect(isSessionGone(await refusedWith(message))).toBe(true);
   });
 });
 

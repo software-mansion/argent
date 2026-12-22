@@ -192,9 +192,12 @@ export async function wireCommand(
   return readResponse(method, path, raw);
 }
 
+/** An adb command that Appium quotes. It holds the typed text in adb's encoding, which secret redaction does not match. */
+const ADB_TYPED_TEXT = /\binput\W+text\b.*/;
+
 /** On one line. Appium puts the cause last, after the command that failed. */
 function shortened(message: string): string {
-  const line = message.trim().replace(/\s+/g, " ");
+  const line = message.trim().replace(/\s+/g, " ").replace(ADB_TYPED_TEXT, "input text …");
   return line.length > 1000 ? `${line.slice(0, 300)} … ${line.slice(-700)}` : line;
 }
 
