@@ -6513,8 +6513,8 @@ export function keepDeferredShutdown(
 /**
  * Why a kept fragment shutdown of a multi-device recording cannot run now,
  * naming its device: the device's hold lapsed and another recording, or a
- * session other than `callSession`, holds it. A restart's take of the same
- * name holds the devices it took over. Undefined when it can run.
+ * session other than `callSession`, holds it. The take that restarted this one
+ * may hold it: its start runs the shutdown. Undefined when it can run.
  */
 export async function deferredShutdownBlocked(
   session: RecordingSession,
@@ -6524,12 +6524,14 @@ export async function deferredShutdownBlocked(
   const lane = deferredShutdownLane.get(run);
   if (!lane || lane.binding) return undefined;
   const id = lane.runner.state.device.id;
-  const other = recordingHolding(id);
-  if (other === session.name) return undefined;
+  const held = recordingHolding(id);
+  // By the file and not the name: another project can record under the same name.
+  const restarted = held && recordings.get(session.key);
+  if (restarted && recordingDevices(restarted).some((d) => d.binding === held)) return undefined;
   const by =
-    other !== undefined
-      ? `the live recording "${other}"`
-      : (await deviceClaims.ownerOf(id, callSession)) === "another session"
+    held !== undefined
+      ? `the live recording "${held.name}"${held.name === session.name ? " of another project" : ""}`
+      : (await deviceClaims.ownerOf(claimKey(id), callSession)) === "another session"
         ? "another session"
         : undefined;
   return by && `${lane.name} (${id}), which ${by} holds`;

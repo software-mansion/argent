@@ -452,10 +452,10 @@ export async function retakeDevices(
       if (d !== holder) {
         // The call claims only the device it names: another session's device stays its own.
         if (ctx?.session !== undefined) {
-          const claim = await deviceClaims.claim(ctx.session, [id]);
+          const claim = await deviceClaims.claim(ctx.session, [claimKey(id)]);
           if (!claim.ok) continue;
           claims.push(claim.done);
-        } else if (await deviceClaims.ownerOf(id, undefined)) {
+        } else if (await deviceClaims.ownerOf(claimKey(id), undefined)) {
           continue;
         }
         if (d.binding || recordingSessionState(session) !== "live") continue;

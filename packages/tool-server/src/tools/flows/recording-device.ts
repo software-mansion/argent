@@ -123,9 +123,9 @@ export function reserveRecordingDevices(
   return devices.map((device) => reserveRecordingDevice(name, device, replaced));
 }
 
-/** The name of the live recording that holds `deviceId`, if one does. */
-export function recordingHolding(deviceId: string): string | undefined {
-  return bindings.get(claimKey(deviceId))?.name;
+/** The hold of a live recording on `deviceId`, if one holds it. */
+export function recordingHolding(deviceId: string): Readonly<DeviceBinding> | undefined {
+  return bindings.get(claimKey(deviceId));
 }
 
 /** Makes `holder` the recording that holds its binding: from here on, only it releases it. */

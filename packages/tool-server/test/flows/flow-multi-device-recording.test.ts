@@ -409,6 +409,86 @@ describe("recording a multi-device test", () => {
     await finish("other");
   });
 
+  it("runs no cleanup on a device a recording of the same name in another project holds", async () => {
+    const { registry, pokes } = mockRegistry();
+    const other = path.join(root, "other-project");
+    await fs.mkdir(other);
+    await start({ device_map: { alice: ALICE, bob: BOB } });
+    await fs.writeFile(
+      path.join(path.dirname(file()), "login.yaml"),
+      "steps:\n  - tool: poke\nshutdown:\n  - tool: poke\n"
+    );
+    await addStep(registry, BOB, "run: login.yaml");
+    const session = (await getRecordingSession(root, "chat"))!;
+    for (const lane of session.lanes!.values()) await releaseRecordingDevice(lane);
+    await start({ udid: BOB, project_root: other });
+    expect((await refusal(echo("bye", { shutdown: true, udid: ALICE }))).message).toMatch(
+      /^Nothing ran\. The kept shutdown: of a fragment runs on bob \(emulator-5556\), which the live recording "chat" of another project holds/
+    );
+    expect(pokes()).toEqual([BOB]);
+    // A restart of this take on bob is refused, and one without him leaves his cleanup out.
+    const restarted = await start({ udid: ALICE });
+    expect(restarted.message).toContain("did not run the kept shutdown: of a fragment on bob");
+    expect(pokes()).toEqual([BOB]);
+  });
+
+  it("runs the cleanup of a lapsed take on the device its restart takes", async () => {
+    const { registry, pokes } = mockRegistry();
+    await start({ device_map: { alice: ALICE, bob: BOB } });
+    await fs.writeFile(
+      path.join(path.dirname(file()), "login.yaml"),
+      "steps:\n  - tool: poke\nshutdown:\n  - tool: poke\n"
+    );
+    await addStep(registry, BOB, "run: login.yaml");
+    const session = (await getRecordingSession(root, "chat"))!;
+    for (const lane of session.lanes!.values()) await releaseRecordingDevice(lane);
+    await start({ device_map: { alice: ALICE, bob: BOB } });
+    expect(pokes()).toEqual([BOB, BOB]);
+  });
+
+  it("claims an external device by its native id, as the HTTP layer does", async () => {
+    const { registry, pokes } = mockRegistry();
+    const external = `ext:provider:${BOB}`;
+    deviceClaims.release("s1");
+    deviceClaims.release("s2");
+    await start({ device_map: { alice: ALICE, bob: external } });
+    await fs.writeFile(
+      path.join(path.dirname(file()), "login.yaml"),
+      "steps:\n  - tool: poke\nshutdown:\n  - tool: poke\n"
+    );
+    await addStep(registry, external, "run: login.yaml");
+    const session = (await getRecordingSession(root, "chat"))!;
+    const bob = session.lanes!.get("bob")!;
+    const lapse = async () => {
+      for (const lane of session.lanes!.values()) await releaseRecordingDevice(lane);
+    };
+    try {
+      await lapse();
+      const other = await deviceClaims.claim("s2", [BOB]);
+      if (!other.ok) throw new Error("claim");
+      other.done(true);
+      for (const ctx of [{ session: "s1" }, undefined]) {
+        await addStep(registry, ALICE, POKE, {}, ctx);
+        expect(bob.binding).toBeUndefined();
+      }
+      const ran = pokes().length;
+      expect(
+        (await refusal(addStep(registry, ALICE, POKE, { shutdown: true }, { session: "s1" })))
+          .message
+      ).toContain("which another session holds");
+      expect(pokes()).toHaveLength(ran);
+      deviceClaims.release("s2");
+      await lapse();
+      await addStep(registry, ALICE, POKE, {}, { session: "s1" });
+      expect(bob.binding).toBeDefined();
+      expect((await deviceClaims.claim("s2", [BOB])).ok).toBe(false);
+    } finally {
+      await finish();
+      deviceClaims.release("s1");
+      deviceClaims.release("s2");
+    }
+  });
+
   it("takes back no device another session claims, and claims each one it takes back", async () => {
     const { registry } = mockRegistry();
     deviceClaims.release("s1");
