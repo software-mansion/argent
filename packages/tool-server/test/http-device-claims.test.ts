@@ -32,7 +32,7 @@ vi.mock("../src/utils/emulator-console", async (importOriginal) => ({
 const releaseWebDriver = vi.hoisted(() =>
   vi.fn(async (id: string) => (id.startsWith("webdriver-") ? { id } : null))
 );
-const openWebDriver = vi.hoisted(() => [] as { id: string; openedBy: string }[]);
+const openWebDriver = vi.hoisted(() => [] as { id: string; openedBy?: string }[]);
 vi.mock("../src/utils/webdriver/sessions", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../src/utils/webdriver/sessions")>()),
   releaseWebDriverDevice: releaseWebDriver,
