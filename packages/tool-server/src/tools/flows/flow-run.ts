@@ -3806,7 +3806,7 @@ async function execLeafStep(
         // here with the tool's own capability message instead. The kind is read
         // again: any raw step can start the app (`tool: boot-device` does its
         // first start), and the start records the kind.
-        if (device?.platform === "macos") {
+        if (device?.platform === "macos" || device?.platform === "webdriver") {
           assertSupported(
             step.name,
             registry.getTool(step.name)?.capability,
