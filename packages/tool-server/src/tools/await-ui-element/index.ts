@@ -73,6 +73,7 @@ export function unmetUiWaitCause(result: unknown): UnmetWaitCause {
 }
 
 const DEFAULT_TIMEOUT_MS = 5000;
+const MAX_TIMEOUT_MS = 120_000;
 const DEFAULT_POLL_INTERVAL_MS = 400;
 
 const conditionDescription = {
@@ -264,9 +265,9 @@ const zodSchema = z
       .number()
       .int()
       .positive()
-      .max(120_000)
+      .max(MAX_TIMEOUT_MS)
       .optional()
-      .describe(`Default ${DEFAULT_TIMEOUT_MS}.`),
+      .describe(`Default ${DEFAULT_TIMEOUT_MS}, at most ${MAX_TIMEOUT_MS}.`),
     pollIntervalMs: z
       .number()
       .int()
