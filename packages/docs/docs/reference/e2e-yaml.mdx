@@ -527,7 +527,7 @@ Scroll until the target is visible and its center is clear. Use this step before
 
 `direction` describes where to look for the target. It defaults to `down` and also accepts `up`, `left`, or `right`. Use `within` to select the list. If the target already shows and nothing covers its center, the step needs no swipe.
 
-If a nested list catches the swipe, set `from` to a control or point inside the intended list. Each swipe then uses that start. Without `from`, Argent can try a second point. Dismiss any dialog over the list first. On Android, a partly visible target at the top can trigger pull-to-refresh.
+If a nested list catches the swipe, set `from` to a control or point inside the intended list. Each swipe then uses that start. Without `from`, Argent can try a second point. Dismiss any dialog over the list first. If a swipe on a touch screen carries the list past rows that Argent has not read, the step scrolls back to read them. If it cannot, the failure says that it skipped content. On Android, a partly visible target at the top can trigger pull-to-refresh.
 
 <a id="replace-text-in-a-field" />
 
