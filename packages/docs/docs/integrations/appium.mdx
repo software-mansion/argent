@@ -52,7 +52,7 @@ The agent reads the screen, takes screenshots, taps, swipes, types, and presses 
 - Logs, network capture, profiling, screen recording, JavaScript debugging, long press, pinch, and rotation do not work.
 - Apps start without launch arguments, and on Android with their launcher activity.
 - On iOS, `button` presses only `home`, `volumeUp`, and `volumeDown`, and `keyboard` presses only `enter`, `backspace`, and `space`.
-- The agent taps a text field before it types.
+- The agent taps a text field before it types. On Android, Appium switches to its own keyboard while the agent types, then switches back.
 - A device has one session at a time. While a session is open, the agent gives `appium:udid` to open another device.
 - When the server ends the session, for example, after 15 minutes without a tool call, the agent must open the device again.
 
