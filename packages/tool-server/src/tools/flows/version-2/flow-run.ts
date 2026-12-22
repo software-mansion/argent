@@ -36,7 +36,7 @@ import {
   appIdForPlatform,
   appLaunchArgs,
   appLaunchUrl,
-  authoringPlatformOf,
+  authoringPlatform,
   assertSafeFlowName,
   assertValidProjectRoot,
   blockSteps,
@@ -793,13 +793,13 @@ async function runLaunch(state: ExecState, app: Launch): Promise<DirectiveOutcom
 
   if (device.platform === "chromium") return runChromiumLaunch(state, app);
 
-  const bundleId = appIdForPlatform(app, authoringPlatformOf(device));
+  const bundleId = appIdForPlatform(app, device.platform);
   if (!bundleId) {
     // Name the platform the AUTHOR can write: "ios-remote" is not a launch-map
     // key, so quoting it would send the reader to a key the parser rejects.
     return {
       ok: false,
-      reason: `no app id declared for platform "${authoringPlatformOf(device)}" — add a launch entry for it`,
+      reason: `no app id declared for platform "${authoringPlatform(device.platform)}" — add a launch entry for it`,
     };
   }
   // The previous app is terminating and the new one has not started, so a
@@ -808,7 +808,7 @@ async function runLaunch(state: ExecState, app: Launch): Promise<DirectiveOutcom
   state.appStarted = true;
   // An `{ app, args }` entry's args reach only its own platform. A Mac app
   // declared without args gets none, not the arguments of its last start.
-  const key = authoringPlatformOf(device);
+  const key = authoringPlatform(device.platform);
   const url = appLaunchUrl(app, device.platform);
   const launchArgs =
     key === "ios"
@@ -2830,11 +2830,11 @@ async function execWhenStep(
     label += `: ${escapeInline(check.reason)}`;
     met = check.ok;
   } else if (step.condition.kind === "platform") {
-    // A guard names an authoring platform ({@link authoringPlatformOf}): the
+    // A guard names an authoring platform ({@link authoringPlatform}): the
     // parser rejects "ios-remote" as a guard spelling, so without the fold
     // every iOS-only block would silently skip on a remote simulator.
     const guardEnv = deviceEnv(state);
-    const platform = authoringPlatformOf(guardEnv.device);
+    const platform = authoringPlatform(guardEnv.device.platform);
     met = platform === step.condition.platform;
   } else {
     const probe = await probeWhenCondition(deviceEnv(state), step.condition);
