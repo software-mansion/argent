@@ -43,7 +43,7 @@ Ask the agent to open a device on the Appium server. The agent can give capabili
 
 For an iOS simulator, use `"platformName": "iOS"`, `"appium:automationName": "XCUITest"`, and the UDID of the simulator. The first iOS session can take about one minute.
 
-To install your app at the start of the session, set `appium:app` to the absolute path of the `.apk` or `.app` file on the computer of the Appium server. On a Windows computer, use a path such as `C:\apps\my.apk`.
+To install your app at the start of the session, set `appium:app` to the absolute path of the `.apk` or `.app` file on the computer of the Appium server. On a Windows computer, use a path such as `C:\apps\my.apk`. Every new session installs the file again. To keep the installed app, set `appium:enforceAppInstall` to `false`.
 
 ## What the agent can do
 
