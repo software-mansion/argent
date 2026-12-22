@@ -116,7 +116,7 @@ async function reachHub(
     const host = new URL(hub.url).host;
     const message = signal.aborted
       ? `The WebDriver hub at ${host} ${timeoutMessage}`
-      : `Cannot reach the WebDriver hub at ${host}: ${networkReason(err)}`;
+      : `Cannot reach the WebDriver hub at ${host}: ${networkReason(err)}. Check that it runs and that its URL is correct.`;
     throw unreachable(err, message, signal.aborted);
   }
 }
