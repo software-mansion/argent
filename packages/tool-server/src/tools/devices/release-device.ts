@@ -103,11 +103,10 @@ export const releaseDeviceTool: ToolDefinition<Params, ReleaseDeviceResult> = {
     const claimed = deviceClaims.release(session, device);
     const opened = device === undefined ? openedDevices(session) : [];
     const released = [...new Set([...claimed, ...opened])];
-    const own = released.filter((id) => !openedByAnother(session, id));
-    const closedClaims = await Promise.all(own.map(releaseWebDriverDevice));
+    const closedOpened = await Promise.all(opened.map(releaseWebDriverDevice));
     return withWarnings(
       closed && !released.includes(closed.id) ? [...released, closed.id] : released,
-      [closed, ...closedClaims]
+      [closed, ...closedOpened]
     );
   },
 };
