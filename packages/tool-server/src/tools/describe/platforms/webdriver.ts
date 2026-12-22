@@ -24,13 +24,6 @@ function uiAutomator2SourceToDump(xml: string): string {
     .replace(/\sdisplayed="/g, ' visible-to-user="');
 }
 
-function hierarchySize(xml: string): { width: number; height: number } | null {
-  const root = /<hierarchy\b[^>]*>/.exec(xml)?.[0];
-  const width = root && /\swidth="(\d+)"/.exec(root)?.[1];
-  const height = root && /\sheight="(\d+)"/.exec(root)?.[1];
-  return width && height ? { width: Number(width), height: Number(height) } : null;
-}
-
 const XCUI_PREFIX = "XCUIElementType";
 
 type Rect = RunnerSnapshotNode["rect"];
@@ -114,13 +107,15 @@ export async function describeWebDriver(
   return data.tree.children.length === 0 ? { ...data, hint: EMPTY_HINT } : data;
 }
 
-/** UiAutomator2 page source in `uiautomator dump` form, and the screen size its bounds are in. */
+/**
+ * UiAutomator2 page source in `uiautomator dump` form, and the screen size its
+ * bounds are in. The size on `<hierarchy>` leaves out the system bars on some phones.
+ */
 export async function webDriverAndroidSource(
   device: WebDriverDevice
 ): Promise<{ xml: string; width: number; height: number }> {
-  const raw = await webDriverPageSource(device);
-  const size = hierarchySize(raw) ?? (await windowRect(device));
-  return { xml: uiAutomator2SourceToDump(raw), ...size };
+  const xml = uiAutomator2SourceToDump(await webDriverPageSource(device));
+  return { xml, ...(await windowRect(device)) };
 }
 
 async function describeAndroidSource(device: WebDriverDevice): Promise<DescribeTreeData> {
