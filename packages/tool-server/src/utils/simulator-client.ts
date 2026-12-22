@@ -400,10 +400,12 @@ async function sendCommandUnlocked(
   const { cmd: targeted, warning: screenWarning } = await withActiveScreen(api, native);
   // Only after the panel query: a refusal that lands during it has no command to fail.
   const conn = getOrCreateConnection(api);
-  const warning =
-    turnWarning !== undefined && screenWarning !== undefined
-      ? `${screenWarning} ${turnWarning}`
-      : (screenWarning ?? turnWarning);
+  const missedWarning =
+    cmdName === "touch" && cmd.type === "Down" && api.isFirstFrameMissing?.()
+      ? NO_FRAME_WARNING
+      : undefined;
+  const warnings = [screenWarning, turnWarning, missedWarning].filter((w) => w !== undefined);
+  const warning = warnings.length > 0 ? warnings.join(" ") : undefined;
   const id = String(++cmdId);
   const payload = JSON.stringify({ id, ...targeted });
   const ackTimeoutMs =
@@ -472,6 +474,10 @@ async function sendCommandUnlocked(
   });
   return warning !== undefined ? { warning } : {};
 }
+
+const NO_FRAME_WARNING =
+  "Argent has received no picture from this device, so this touch may have missed. Run `describe` to " +
+  "check what happened. If the screen did not change, call `stop-simulator-server` and try again.";
 
 /**
  * What `sendCommand` reports back besides delivery: on a foldable, a warning

@@ -299,6 +299,23 @@ describe("gesture-tap — a lost tap is a failure, not `{ tapped: true }`", () =
     expect(server.received.map((m) => m.type)).toEqual(["Down"]);
     await server.close();
   });
+
+  it("warns about a tap on a device that has sent no frame, until one arrives", async () => {
+    const server = await startServer();
+    let frameMissing = true;
+    server.api.isFirstFrameMissing = () => frameMissing;
+    const tap = () =>
+      gestureTapTool.execute(
+        { simulatorServer: server.api } as never,
+        { udid: "HT82A0203045", x: 0.5, y: 0.5 },
+        undefined as never
+      );
+    expect((await tap()).warning).toContain("may have missed");
+
+    frameMissing = false;
+    expect(await tap()).not.toHaveProperty("warning");
+    await server.close();
+  });
 });
 
 describe("gesture-swipe — an aborted run still reports the abort", () => {

@@ -164,6 +164,8 @@ export interface SimulatorServerApi {
    * screen 1 as before.
    */
   display?: SimulatorDisplayState;
+  /** Set for a server that drives an Android device over adb. A touch sent while it returns true may miss. */
+  isFirstFrameMissing?: () => boolean;
   /** Called when the server refuses a command connection: it is gone, and the next call replaces it. */
   onConnectionRefused?: () => void;
 }
@@ -369,17 +371,24 @@ const EMULATOR_NOT_DISCOVERED =
 const FIRST_FRAME_TIMEOUT_MS = 5_000;
 
 /**
- * The phone controller prints its readiness lines before the agent injects
- * input: a touch sent before the first frame is acked but never lands.
+ * The phone controller prints its readiness lines before it knows the size of
+ * the display, and until then it sends every touch to the top-left corner. The
+ * size always arrives before the first frame. Resolves to a check for whether
+ * the first frame is still missing.
  */
-async function waitForFirstFrame(streamUrl: string): Promise<void> {
-  if (!streamUrl) return;
-  const stream = await openMjpegStream(streamUrl, FIRST_FRAME_TIMEOUT_MS).catch(() => null);
-  if (!stream) return;
-  await stream
-    .waitForFirstFrame(FIRST_FRAME_TIMEOUT_MS)
-    .catch(() => {})
-    .finally(() => stream.close());
+async function waitForFirstFrame(streamUrl: string): Promise<() => boolean> {
+  const stream = streamUrl
+    ? await openMjpegStream(streamUrl, FIRST_FRAME_TIMEOUT_MS).catch(() => null)
+    : null;
+  if (!stream) return () => false;
+  await stream.waitForFirstFrame(FIRST_FRAME_TIMEOUT_MS).catch(() => {});
+  const isMissing = () => {
+    if (stream.latest === null) return true;
+    stream.close();
+    return false;
+  };
+  isMissing();
+  return isMissing;
 }
 
 type SpawnedServer = Awaited<ReturnType<typeof spawnSimulatorServerProcess>> & {
@@ -390,6 +399,7 @@ type SpawnedServer = Awaited<ReturnType<typeof spawnSimulatorServerProcess>> & {
    * attached, so an exit during it still reaches the registry.
    */
   agentSocket: Promise<string | null>;
+  needsFirstFrame?: boolean;
 };
 
 const NO_AGENT = Promise.resolve(null);
@@ -409,7 +419,7 @@ async function spawnAndroidDevice(serial: string): Promise<SpawnedServer> {
   const before = await listAgentReverseSockets(serial);
   const server = await spawnSimulatorServerProcess(serial, "android_device");
   const agentSocket = before ? detectAgentSocket(serial, before) : NO_AGENT;
-  return { ...server, agentSocket };
+  return { ...server, agentSocket, needsFirstFrame: true };
 }
 
 async function spawnWithEmulatorFallback(device: DeviceInfo): Promise<SpawnedServer> {
@@ -424,9 +434,7 @@ async function spawnWithEmulatorFallback(device: DeviceInfo): Promise<SpawnedSer
       `[sim ${device.id}] emulator not found through gRPC discovery; ` +
         `falling back to the adb screen-sharing controller\n`
     );
-    const server = await spawnAndroidDevice(device.id);
-    await waitForFirstFrame(server.streamUrl);
-    return server;
+    return spawnAndroidDevice(device.id);
   }
 }
 
@@ -753,7 +761,8 @@ export const simulatorServerBlueprint: ServiceBlueprint<SimulatorServerApi, Devi
       );
     }
 
-    const { proc, apiUrl, streamUrl, agentSocket } = await spawnWithEmulatorFallback(device);
+    const { proc, apiUrl, streamUrl, agentSocket, needsFirstFrame } =
+      await spawnWithEmulatorFallback(device);
 
     const events = new TypedEventEmitter<ServiceEvents>();
     let exited: Error | undefined;
@@ -827,6 +836,14 @@ export const simulatorServerBlueprint: ServiceBlueprint<SimulatorServerApi, Devi
     // The first command a foldable gets must already name its live panel, so
     // the probe runs before the instance is handed out.
     await attachFoldableDisplay(instance.api, device);
+    if (needsFirstFrame) {
+      api.isFirstFrameMissing = await waitForFirstFrame(streamUrl);
+      const exitedMeanwhile = exited as Error | undefined;
+      if (exitedMeanwhile) {
+        await instance.dispose();
+        throw exitedMeanwhile;
+      }
+    }
     return withHeldTouchTeardown(device.id, withCaptureOnDemand(device.id, instance));
   },
 };
