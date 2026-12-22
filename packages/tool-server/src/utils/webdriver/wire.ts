@@ -191,7 +191,7 @@ export async function wireCommand(
 /** On one line. Appium puts the cause last, after the command that failed. */
 function shortened(message: string): string {
   const line = message.trim().replace(/\s+/g, " ");
-  return line.length > 1000 ? `${line.slice(0, 1000)}…` : line;
+  return line.length > 1000 ? `${line.slice(0, 300)} … ${line.slice(-700)}` : line;
 }
 
 export interface NewSessionResult {
