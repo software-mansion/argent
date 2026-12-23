@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import { FAILURE_CODES, getFailureSignal, type Registry } from "@argent/registry";
+import { FAILURE_CODES, getFailureSignal, MAX_RUN_DEPTH, type Registry } from "@argent/registry";
 import { createRunFlowTool, type FlowRunResult } from "../../src/tools/flows/flow-run";
 import { parseFlow } from "../../src/tools/flows/flow-utils";
 import { claimKey, deviceClaims } from "../../src/utils/device-claims";
@@ -441,18 +441,35 @@ describe("cleanup and nesting", () => {
         "reached again at a shallower stack after the depth guard cut it",
         {
           frag: DEVICES_FRAGMENT,
-          // chat → c1 → … → c18 → hub puts hub at the depth limit, where its
-          // own run: frag.yaml is past it. The second block runs hub directly.
+          // chat → c1 → … → hub puts hub at the depth limit, where its own
+          // run: frag.yaml is past it. The second block runs hub directly.
           ...Object.fromEntries(
-            Array.from({ length: 18 }, (_, i) => [
+            Array.from({ length: MAX_RUN_DEPTH - 2 }, (_, i) => [
               `c${i + 1}`,
-              `version: 3\nsteps:\n  - run: ${i === 17 ? "hub" : `c${i + 2}`}.yaml\n`,
+              `version: 3\nsteps:\n  - run: ${i === MAX_RUN_DEPTH - 3 ? "hub" : `c${i + 2}`}.yaml\n`,
             ])
           ),
           hub: "version: 3\nsteps:\n  - run: frag.yaml\n",
           chat: `version: 3\ndevices:\n${ANY_TWO}steps:\n  - device: alice\n    steps:\n      - run: c1.yaml\n  - device: bob\n    steps:\n      - run: hub.yaml\n`,
         },
         'Its step 1 of the device: block at step 2 (counting every step as written) cannot run: fragment "frag.yaml", reached through chat → hub → frag, declares devices.',
+      ],
+      [
+        "run by the cleanup of a fragment",
+        {
+          frag: DEVICES_FRAGMENT,
+          outer: "version: 3\nsteps:\n  - echo: in\nshutdown:\n  - run: frag.yaml\n",
+          chat: runsFragment("outer.yaml"),
+        },
+        'cannot run: fragment "frag.yaml", reached through chat → outer → frag, declares devices.',
+      ],
+      [
+        "run by a when: block that this run would skip",
+        {
+          frag: DEVICES_FRAGMENT,
+          chat: `version: 3\ndevices:\n${ANY_TWO}steps:\n${tapBlock("alice")}  - device: bob\n    steps:\n      - when: { platform: android }\n        steps:\n          - run: frag.yaml\n`,
+        },
+        'Its step 1 of the when: block at step 1 of the device: block at step 2 (counting every step as written) cannot run: fragment "frag.yaml" declares devices.',
       ],
       [
         "run by a block of the cleanup",
@@ -470,6 +487,50 @@ describe("cleanup and nesting", () => {
       expect(refused.message).toContain(message);
       expect(invokeTool).not.toHaveBeenCalled();
     });
+
+    it("names the chain from the nested test, not from the test that runs it", async () => {
+      await writeTest("frag", DEVICES_FRAGMENT);
+      await writeTest("mid", "version: 3\nsteps:\n  - run: frag.yaml\n");
+      await writeTest("chat", runsFragment("mid.yaml"));
+      const { registry } = mockRegistry([ios(IOS_A), ios(IOS_B)]);
+      const refused = await refusal(
+        createRunFlowTool(registry).execute({}, { name: "chat", project_root: tmpDir }, {
+          flowStack: [{ canonical: path.join(tmpDir, "caller.yaml"), display: "caller" }],
+        } as never)
+      );
+      expect(refused.message).toContain("reached through chat → mid → frag,");
+    });
+
+    it.each([
+      ["is missing", undefined, "ENOENT"],
+      ["does not parse", `devices:\n${ANY_TWO}steps:\n${tapBlock("alice")}`, "need `version: 3`"],
+    ])("leaves a fragment that %s to its run: step", async (_label, frag, reason) => {
+      if (frag !== undefined) await writeTest("frag", frag);
+      await writeTest("chat", runsFragment("frag.yaml"));
+      const { registry, taps } = mockRegistry([ios(IOS_A), ios(IOS_B)]);
+      const result = await run(registry, "chat");
+      expect(taps()).toEqual([IOS_A]);
+      expect(result.steps.at(-1)).toMatchObject({
+        kind: "run",
+        status: "error",
+        reason: expect.stringContaining(reason),
+      });
+    });
+  });
+
+  it("fails the run: step of a one-device test whose fragment declares devices", async () => {
+    await writeTest("frag", chat(ANY_TWO));
+    await writeTest("one", "version: 3\nsteps:\n  - run: frag.yaml\n");
+    const { registry, taps } = mockRegistry([ios(IOS_A)]);
+    const result = await run(registry, "one", { device: IOS_A });
+    expect(taps()).toEqual([]);
+    expect(result.steps).toMatchObject([
+      {
+        kind: "run",
+        status: "error",
+        reason: expect.stringContaining('fragment "frag.yaml" declares devices'),
+      },
+    ]);
   });
 
   it("refuses a cleanup outside the blocks that would scope to every device", async () => {

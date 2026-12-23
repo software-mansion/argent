@@ -455,6 +455,36 @@ describe("e2e-check", () => {
     }
   );
 
+  it("reports a devices fragment as the run refuses it, also after a nested test read it", async () => {
+    const devices = "version: 3\ndevices:\n  alice: {}\n  bob: {}\nsteps:\n";
+    const runs = "  - device: bob\n    steps:\n      - run: devices-frag.yaml\n";
+    const nests = `  - device: alice\n    steps:\n      - tool: e2e-execute\n        args: { name: one-device, project_root: ${root} }\n`;
+    await write("devices-frag", `${devices}  - device: alice\n    steps:\n      - echo: hi\n`);
+    await write("one-device", "version: 3\nsteps:\n  - run: devices-frag.yaml\n");
+    await write("multi", devices + runs);
+    await write("nests-then-runs", devices + nests + runs);
+    await write("only-nests", devices + nests);
+    const coded = async (name: string) =>
+      (await check(name)).problems.filter(({ code }) => code !== undefined);
+
+    for (const name of ["multi", "nests-then-runs"]) {
+      const refused = await createRunFlowTool(registry)
+        .execute({}, { name, project_root: root })
+        .then(
+          () => "ran",
+          (err: Error) => err.message
+        );
+      expect(await coded(name)).toEqual([
+        { code: FAILURE_CODES.FLOW_FILE_INVALID, message: refused },
+      ]);
+    }
+    // There it fails only the step that runs it.
+    for (const name of ["one-device", "only-nests"]) {
+      expect((await check(name)).problems).toHaveLength(1);
+      expect(await coded(name)).toEqual([]);
+    }
+  });
+
   describe("vars", () => {
     it("reports a var that the test and the run do not set, as e2e-execute refuses it", async () => {
       await write(
