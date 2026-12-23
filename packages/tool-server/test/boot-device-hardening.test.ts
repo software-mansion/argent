@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { EventEmitter } from "node:events";
-import type { Registry } from "@argent/registry";
+import { getFailureSignal, type Registry } from "@argent/registry";
 
 const execFileMock = vi.fn();
 const spawnMock = vi.fn();
@@ -218,7 +218,7 @@ describe("boot-device Android — earlyExitError surfaces promptly (review #4)",
       // error instead of hanging.
       await vi.advanceTimersByTimeAsync(2_000);
 
-      await expect(promise).rejects.toThrow(/emulator binary exited with code 1/);
+      await expect(promise).rejects.toThrow(/emulator exited with code 1/);
     } finally {
       vi.useRealTimers();
     }
@@ -361,13 +361,99 @@ describe("boot-device Android — orphan protection on stage-2 timeout (review f
       promise.catch(() => {});
       await vi.advanceTimersByTimeAsync(31_000);
 
-      await expect(promise).rejects.toThrow(/did not register within/);
+      await expect(promise).rejects.toThrow(/did not register with adb within/);
       // The detached child MUST have been signalled — SIGTERM fire-and-forget.
       expect(killSignals[0]).toBe("SIGTERM");
     } finally {
       vi.useRealTimers();
     }
   }, 5_000);
+});
+
+describe("boot-device Android — waiting for the emulator to register with adb", () => {
+  type Emulator = EventEmitter & { unref: () => void; kill: () => boolean };
+
+  const COLD_BOOT = { avdName: "Pixel_7_API_34", bootTimeoutMs: 480_000 };
+
+  function spawnedEmulator(): Emulator {
+    const emulator = Object.assign(new EventEmitter(), {
+      unref: () => {},
+      kill: () => true,
+    });
+    spawnMock.mockReturnValue(emulator);
+    return emulator;
+  }
+
+  function mockAdbDevices(listDevices: () => { stdout: string; stderr: string } | Error): void {
+    execFileMock.mockImplementation((cmd: string, args: string[]) => {
+      if (cmd === "emulator") return { stdout: "Pixel_7_API_34\n", stderr: "" };
+      if (cmd === "adb" && args[0] === "devices") return listDevices();
+      if (args.includes("shell")) return { stdout: "1\n", stderr: "" };
+      return { stdout: "", stderr: "" };
+    });
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    return () => {
+      vi.useRealTimers();
+    };
+  });
+
+  it("keeps waiting for a live emulator that registers after more than a minute", async () => {
+    spawnedEmulator();
+    const registersAt = Date.now() + 75_000;
+    mockAdbDevices(() => ({
+      stdout: `List of devices attached\n${Date.now() < registersAt ? "" : "emulator-5554\tdevice\n"}`,
+      stderr: "",
+    }));
+
+    const promise = createBootDeviceTool(registry).execute!({}, COLD_BOOT);
+    promise.catch(() => {});
+    await vi.advanceTimersByTimeAsync(80_000);
+
+    await expect(promise).resolves.toMatchObject({ serial: "emulator-5554", booted: true });
+  });
+
+  it("gives up after 3 minutes on a live emulator that never registers", async () => {
+    spawnedEmulator();
+    mockAdbDevices(() => ({ stdout: "List of devices attached\n", stderr: "" }));
+
+    const promise = createBootDeviceTool(registry).execute!({}, COLD_BOOT);
+    const failure = promise.catch((err: unknown) => err as Error);
+    await vi.advanceTimersByTimeAsync(185_000);
+
+    const err = await failure;
+    expect(getFailureSignal(err)?.error_code).toBe("BOOT_ANDROID_ADB_REGISTER_TIMEOUT");
+  });
+
+  it("reports an emulator that exits with code 0 without suggesting to wipe the AVD", async () => {
+    const emulator = spawnedEmulator();
+    mockAdbDevices(() => ({ stdout: "List of devices attached\n", stderr: "" }));
+
+    const promise = createBootDeviceTool(registry).execute!({}, COLD_BOOT);
+    const failure = promise.catch((err: unknown) => err as Error);
+    await vi.advanceTimersByTimeAsync(50);
+    emulator.emit("exit", 0, null);
+    await vi.advanceTimersByTimeAsync(2_000);
+
+    const err = await failure;
+    expect(getFailureSignal(err)?.error_code).toBe("BOOT_ANDROID_EMULATOR_EXITED");
+    expect((err as Error).message).not.toContain("-wipe-data");
+  });
+
+  it("names adb when it stops answering", async () => {
+    spawnedEmulator();
+    mockAdbDevices(() => new Error("cannot connect to daemon"));
+
+    const promise = createBootDeviceTool(registry).execute!({}, COLD_BOOT);
+    const failure = promise.catch((err: unknown) => err as Error);
+    await vi.advanceTimersByTimeAsync(65_000);
+
+    const err = await failure;
+    expect(getFailureSignal(err)?.error_code).toBe("BOOT_ANDROID_ADB_UNAVAILABLE");
+    expect((err as Error).message).toContain("cannot connect to daemon");
+  });
 });
 
 describe("boot-device Android — missing AVD (existing guard)", () => {

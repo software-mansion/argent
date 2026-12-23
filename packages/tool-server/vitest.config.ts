@@ -16,6 +16,7 @@ export default defineConfig({
       "test/setup/stub-xcode-first-launch.ts",
       "test/setup/block-real-simctl.ts",
       "test/setup/stub-simulator-processes.ts",
+      "test/setup/stub-emulator-log.ts",
       "test/setup/stub-argent-cloud-bin.ts",
       "test/setup/ignore-device-providers.ts",
       "test/setup/assert-env-restored.ts",
