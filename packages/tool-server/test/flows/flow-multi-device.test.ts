@@ -417,6 +417,44 @@ describe("cleanup and nesting", () => {
     expect(result.steps.at(-1)).toMatchObject({ kind: "tool", device: "alice", shutdown: true });
   });
 
+  describe("refuses a run: fragment that declares devices before any device", () => {
+    const DEVICES_FRAGMENT = `version: 3\ndevices:\n${ANY_TWO}steps:\n${tapBlock("alice")}`;
+    const runsFragment = (target: string) =>
+      `version: 3\ndevices:\n${ANY_TWO}steps:\n${tapBlock("alice")}  - device: bob\n    steps:\n      - run: ${target}\n`;
+
+    it.each([
+      [
+        "run by a block after a block that taps",
+        { frag: DEVICES_FRAGMENT, chat: runsFragment("frag.yaml") },
+        'Its step 1 of the device: block at step 2 (counting every step as written) cannot run: fragment "frag.yaml" declares devices.',
+      ],
+      [
+        "reached through a fragment that declares none",
+        {
+          frag: DEVICES_FRAGMENT,
+          outer: "version: 3\nsteps:\n  - echo: in\n  - run: frag.yaml\n",
+          chat: runsFragment("outer.yaml"),
+        },
+        'Its step 1 of the device: block at step 2 (counting every step as written) cannot run: fragment "frag.yaml" declares devices.',
+      ],
+      [
+        "run by a block of the cleanup",
+        {
+          frag: DEVICES_FRAGMENT,
+          chat: `${chat(ANY_TWO)}shutdown:\n  - device: bob\n    steps:\n      - run: frag.yaml\n`,
+        },
+        'Its step 1 of the device: block at shutdown step 1 (counting every step as written) cannot run: fragment "frag.yaml" declares devices.',
+      ],
+    ])("%s", async (_label, tests, message) => {
+      for (const [name, yaml] of Object.entries(tests)) await writeTest(name, yaml);
+      const { registry, invokeTool } = mockRegistry([ios(IOS_A), ios(IOS_B)]);
+      const refused = await refusal(run(registry, "chat"));
+      expect(refused.code).toBe(FAILURE_CODES.FLOW_FILE_INVALID);
+      expect(refused.message).toContain(message);
+      expect(invokeTool).not.toHaveBeenCalled();
+    });
+  });
+
   it("refuses a cleanup outside the blocks that would scope to every device", async () => {
     await writeTest("chat", `${chat(ANY_TWO)}shutdown:\n  - tool: stop-all-simulator-servers\n`);
     const { registry, invokeTool } = mockRegistry([ios(IOS_A), ios(IOS_B)]);

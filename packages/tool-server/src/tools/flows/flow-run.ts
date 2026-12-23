@@ -97,6 +97,7 @@ import {
   loadRunHop,
   nestedRunRefusal,
   deviceBlockRefusal,
+  devicesFragmentRefusal,
   refusedArgRefusal,
   runDisplayFor,
   walkFlow,
@@ -2224,6 +2225,10 @@ Fails before the first step if a recording of the test is still open (call \`e2e
       const nesting = nestedRunRefusal(enclosing, rootEntry);
       if (nesting !== undefined) throw nestingFailure(nesting.refusal);
       const seed: RunStackEntry[] = [...enclosing, rootEntry];
+      // execRunStep refuses such a fragment too, but only when its step
+      // loads it, after earlier steps have driven the devices.
+      const devicesFragment = await devicesFragmentRefusal(flow, seed, project, flowName);
+      if (devicesFragment) throw preflightFailure(devicesFragment);
       const baselineDir = runBaselineDir(root, rootEntry.canonical, flowName);
 
       // Run-time analog of validateFlow's e2e-has-prerequisite rule: parse sees
