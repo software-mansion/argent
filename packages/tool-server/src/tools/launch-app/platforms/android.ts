@@ -4,6 +4,7 @@ import { adbShell, shellQuote, isAndroidTv } from "../../../utils/adb";
 import { apksimLauncherActivity, isApksim, rememberLaunchedApp } from "../../../utils/apksim";
 import { attachAndroidNetworkInspectorToLaunch } from "../../../blueprints/android-network-inspector";
 import type { LaunchAppParams, LaunchAppResult } from "../types";
+import { launchNote, prepareCloudAndroidMetro } from "../../../utils/cloud-android/metro";
 import { similarPackages } from "./similar-packages";
 
 // `am start -W` always prints a `Status:` banner, so a positive match on
@@ -316,6 +317,7 @@ export const androidImpl: PlatformImpl<
 > = {
   requires: ["adb"],
   handler: async (_services, params) => {
+    const metroNote = await prepareCloudAndroidMetro(params.udid, params);
     if (params.url !== undefined) {
       const note = await startAndroidAppWithUrl(
         params.udid,
@@ -325,7 +327,12 @@ export const androidImpl: PlatformImpl<
         FAILURE_CODES.ANDROID_LAUNCH_AM_START_FAILED
       );
       const capture = await followNativeNetworkCapture(params.udid, params.bundleId);
-      return { launched: true, bundleId: params.bundleId, ...(note && { note }), ...capture };
+      return {
+        launched: true,
+        bundleId: params.bundleId,
+        ...launchNote(note, metroNote),
+        ...capture,
+      };
     }
     // Resolve a concrete component on every path so the launch can use
     // `am start -W`, which blocks until the activity is drawn; otherwise
@@ -346,6 +353,11 @@ export const androidImpl: PlatformImpl<
     const note = assertAmStartOk(out);
     rememberLaunchedApp(params.udid, params.bundleId);
     const capture = await followNativeNetworkCapture(params.udid, params.bundleId);
-    return { launched: true, bundleId: params.bundleId, ...(note && { note }), ...capture };
+    return {
+      launched: true,
+      bundleId: params.bundleId,
+      ...launchNote(note, metroNote),
+      ...capture,
+    };
   },
 };
