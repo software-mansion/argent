@@ -12,6 +12,15 @@ interface CorrelationResult {
   hangSampleTimestamps: Set<number>;
 }
 
+function rankFunctionsBySamples(samples: CpuSample[]): string[] {
+  const counts = new Map<string, number>();
+  for (const { stack } of samples) {
+    const dominant = findDominantFunction(stack);
+    if (dominant) counts.set(dominant, (counts.get(dominant) ?? 0) + 1);
+  }
+  return [...counts.entries()].sort((a, b) => b[1] - a[1]).map(([fn]) => fn);
+}
+
 /** `suspendedNs`: of each hang, the time when the app was suspended, which is not the hang's run. */
 export function correlateHangsWithCpu(
   hangs: RawHang[],
@@ -35,16 +44,11 @@ export function correlateHangsWithCpu(
       hangSampleTimestamps.add(sample.timestampNs);
     }
 
-    const funcCounts = new Map<string, number>();
     const chainCounts = new Map<string, { chain: string[]; count: number }>();
-    // Only the report shows the labels: profiler-stack-query matches the plain names.
+    // Kept apart from the names: profiler-stack-query matches the plain names.
     const toolingLabels: Record<string, string> = {};
 
     for (const sample of windowSamples) {
-      const dominant = findDominantFunction(sample.stack);
-      if (dominant) {
-        funcCounts.set(dominant, (funcCounts.get(dominant) ?? 0) + 1);
-      }
       for (const frame of sample.stack) {
         if (frame.tooling) toolingLabels[frame.name] = TOOLING_LABEL[frame.tooling];
       }
@@ -66,17 +70,15 @@ export function correlateHangsWithCpu(
     // for I/O or for another thread. A thread with no sample in the whole trace can have
     // another name in the samples, so how long it ran is not known.
     const hangThread = normalizeThreadName(hang.threadFmt);
-    const ranNs = windowSamples.reduce(
-      (sum, s) => (normalizeThreadName(s.threadFmt) === hangThread ? sum + s.weightNs : sum),
-      0
+    const hangThreadSamples = windowSamples.filter(
+      (s) => normalizeThreadName(s.threadFmt) === hangThread
     );
+    const ranNs = hangThreadSamples.reduce((sum, s) => sum + s.weightNs, 0);
     const ownLengthNs = hang.durationNs - (suspendedNs[hangIndex] ?? 0);
     const waited = sampleThreads.has(hangThread) && ranNs < ownLengthNs * MIN_HANG_THREAD_RUN_SHARE;
 
-    const suspectedFunctions = [...funcCounts.entries()]
-      .sort((a, b) => b[1] - a[1])
-      .slice(0, TOP_N_FUNCTIONS)
-      .map(([fn]) => fn);
+    const suspectedFunctions = rankFunctionsBySamples(windowSamples).slice(0, TOP_N_FUNCTIONS);
+    const hangThreadFunction = rankFunctionsBySamples(hangThreadSamples)[0];
 
     const appCallChains = [...chainCounts.values()]
       .sort((a, b) => b.count - a.count)
@@ -101,6 +103,7 @@ export function correlateHangsWithCpu(
       startNs: hang.startNs,
       endNs: hang.startNs + hang.durationNs,
       suspectedFunctions,
+      ...(hangThreadFunction ? { hangThreadFunction } : {}),
       appCallChains,
       ...(Object.keys(toolingLabels).length > 0 ? { toolingLabels } : {}),
       ...(waited ? { hangThreadRanMs: Math.round(ranNs / 1_000_000) } : {}),

@@ -72,9 +72,10 @@ export function renderHangStacksIos(
   if (hang.suspectedFunctions.length > 0) {
     lines.push("### Suspected Functions (by sample frequency)");
     lines.push("");
-    for (let i = 0; i < hang.suspectedFunctions.length; i++) {
-      lines.push(`${i + 1}. \`${demangleSymbol(hang.suspectedFunctions[i]!)}\``);
-    }
+    hang.suspectedFunctions.forEach((fn, i) => {
+      const label = hang.toolingLabels?.[fn];
+      lines.push(`${i + 1}. \`${demangleSymbol(fn)}\`${label ? ` (${label})` : ""}`);
+    });
     lines.push("");
   }
 

@@ -45,7 +45,7 @@ Frames from binaries whose paths start with `/usr/lib/`, `/System/Library/`, or 
 
 Each hang has a `startNs` and `durationNs`. The correlator filters CPU samples whose timestamps fall within `[startNs, startNs + durationNs]`, then aggregates dominant functions and app call chains from those samples. This answers the question “What was the app doing while the UI was frozen?”
 
-Top 5 suspected functions and top 3 call chains (ranked by sample frequency within the window) are attached to each hang.
+Top 5 suspected functions and top 3 call chains (ranked by sample frequency within the window) are attached to each hang. They cover all threads, so `hangThreadFunction` separately keeps the function with the most samples on the hang’s own thread. The report names only that function as the likely cause.
 
 The correlator sets `hangThreadRanMs` when the hang thread ran for less than 10% of the hang after subtracting suspended time and the trace contains samples from that thread. When a report shows this wait alongside activity from Argent or Instruments, it presents that activity as context for the wait.
 

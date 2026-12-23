@@ -38,6 +38,33 @@ function waitedToolHangNote(hang: UiHang): string {
   );
 }
 
+export function longestHangIndex(hangs: UiHang[]): number {
+  const longestMs = Math.max(...hangs.map((hang) => hang.durationMs));
+  return hangs.findIndex((hang) => hang.durationMs === longestMs);
+}
+
+function fileOnlyDetail({ bottlenecks }: ProfilerPayload): string {
+  const hangs = bottlenecks.filter((b): b is UiHang => b.type === "ui_hang");
+  const details: string[] = [];
+  if (bottlenecks.some((b) => b.type === "cpu_hotspot")) {
+    details.push("the call chains and active times of each hotspot");
+  }
+  if (hangs.length > 0) details.push("the call chains and details of each hang");
+  if (hangs.some((hang) => hang.toolingLabels)) {
+    details.push("which hang functions belong to Argent or Instruments");
+  }
+  return new Intl.ListFormat("en").format(details);
+}
+
+function likelyCauseNote(hang: UiHang): string {
+  if (hang.hangThreadFunction) {
+    return ` Likely caused by: \`${hangFunctionName(hang, hang.hangThreadFunction)}\`.`;
+  }
+  return hang.suspectedFunctions.length > 0
+    ? " No CPU samples of the main thread were found in this hang, so its cause is not known."
+    : "";
+}
+
 /**
  * Follows a hang's recorded duration when macOS held the app suspended during the
  * hang: the suspended part, and the range of the app's own hang (app-suspensions.ts).
@@ -175,7 +202,8 @@ export async function renderNativeProfilerReport(
   const detailNote =
     summary === fullReport
       ? ""
-      : " For call chains and hang details, use the Read tool on the `reportFile` path in this result.";
+      : ` Use the Read tool on the \`reportFile\` path in this result for ${fileOnlyDetail(payload)}. ` +
+        "If `reportFile` is null, its download failed: use `profiler-stack-query` instead.";
   const report =
     summary +
     `\n\n> Full report saved: ${bottlenecksTotal} bottleneck(s) total, ${shownSummary}.${detailNote}`;
@@ -424,19 +452,19 @@ function renderFullReport(
     const headerHasJank = uiHangs.some((h) => h.jankReason);
     if (headerHasJank) {
       lines.push(
-        `| # | Type | Reason | Start | Duration | Severity |`,
+        `| hang_index | Type | Reason | Start | Duration | Severity |`,
         `|---|---|---|---|---|---|`
       );
       uiHangs.forEach((b, i) => {
         lines.push(
-          `| ${i + 1} | ${b.hangType} | ${b.jankReason ?? "—"} | ${b.startTimeFormatted} | ${hangDuration(b, i)} | ${severityEmoji(b.severity)} |`
+          `| ${i} | ${b.hangType} | ${b.jankReason ?? "—"} | ${b.startTimeFormatted} | ${hangDuration(b, i)} | ${severityEmoji(b.severity)} |`
         );
       });
     } else {
-      lines.push(`| # | Type | Start | Duration | Severity |`, `|---|---|---|---|---|`);
+      lines.push(`| hang_index | Type | Start | Duration | Severity |`, `|---|---|---|---|---|`);
       uiHangs.forEach((b, i) => {
         lines.push(
-          `| ${i + 1} | ${b.hangType} | ${b.startTimeFormatted} | ${hangDuration(b, i)} | ${severityEmoji(b.severity)} |`
+          `| ${i} | ${b.hangType} | ${b.startTimeFormatted} | ${hangDuration(b, i)} | ${severityEmoji(b.severity)} |`
         );
       });
     }
@@ -570,11 +598,7 @@ function renderFullReport(
     lines.push(`### UI Hangs`, ``);
     for (const b of uiHangs) {
       const waitedNote = waitedToolHangNote(b);
-      const funcNote = waitedNote
-        ? ` ${waitedNote}`
-        : b.suspectedFunctions.length > 0
-          ? ` Likely caused by: \`${hangFunctionName(b, b.suspectedFunctions[0]!)}\`.`
-          : "";
+      const funcNote = waitedNote ? ` ${waitedNote}` : likelyCauseNote(b);
       const reasonNote = b.jankReason ? ` Reason: \`${b.jankReason}\`.` : "";
       lines.push(
         `- ${severityEmoji(b.severity)} ${b.hangType} at ${b.startTimeFormatted} (${b.durationMs}ms${hangSuspendedNote(b)}): ${hangCoreAdvice(b)}${reasonNote}${funcNote}`
@@ -601,7 +625,7 @@ function renderFullReport(
   );
   if (uiHangs.length > 0) {
     lines.push(
-      `   - mode=\`hang_stacks\` hang_index=0 — main-thread state + any on-CPU stacks for the worst hang`
+      `   - mode=\`hang_stacks\` hang_index=${longestHangIndex(uiHangs)}: main-thread state + any on-CPU stacks for the longest hang`
     );
   }
   if (cpuHotspots.length > 0) {

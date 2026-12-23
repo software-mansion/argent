@@ -118,6 +118,7 @@ const hang: UiHang = {
   startNs: 12_345_000_000,
   endNs: 12_995_000_000,
   suspectedFunctions: [REACT_INSTANCE_LAMBDA, YOGA_LAYOUT_IMPL],
+  hangThreadFunction: REACT_INSTANCE_LAMBDA,
   appCallChains: [
     { chain: LAYOUT_CHAIN, sampleCount: 40 },
     { chain: [...repeat([YOGA_ROUND], 25), PERFORM_OPS, ...JS_TAIL], sampleCount: 22 },
@@ -194,7 +195,7 @@ describe("native-profiler-analyze inline report", () => {
       expect(shown).toBe(h.dominantFunction);
       expect(renderFunctionCallersIos(samples, shown, 5)).not.toContain("not found");
     });
-    expect(inline).toContain("| 1 | Severe Hang | 00:12.345 | 650ms | 🔴 |");
+    expect(inline).toContain("| 0 | Severe Hang | 00:12.345 | 650ms | 🔴 |");
     expect(inline).toContain(`Likely caused by: \`${REACT_INSTANCE_LAMBDA}\``);
     expect(inline).toContain(`via \`${leak.responsibleFrame}\``);
     expect(inline).toContain("`reportFile`");
@@ -246,9 +247,9 @@ describe("native-profiler-analyze inline report", () => {
     const file = await readFile(result.reportFile!, "utf8");
 
     expect(file).toContain("— +22ms in GC");
-    expect(file).toContain("| 1 | Janky frame | App Deadline Missed | 00:03.210 | 48ms | 🟡 |");
+    expect(file).toContain("| 0 | Janky frame | App Deadline Missed | 00:03.210 | 48ms | 🟡 |");
     expect(result.report).toContain(
-      "| 1 | Janky frame | App Deadline Missed | 00:03.210 | 48ms, +22ms in GC | 🟡 |"
+      "| 0 | Janky frame | App Deadline Missed | 00:03.210 | 48ms, +22ms in GC | 🟡 |"
     );
   });
 

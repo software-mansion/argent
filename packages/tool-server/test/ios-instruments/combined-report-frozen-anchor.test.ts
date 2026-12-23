@@ -162,3 +162,37 @@ describe("the combined report's clock offset", () => {
     expect(clockOffset(await run(api))).toBe(`**Clock offset:** ${text}`);
   });
 });
+
+describe("the combined report's native hangs", () => {
+  afterEach(() => clearCachedProfilerPaths(PORT, DEVICE));
+
+  it("names the main thread's function and suggests the longest hang", async () => {
+    cachePaths(await writeReactCommits());
+    const api = await buildIosSession();
+    const data = parsedDataA();
+    const longer = {
+      ...data.uiHangs[0]!,
+      startNs: 60_000_000_000,
+      endNs: 62_000_000_000,
+      durationMs: 2000,
+      startTimeFormatted: "1:00",
+      suspectedFunctions: ["decodeAll", "countPrimes"],
+      hangThreadFunction: "countPrimes",
+    };
+    const backgroundOnly = {
+      ...longer,
+      startNs: 70_000_000_000,
+      endNs: 71_000_000_000,
+      durationMs: 1000,
+      startTimeFormatted: "1:10",
+      suspectedFunctions: ["decodeAll"],
+      hangThreadFunction: undefined,
+    };
+    api.parsedData = { ...data, uiHangs: [...data.uiHangs, longer, backgroundOnly] };
+
+    const report = await run(api);
+    expect(report).toContain("- **Hang** at 1:00 (2000ms) — `countPrimes`\n");
+    expect(report).toContain("- **Hang** at 1:10 (1000ms)\n");
+    expect(report).toContain("mode=`hang_stacks` hang_index=1:");
+  });
+});

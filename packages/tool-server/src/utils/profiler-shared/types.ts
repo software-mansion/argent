@@ -57,6 +57,8 @@ export interface UiHang {
   startNs: number;
   endNs: number;
   suspectedFunctions: string[];
+  /** xctrace only: the function with the most samples on the hang's own thread, if it has any. */
+  hangThreadFunction?: string;
   /** Top app call chains in the hang window, with sample counts. Empty on Android. */
   appCallChains: { chain: string[]; sampleCount: number }[];
   /**

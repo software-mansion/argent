@@ -22,7 +22,11 @@ import {
   isCaptureInFlight,
   inFlightGuardMessage,
 } from "../../../utils/profiler-shared/capture-guard";
-import { hangSuspendedNote, renderUnattributedLeaksNote } from "../../../utils/ios-profiler/render";
+import {
+  hangSuspendedNote,
+  longestHangIndex,
+  renderUnattributedLeaksNote,
+} from "../../../utils/ios-profiler/render";
 import { loadAndroidCombinedData } from "../../../utils/android-profiler/pipeline/index";
 import { buildHotCommitSummaries } from "../../../utils/react-profiler/pipeline/00-hot-commits";
 import { preprocess } from "../../../utils/react-profiler/pipeline/00-preprocess";
@@ -386,7 +390,7 @@ Fails if either react-profiler-analyze or native-profiler-analyze has not been c
           const { hang } = corr;
           lines.push(
             `- **${hang.hangType}** at ${hang.startTimeFormatted} (${hang.durationMs}ms${hangSuspendedNote(hang)})` +
-              (hang.suspectedFunctions.length > 0 ? ` — \`${hang.suspectedFunctions[0]}\`` : "")
+              (hang.hangThreadFunction ? ` — \`${hang.hangThreadFunction}\`` : "")
           );
         }
         lines.push("");
@@ -430,7 +434,7 @@ Fails if either react-profiler-analyze or native-profiler-analyze has not been c
 
     if (uiHangs.length > 0) {
       lines.push(
-        `- \`profiler-stack-query\` mode=\`hang_stacks\` hang_index=0 — native call stacks during worst hang`
+        `- \`profiler-stack-query\` mode=\`hang_stacks\` hang_index=${longestHangIndex(uiHangs)}: native call stacks during the longest hang`
       );
     }
 
