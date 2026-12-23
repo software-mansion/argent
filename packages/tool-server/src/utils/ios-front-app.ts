@@ -26,13 +26,21 @@ const IN_FRONT_POLL_MS = 100;
 const TV_LEFT_FRONT_TIMEOUT_MS = 5_000;
 /** The system app: named in front for the home screen, and under a system alert there. */
 const SYSTEM_APP = "com.apple.springboard";
-/** On an Apple TV: the home screen app, and the system shell, named while the screen changes. */
+/**
+ * On an Apple TV: the home screen app, and the system shell, named while the
+ * screen changes and while a system dialog shows over an app.
+ */
 const TV_HOME_APP = "com.apple.HeadBoard";
 const TV_SHELL = "com.apple.PineBoard";
 
 /** The home screen or the system shell is named in front, not an app. */
 export function isSystemApp(bundleId: string | undefined): boolean {
   return bundleId === SYSTEM_APP || bundleId === TV_HOME_APP || bundleId === TV_SHELL;
+}
+
+/** The Apple TV's system shell is named in front: see {@link TV_SHELL}. */
+export function isTvShell(bundleId: string | undefined): boolean {
+  return bundleId === TV_SHELL;
 }
 
 /**
@@ -75,7 +83,9 @@ async function resolveFrontReader(
  * When the app in front dies, tvOS opens the home screen (HeadBoard). The
  * system handles opens in turn, and an app opened before the home screen ends
  * up behind it. No app named, or the system shell, means that open is still
- * to come. An app that was not in front returns at the first read. Never
+ * to come. A system dialog that stays over the screen keeps the shell named,
+ * and the wait runs to its bound. An app that was not in front returns at the
+ * first read. Never
  * throws but for `stop`: with no answer, or after
  * {@link TV_LEFT_FRONT_TIMEOUT_MS}, the launch goes on, and its in-front check
  * reports where the app ended up.

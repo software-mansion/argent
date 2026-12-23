@@ -766,7 +766,7 @@ describe("url on an iOS simulator with the launch helper", () => {
       } as any;
     }
 
-    /** The terminate, the front reads, and the helper run, in order. */
+    /** The terminate, the front reads, the helper run, and the `simctl openurl`, in order. */
     function steps(): string[] {
       return exec.calls.flatMap(({ cmd, args }) =>
         cmd === HELPER
@@ -775,7 +775,9 @@ describe("url on an iOS simulator with the launch helper", () => {
             ? [`front ${args[0]}`]
             : cmd === "xcrun" && args.includes("terminate")
               ? ["terminate"]
-              : []
+              : cmd === "xcrun" && args.includes("openurl")
+                ? ["openurl"]
+                : []
       );
     }
 
@@ -817,6 +819,18 @@ describe("url on an iOS simulator with the launch helper", () => {
 
       expect(steps()).toEqual(["helper"]);
       expect(helperCalls()[0]).not.toContain("--terminate");
+    });
+
+    it("does not stop the app again before the fallback opens the URL", async () => {
+      withHelper(() => helperExit(6));
+
+      const result = await createRestartAppTool(tvRegistry(HOME)).execute!(
+        {},
+        { udid: SIM, bundleId: BUNDLE_ID, url: URL }
+      );
+
+      expect(result).toEqual({ restarted: true, bundleId: BUNDLE_ID });
+      expect(steps()).toEqual(["terminate", `front ${HOME}`, "helper", "openurl"]);
     });
 
     it("says the app was stopped when launch arguments cannot go through the fallback", async () => {

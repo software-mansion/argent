@@ -281,13 +281,14 @@ The Argent launch helper sends custom links directly to the app without an “Op
 
 If the helper fails during launch or reaches its 30-second timeout, Argent does not retry. Check the app before you retry because the helper may already have stopped or started it.
 
-On a tvOS simulator, when Argent stops the app first (`restart-app`, or `launch-app` with `launchArgs`), it waits up to 5 seconds for the app to leave the foreground before it opens the app with the link. Otherwise the home screen can come up over the restarted app.
+On a tvOS simulator, `restart-app`, and `launch-app` with `launchArgs`, wait for the stopped app to leave the foreground before they open a custom link. The wait lasts up to 5 seconds. Otherwise, the home screen can come up over the restarted app.
 
 Argent waits up to 15 seconds for the app to come to the foreground. When the system routes a link to a running app, Argent checks for 2 seconds whether another app opens. This check can extend to 6 seconds if another app starts. Check the destination screen even if the app stays in the foreground.
 
 - The tool fails if another app or the home screen stays in front, or if no app comes to the foreground. The error indicates if the app stopped and did not restart.
 - If a system alert covers the running app, the tool returns a `note`. Use `describe` to check whether the alert asks to open the link in another app. If the app is no longer running, the tool fails.
-- If Argent cannot read the foreground app, the check fails only if the app is not running. On tvOS, Argent reads the foreground app but cannot see system alerts.
+- If Argent cannot read the foreground app, the check fails only if the app is not running.
+- On tvOS, Argent cannot see system alerts. If the system shell stays in front of the running app, as under a system dialog, the tool returns a `note`.
 
 **Android**
 

@@ -13,6 +13,7 @@ import type { AXForegroundAppResponse } from "../blueprints/ax-service";
 import {
   awaitIosAppInFront,
   isSystemApp,
+  isTvShell,
   stopTvAppLeavingFront,
   type IosFrontHold,
 } from "./ios-front-app";
@@ -291,10 +292,12 @@ async function assertAppDeclaresScheme(
  * (`opened.ranBefore`), no other app may come forward while the system could
  * still bring one. When the home screen or no app is in front at the end, or
  * the app in front cannot be read (a busy reader can miss the wait), the app's
- * process tells a crash from an app left in the background. An Apple TV names
- * no system alert. A system alert over the app cannot tell the app's own prompt
- * from one that asks to open the link in another app, so a running app under
- * one passes with the returned note.
+ * process tells a crash from an app left in the background. A system alert
+ * over the app cannot tell the app's own prompt from one that asks to open the
+ * link in another app, so a running app under one passes with the returned
+ * note. An Apple TV names no system alert: under one, it names its system
+ * shell in front, so a running app with the shell in front passes with a note
+ * too, and only its home screen fails the call.
  *
  * `stopped`: the app was stopped before the URL was opened, as restart-app
  * does. The error then says when the app is not running, since an agent would
@@ -343,6 +346,7 @@ export async function assertIosUrlLaunchInFront(
   if (pid === null) throw notRunning(bundleId, url, front, byHelper);
   if (verdict === "unknown") return undefined;
   if ("covered" in verdict) return byHelper ? HELPER_COVERED_NOTE : COVERED_NOTE;
+  if (isTvShell(verdict.other.bundleId)) return TV_SHELL_NOTE;
   throw notInFront(bundleId, url, verdict.other, byHelper, false);
 }
 
@@ -362,17 +366,21 @@ const COVERED_NOTE =
   "A system alert covers the app. Use `describe` to check whether the app needs input or the system is waiting for permission to open the URL in another app.";
 const HELPER_COVERED_NOTE =
   "A system alert covers the app. Use `describe` to read it before continuing.";
+const TV_SHELL_NOTE =
+  "The app runs, but the Apple TV names its system shell in front, as it does while a system dialog covers the app. Use `describe` to read the screen before continuing.";
 
 /** What is in front, for an error. */
 function frontText(bundleId: string, front: AXForegroundAppResponse): string {
   const app =
     front.bundleId === bundleId
       ? "a system alert is showing over it"
-      : isSystemApp(front.bundleId)
-        ? "the home screen is in front"
-        : front.bundleId
-          ? `${front.bundleId} is in front`
-          : "no app is named in front";
+      : isTvShell(front.bundleId)
+        ? "the system shell is in front, as under a system dialog"
+        : isSystemApp(front.bundleId)
+          ? "the home screen is in front"
+          : front.bundleId
+            ? `${front.bundleId} is in front`
+            : "no app is named in front";
   return front.alertVisible && front.bundleId !== bundleId
     ? `${app}, and a system alert is showing`
     : app;

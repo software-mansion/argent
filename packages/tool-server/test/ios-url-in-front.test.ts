@@ -333,6 +333,7 @@ describe("a link the launch helper gave to the app", () => {
 describe("a URL launch on an Apple TV", () => {
   const url = "myapp://x";
   const HEADBOARD = "com.apple.HeadBoard";
+  const PINEBOARD = "com.apple.PineBoard";
 
   /** A TV focus reader that names each `[from ms, app]` step's app in front from then on. */
   function tvReadsFrom(...steps: Array<[number, string | undefined]>) {
@@ -381,6 +382,32 @@ describe("a URL launch on an Apple TV", () => {
     expect(ms).toBeLessThan(2_000);
   });
 
+  // tvOS 27.0: under a permission dialog the TV focus reader names the system
+  // shell, with the dialog's buttons as the focusable elements.
+  it("passes with a note when the system shell stays in front of the running app", async () => {
+    const registry = tvReadsFrom([0, PINEBOARD]);
+
+    const { err, note } = await run(
+      assertIosUrlLaunchInFront(registry, device, BUNDLE_ID, url, undefined, { byHelper: true })
+    );
+
+    expect(err).toBeUndefined();
+    expect(note).toContain("system dialog");
+  });
+
+  it("names the system shell, not the home screen, when the app is gone under it", async () => {
+    apps.launchctl = launchctl(SAFARI);
+    const registry = tvReadsFrom([0, PINEBOARD]);
+
+    const { err } = await run(
+      assertIosUrlLaunchInFront(registry, device, BUNDLE_ID, url, undefined, { byHelper: true })
+    );
+
+    expect(err?.message).toContain(
+      `${BUNDLE_ID} was not running after opening the URL: the system shell is in front`
+    );
+  });
+
   it("says the app may have exited at start when it is gone and the home screen is in front", async () => {
     apps.launchctl = launchctl(SAFARI);
     const registry = tvReadsFrom([0, HEADBOARD]);
@@ -395,7 +422,7 @@ describe("a URL launch on an Apple TV", () => {
     );
   });
 
-  it("launches after a bounded wait when the reader keeps naming the stopped app", async () => {
+  it("returns after a bounded wait when the reader keeps naming the stopped app", async () => {
     const registry = tvReadsFrom([0, BUNDLE_ID]);
     const stop = vi.fn(async () => {});
 
@@ -407,5 +434,26 @@ describe("a URL launch on an Apple TV", () => {
     expect(stop).toHaveBeenCalledOnce();
     expect(ms).toBeGreaterThanOrEqual(5_000);
     expect(ms).toBeLessThan(6_000);
+  });
+
+  // A reader that fails must not turn a restart into an app stopped and never launched.
+  it("returns after the stop when the reader cannot start or cannot answer", async () => {
+    const tv = { describe: vi.fn(async () => Promise.reject(new Error("no daemon"))) };
+    const registries = [
+      { resolveService: vi.fn(async () => Promise.reject(new Error("no daemon"))) },
+      { resolveService: vi.fn(async () => tv) },
+    ];
+    for (const registry of registries) {
+      const stop = vi.fn(async () => {});
+
+      const { err, ms } = await run(
+        stopTvAppLeavingFront(registry as any, device, BUNDLE_ID, stop).then(() => undefined)
+      );
+
+      expect(err).toBeUndefined();
+      expect(stop).toHaveBeenCalledOnce();
+      expect(ms).toBeLessThan(1_000);
+    }
+    expect(tv.describe).toHaveBeenCalledOnce();
   });
 });
