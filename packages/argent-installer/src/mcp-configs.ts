@@ -358,9 +358,9 @@ function fileHasEditorEvidence(
   return fs.existsSync(filePath) && !looksArgentOnly(filePath);
 }
 
-// Strict parses for the evidence check: the shared readJsonc/readToml return {}
-// on a read/parse error, which here would classify a corrupt USER config as
-// argent-only. null = unreadable; callers treat that as user evidence.
+// Strict parses for the evidence check: the shared readJsonc returns {} on a
+// parse error, which here would classify a corrupt USER config as argent-only,
+// and readToml throws. null = unreadable; callers treat that as user evidence.
 function parseJsoncStrict(filePath: string): Record<string, unknown> | null {
   let raw: string;
   try {
