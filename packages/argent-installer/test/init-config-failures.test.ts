@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { stripVTControlCharacters } from "node:util";
 
 // Drives `init()` with the real config-writing steps in a temp home, to check
 // that an editor whose file is broken is not reported as set up.
@@ -93,7 +94,8 @@ async function runInit(...names: string[]) {
   } finally {
     exit.mockRestore();
   }
-  const text = (fn: typeof note): string => fn.mock.calls.map((c) => String(c[0])).join("\n");
+  const text = (fn: typeof note): string =>
+    stripVTControlCharacters(fn.mock.calls.map((c) => String(c[0])).join("\n"));
   const complete = track.mock.calls.find(([name]) => name === "installation:cli_init_complete");
   return {
     code,
