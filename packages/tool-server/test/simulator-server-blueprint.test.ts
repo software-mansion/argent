@@ -83,6 +83,7 @@ vi.mock("../src/utils/ios-device-sets", () => ({
 
 const waitForFirstFrameMock = vi.fn(async (_timeoutMs: number) => Buffer.alloc(0));
 const openMjpegStreamMock = vi.fn(async (_url: string) => ({
+  latest: Buffer.alloc(0) as Buffer | null,
   waitForFirstFrame: waitForFirstFrameMock,
   close: vi.fn(),
 }));
@@ -325,6 +326,7 @@ describe("simulatorServerBlueprint.factory — receives a pre-resolved DeviceInf
     const frame = new Promise<void>((resolve) => (sendFrame = resolve));
     const close = vi.fn();
     openMjpegStreamMock.mockImplementationOnce(async () => ({
+      latest: Buffer.alloc(0),
       waitForFirstFrame: vi.fn((_timeoutMs: number) => frame.then(() => Buffer.alloc(0))),
       close,
     }));
@@ -958,6 +960,64 @@ describe("simulatorServerBlueprint — reaps the on-device screen-sharing agent 
     await vi.waitFor(() => expect(releaseProbe).toBeDefined());
     releaseProbe!();
     await vi.waitFor(() => expect(reapCalls()).toEqual([PKILL, UNREVERSE]));
+  });
+
+  it("hands out a phone only after its first frame", async () => {
+    let sendFrame!: () => void;
+    const frame = new Promise<void>((resolve) => (sendFrame = resolve));
+    const stream = {
+      latest: null as Buffer | null,
+      waitForFirstFrame: vi.fn((_timeoutMs: number) => frame.then(() => Buffer.alloc(0))),
+      close: vi.fn(),
+    };
+    openMjpegStreamMock.mockImplementationOnce(async () => stream);
+
+    let settled = false;
+    const started = startPhone(exitingProc()).finally(() => (settled = true));
+    await vi.waitFor(() => expect(stream.waitForFirstFrame).toHaveBeenCalled());
+    await new Promise((r) => setTimeout(r, 20));
+    expect(settled).toBe(false);
+
+    stream.latest = Buffer.alloc(1);
+    sendFrame();
+    expect((await started).api.isFirstFrameMissing?.()).toBe(false);
+    expect(stream.close).toHaveBeenCalled();
+  });
+
+  it("starts a phone that sends no frame in time, and notices a late one", async () => {
+    const stream = {
+      latest: null as Buffer | null,
+      waitForFirstFrame: vi.fn(async (_timeoutMs: number): Promise<Buffer<ArrayBuffer>> => {
+        throw new Error("No frame arrived");
+      }),
+      close: vi.fn(),
+    };
+    openMjpegStreamMock.mockImplementationOnce(async () => stream);
+
+    const { api } = await startPhone(exitingProc());
+    expect(api.isFirstFrameMissing?.()).toBe(true);
+    expect(stream.close).not.toHaveBeenCalled();
+
+    stream.latest = Buffer.alloc(1);
+    expect(api.isFirstFrameMissing?.()).toBe(false);
+    expect(stream.close).toHaveBeenCalled();
+  });
+
+  it("fails the start and reaps the agent when the process exits before the first frame", async () => {
+    reverseListReturns("", listed(SOCKET));
+    const proc = exitingProc();
+    openMjpegStreamMock.mockImplementationOnce(async () => ({
+      latest: null,
+      waitForFirstFrame: vi.fn(async (_timeoutMs: number): Promise<Buffer<ArrayBuffer>> => {
+        proc.emit("exit", 7, null);
+        throw new Error("the stream dropped");
+      }),
+      close: vi.fn(),
+    }));
+
+    await expect(startPhone(proc)).rejects.toThrow("exited with code 7");
+    await settle();
+    expect(reapCalls()).toEqual([PKILL, UNREVERSE]);
   });
 
   it("does not hold dispose on a phone that stopped answering", async () => {
