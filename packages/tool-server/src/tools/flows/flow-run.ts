@@ -2167,13 +2167,13 @@ Fails before the first step if a recording of the test is still open (call \`e2e
       // baselines anchored at the symlink's spelling.
       const flowsDir = path.dirname(canonicalPath);
       const flow = parseFlow(root.text);
-      // One seed for all three `run:` walks — the prerequisite guard, the
-      // chromium hoist, and the executor itself — so none can accept a chain
-      // another refuses. In client mode the seed is the root flow's CLIENT
-      // path, as the client canonicalized it ({@link clientRootCanonical}):
-      // `run:` targets anchor to the directory of the file that names them,
-      // and that directory is on the client, not the temp dir this host
-      // materialized the upload into.
+      // One seed for every `run:` walk — the devices fragment guard, the
+      // prerequisite guard, the chromium hoist, and the executor itself — so
+      // none can accept a chain another refuses. In client mode the seed is
+      // the root flow's CLIENT path, as the client canonicalized it
+      // ({@link clientRootCanonical}): `run:` targets anchor to the directory
+      // of the file that names them, and that directory is on the client, not
+      // the temp dir this host materialized the upload into.
       const rootEntry: RunStackEntry = {
         canonical: rootTestCanonical(
           registry,
@@ -2225,8 +2225,8 @@ Fails before the first step if a recording of the test is still open (call \`e2e
       const nesting = nestedRunRefusal(enclosing, rootEntry);
       if (nesting !== undefined) throw nestingFailure(nesting.refusal);
       const seed: RunStackEntry[] = [...enclosing, rootEntry];
-      // execRunStep refuses such a fragment too, but only when its step
-      // loads it, after earlier steps have driven the devices.
+      // execRunStep refuses a run: fragment that declares devices too, but
+      // only when its step loads it, after earlier steps have driven the devices.
       const devicesFragment = await devicesFragmentRefusal(flow, seed, project, flowName);
       if (devicesFragment) throw preflightFailure(devicesFragment);
       const baselineDir = runBaselineDir(root, rootEntry.canonical, flowName);

@@ -348,9 +348,14 @@ export async function fragmentLoadRefusal(
   return unrunnableScript ? `fragment "${shown}" cannot run. ${unrunnableScript}` : undefined;
 }
 
-/** Why the `run:` fragment `target`, which declares devices, is refused. */
-function fragmentDevicesReason(target: string): string {
-  return `fragment "${escapeInline(target)}" declares devices. A run: fragment runs on the device of the block that runs it, so it cannot declare devices or hold device blocks`;
+/**
+ * Why the `run:` fragment `target`, which declares devices, is refused.
+ * When another fragment runs it, `chain` lists the display names from the
+ * root test to it, since `target` is spelled as that fragment wrote it.
+ */
+function fragmentDevicesReason(target: string, chain?: string[]): string {
+  const via = chain ? `, reached through ${chain.join(" → ")},` : "";
+  return `fragment "${escapeInline(target)}"${via} declares devices. A run: fragment runs on the device of the block that runs it, so it cannot declare devices or hold device blocks`;
 }
 
 /** Every {@link refusedToolArgs} hit in a `run:` fragment, as `e2e-check` reports them. */
@@ -708,9 +713,10 @@ export function deviceBlockRefusal(
  * blocks before it have acted on their devices, so the chain is read here
  * first. A one-device test reads its fragments only as they load. The walk takes
  * the executor's run stack (`seed`) and resolves and guards each hop as it
- * does ({@link guardRunHop}, {@link loadRunHop}). A hop the executor refuses
- * for another reason, or cannot read, is left to it, as
- * {@link leadingLaunch} leaves it.
+ * does ({@link guardRunHop}, {@link loadRunHop}). A hop those guards refuse
+ * (cycle, depth, casing) or that does not read or parse is left to the `run:`
+ * step, as {@link leadingLaunch} leaves it. The other load-time refusals of
+ * {@link fragmentLoadRefusal} do not stop the walk: the test fails either way.
  */
 export async function devicesFragmentRefusal(
   flow: FlowFile,
@@ -721,6 +727,7 @@ export async function devicesFragmentRefusal(
   if (!flow.devices) return undefined;
   const walk: DevicesFragmentWalk = {
     project,
+    rootAt: seed.length - 1,
     rootDisplay: seed.at(-1)!.display,
     walkedAt: new Map(),
   };
@@ -739,6 +746,8 @@ export async function devicesFragmentRefusal(
 /** What one {@link devicesFragmentRefusal} call shares across the fragments it reads. */
 interface DevicesFragmentWalk {
   project: ProjectAccess;
+  /** The root test's index in every run stack of the walk. */
+  rootAt: number;
   rootDisplay: string;
   /** The shallowest stack length each fragment, by canonical path, was walked at. */
   walkedAt: Map<string, number>;
@@ -765,7 +774,11 @@ async function devicesFragmentBehind(
   walk.walkedAt.set(hop.canonical, stack.length);
   const loaded = await loadRunHop(hop, target);
   if ("refusal" in loaded) return undefined;
-  if (usesDevices(loaded.fragment)) return fragmentDevicesReason(target);
+  if (usesDevices(loaded.fragment)) {
+    if (stack.length === walk.rootAt + 1) return fragmentDevicesReason(target);
+    const chain = stack.slice(walk.rootAt).map((entry) => entry.display);
+    return fragmentDevicesReason(target, [...chain, display]);
+  }
   const inner = [...stack, { canonical: hop.canonical, display }];
   for (const { step } of walkFlow(loaded.fragment)) {
     if (step.kind !== "run") continue;

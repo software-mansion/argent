@@ -435,7 +435,24 @@ describe("cleanup and nesting", () => {
           outer: "version: 3\nsteps:\n  - echo: in\n  - run: frag.yaml\n",
           chat: runsFragment("outer.yaml"),
         },
-        'Its step 1 of the device: block at step 2 (counting every step as written) cannot run: fragment "frag.yaml" declares devices.',
+        'Its step 1 of the device: block at step 2 (counting every step as written) cannot run: fragment "frag.yaml", reached through chat → outer → frag, declares devices.',
+      ],
+      [
+        "reached again at a shallower stack after the depth guard cut it",
+        {
+          frag: DEVICES_FRAGMENT,
+          // chat → c1 → … → c18 → hub puts hub at the depth limit, where its
+          // own run: frag.yaml is past it. The second block runs hub directly.
+          ...Object.fromEntries(
+            Array.from({ length: 18 }, (_, i) => [
+              `c${i + 1}`,
+              `version: 3\nsteps:\n  - run: ${i === 17 ? "hub" : `c${i + 2}`}.yaml\n`,
+            ])
+          ),
+          hub: "version: 3\nsteps:\n  - run: frag.yaml\n",
+          chat: `version: 3\ndevices:\n${ANY_TWO}steps:\n  - device: alice\n    steps:\n      - run: c1.yaml\n  - device: bob\n    steps:\n      - run: hub.yaml\n`,
+        },
+        'Its step 1 of the device: block at step 2 (counting every step as written) cannot run: fragment "frag.yaml", reached through chat → hub → frag, declares devices.',
       ],
       [
         "run by a block of the cleanup",
