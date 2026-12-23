@@ -1150,12 +1150,13 @@ describe("url on Android, an app that does not take the link", () => {
 
 describe("url on Android, an app with two activities that take the link", () => {
   const QUERY = `cmd package query-activities --brief -a android.intent.action.VIEW -d 'myapp://x' '${BUNDLE_ID}'; true`;
-  const RESOLVE = `cmd package resolve-activity --brief -a android.intent.action.VIEW -d 'myapp://x' '${BUNDLE_ID}'; true`;
-  const match = (activity: string, isDefault = true) =>
-    `  Activity #0:\n    priority=0 preferredOrder=0 match=0x208000 specificIndex=-1 isDefault=${isDefault}\n` +
+  // With MATCH_DEFAULT_ONLY, as `am start` resolves.
+  const RESOLVE = `cmd package resolve-activity --brief --query-flags 65536 -a android.intent.action.VIEW -d 'myapp://x' '${BUNDLE_ID}'; true`;
+  const match = (index: number, activity: string, isDefault = true) =>
+    `  Activity #${index}:\n    priority=0 preferredOrder=0 match=0x208000 specificIndex=-1 isDefault=${isDefault}\n` +
     `    ${BUNDLE_ID}/${activity}\n`;
   // As Android 16 prints it for two activities whose filters both take the link.
-  const TWO = `2 activities found:\n${match(".DualA")}${match(".DualB")}`;
+  const TWO = `2 activities found:\n${match(0, ".DualA")}${match(1, ".DualB")}`;
   const RESOLVER =
     "priority=0 preferredOrder=0 match=0x0 specificIndex=-1 isDefault=false\n" +
     "android/com.android.internal.app.ResolverActivity\n";
@@ -1191,7 +1192,7 @@ describe("url on Android, an app with two activities that take the link", () => 
     ["the user picked one of them with Always", TWO, `${BUNDLE_ID}/.DualB\n`],
     [
       "only one of them has category DEFAULT",
-      `2 activities found:\n${match(".DualA")}${match(".DualB", false)}`,
+      `2 activities found:\n${match(0, ".DualA")}${match(1, ".DualB", false)}`,
       RESOLVER,
     ],
     ["Android's answer cannot be read", TWO, ""],
@@ -1201,6 +1202,30 @@ describe("url on Android, an app with two activities that take the link", () => 
 
     await tool.execute!({}, { udid: EMULATOR, bundleId: BUNDLE_ID, url: "myapp://x" });
 
+    expect(adb.calls).toContain(`am force-stop '${BUNDLE_ID}'`);
+    expect(adb.calls.at(-1)).toMatch(/^am start -W/);
+  });
+
+  it("restart-app keeps an Always choice that a third activity without category DEFAULT would drop", async () => {
+    // The user picked DualA with "Always" among the two activities `am start`
+    // weighs. Resolving without MATCH_DEFAULT_ONLY also weighs MainActivity, so
+    // Android drops that choice and names its resolver.
+    const three =
+      `3 activities found:\n${match(0, ".DualA")}${match(1, ".DualB")}` +
+      match(2, ".MainActivity", false);
+    adb.reply = (cmd) =>
+      cmd === QUERY
+        ? three
+        : cmd === RESOLVE
+          ? `${BUNDLE_ID}/.DualA\n`
+          : cmd.startsWith("cmd package resolve-activity")
+            ? RESOLVER
+            : "Status: ok\n";
+    const tool = createRestartAppTool(makeRegistry());
+
+    await tool.execute!({}, { udid: EMULATOR, bundleId: BUNDLE_ID, url: "myapp://x" });
+
+    expect(adb.calls.slice(0, 2)).toEqual([QUERY, RESOLVE]);
     expect(adb.calls).toContain(`am force-stop '${BUNDLE_ID}'`);
     expect(adb.calls.at(-1)).toMatch(/^am start -W/);
   });

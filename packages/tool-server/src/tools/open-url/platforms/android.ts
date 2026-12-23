@@ -27,8 +27,6 @@ export const androidImpl: PlatformImpl<OpenUrlServices, OpenUrlParams, OpenUrlRe
       // would read as a failed launch.
       if (await isApksim(params.udid)) throw unsupportedOnApksim("opening URLs");
       assertHasScheme(params.url, params.url);
-      // The intent `launch-app` with `url` sends: a running activity that
-      // takes it receives it in `onNewIntent`.
       await assertNoAndroidUrlChooser(
         params.udid,
         params.bundleId,
@@ -36,6 +34,8 @@ export const androidImpl: PlatformImpl<OpenUrlServices, OpenUrlParams, OpenUrlRe
         undefined,
         FAILURE_CODES.ANDROID_OPEN_URL_FAILED
       );
+      // The intent `launch-app` with `url` sends: a running activity that
+      // takes it receives it in `onNewIntent`.
       const note = await startAndroidAppWithUrl(
         params.udid,
         params.bundleId,

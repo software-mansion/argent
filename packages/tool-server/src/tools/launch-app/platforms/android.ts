@@ -245,7 +245,14 @@ function viewIntent(url: string, bundleId: string): string {
  * takes the intent, unless one ranks first or the user picked one with
  * "Always". resolve-activity applies those rules, and names the system's
  * resolver activity when the user must choose. It runs only when `queryOut`,
- * the query-activities output, lists two such activities.
+ * the query-activities output, lists two or more such activities.
+ *
+ * resolve-activity is given the flag `am start` resolves with,
+ * MATCH_DEFAULT_ONLY (65536), so both weigh the same activities. Without it, an
+ * activity that takes the link but lacks category DEFAULT joins the set, and
+ * Android drops an "Always" choice made for the smaller set and names its
+ * resolver. Android 9 and older do not know `--query-flags`: the output cannot
+ * be read there, and `am start` decides.
  */
 async function wouldShowChooser(
   udid: string,
@@ -256,7 +263,7 @@ async function wouldShowChooser(
   if ((queryOut.match(/isDefault=true/g) ?? []).length < 2) return false;
   const resolved = await adbShell(
     udid,
-    `cmd package resolve-activity --brief ${viewIntent(url, bundleId)}; true`,
+    `cmd package resolve-activity --brief --query-flags 65536 ${viewIntent(url, bundleId)}; true`,
     { timeoutMs: 10_000 }
   ).catch(() => "");
   const component = resolved.trim().split("\n").pop()?.trim() ?? "";
