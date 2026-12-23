@@ -12,11 +12,17 @@ import {
 import { MCP_BINARY_NAME } from "./constants.js";
 import { isDeclaredLocally, readInstallRecord } from "./utils.js";
 import type { InstallMode } from "./install-record.js";
+import { errorMessage, type ConfigFailure } from "./config-failures.js";
 import type { Scope } from "./init-scope.js";
 
 interface McpWriteResult {
-  /** Selected adapters minus the global-only ones local mode drops. */
+  /**
+   * Selected adapters minus the global-only ones local mode drops and the ones
+   * in `failures`, so no later step reports or edits an editor that has no entry.
+   */
   adapters: McpConfigAdapter[];
+  /** Editors whose config could not be read or written. */
+  failures: ConfigFailure[];
   /** One summary line per adapter. */
   lines: string[];
 }
@@ -96,6 +102,11 @@ export function writeMcpConfigs(args: {
   };
 
   const lines: string[] = [];
+  const failures: ConfigFailure[] = [];
+  const failed = (adapter: McpConfigAdapter, err: unknown): void => {
+    lines.push(`${pc.red("x")} ${adapter.name}: ${pc.dim(String(err))}`);
+    failures.push({ editor: adapter.name, step: "MCP server", reason: errorMessage(err) });
+  };
 
   for (const adapter of adapters) {
     const configPath =
@@ -114,7 +125,7 @@ export function writeMcpConfigs(args: {
           adapter.write(fallback, entryFor("local"));
           lines.push(`${pc.green("+")} ${adapter.name} ${pc.dim(`(local fallback: ${fallback})`)}`);
         } catch (err) {
-          lines.push(`${pc.red("x")} ${adapter.name}: ${pc.dim(String(err))}`);
+          failed(adapter, err);
         }
       } else if (scope !== "global" && adapter.globalPath()) {
         const fallback = adapter.globalPath()!;
@@ -124,7 +135,7 @@ export function writeMcpConfigs(args: {
             `${pc.green("+")} ${adapter.name} ${pc.dim(`(global fallback: ${fallback})`)}`
           );
         } catch (err) {
-          lines.push(`${pc.red("x")} ${adapter.name}: ${pc.dim(String(err))}`);
+          failed(adapter, err);
         }
       } else {
         lines.push(
@@ -144,9 +155,10 @@ export function writeMcpConfigs(args: {
       adapter.write(configPath, entryFor(normalizedScope));
       lines.push(`${pc.green("+")} ${adapter.name} ${pc.dim(configPath)}`);
     } catch (err) {
-      lines.push(`${pc.red("x")} ${adapter.name}: ${pc.dim(String(err))}`);
+      failed(adapter, err);
     }
   }
 
-  return { adapters, lines };
+  const failedNames = new Set(failures.map((f) => f.editor));
+  return { adapters: adapters.filter((a) => !failedNames.has(a.name)), lines, failures };
 }

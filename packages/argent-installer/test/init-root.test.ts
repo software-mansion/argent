@@ -26,7 +26,7 @@ const promptsMock = vi.hoisted(() => ({
 
 const steps = vi.hoisted(() => ({
   chooseScope: vi.fn(),
-  writeMcpConfigs: vi.fn((..._args: unknown[]) => ({ adapters: [], lines: [] })),
+  writeMcpConfigs: vi.fn((..._args: unknown[]) => ({ adapters: [], lines: [], failures: [] })),
   copyRulesAndAgents: vi.fn((..._args: unknown[]) => [] as string[]),
   runSkillsStep: vi.fn(async (..._args: unknown[]) => ({
     method: "default",
@@ -63,7 +63,7 @@ vi.mock("../src/init-stale-config.js", () => ({
   cleanupStaleMcpConfigs: vi.fn(async () => ({ lines: [], removedCount: 0, warnedCount: 0 })),
 }));
 vi.mock("../src/init-allowlist.js", () => ({
-  configureAllowlist: vi.fn(async () => ({ enabled: false, lines: [] })),
+  configureAllowlist: vi.fn(async () => ({ enabled: false, lines: [], failures: [] })),
 }));
 // The summary helpers stay real: they only format the stubbed step's result.
 vi.mock("../src/init-skills.js", async (importOriginal) => ({

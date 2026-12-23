@@ -82,6 +82,7 @@ vi.mock("@clack/prompts", () => ({
   confirm: vi.fn(),
   isCancel: vi.fn(() => false),
   log: {
+    warn: vi.fn(),
     error: vi.fn(),
     info: vi.fn(),
     message: vi.fn(),
@@ -1535,6 +1536,20 @@ describe("uninstall — scoped config cleanup", () => {
       expect(notes.join("\n")).not.toContain("quality-control-checklist.md");
     }
   );
+
+  it("names a config with a syntax error that may still hold the argent entry", async () => {
+    const mcpJson = path.join(projDir, ".mcp.json");
+    const broken = '{ "mcpServers": { "argent": { "command": "argent" } }';
+    writeFile(mcpJson, broken);
+    process.chdir(projDir);
+
+    await uninstall(["--yes"]);
+
+    expect(fs.readFileSync(mcpJson, "utf8")).toBe(broken);
+    const clack = await import("@clack/prompts");
+    const warnings = vi.mocked(clack.log.warn).mock.calls.map(([body]) => String(body));
+    expect(warnings.join("\n")).toMatch(/Claude Code: .*\.mcp\.json: syntax error on line 1/);
+  });
 
   // There the local and global .claude/agents are one dir.
   it("--yes from the home dir removes each retired agent once", async () => {

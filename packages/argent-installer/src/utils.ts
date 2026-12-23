@@ -12,6 +12,7 @@ import {
   applyEdits as applyJsoncEdits,
   modify as modifyJsonc,
   parse as parseJsonc,
+  printParseErrorCode,
   type JSONPath,
   type ParseError,
   type ParseOptions,
@@ -355,7 +356,8 @@ export function readYaml(filePath: string): Document {
   const text = fs.readFileSync(filePath, "utf8");
   const doc = parseDocument(text);
   if (doc.errors.length > 0) {
-    const messages = doc.errors.map((e) => e.message).join("; ");
+    // The first line of each only: yaml appends an excerpt of the file.
+    const messages = doc.errors.map((e) => e.message.split("\n")[0].replace(/:$/, "")).join("; ");
     throw new Error(`Failed to parse YAML at ${filePath}: ${messages}`);
   }
   return doc;
@@ -400,6 +402,25 @@ function readJsoncFileRaw(filePath: string): { text: string; hadBom: boolean; wa
   const wasEmpty = text.trim() === "";
   if (wasEmpty) text = "{}";
   return { text, hadBom, wasEmpty };
+}
+
+// jsonc-parser recovers from syntax errors: readJsonc returns what it could
+// salvage, and modify() edits the broken text. Call this before a write, so a
+// file the editor cannot load is neither changed nor reported as configured.
+export function assertJsoncSyntax(
+  filePath: string,
+  text: string = readJsoncFileRaw(filePath).text
+): void {
+  const errors: ParseError[] = [];
+  parseJsonc(text, errors, { allowTrailingComma: true });
+  const first = errors[0];
+  if (!first) return;
+  const line = text.slice(0, first.offset).split("\n").length;
+  // "CommaExpected" -> "comma expected"
+  const reason = printParseErrorCode(first.error)
+    .replace(/(?!^)([A-Z])/g, " $1")
+    .toLowerCase();
+  throw new Error(`Failed to parse JSON at ${filePath}, line ${line}: ${reason}`);
 }
 
 function getAtJsoncPath(value: unknown, jsonPath: JSONPath): unknown {
@@ -452,6 +473,9 @@ function rmEmptyDir(dirPath: string): boolean {
  * Read a JSON-with-Comments file, so a user-authored comment or trailing comma
  * in an editor config does not fail the parse. For mutations use
  * {@link editJsoncFile} instead — it preserves comments on write.
+ *
+ * Lenient: a file with a syntax error yields the part that parsed. Never write
+ * that back (see {@link assertJsoncSyntax}).
  */
 export function readJsonc(filePath: string): Record<string, unknown> {
   if (!fs.existsSync(filePath)) return {};
@@ -511,6 +535,9 @@ export function findConfigSyntaxErrorLine(
  * pruned, and a document that collapses to `{}` takes the file (and an empty
  * parent directory) with it.
  *
+ * Throws, and leaves the file alone, when it has a syntax error or holds
+ * something other than an object on the edited path.
+ *
  * JSONC is a superset of JSON, so the strict-JSON MCP-config adapters (Claude's
  * `.mcp.json`, Windsurf, Gemini) write through here too, keeping every argent
  * entry on one comment- and foreign-server-preserving path. {@link writeJson}
@@ -519,7 +546,16 @@ export function findConfigSyntaxErrorLine(
  */
 export function editJsoncFile(filePath: string, jsonPath: JSONPath, value: unknown): void {
   const { text: initial, hadBom, wasEmpty } = readJsoncFileRaw(filePath);
-  let text = setJsoncIn(initial, jsonPath, value);
+  assertJsoncSyntax(filePath, initial);
+  let text: string;
+  try {
+    text = setJsoncIn(initial, jsonPath, value);
+  } catch (err) {
+    const reason = err instanceof Error ? err.message : String(err);
+    throw new Error(`Could not set ${jsonPath.join(".")} in ${filePath}: ${reason}`, {
+      cause: err,
+    });
+  }
 
   if (value === undefined) {
     for (let i = jsonPath.length - 1; i > 0; i--) {

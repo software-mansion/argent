@@ -2,12 +2,15 @@ import * as p from "@clack/prompts";
 import pc from "picocolors";
 import type { McpConfigAdapter } from "./mcp-configs.js";
 import { InitCancelled } from "./init-args.js";
+import { errorMessage, type ConfigFailure } from "./config-failures.js";
 
 interface AllowlistResult {
   enabled: boolean;
   /** What made the choice: --no-allowlist, the -y default, or the prompt. */
   decidedBy: "flag" | "default" | "prompt";
   lines: string[];
+  /** Editors whose approval file could not be read or written. */
+  failures: ConfigFailure[];
 }
 
 // `enabled` and `decidedBy` are returned so the caller can emit the
@@ -53,9 +56,10 @@ export async function configureAllowlist(args: {
     }
   }
 
-  if (!enabled) return { enabled, decidedBy, lines: [] };
+  if (!enabled) return { enabled, decidedBy, lines: [], failures: [] };
 
   const lines: string[] = [];
+  const failures: ConfigFailure[] = [];
 
   for (const adapter of adaptersWithAllowlist) {
     const hasPath = scope === "global" ? adapter.globalPath() : adapter.projectPath(effectiveRoot);
@@ -73,6 +77,7 @@ export async function configureAllowlist(args: {
       lines.push(`${pc.green("+")} ${adapter.name}`);
     } catch (err) {
       lines.push(`${pc.red("x")} ${adapter.name}: ${pc.dim(String(err))}`);
+      failures.push({ editor: adapter.name, step: "auto-approve", reason: errorMessage(err) });
     }
   }
 
@@ -82,5 +87,5 @@ export async function configureAllowlist(args: {
     );
   }
 
-  return { enabled, decidedBy, lines };
+  return { enabled, decidedBy, lines, failures };
 }

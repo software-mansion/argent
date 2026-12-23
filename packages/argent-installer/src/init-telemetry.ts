@@ -68,6 +68,15 @@ export const INSTALL_SKILLS_FAILED: InstallerFailureSignal = {
   error_kind: "subprocess",
 };
 
+// Init finished everything else, but could not read or write a config, approval
+// or rules file of at least one editor.
+export const INSTALL_EDITOR_CONFIG_FAILED: InstallerFailureSignal = {
+  error_code: FAILURE_CODES.INSTALL_EDITOR_CONFIG_FAILED,
+  failure_stage: "installer_editor_config_write",
+  failure_area: "installer",
+  error_kind: "validation",
+};
+
 // Catch-all for throws escaping the classified paths; without it the terminal
 // event would carry no error code.
 export const INSTALL_UNCLASSIFIED_FAILED: InstallerFailureSignal = {

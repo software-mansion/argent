@@ -14,6 +14,7 @@ import {
   copyRulesAndAgents,
   findConfiguredAdapterScopes,
   findRetiredRulesAndAgents,
+  findUnusableArgentConfigs,
   getManagedContentTargets,
   injectCodexRules,
   removeCodexRules,
@@ -3563,5 +3564,90 @@ describe("detection evidence", () => {
       if (adapter.name === "opencode") continue;
       expect(adapter.detect(), `${adapter.name} must not self-detect`).toBe(false);
     }
+  });
+});
+
+describe("JSON configs with a syntax error", () => {
+  const BROKEN = '{\n  "a": 1\n  "b": { "argent": {} }\n}\n';
+  const jsonAdapters = ALL_ADAPTERS.filter((a) => a.name !== "Codex" && a.name !== "Hermes");
+
+  beforeEach(() => {
+    tmpDir = setupTmpDir();
+    homedirOverride = tmpDir;
+  });
+  afterEach(() => {
+    homedirOverride = undefined;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  function seed(filePath: string, content = BROKEN): string {
+    fs.mkdirSync(path.dirname(filePath), { recursive: true });
+    fs.writeFileSync(filePath, content);
+    return filePath;
+  }
+
+  it.each(jsonAdapters.map((a) => [a.name, a] as const))(
+    "%s: write refuses and leaves the file as it was",
+    (_name, adapter) => {
+      const configPath = seed(adapter.globalPath() ?? adapter.projectPath(tmpDir)!);
+
+      expect(() => adapter.write(configPath, getMcpEntry())).toThrow(
+        `Failed to parse JSON at ${configPath}, line 3: comma expected`
+      );
+      expect(fs.readFileSync(configPath, "utf8")).toBe(BROKEN);
+    }
+  );
+
+  it("names the file when a valid config holds a list where the servers belong", () => {
+    const cursor = ALL_ADAPTERS.find((a) => a.name === "Cursor")!;
+    const configPath = seed(cursor.globalPath()!, '{ "mcpServers": [] }');
+
+    expect(() => cursor.write(configPath, getMcpEntry())).toThrow(configPath);
+    expect(fs.readFileSync(configPath, "utf8")).toBe('{ "mcpServers": [] }');
+  });
+
+  it("Codex: refuses an mcp_servers that is not a table", () => {
+    const codex = ALL_ADAPTERS.find((a) => a.name === "Codex")!;
+    const configPath = seed(codex.globalPath()!, "mcp_servers = []\n");
+
+    expect(() => codex.write(configPath, getMcpEntry())).toThrow(/not a TOML table/);
+    expect(fs.readFileSync(configPath, "utf8")).toBe("mcp_servers = []\n");
+  });
+
+  it("Claude: remove does not rewrite a ~/.claude.json that parses only in part", () => {
+    const claude = ALL_ADAPTERS.find((a) => a.name === "Claude Code")!;
+    // Cut short after the servers: the lenient read still finds argent.
+    const cut = '{ "mcpServers": { "argent": { "command": "argent" } }, "projects": { "/a": ';
+    const configPath = seed(claude.globalPath()!, cut);
+
+    expect(() => claude.remove(configPath)).toThrow(/Failed to parse JSON/);
+    expect(fs.readFileSync(configPath, "utf8")).toBe(cut);
+  });
+
+  it("Cursor: a broken permissions.json is an error, not a missing one", () => {
+    const cursor = ALL_ADAPTERS.find((a) => a.name === "Cursor")!;
+    seed(path.join(tmpDir, ".cursor", "permissions.json"));
+
+    expect(() => cursor.allowlistSkipReason!(tmpDir, "global")).toThrow(/Failed to parse JSON/);
+  });
+
+  it("findUnusableArgentConfigs lists broken files that mention argent, and only those", () => {
+    const byName = (name: string) => ALL_ADAPTERS.find((a) => a.name === name)!;
+    const cursorPath = seed(byName("Cursor").globalPath()!);
+    seed(byName("Codex").globalPath()!, "model = gpt-5-codex\n");
+    byName("Gemini").write(byName("Gemini").globalPath()!, getMcpEntry());
+
+    const found = findUnusableArgentConfigs(ALL_ADAPTERS, path.join(tmpDir, "project"));
+    // From the home dir, the project and global Cursor config are one file.
+    expect(findUnusableArgentConfigs(ALL_ADAPTERS, tmpDir)).toHaveLength(1);
+
+    expect(
+      found.map(({ adapter, scope, configPath, problem }) => [
+        adapter.name,
+        scope,
+        configPath,
+        problem,
+      ])
+    ).toEqual([["Cursor", "global", cursorPath, "syntax error on line 3"]]);
   });
 });
