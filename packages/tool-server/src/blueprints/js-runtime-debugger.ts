@@ -8,6 +8,7 @@ import {
 } from "@argent/registry";
 import { discoverMetro, type CDPTarget } from "../utils/debugger/discovery";
 import { externalJsDebuggerUrl, publishedMetroPort } from "../utils/debugger/metro-port";
+import { connectCloudAndroidToMetro } from "../utils/cloud-android/metro";
 import { classifyDevice } from "../utils/device-info";
 import { assertExternalCapability } from "../utils/external-devices";
 import { proxyStart } from "../utils/sim-remote";
@@ -204,6 +205,14 @@ export const jsRuntimeDebuggerBlueprint: ServiceBlueprint<JsRuntimeDebuggerApi, 
     if (classifyDevice(deviceId) === "ios-remote") {
       await proxyStart(deviceId, port);
     }
+
+    // The same hop for a hosted Android emulator. An app started without
+    // launch-app gets it here. Best effort: the app may reach Metro another way.
+    await connectCloudAndroidToMetro(physicalDeviceId, port).catch((err: unknown) => {
+      process.stderr.write(
+        `[${JS_RUNTIME_DEBUGGER_NAMESPACE}:${physicalDeviceId}] could not connect the hosted emulator to Metro: ${String(err)}\n`
+      );
+    });
 
     /**
      * Mechanism gate for provider-supplied devices. Every tool that speaks CDP

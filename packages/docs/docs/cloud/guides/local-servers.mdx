@@ -1,8 +1,8 @@
 ---
 sidebar_position: 4
 sidebar_label: Connect to local servers
-title: Connect Argent Cloud simulators to local servers
-description: Use argent cloud reverse tunnels to let a hosted iOS simulator reach Metro or a mock API on your computer. Use forward tunnels to reach the simulator host.
+title: Connect Argent Cloud simulators and emulators to local servers
+description: Use argent cloud reverse tunnels to let a hosted iOS simulator or Android emulator reach Metro or a mock API on your computer. Use forward tunnels to reach the simulator host.
 sidebar_custom_props:
   icon: arrow-left-right
 ---
@@ -19,11 +19,19 @@ A reverse tunnel lets the simulator reach a server on your computer. The app in 
 argent cloud reverse start <UDID> 8081
 ```
 
+For a hosted Android emulator, use the adb serial or the lease ID instead of the UDID. `argent cloud status` prints both. The app in the emulator connects to `10.0.2.2:8081`, the address that a local Android emulator uses for your computer.
+
+```bash
+argent cloud reverse start 127.0.0.1:15555 8081
+```
+
+An Android emulator accepts ports from 1024. It does not accept the ports that adb and the emulator use: 5037, 5554 to 5585, and 8554. An app that connects to `localhost` needs `adb reverse` instead.
+
 Argent opens a reverse tunnel for Metro and for the debugger automatically. See [Argent](/docs/cloud/integrations/argent).
 
 ## Forward tunnels
 
-A forward tunnel lets your computer reach a server on the simulator host (for example, a test runner next to the simulator). Most apps do not listen on a port, so they need only a reverse tunnel. The command below binds port 9000 on your computer and sends the traffic to port 8000 on the simulator host.
+Forward tunnels are for hosted iOS simulators. A forward tunnel lets your computer reach a server on the simulator host (for example, a test runner next to the simulator). Most apps do not listen on a port, so they need only a reverse tunnel. The command below binds port 9000 on your computer and sends the traffic to port 8000 on the simulator host.
 
 ```bash
 argent cloud forward start <UDID> 9000:8000

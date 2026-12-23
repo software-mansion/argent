@@ -141,6 +141,9 @@ export function fakeCloudCli(): FakeCloudCli {
         if (fake.installUrlHandler) return fake.installUrlHandler(leaseId, url, options);
         return { installed: true, output: "Success", warnings: [] };
       },
+      reverseStart: async (_config, leaseId, port) => {
+        fake.calls.push(`reverse start ${leaseId} ${port}`);
+      },
       fold: async (_config, leaseId, target, options) => {
         fake.calls.push(`fold ${leaseId} ${target}`);
         if (fake.foldHandler) return fake.foldHandler(leaseId, target, options?.signal);

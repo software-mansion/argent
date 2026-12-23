@@ -181,6 +181,8 @@ The bundle contains the manifest `.sim-remote-logs.json`:
 | `argent cloud forward stop <LOCAL_PORT>`           | Close the forward tunnel that is bound to the local port. The CLI prints `Forward tunnel on local port <LOCAL_PORT> closed.`                                                                                                                           |
 | `argent cloud forward status`                      | Print a table with the columns `UDID`, `LOCAL PORT`, and `REMOTE PORT`, or `No active forward tunnels.`                                                                                                                                                |
 
+The `reverse` commands also accept a hosted Android emulator. Give its adb serial, lease ID, or instance ID instead of the UDID. The emulator reaches the port at `10.0.2.2:<PORT>`. See [Reverse tunnels](/docs/cloud/guides/local-servers#reverse-tunnels).
+
 A forward tunnel reaches only the servers that your own session started on the simulator host. Both tunnel types close when the daemon releases its session or switches to another session (for example, through `attach`, `release`, or `logout`).
 
 ## Test driver commands
