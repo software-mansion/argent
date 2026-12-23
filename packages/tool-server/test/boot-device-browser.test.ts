@@ -211,7 +211,6 @@ describe("boot-device browser", () => {
             );
             expect(await isLoopbackPortAnswering(port)).toBe(false);
             expect(untrackMock.mock.calls).toEqual([[port]]);
-            // Its session claimed the device before it saw the cancel.
             expect(deviceClaims.isClaimed(`chromium-cdp-${port}`)).toBe(false);
           } finally {
             restore();
@@ -259,20 +258,19 @@ describe("boot-device browser", () => {
             const { port, params, pids } = await launches(target);
             const { started, release, restore } = holdNextClaim();
             const controller = new AbortController();
+            // Refused by another session's claim; cancelled, it could undo its own session's.
+            const next = ending === "cancelled" ? "mine" : "theirs";
             try {
               const call = tool.execute!({}, params, {
                 session: "mine",
                 signal: controller.signal,
               } as ToolContext).catch((e: unknown) => e);
               await started;
-              // Its instance dies, and another session boots one on the same port.
+              // Its instance dies, and another call boots one on the same port.
               process.kill(pids[0]!, "SIGKILL");
               await vi.waitFor(async () => expect(await isLoopbackPortAnswering(port)).toBe(false));
-              await tool.execute!({}, params, { session: "theirs" } as ToolContext);
-              if (ending === "cancelled") {
-                deviceClaims.release("theirs");
-                controller.abort();
-              }
+              await tool.execute!({}, params, { session: next } as ToolContext);
+              if (ending === "cancelled") controller.abort();
               untrackMock.mockClear();
               release();
               const err = await call;
@@ -282,6 +280,7 @@ describe("boot-device browser", () => {
               expect(await isLoopbackPortAnswering(port)).toBe(true);
               expect(process.kill(pids[1]!, 0)).toBe(true);
               expect(untrackMock).not.toHaveBeenCalled();
+              expect(deviceClaims.holderOf(`chromium-cdp-${port}`)?.session).toBe(next);
             } finally {
               restore();
               deviceClaims.release("theirs");

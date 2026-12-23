@@ -85,12 +85,7 @@ import {
   harmonyDeviceId,
   harmonyEmulatorId,
 } from "../../utils/device-info";
-import {
-  claimKey,
-  claimPickedDevice,
-  deviceClaims,
-  heldByAnotherSession,
-} from "../../utils/device-claims";
+import { claimPickedDevice, heldByAnotherSession } from "../../utils/device-claims";
 import {
   externalClaimForNativeId,
   isExternalId,
@@ -186,10 +181,11 @@ function bootedDeviceId(result: BootDeviceResult): string | undefined {
 /** A boot that names no device id still hands what it booted to the caller's session. */
 async function claimBooted<T extends BootDeviceResult>(
   session: string | undefined,
-  result: T
+  result: T,
+  signal?: AbortSignal
 ): Promise<T> {
   const id = bootedDeviceId(result);
-  if (id) (await claimPickedDevice(session, id))();
+  if (id) (await claimPickedDevice(session, id, signal))();
   return result;
 }
 
@@ -203,16 +199,12 @@ async function claimChromiumBooted(
   result: ElectronBootResult
 ): Promise<ElectronBootResult> {
   try {
-    await claimBooted(ctx?.session, result);
-    if (ctx?.signal?.aborted) {
-      // Left to idle out, the claim would fail another session's boot on this port.
-      if (ctx.session) deviceClaims.release(ctx.session, claimKey(result.id), { keepHeld: true });
-      throw abortedBootError(label);
-    }
+    await claimBooted(ctx?.session, result, ctx?.signal);
+    ctx?.signal?.throwIfAborted();
     return result;
   } catch (err) {
     await stopBootedAndWait(result);
-    throw err;
+    throw ctx?.signal?.aborted ? abortedBootError(label) : err;
   }
 }
 
