@@ -277,6 +277,32 @@ describe("binding with other sessions and launches", () => {
     }
   });
 
+  it.each([
+    ["two names", "  alice: { platform: ios }\n  bob: { platform: ios }\n"],
+    [
+      "three names",
+      "  alice: { platform: ios }\n  bob: { platform: ios }\n  carol: { platform: ios }\n",
+    ],
+  ])(
+    "names each held match once, with no session, when other sessions hold them (%s)",
+    async (_, devices) => {
+      await writeTest("chat", chat(devices));
+      const { registry, taps } = mockRegistry([ios(IOS_A), ios(IOS_B)]);
+      const held = await deviceClaims.claim("other", [IOS_A, IOS_B]);
+      try {
+        const refused = await refusal(run(registry, "chat"));
+        expect(refused.code).toBe("FLOW_REQUIREMENTS_UNMET");
+        expect(refused.message).toContain(
+          `Other sessions hold ${IOS_A}, ${IOS_B}, which a run without a session does not pick.`
+        );
+        expect(taps()).toEqual([]);
+      } finally {
+        if (held.ok) held.done(true);
+        deviceClaims.release("other");
+      }
+    }
+  );
+
   it("probes a free device of unknown kind when another session holds the listed match", async () => {
     await writeTest("chat", chat("  alice: { runtimeKind: mobile }\n  bob: { platform: ios }\n"));
     const listed = { ...android("emulator-5556"), runtimeKind: "mobile" };
