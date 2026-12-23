@@ -14,6 +14,8 @@ export interface TabInfo {
   active: boolean;
   /** Optional user-assigned label, usable interchangeably with `tabId`. */
   label?: string;
+  /** The JavaScript dialog open in this tab, which blocks it until it is answered. */
+  dialog?: { type: string; message: string };
 }
 
 export interface TabsManager {
@@ -45,6 +47,8 @@ interface TabsManagerDeps {
   onActivated: () => Promise<void>;
   /** Whether network conditions are set, so a new tab must wait for them before loading. */
   networkThrottled: () => boolean;
+  /** The JavaScript dialog open in a tab, if any. */
+  dialogIn?: (targetId: string) => { type: string; message: string } | undefined;
 }
 
 const isHttpUrl = (url: string | undefined): url is string => /^https?:/i.test(url ?? "");
@@ -91,6 +95,7 @@ export function createTabsManager(deps: TabsManagerDeps): TabsManager {
   function toInfo(target: CdpTarget): TabInfo {
     const tabId = mintTabId(target.id);
     const label = tabToLabel.get(tabId);
+    const dialog = deps.dialogIn?.(target.id);
     return {
       tabId,
       targetId: target.id,
@@ -98,6 +103,7 @@ export function createTabsManager(deps: TabsManagerDeps): TabsManager {
       url: target.url,
       active: target.id === activeTargetId,
       ...(label ? { label } : {}),
+      ...(dialog ? { dialog: { type: dialog.type, message: dialog.message } } : {}),
     };
   }
 

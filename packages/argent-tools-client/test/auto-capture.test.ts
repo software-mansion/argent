@@ -476,6 +476,19 @@ describe("evaluateAdaptiveScreenshot", () => {
     ).toEqual({ capture: true, reason: "always-flag" });
   });
 
+  it("skips the screenshot, which would fail, while a JavaScript dialog blocks the page", () => {
+    const tree = 'dialog "JavaScript alert dialog" (0.25,0.35,0.5,0.3)';
+    expect(
+      evaluateAdaptiveScreenshot({
+        toolName: "gesture-tap",
+        settled: true,
+        treeEnabled: true,
+        describeResult: { source: "cdp-dialog", description: tree, hint: "blocked" },
+        treeText: tree,
+      })
+    ).toEqual({ capture: false, reason: "page-blocked" });
+  });
+
   it("captures for visual-spatial tools even on a rich settled tree", () => {
     for (const tool of VISUAL_ACTION_TOOLS) {
       expect(

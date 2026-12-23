@@ -5,6 +5,7 @@ import { chromiumCdpRef, type ChromiumCdpApi } from "../../blueprints/chromium-c
 import { iosDeviceRunnerRef, type IosDeviceRunnerApi } from "../../blueprints/ios-device-runner";
 import { requireCurrentIosDeviceApp } from "../../utils/ios-device/app-session";
 import { getViewport, tapAt, toPoints } from "../../utils/ios-device/runner-commands";
+import { tapDialog } from "../../utils/chromium-dialog";
 import { assertChromiumWindowVisible } from "../../utils/chromium-visibility";
 import { isIosPhysicalDevice, resolveDevice, harmonyConnectKey } from "../../utils/device-info";
 import {
@@ -90,7 +91,10 @@ async function tapChromium(
     if (i > 1) await sleep(MULTI_TAP_GAP_MS);
     await api.dispatchMouseEvent({ type: "mousePressed", x: pxX, y: pxY, clickCount: i });
     await sleep(TAP_HOLD_MS);
+    // The press or an earlier click opened a dialog: the rest cannot reach the page.
+    if (api.dialogs?.current()) return;
     await api.dispatchMouseEvent({ type: "mouseReleased", x: pxX, y: pxY, clickCount: i });
+    if (api.dialogs?.current()) return;
   }
 }
 
@@ -245,6 +249,7 @@ Use when tapping a button, link, or control. Returns { tapped: true, timestampMs
     }
     if (device.platform === "chromium") {
       const chromium = services.chromium as ChromiumCdpApi;
+      if (await tapDialog(chromium, params.x, params.y)) return { tapped: true, timestampMs };
       // Mouse dispatch stalls at ~5s per event on a hidden window.
       await assertChromiumWindowVisible(chromium, "tap");
       await tapChromium(chromium, params.x, params.y, clickCount);

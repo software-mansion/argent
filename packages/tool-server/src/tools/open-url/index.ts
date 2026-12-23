@@ -90,7 +90,12 @@ Returns \`{ opened, url, note?, networkCapture?, pendingAlert? }\`. If iOS retur
       const device = resolveDevice(params.udid);
       if (device.platform === "chromium") {
         const ref = chromiumCdpRef(device);
-        return { chromium: { ...ref, options: { ...ref.options, openTabIfNone: true } } };
+        return {
+          chromium: {
+            ...ref,
+            options: { ...ref.options, openTabIfNone: true, leaveBlockedPage: true },
+          },
+        };
       }
       if (device.platform === "macos") return { macosApp: macosAppRef(device) };
       return {};
