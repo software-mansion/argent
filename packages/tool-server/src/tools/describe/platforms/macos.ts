@@ -579,7 +579,8 @@ function axNode(
   if (r.unreachable === true) return null;
   const role = str(r.role) ?? "AXUnknown";
   const secure = isSecure(r);
-  const checkable = CHECKABLE_ROLES.has(role);
+  // An NSSwitch is an AXButton with the subrole AXSwitch.
+  const checkable = CHECKABLE_ROLES.has(role) || r.subrole === "AXSwitch";
   const webView = finite(r.webView);
   if (role === "AXMenu") layer = MENU_LAYER;
   const node = newNode(
