@@ -11,6 +11,7 @@ import {
   ALL_ADAPTERS,
   detectAdapters,
   findConfiguredAdapterScopes,
+  findUnusableArgentConfigs,
   getMcpEntryForScope,
   isArgentManagedEntry,
   isPinnedGlobalEntry,
@@ -21,6 +22,7 @@ import {
   type McpConfigAdapter,
   type McpServerEntry,
 } from "./mcp-configs.js";
+import { errorMessage } from "./config-failures.js";
 import { cleanupStaleMcpConfigs } from "./init-stale-config.js";
 import { isGlobalInstallFirstOnPath } from "./topology.js";
 import {
@@ -211,6 +213,13 @@ async function refreshConfiguration({
   const configuredScopes = findConfiguredAdapterScopes(ALL_ADAPTERS, projectRoot).filter(
     ({ scope }) => !globalOnly || scope !== "project"
   );
+  const unusableConfigs = findUnusableArgentConfigs(ALL_ADAPTERS, projectRoot).filter(
+    ({ scope }) => !globalOnly || scope !== "project"
+  );
+  const unusablePaths = new Set(unusableConfigs.map(({ configPath }) => configPath));
+  const notRefreshed = unusableConfigs.map(
+    ({ adapter, configPath, problem }) => `${adapter.name}: ${configPath}: ${problem}`
+  );
   const adaptersByScope = new Map<"local" | "global", Set<McpConfigAdapter>>([
     ["local", new Set()],
     ["global", new Set()],
@@ -228,6 +237,7 @@ async function refreshConfiguration({
     // Rules and the allowlist carry-over still run for this adapter
     // either way — only the MCP entry itself is protected.
     adaptersByScope.get(normScope)!.add(adapter);
+    if (unusablePaths.has(configPath)) continue;
     if (skipEntryRewrite && normScope === "local") continue;
     let existing: McpServerEntry | null;
     try {
@@ -264,8 +274,8 @@ async function refreshConfiguration({
               `install on PATH has no node beside it to pin) ${pc.dim(configPath)}`
           : `${pc.green("+")} ${adapter.name} ${pc.dim(configPath)}`
       );
-    } catch {
-      // Skip paths that can't be written.
+    } catch (err) {
+      notRefreshed.push(`${adapter.name}: ${errorMessage(err)}`);
     }
   }
   if (skipEntryRewrite && configuredScopes.some(({ scope }) => scope === "project")) {
@@ -305,6 +315,12 @@ async function refreshConfiguration({
 
   if (results.length > 0) {
     p.note(results.join("\n"), "MCP Configs Updated");
+  }
+  if (notRefreshed.length > 0) {
+    p.log.warn(
+      `Argent could not refresh these configs. Fix them, then run ${pc.cyan("argent init")}:\n` +
+        notRefreshed.map((line) => `  ${line}`).join("\n")
+    );
   }
 
   // The same stale-config sweep init runs (its step 1d): configs the

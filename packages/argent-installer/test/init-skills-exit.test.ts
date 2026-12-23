@@ -45,13 +45,13 @@ vi.mock("../src/init-adapters.js", () => ({
 }));
 vi.mock("../src/init-scope.js", () => ({ chooseScope: async () => ({ scope: "local" }) }));
 vi.mock("../src/init-mcp-write.js", () => ({
-  writeMcpConfigs: () => ({ adapters: [{ name: "Claude Code" }], lines: [] }),
+  writeMcpConfigs: () => ({ adapters: [{ name: "Claude Code" }], lines: [], failures: [] }),
 }));
 vi.mock("../src/init-stale-config.js", () => ({
   cleanupStaleMcpConfigs: async () => ({ lines: [], removedCount: 0, warnedCount: 0 }),
 }));
 vi.mock("../src/init-allowlist.js", () => ({
-  configureAllowlist: async () => ({ enabled: false, lines: [] }),
+  configureAllowlist: async () => ({ enabled: false, lines: [], failures: [] }),
 }));
 vi.mock("../src/cli-record.js", () => ({ writeCliRecord: vi.fn() }));
 vi.mock("../src/retired-files.js", () => ({ reportRetiredFiles: async () => {} }));

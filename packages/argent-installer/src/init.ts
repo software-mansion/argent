@@ -34,10 +34,12 @@ import { resolveTelemetryConsent, seedWhatsNewVersion } from "./first-run-notice
 import { parseInitArgs, InitCancelled } from "./init-args.js";
 import {
   InitTelemetry,
+  INSTALL_EDITOR_CONFIG_FAILED,
   INSTALL_MODE_FLAG_CONFLICT,
   INSTALL_SKILLS_FAILED,
   INSTALL_UNCLASSIFIED_FAILED,
 } from "./init-telemetry.js";
+import { failedEditors, formatConfigFailures, type ConfigFailure } from "./config-failures.js";
 import { promptInstallMode } from "./init-mode-prompt.js";
 import { runInstall } from "./install-runner.js";
 import { chooseAdapters } from "./init-adapters.js";
@@ -166,7 +168,11 @@ export async function init(args: string[]): Promise<void> {
     const effectiveRoot = scope === "custom" ? customRoot! : projectRoot;
     const normalizedScope: "local" | "global" = scope === "global" ? "global" : "local";
 
-    const { adapters: writtenAdapters, lines: mcpLines } = writeMcpConfigs({
+    const {
+      adapters: writtenAdapters,
+      lines: mcpLines,
+      failures: mcpFailures,
+    } = writeMcpConfigs({
       selectedAdapters,
       installMode: tel.installMode,
       scope,
@@ -286,12 +292,14 @@ export async function init(args: string[]): Promise<void> {
 
     p.log.step(pc.bold("Step 3: Rules"));
 
+    const ruleFailures: ConfigFailure[] = [];
     const copyResults = copyRulesAndAgents(
       writtenAdapters,
       effectiveRoot,
       normalizedScope,
       RULES_DIR,
-      AGENTS_DIR
+      AGENTS_DIR,
+      ruleFailures
     );
 
     if (copyResults.length > 0) {
@@ -313,11 +321,14 @@ export async function init(args: string[]): Promise<void> {
     printSummary({
       installMode: tel.installMode,
       selectedAdapters: writtenAdapters,
+      mcpFailures,
       scope,
       allowlistEnabled: allowlist.enabled,
+      allowlistFailures: allowlist.failures,
       skills,
       // A global install writes no rule, only removes old ones.
-      copiedRules: normalizedScope === "local" && copyResults.length > 0,
+      copiedRules: normalizedScope === "local" && copyResults.length > ruleFailures.length,
+      ruleFailures,
       wroteProjectTelemetryOptOut,
       // Not on a platform argent-cloud has no build for (Windows, Intel Macs).
       // Global only: a local install runs the project's pinned Argent, which
@@ -326,19 +337,29 @@ export async function init(args: string[]): Promise<void> {
     });
 
     const skillsMissing = skillsAreMissing(skills);
+    const failures = [...mcpFailures, ...allowlist.failures, ...ruleFailures];
     if (skills.outcome === "success" || (skills.method === "manual" && !skills.forcedManual)) {
-      p.note(
-        [
-          pc.bold(pc.green("Argent is ready!")),
-          "",
-          `${pc.bold("Get started")} by asking your assistant:`,
-          "",
-          `   ${pc.bold(pc.cyan(`"What can Argent do?"`))}`,
-          "",
-          pc.dim("It will walk you through all capabilities available."),
-        ].join("\n"),
-        pc.bgGreen(pc.black(" Get Started "))
-      );
+      // With every editor failed there is no assistant to ask.
+      if (failures.length === 0 || writtenAdapters.length > 0) {
+        p.note(
+          [
+            pc.bold(
+              pc.green(
+                failures.length === 0
+                  ? "Argent is ready!"
+                  : `Argent is ready in ${writtenAdapters.map((a) => a.name).join(", ")}.`
+              )
+            ),
+            "",
+            `${pc.bold("Get started")} by asking your assistant:`,
+            "",
+            `   ${pc.bold(pc.cyan(`"What can Argent do?"`))}`,
+            "",
+            pc.dim("It will walk you through all capabilities available."),
+          ].join("\n"),
+          pc.bgGreen(pc.black(" Get Started "))
+        );
+      }
     } else if (skills.installedCount > 0) {
       p.log.warn(
         `${pc.bold("Skills were not updated:")} ${skills.installedCount} skills from an earlier ` +
@@ -346,13 +367,22 @@ export async function init(args: string[]): Promise<void> {
       );
     } else {
       p.log.warn(
-        `${pc.bold("Argent is not ready:")} the MCP server and rules are in place, but no skills are ` +
-          `installed. Run ${pc.cyan("argent init")} again to install them.`
+        `${pc.bold("Argent is not ready:")} ` +
+          `${failures.length === 0 ? "the MCP server and rules are in place, but " : ""}` +
+          `no skills are installed. Run ${pc.cyan("argent init")} again to install them.`
       );
     }
-    p.outro(skillsMissing ? "Done, without skills." : "Done.");
+    // Last, so it is not lost above the notes.
+    if (failures.length > 0) p.log.error(formatConfigFailures(failures));
+    p.outro(
+      failures.length > 0
+        ? "Done, with errors. See above."
+        : skillsMissing
+          ? "Done, without skills."
+          : "Done."
+    );
 
-    tel.initSucceeded = !skillsMissing;
+    tel.initSucceeded = !skillsMissing && failures.length === 0;
     // Persist an interactive first-run telemetry choice only now that init has
     // completed: until here it is an in-process override, so an aborted setup
     // leaves nothing behind and the next run re-prompts.
@@ -362,7 +392,8 @@ export async function init(args: string[]): Promise<void> {
       // Everything else is written, but the step itself calls skills required.
       process.exit(1);
     }
-    await tel.finalize();
+    // Not an exit code: one broken editor file must not fail a setup script.
+    await tel.finalize(failures.length > 0 ? INSTALL_EDITOR_CONFIG_FAILED : undefined);
   } catch (err) {
     if (err instanceof InitCancelled) {
       // A step module unwound on a cancelled prompt.
@@ -389,11 +420,15 @@ function sanitizeEditorName(raw: string): string {
 
 interface SummaryArgs {
   installMode: InstallMode;
+  /** The ones that got an MCP entry. */
   selectedAdapters: McpConfigAdapter[];
+  mcpFailures: ConfigFailure[];
   scope: Scope;
   allowlistEnabled: boolean;
+  allowlistFailures: ConfigFailure[];
   skills: SkillsStepResult;
   copiedRules: boolean;
+  ruleFailures: ConfigFailure[];
   /** `--no-telemetry` in local mode also wrote `.argent/config.json`. */
   wroteProjectTelemetryOptOut: boolean;
   /** The Argent Cloud client bundled with Argent can run here. */
@@ -403,21 +438,28 @@ interface SummaryArgs {
 function printSummary({
   installMode,
   selectedAdapters,
+  mcpFailures,
   scope,
   allowlistEnabled,
+  allowlistFailures,
   skills,
   copiedRules,
+  ruleFailures,
   wroteProjectTelemetryOptOut,
   argentCloud,
 }: SummaryArgs): void {
+  const except = (failures: ConfigFailure[]): string =>
+    failures.length > 0 ? pc.yellow(`, NOT for ${failedEditors(failures)}`) : "";
   const summaryLines = [
     `${pc.green("Install mode")} ${installMode === "local" ? "local (devDependency)" : "global"}`,
     selectedAdapters.length > 0
-      ? `${pc.green("MCP server")} configured for ${selectedAdapters.map((a) => a.name).join(", ")} (${scope})`
+      ? `${pc.green("MCP server")} configured for ${selectedAdapters.map((a) => a.name).join(", ")} (${scope})${except(mcpFailures)}`
       : `${pc.yellow("MCP server")} NOT configured — no editor config was written`,
-    `${pc.green("Auto-approve")} ${allowlistEnabled ? "enabled" : "skipped"}`,
+    `${pc.green("Auto-approve")} ${allowlistEnabled ? "enabled" : "skipped"}${except(allowlistFailures)}`,
     formatSkillsSummaryLine(skills),
-    `${pc.green("Rules")} ${copiedRules ? "copied" : "n/a"}`,
+    !copiedRules && ruleFailures.length > 0
+      ? `${pc.yellow("Rules")} NOT copied for ${failedEditors(ruleFailures)}`
+      : `${pc.green("Rules")} ${copiedRules ? "copied" : "n/a"}${except(ruleFailures)}`,
     ...(argentCloud
       ? [
           `${pc.green("Argent Cloud")} client included — run ${pc.cyan(`${ARGENT_CLOUD_COMMAND} login`)} for hosted simulators and emulators`,

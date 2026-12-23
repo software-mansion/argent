@@ -8,10 +8,12 @@ import { FAILURE_CODES, type FailureSignal } from "@argent/registry";
 import {
   ALL_ADAPTERS,
   findRetiredRulesAndAgents,
+  findUnusableArgentConfigs,
   getManagedContentTargets,
   removeCodexRules,
   type ManagedContentTarget,
 } from "./mcp-configs.js";
+import { errorMessage } from "./config-failures.js";
 import { cleanupRetiredFiles, formatRetiredCleanup } from "./retired-files.js";
 import {
   AGENTS_DIR,
@@ -41,7 +43,7 @@ import { execShellCommandSync } from "./shell.js";
 import { yarnClassicNote } from "./package-manager.js";
 import { cliRecordPath, removeCliRecordFor } from "./cli-record.js";
 import { parseTargetFlags, decideInstallTargets, promptInstallTargets } from "./install-targets.js";
-import { PACKAGE_NAME } from "./constants.js";
+import { MCP_SERVER_KEY, PACKAGE_NAME } from "./constants.js";
 import { killToolServerForInstallDir } from "@argent/tools-client";
 import { finalizeTelemetry } from "./telemetry-finalize.js";
 
@@ -444,6 +446,13 @@ export async function uninstall(args: string[]): Promise<void> {
     }
 
     const results: string[] = [];
+    const notRemoved = findUnusableArgentConfigs(ALL_ADAPTERS, projectRoot)
+      .filter(({ scope }) => scopesToClean.has(scope === "project" ? "local" : "global"))
+      .map(({ adapter, configPath, problem }) => ({
+        configPath,
+        line: `${adapter.name}: ${configPath}: ${problem}`,
+      }));
+    const unusablePaths = new Set(notRemoved.map(({ configPath }) => configPath));
 
     p.log.step(pc.bold("Removing MCP server entries..."));
 
@@ -454,14 +463,18 @@ export async function uninstall(args: string[]): Promise<void> {
       ];
       for (const [scope, configPath] of scopedPaths) {
         if (!scopesToClean.has(scope)) continue;
-        if (!configPath) continue;
+        if (!configPath || unusablePaths.has(configPath)) continue;
         try {
           const removed = adapter.remove(configPath);
           if (removed) {
             results.push(`${pc.green("+")} Removed from ${adapter.name} ${pc.dim(configPath)}`);
           }
-        } catch {
-          // non-fatal
+        } catch (err) {
+          // Readable here, or it would be in unusablePaths. Without the key it
+          // is a broken file argent never wrote to.
+          if (fs.readFileSync(configPath, "utf8").includes(MCP_SERVER_KEY)) {
+            notRemoved.push({ configPath, line: `${adapter.name}: ${errorMessage(err)}` });
+          }
         }
       }
     }
@@ -484,6 +497,12 @@ export async function uninstall(args: string[]): Promise<void> {
       p.note(results.join("\n"), "MCP Entries Removed");
     } else {
       p.log.info(pc.dim("No MCP entries found to remove."));
+    }
+    if (notRemoved.length > 0) {
+      p.log.warn(
+        `Argent could not edit these configs. If they have an ${pc.cyan(MCP_SERVER_KEY)} entry, remove it by hand:\n` +
+          notRemoved.map(({ line }) => `  ${line}`).join("\n")
+      );
     }
 
     if (!nonInteractive) {

@@ -15,6 +15,8 @@ import {
   readJson,
   writeJson,
   readJsonc,
+  assertJsoncSyntax,
+  findConfigSyntaxErrorLine,
   dirExists,
   readToml,
   writeToml,
@@ -39,6 +41,7 @@ import { isMap, parse as parseYamlText } from "yaml";
 import { parse as parseJsoncText, type ParseError } from "jsonc-parser";
 import { parse as parseTomlText } from "smol-toml";
 import escapeStringRegexp from "escape-string-regexp";
+import { errorMessage, type ConfigFailure } from "./config-failures.js";
 
 const TOOL_SERVER_BUNDLE = path.join(import.meta.dirname, "tool-server.cjs");
 
@@ -705,6 +708,7 @@ function cursorPermissionsPath(): string {
 
 // The file's mcpAllowlist, or null when the file or the key is missing.
 function cursorPermissionsList(): string[] | null {
+  assertJsoncSyntax(cursorPermissionsPath());
   const list = readJsonc(cursorPermissionsPath()).mcpAllowlist;
   return Array.isArray(list) ? (list as string[]) : null;
 }
@@ -883,6 +887,7 @@ const claudeAdapter: McpConfigAdapter = {
       // it: drop only our key and write the rest back verbatim, out of reach of
       // editJsoncFile's collapse-to-{} deletion. readJsonc above keeps a stray
       // comment from flattening the whole file to {}.
+      assertJsoncSyntax(configPath);
       delete servers[MCP_SERVER_KEY];
       if (Object.keys(servers).length === 0) delete config.mcpServers;
       writeJson(configPath, config);
@@ -1351,7 +1356,8 @@ const codexAdapter: McpConfigAdapter = {
 
   write(configPath: string, entry: McpServerEntry): void {
     const config = readToml(configPath);
-    const servers = (config.mcp_servers ?? {}) as Record<string, unknown>;
+    const servers = config.mcp_servers ?? {};
+    if (!isRecord(servers)) throw new Error(`mcp_servers in ${configPath} is not a TOML table`);
     // The per-tool approvals live inside the entry, so keep them as they are
     // (see existingEntryKeys).
     const previous = servers[MCP_SERVER_KEY] as { tools?: unknown } | undefined;
@@ -1764,6 +1770,43 @@ export function findConfiguredAdapterScopes(
   return results;
 }
 
+export interface UnusableArgentConfig extends ConfiguredAdapterScope {
+  problem: string;
+}
+
+// Configs that may hold an argent entry but cannot be read or parsed, so
+// `update` and `uninstall` can name what they left as it was. A broken file
+// that never mentions argent is not argent's business.
+export function findUnusableArgentConfigs(
+  adapters: readonly McpConfigAdapter[],
+  projectRoot: string
+): UnusableArgentConfig[] {
+  const problemOf = (configPath: string): string | null => {
+    if (!fs.existsSync(configPath)) return null;
+    try {
+      if (!fs.readFileSync(configPath, "utf8").includes(MCP_SERVER_KEY)) return null;
+    } catch (err) {
+      return errorMessage(err);
+    }
+    const line = findConfigSyntaxErrorLine(configPath, { allowTrailingComma: true });
+    return line === null ? null : `syntax error on line ${line}`;
+  };
+  const found: UnusableArgentConfig[] = [];
+  for (const adapter of adapters) {
+    const projectPath = adapter.projectPath(projectRoot);
+    const globalPath = adapter.globalPath();
+    const problem = projectPath && problemOf(projectPath);
+    if (problem) found.push({ adapter, scope: "project", configPath: projectPath, problem });
+    // From the home dir, both scopes can be one file: name it once.
+    if (!globalPath || globalPath === projectPath) continue;
+    const globalProblem = problemOf(globalPath);
+    if (globalProblem) {
+      found.push({ adapter, scope: "global", configPath: globalPath, problem: globalProblem });
+    }
+  }
+  return found;
+}
+
 // Shared by Claude Code and Devin, whose settings both keep tool approvals in
 // a `permissions.allow` string array.
 function addAllowRule(settingsPath: string, rule: string): void {
@@ -2100,9 +2143,15 @@ export function copyRulesAndAgents(
   root: string,
   scope: ManagedContentScope,
   rulesDir: string,
-  agentsDir: string
+  agentsDir: string,
+  /** Receives each file that could not be written, besides its result line. */
+  failures: ConfigFailure[] = []
 ): string[] {
   const results: string[] = [];
+  const failed = (target: ManagedContentTarget, line: string): void => {
+    results.push(`  ${line}`);
+    failures.push({ editor: target.editorName, step: "rules", reason: line });
+  };
   const managedTargets = getManagedContentTargets(adapters, root, scope);
   // The rule only tells an agent in a project set up for argent what to do
   // when argent is not installed. The usage guidance is in the MCP server's
@@ -2117,7 +2166,7 @@ export function copyRulesAndAgents(
         results.push(`  Copied rules to ${formatCopyDestination(target, written, root)}`);
       }
     } catch (err) {
-      results.push(`  Could not copy rules to ${target.targetPath}: ${err}`);
+      failed(target, `Could not copy rules to ${target.targetPath}: ${err}`);
     }
   }
 
@@ -2128,7 +2177,7 @@ export function copyRulesAndAgents(
         results.push(`  Copied agents to ${formatCopyDestination(target, written, root)}`);
       }
     } catch (err) {
-      results.push(`  Could not copy agents to ${target.targetPath}: ${err}`);
+      failed(target, `Could not copy agents to ${target.targetPath}: ${err}`);
     }
   }
 
@@ -2141,7 +2190,7 @@ export function copyRulesAndAgents(
           results.push(`  Removed argent rules from ${target.targetPath} (developer_instructions)`);
         }
       } catch (err) {
-        results.push(`  Could not remove argent rules from ${target.targetPath}: ${err}`);
+        failed(target, `Could not remove argent rules from ${target.targetPath}: ${err}`);
       }
       continue;
     }
@@ -2151,7 +2200,7 @@ export function copyRulesAndAgents(
         results.push(`  Injected rules into ${target.targetPath} (developer_instructions)`);
       }
     } catch (err) {
-      results.push(`  Could not inject rules into ${target.targetPath}: ${err}`);
+      failed(target, `Could not inject rules into ${target.targetPath}: ${err}`);
     }
   }
 

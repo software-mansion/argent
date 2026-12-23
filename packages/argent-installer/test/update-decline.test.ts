@@ -1221,6 +1221,24 @@ describe("update — customized MCP entries survive the refresh and the sweep", 
     expect(entry.command).toBe("argent");
     expect(entry.args).toEqual(["mcp"]);
   });
+
+  it("leaves a config with a syntax error as it was and names it", async () => {
+    const mcpJson = path.join(projDir, ".mcp.json");
+    const broken = '{ "mcpServers": { "argent": { "command": "argent", "args": ["mcp"] } }';
+    fs.writeFileSync(mcpJson, broken);
+    childProcessMock.execFileSync.mockImplementation(((_bin: string, args: string[]) => {
+      if (Array.isArray(args) && args.some((a) => a.includes("@swmansion/argent"))) {
+        topologyState.globalVersion = "99.0.0";
+      }
+      return undefined;
+    }) as never);
+
+    await update(["--yes"]);
+
+    expect(fs.readFileSync(mcpJson, "utf8")).toBe(broken);
+    const warnings = promptsMock.log.warn.mock.calls.map((call) => String(call[0])).join("\n");
+    expect(warnings).toMatch(/Claude Code: .*\.mcp\.json: syntax error on line 1/);
+  });
 });
 
 describe("update — retired agents", () => {

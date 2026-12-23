@@ -54,6 +54,8 @@ Run `argent --help` for the list of commands, and `argent <command> --help` for 
 
 `argent init` exits with code `2` when you pass both `--global` and `--local`. It exits with code `1` when the skills install fails and no skills are on disk.
 
+When `argent init` cannot read or write a file of a selected editor (the MCP config, the auto-approve list, or the rules), it sets up the other editors, and then lists each file to fix. It does not change a config that has a syntax error. The exit code stays `0`. Fix the files, and run `argent init` again.
+
 ## `argent update`
 
 `argent update` updates Argent to the latest version and refreshes the configuration. The command acts on the install that is present. When a global install and a project-local install are both present, the command asks which to update. With `--yes`, it updates both.
@@ -67,6 +69,8 @@ Run `argent --help` for the list of commands, and `argent <command> --help` for 
 | `--no-telemetry`      | Turn telemetry off                                                                                        |
 
 `argent update` exits with code `1` when `--version` is not a stable version number, or when an update fails.
+
+If the config of an editor has a syntax error, `argent update` leaves the file as it is, prints a warning, and continues. The warning does not change the exit code.
 
 `argent update` and `argent uninstall` use the package manager that installed the global `argent` on `PATH`: npm, pnpm, Bun, or Yarn Classic.
 
@@ -85,6 +89,8 @@ After an update, the agent tells you the main changes once, on its first Argent 
 | `--yes`, `-y` | Do not ask for confirmation                                  |
 
 `argent uninstall` exits with code `1` when a package removal fails, or when a global `argent` is still on `PATH` after the removal.
+
+If the config of an editor has a syntax error, `argent uninstall` leaves the file as it is and prints a warning. Remove the `argent` entry from that file by hand. The warning does not change the exit code.
 
 ## `argent doctor`
 
