@@ -54,7 +54,7 @@ Run `argent --help` for the list of commands, and `argent <command> --help` for 
 
 `argent init` exits with code `2` when you pass both `--global` and `--local`. It exits with code `1` when the skills install fails and no skills are on disk.
 
-`argent init` also exits with code `1` when it cannot read or write a file of a selected editor: the MCP config, the auto-approve list, or the rules. It does not change a config that has a syntax error. It sets up the other editors, and then lists each file to fix. Fix the files, and run `argent init` again.
+When `argent init` cannot read or write a file of a selected editor (the MCP config, the auto-approve list, or the rules), it sets up the other editors, and then lists each file to fix. It does not change a config that has a syntax error. The exit code stays `0`. Fix the files, and run `argent init` again.
 
 ## `argent update`
 

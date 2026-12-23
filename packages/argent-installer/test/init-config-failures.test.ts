@@ -120,12 +120,12 @@ afterEach(() => {
 });
 
 describe("init with an editor config it cannot parse", () => {
-  it("sets up the other editor, names the broken file last, and exits 1", async () => {
+  it("sets up the other editor, names the broken file last, and exits 0", async () => {
     const codex = seed(".codex/config.toml", BROKEN_TOML);
 
     const r = await runInit("Cursor", "Codex");
 
-    expect(r.code).toBe(1);
+    expect(r.code).toBe(0);
     expect(fs.readFileSync(codex, "utf8")).toBe(BROKEN_TOML);
     expect(fs.readFileSync(path.join(home.dir, ".cursor/mcp.json"), "utf8")).toContain("argent");
     expect(r.notes).toContain("configured for Cursor (global), NOT for Codex");
@@ -145,7 +145,7 @@ describe("init with an editor config it cannot parse", () => {
 
     const r = await runInit("Codex");
 
-    expect(r.code).toBe(1);
+    expect(r.code).toBe(0);
     expect(r.notes).toContain("NOT configured");
     expect(r.notes).not.toContain("Argent is ready");
   });
@@ -155,7 +155,7 @@ describe("init with an editor config it cannot parse", () => {
 
     const r = await runInit("Claude Code");
 
-    expect(r.code).toBe(1);
+    expect(r.code).toBe(0);
     expect(fs.readFileSync(settings, "utf8")).toBe(BROKEN_JSON);
     expect(r.notes).toContain("enabled, NOT for Claude Code");
     expect(r.errors).toContain(`Claude Code (auto-approve): Failed to parse JSON at ${settings}`);

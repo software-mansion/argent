@@ -1,7 +1,7 @@
 import pc from "picocolors";
 
 // An editor file init could not read or write. The other editors are still set
-// up; init lists these at the end and exits 1.
+// up, and init lists these at the end. They do not change its exit code.
 export interface ConfigFailure {
   editor: string;
   step: "MCP server" | "auto-approve" | "rules";

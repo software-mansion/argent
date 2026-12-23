@@ -392,13 +392,8 @@ export async function init(args: string[]): Promise<void> {
       // Everything else is written, but the step itself calls skills required.
       process.exit(1);
     }
-    if (failures.length > 0) {
-      // The other editors are set up, but a script must not read this as a
-      // complete setup.
-      await tel.finalize(INSTALL_EDITOR_CONFIG_FAILED);
-      process.exit(1);
-    }
-    await tel.finalize();
+    // Not an exit code: one broken editor file must not fail a setup script.
+    await tel.finalize(failures.length > 0 ? INSTALL_EDITOR_CONFIG_FAILED : undefined);
   } catch (err) {
     if (err instanceof InitCancelled) {
       // A step module unwound on a cancelled prompt.
