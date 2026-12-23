@@ -3,7 +3,7 @@ import type { ToolDefinition } from "@argent/registry";
 import type { JsRuntimeDebuggerApi } from "../../blueprints/js-runtime-debugger";
 import {
   DEBUGGER_TOOL_CAPABILITY,
-  debuggerServiceRef,
+  waitingDebuggerServiceRef,
   reapedDebuggerKind,
 } from "./debugger-service-ref";
 import { metroPortField } from "../../utils/debugger/metro-port";
@@ -45,7 +45,7 @@ Returns connection info (plus \`note\` with prior log path after a crash). Fails
   },
   capability: DEBUGGER_TOOL_CAPABILITY,
   services: (params) => ({
-    debugger: debuggerServiceRef(params),
+    debugger: waitingDebuggerServiceRef(params),
   }),
   async execute(services, params) {
     const api = services.debugger as JsRuntimeDebuggerApi;

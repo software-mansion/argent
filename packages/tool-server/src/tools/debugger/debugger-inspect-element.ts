@@ -5,8 +5,8 @@ import type { ToolDefinition } from "@argent/registry";
 import type { JsRuntimeDebuggerApi } from "../../blueprints/js-runtime-debugger";
 import { makeInspectScript } from "../../utils/debugger/scripts/inspect-at-point";
 import { shouldSkip, isHardSkip } from "../../utils/debugger/skip-rules";
-import { RN_ONLY_TOOL_CAPABILITY } from "./debugger-service-ref";
-import { metroPort, metroPortField } from "../../utils/debugger/metro-port";
+import { RN_ONLY_TOOL_CAPABILITY, waitingDebuggerServiceRef } from "./debugger-service-ref";
+import { metroPortField } from "../../utils/debugger/metro-port";
 import { MACOS_APP_ID_PREFIX } from "../../utils/device-info";
 
 export interface InspectItem {
@@ -183,7 +183,7 @@ Returns \`{ x, y, items, truncated?, hiddenCount? }\`. Fails if disconnected or 
   // Metro's /symbolicate; the Chromium session has no source resolver.
   capability: RN_ONLY_TOOL_CAPABILITY,
   services: (params) => ({
-    debugger: `JsRuntimeDebugger:${metroPort(params)}:${canonicalDeviceId(params.device_id)}`,
+    debugger: waitingDebuggerServiceRef(params),
   }),
   async execute(services, params) {
     const api = services.debugger as JsRuntimeDebuggerApi;

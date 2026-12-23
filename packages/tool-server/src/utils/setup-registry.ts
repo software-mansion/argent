@@ -133,6 +133,7 @@ import { filePanelTool } from "../tools/file-panel";
 import { menuBarTool } from "../tools/menu-bar";
 import { axServiceRef, type AXServiceApi } from "../blueprints/ax-service";
 import { resolveDevice } from "./device-info";
+import { waitInFullAfterAppLaunch } from "./debugger/discovery";
 import { setLivePanelSourceProvider } from "./foldable";
 import { setUiOrientationSourceProvider } from "./ios-ui-orientation";
 
@@ -155,6 +156,7 @@ export function createRegistry(): Registry {
     const ref = axServiceRef(resolveDevice(udid));
     return registry.resolveService<AXServiceApi>(ref.urn, ref.options);
   });
+  waitInFullAfterAppLaunch(registry);
   registry.registerBlueprint(simulatorServerBlueprint);
   registry.registerBlueprint(iosDeviceRunnerBlueprint);
   registry.registerBlueprint(jsRuntimeDebuggerBlueprint);
