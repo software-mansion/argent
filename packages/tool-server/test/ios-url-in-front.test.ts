@@ -435,20 +435,21 @@ describe("a URL launch on an Apple TV", () => {
     expect(note).toContain("could not read which app is in front");
   });
 
-  it("fails when the reader named the home screen and then no app", async () => {
-    const { err } = await run(
-      assertIosUrlLaunchInFront(
-        tvReadsFrom([0, HEADBOARD], [14_800, undefined]),
-        device,
-        BUNDLE_ID,
-        url,
-        undefined,
-        { byHelper: true }
-      )
-    );
+  it.each([
+    ["the home screen and then no app", [0, HEADBOARD], [14_800, undefined]],
+    ["no app for 6 s and then the home screen", [0, undefined], [6_000, HEADBOARD]],
+  ] as Array<[string, [number, string | undefined], [number, string | undefined]]>)(
+    "fails when the reader names %s",
+    async (_case, ...reads) => {
+      const { err } = await run(
+        assertIosUrlLaunchInFront(tvReadsFrom(...reads), device, BUNDLE_ID, url, undefined, {
+          byHelper: true,
+        })
+      );
 
-    expect(getFailureSignal(err)?.error_code).toBe("IOS_LAUNCH_URL_NOT_IN_FRONT");
-  });
+      expect(getFailureSignal(err)?.error_code).toBe("IOS_LAUNCH_URL_NOT_IN_FRONT");
+    }
+  );
 
   it("fails when the app is gone and the reader names no app", async () => {
     apps.launchctl = launchctl(SAFARI);
