@@ -10,7 +10,8 @@ interface TrustDiskOutcome {
 // Decide a package-manager command's success from the disk, not its exit code:
 // pnpm 10+ exits non-zero (ERR_PNPM_IGNORED_BUILDS) when it blocks a
 // dependency's build scripts, which argent does not need. The error is captured
-// rather than thrown, so callers branch on `landed`.
+// rather than thrown, so callers branch on `landed`. A local pnpm install then
+// goes through settlePnpmInstall, since pnpm 11 repeats that error on every command.
 export async function runTrustingDisk(
   execute: () => void | Promise<void>,
   landedOnDisk: () => boolean

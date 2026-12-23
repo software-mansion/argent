@@ -6,17 +6,19 @@ import { execFileSync } from "node:child_process";
 import * as p from "@clack/prompts";
 import { track } from "@argent/telemetry";
 import { runInstall } from "../src/install-runner.js";
+import { settlePnpmInstall } from "../src/pnpm-builds.js";
 import { runShellCommand, ShellCommandError } from "../src/shell.js";
 import {
   detectProjectPackageManager,
   getLatestVersion,
+  isDeclaredLocally,
   isGloballyInstalled,
   isLocallyInstalled,
   resolveProjectRoot,
 } from "../src/utils.js";
 import { probeGlobalInstallTarget } from "../src/global-prefix.js";
 import { PACKAGE_NAME } from "../src/constants.js";
-import type { InitTelemetry } from "../src/init-telemetry.js";
+import { INSTALL_LOCAL_PACKAGE_FAILED, type InitTelemetry } from "../src/init-telemetry.js";
 
 // Exercises installLocally's failure handling: the retry-once semantics, the
 // don't-retry rules (missing binary, signal-terminated install), the
@@ -46,6 +48,9 @@ vi.mock("../src/utils.js", async (importOriginal) => {
     getLatestVersion: vi.fn(() => "1.0.0"),
   };
 });
+
+// Runs the real pnpm; pnpm-builds.test.ts covers it.
+vi.mock("../src/pnpm-builds.js", () => ({ settlePnpmInstall: vi.fn(async () => null) }));
 
 vi.mock("../src/global-prefix.js", async (importOriginal) => {
   const original = await importOriginal<typeof import("../src/global-prefix.js")>();
@@ -102,6 +107,50 @@ function loggedLines(fn: (message: string) => void): string[] {
       .join("")
   );
 }
+
+describe("local pnpm install check", () => {
+  let exitSpy: ReturnType<typeof vi.spyOn>;
+
+  beforeEach(() => {
+    vi.mocked(runShellCommand).mockReset();
+    vi.mocked(isLocallyInstalled).mockReset();
+    vi.mocked(isLocallyInstalled).mockReturnValue(true);
+    vi.mocked(settlePnpmInstall).mockClear();
+    exitSpy = vi.spyOn(process, "exit").mockImplementation(((code?: number) => {
+      throw new ExitCalled(code);
+    }) as never);
+  });
+
+  afterEach(() => {
+    exitSpy.mockRestore();
+  });
+
+  it("fails init when Argent is on disk but does not start", async () => {
+    const tel = makeTel();
+    vi.mocked(settlePnpmInstall).mockResolvedValueOnce(new Error("broken build"));
+
+    await expect(localInstall(tel)).rejects.toMatchObject({ code: 1 });
+
+    expect(tel.finalize).toHaveBeenCalledWith(INSTALL_LOCAL_PACKAGE_FAILED);
+  });
+
+  it("also repairs an Argent that an earlier init installed", async () => {
+    vi.mocked(isDeclaredLocally).mockReturnValueOnce(true);
+
+    await expect(localInstall(makeTel())).resolves.toBe("1.0.0");
+
+    expect(runShellCommand).not.toHaveBeenCalled();
+    expect(settlePnpmInstall).toHaveBeenCalledWith("/fake/project", null);
+  });
+
+  it("does not run for other package managers", async () => {
+    vi.mocked(detectProjectPackageManager).mockReturnValueOnce("npm");
+
+    await expect(localInstall(makeTel())).resolves.toBe("1.0.0");
+
+    expect(settlePnpmInstall).not.toHaveBeenCalled();
+  });
+});
 
 describe("installLocally failure handling", () => {
   let exitSpy: ReturnType<typeof vi.spyOn>;
