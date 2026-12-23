@@ -118,7 +118,7 @@ async function readServer(
   const unread = (reason: string): UnreadToolServer => ({ url, pid, bundlePath, reason });
   try {
     const init = {
-      headers: token ? { Authorization: `Bearer ${token}` } : {},
+      headers: token ? { Authorization: `Bearer ${token}` } : undefined,
       signal: AbortSignal.timeout(DEVICE_USAGE_TIMEOUT_MS),
     };
     const res = await fetch(`${url}/device-usage`, init);
