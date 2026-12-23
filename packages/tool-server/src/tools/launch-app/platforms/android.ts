@@ -181,11 +181,12 @@ export function launcherStartArgs(category: string | null): string {
 
 /**
  * Before restart-app stops the app: fail when no activity of it would take the
- * URL. `am start` with the package reaches only an activity whose VIEW filter
- * has category DEFAULT, which query-activities marks `isDefault=true`. With
- * `activity` the intent names the activity and reaches it whatever its
- * filters, so nothing is checked. Output Argent cannot read leaves the
- * decision to `am start`.
+ * URL, or when more than one would and Android would show its chooser (see
+ * {@link wouldShowChooser}). `am start` with the package reaches only an
+ * activity whose VIEW filter has category DEFAULT, which query-activities marks
+ * `isDefault=true`. With `activity` the intent names the activity and reaches
+ * it whatever its filters, so nothing is checked. Output Argent cannot read
+ * leaves the decision to `am start`.
  */
 export async function assertAndroidAppTakesUrl(
   udid: string,
@@ -195,11 +196,10 @@ export async function assertAndroidAppTakesUrl(
   errorCode: FailureCode
 ): Promise<void> {
   if (activity) return;
-  const out = await adbShell(
-    udid,
-    `cmd package query-activities --brief -a android.intent.action.VIEW -d ${shellQuote(url)} ${shellQuote(bundleId)}; true`,
-    { timeoutMs: 10_000 }
-  ).catch(() => "");
+  const out = await queryUrlActivities(udid, bundleId, url);
+  if (await wouldShowChooser(udid, bundleId, url, out)) {
+    throw severalActivitiesTakeUrl(bundleId, errorCode, "The app was not stopped.");
+  }
   if (/isDefault=true/.test(out) || !/activities found/i.test(out)) return;
   throw await urlNotTaken(
     udid,
@@ -207,6 +207,108 @@ export async function assertAndroidAppTakesUrl(
     errorCode,
     "android_restart_url_not_taken",
     ". The app was not stopped."
+  );
+}
+
+/**
+ * Before launch-app or open-url sends the URL to the app: fail when Android
+ * would show its chooser instead of giving the link to the app (see
+ * {@link wouldShowChooser}). With `activity` there is no chooser.
+ */
+export async function assertNoAndroidUrlChooser(
+  udid: string,
+  bundleId: string,
+  url: string,
+  activity: string | undefined,
+  errorCode: FailureCode
+): Promise<void> {
+  if (activity) return;
+  const out = await queryUrlActivities(udid, bundleId, url);
+  if (await wouldShowChooser(udid, bundleId, url, out)) {
+    throw severalActivitiesTakeUrl(bundleId, errorCode, "The link was not sent.");
+  }
+}
+
+/**
+ * query-activities output for the `VIEW` intent {@link startAndroidAppWithUrl}
+ * sends, or "" when it fails. Not `--brief`, which leaves out whether an
+ * activity is exported and the permission it needs. Also "" for a `content:`
+ * URL: `am start` matches the MIME type its provider reports, and
+ * query-activities does not.
+ */
+async function queryUrlActivities(udid: string, bundleId: string, url: string): Promise<string> {
+  if (url.startsWith("content:")) return "";
+  return adbShell(udid, `cmd package query-activities ${viewIntent(url, bundleId)}; true`, {
+    timeoutMs: 10_000,
+  }).catch(() => "");
+}
+
+function viewIntent(url: string, bundleId: string): string {
+  return `-a android.intent.action.VIEW -d ${shellQuote(url)} ${shellQuote(bundleId)}`;
+}
+
+/**
+ * Android shows its chooser when more than one activity `am start` reaches
+ * takes the intent, unless one ranks first or the user picked one with
+ * "Always". resolve-activity applies those rules, and names the system's
+ * resolver activity when the user must choose.
+ *
+ * It names the resolver also when the shell can start only one of them: the
+ * resolver leaves out an activity that is not exported or needs a permission
+ * the caller lacks, then each one with a lower priority than the first, and
+ * opens a single remaining one without asking. So resolve-activity runs only
+ * when `queryOut`, the query-activities output (highest priority first), lists
+ * two or more such activities.
+ *
+ * `am start` resolves with MATCH_DEFAULT_ONLY (65536). An activity that takes
+ * the link but lacks category DEFAULT would otherwise join the set, and Android
+ * would drop an "Always" choice made for the smaller set and name its resolver.
+ * The flag is given only when there is such an activity: Android 9 and older do
+ * not know `--query-flags`. With one there, the output cannot be read, and
+ * `am start` decides.
+ */
+async function wouldShowChooser(
+  udid: string,
+  bundleId: string,
+  url: string,
+  queryOut: string
+): Promise<boolean> {
+  const startable = queryOut
+    .split(/^\s*Activity #\d+:/m)
+    .filter(
+      (activity) =>
+        /\bisDefault=true\b/.test(activity) &&
+        /\bexported=true\b/.test(activity) &&
+        !/\bpermission=/.test(activity)
+    );
+  const priority = (activity: string) => /\bpriority=(-?\d+)/.exec(activity)?.[1];
+  const first = startable.filter((activity) => priority(activity) === priority(startable[0]!));
+  if (first.length < 2) return false;
+  const defaultOnly = /\bisDefault=false\b/.test(queryOut) ? "--query-flags 65536 " : "";
+  const resolved = await adbShell(
+    udid,
+    `cmd package resolve-activity --brief ${defaultOnly}${viewIntent(url, bundleId)}; true`,
+    { timeoutMs: 10_000 }
+  ).catch(() => "");
+  const component = resolved.trim().split("\n").pop()?.trim() ?? "";
+  return /^android\/\S*(Resolver|Chooser)Activity$/.test(component);
+}
+
+function severalActivitiesTakeUrl(
+  bundleId: string,
+  errorCode: FailureCode,
+  ending: string
+): FailureError {
+  return new FailureError(
+    `More than one activity of ${bundleId} accepts the URL, so Android would show a chooser ` +
+      `instead of giving the link to the app. ${ending} To give the link to one of them, ` +
+      "call launch-app or restart-app with `activity`.",
+    {
+      error_code: errorCode,
+      failure_stage: "android_launch_url_several_activities",
+      failure_area: "tool_server",
+      error_kind: "validation",
+    }
   );
 }
 
@@ -317,6 +419,13 @@ export const androidImpl: PlatformImpl<
   requires: ["adb"],
   handler: async (_services, params) => {
     if (params.url !== undefined) {
+      await assertNoAndroidUrlChooser(
+        params.udid,
+        params.bundleId,
+        params.url,
+        params.activity,
+        FAILURE_CODES.ANDROID_LAUNCH_AM_START_FAILED
+      );
       const note = await startAndroidAppWithUrl(
         params.udid,
         params.bundleId,

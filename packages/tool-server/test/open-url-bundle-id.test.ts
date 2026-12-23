@@ -83,6 +83,9 @@ vi.mock("../src/utils/ios-devices", () => ({
 const adb = vi.hoisted(() => ({
   calls: [] as string[],
   reply: "Status: ok\n",
+  /** What query-activities and resolve-activity print for the link. */
+  activities: "",
+  resolved: "",
   apksim: false,
   missing: false,
 }));
@@ -94,6 +97,8 @@ vi.mock("../src/utils/adb", async (importActual) => ({
     if (cmd === "getprop ro.droidsim") return adb.apksim ? "1\n" : "";
     adb.calls.push(cmd);
     if (cmd.startsWith("pm path ")) return adb.missing ? "" : "package:/data/app/base.apk\n";
+    if (cmd.startsWith("cmd package query-activities ")) return adb.activities;
+    if (cmd.startsWith("cmd package resolve-activity ")) return adb.resolved;
     return adb.reply;
   }),
   runAdb: vi.fn(async (args: string[]) => {
@@ -177,6 +182,8 @@ beforeEach(() => {
   exec.missing = false;
   adb.calls.length = 0;
   adb.reply = "Status: ok\n";
+  adb.activities = "";
+  adb.resolved = "";
   adb.apksim = false;
   adb.missing = false;
   helper.present = false;
@@ -389,6 +396,7 @@ describe("open-url with bundleId on Android", () => {
 
     expect(res).toEqual({ opened: true, url: "myapp://orders/7?a=1&b=2" });
     expect(adb.calls).toEqual([
+      `cmd package query-activities -a android.intent.action.VIEW -d 'myapp://orders/7?a=1&b=2' '${APP}'; true`,
       `am start -W -a android.intent.action.VIEW -d 'myapp://orders/7?a=1&b=2' '${APP}' 2>&1 || true`,
     ]);
   });
@@ -420,6 +428,22 @@ describe("open-url with bundleId on Android", () => {
       error_code: FAILURE_CODES.ANDROID_OPEN_URL_FAILED,
       failure_stage: "android_launch_url_chooser",
     });
+  });
+
+  it("refuses before sending the intent when Android would show a chooser", async () => {
+    const match = (index: number, activity: string) =>
+      `  Activity #${index}:\n    priority=0 preferredOrder=0 match=0x208000 specificIndex=-1 isDefault=true\n` +
+      `    ActivityInfo:\n      name=${APP}${activity}\n      enabled=true exported=true directBootAware=false\n`;
+    adb.activities = `2 activities found:\n${match(0, ".DualA")}${match(1, ".DualB")}`;
+    adb.resolved = "android/com.android.internal.app.ResolverActivity\n";
+
+    const err = await failure(open({ udid: EMULATOR, url: "myapp://orders/7", bundleId: APP }));
+
+    expect(getFailureSignal(err)).toMatchObject({
+      error_code: FAILURE_CODES.ANDROID_OPEN_URL_FAILED,
+      failure_stage: "android_launch_url_several_activities",
+    });
+    expect(adb.calls.some((cmd) => cmd.startsWith("am start"))).toBe(false);
   });
 
   it("fails when the package has no activity for the URL", async () => {
