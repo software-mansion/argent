@@ -11,7 +11,7 @@ import type { PlatformImpl } from "../../../utils/cross-platform-tool";
 import { simctlArgsForUdid } from "../../../utils/ios-device-sets";
 import { SIMCTL_KILL_SIGNAL } from "../../../utils/simctl-config";
 import { XcodeFirstLaunchPendingError } from "../../../utils/dependency-errors";
-import { awaitIosAppInFront } from "../../../utils/ios-front-app";
+import { awaitIosAppInFront, stopIosAppLeavingFront } from "../../../utils/ios-front-app";
 import {
   assertIosUrlLaunchInFront,
   launchIosSimulatorAppWithUrl,
@@ -60,17 +60,15 @@ export function makeIosImpl(
       let note: string | undefined;
       if (params.url !== undefined) {
         const opened = await launchIosSimulatorAppWithUrl({
-          registry,
-          device,
           udid,
           bundleId,
           url: params.url,
-          stop: terminate,
+          stop: () =>
+            stopIosAppLeavingFront(registry, device, bundleId, terminate, options?.signal),
           ready: accessibility,
           launchArgs: params.launchArgs,
           launchEnv,
           errorCode: FAILURE_CODES.IOS_RESTART_LAUNCH_FAILED,
-          signal: options?.signal,
         });
         note = await assertIosUrlLaunchInFront(
           registry,

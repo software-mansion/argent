@@ -11,7 +11,7 @@ import type { PlatformImpl } from "../../../utils/cross-platform-tool";
 import { simctlArgsForUdid } from "../../../utils/ios-device-sets";
 import { SIMCTL_KILL_SIGNAL } from "../../../utils/simctl-config";
 import { XcodeFirstLaunchPendingError } from "../../../utils/dependency-errors";
-import { awaitIosAppInFront } from "../../../utils/ios-front-app";
+import { awaitIosAppInFront, stopIosAppLeavingFront } from "../../../utils/ios-front-app";
 import {
   assertIosUrlLaunchInFront,
   launchIosSimulatorAppWithUrl,
@@ -61,20 +61,19 @@ export function makeIosImpl(
       const withArgs = Boolean(params.launchArgs?.length);
       let note: string | undefined;
       if (params.url !== undefined) {
+        const stop = () =>
+          stopIosAppLeavingFront(registry, device, params.bundleId, terminate, options?.signal);
         // The URL launch stops the app itself, after its checks pass. With launch
         // arguments only the launch helper runs, and `stop` makes the launch stop the app.
         const opened = await launchIosSimulatorAppWithUrl({
-          registry,
-          device,
           udid: params.udid,
           bundleId: params.bundleId,
           url: params.url,
-          ...(withArgs ? { stop: terminate } : {}),
+          ...(withArgs ? { stop } : {}),
           ready: accessibility,
           launchArgs: params.launchArgs,
           launchEnv,
           errorCode: FAILURE_CODES.IOS_LAUNCH_SIMCTL_FAILED,
-          signal: options?.signal,
         });
         note = await assertIosUrlLaunchInFront(
           registry,

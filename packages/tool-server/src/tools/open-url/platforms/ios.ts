@@ -37,15 +37,12 @@ export function makeIosImpl(
         const prepared = await prepareIosAppLaunch(registry, device, params.udid);
         if (prepared.blocked) return prepared.blocked;
         const opened = await launchIosSimulatorAppWithUrl({
-          registry,
-          device,
           udid: params.udid,
           bundleId: params.bundleId,
           url: params.url,
           ready: prepared.launch.accessibility,
           launchEnv: prepared.launch.launchEnv,
           errorCode: FAILURE_CODES.IOS_OPEN_URL_FAILED,
-          signal: options?.signal,
         });
         // The launch helper gives the URL to the app itself, so no prompt can
         // hold it. Opened through the system, a prompt that the scheme approval

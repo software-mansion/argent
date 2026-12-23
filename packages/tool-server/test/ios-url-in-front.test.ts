@@ -24,7 +24,7 @@ vi.mock("../src/utils/ios-devices", () => ({
 
 import { getFailureSignal, type DeviceInfo } from "@argent/registry";
 import { isTvOsSimulator } from "../src/utils/ios-devices";
-import { stopTvAppLeavingFront } from "../src/utils/ios-front-app";
+import { stopIosAppLeavingFront } from "../src/utils/ios-front-app";
 import { assertIosUrlLaunchInFront } from "../src/utils/ios-url-launch";
 
 const SIM = "AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA";
@@ -379,6 +379,7 @@ describe("a URL launch on an Apple TV", () => {
 
     expect(err).toBeUndefined();
     expect(note).toBeUndefined();
+    expect(ms).toBeGreaterThanOrEqual(900);
     expect(ms).toBeLessThan(2_000);
   });
 
@@ -422,18 +423,76 @@ describe("a URL launch on an Apple TV", () => {
     );
   });
 
+  // A new simulator used right after its first boot can read so with the app in front.
+  it.each([
+    ["never names an app", [[0, undefined]], 6_000],
+    [
+      "stops naming one",
+      [
+        [0, HEADBOARD],
+        [300, undefined],
+      ],
+      16_000,
+    ],
+  ] as Array<[string, Array<[number, string | undefined]>, number]>)(
+    "passes the running app with a note when the reader %s",
+    async (_case, reads, limit) => {
+      const { err, note, ms } = await run(
+        assertIosUrlLaunchInFront(tvReadsFrom(...reads), device, BUNDLE_ID, url, undefined, {
+          byHelper: true,
+        })
+      );
+
+      expect(err).toBeUndefined();
+      expect(note).toContain("could not read which app is in front");
+      expect(ms).toBeLessThan(limit);
+    }
+  );
+
+  it("fails when the app is gone and the reader names no app", async () => {
+    apps.launchctl = launchctl(SAFARI);
+
+    const { err } = await run(
+      assertIosUrlLaunchInFront(tvReadsFrom([0, undefined]), device, BUNDLE_ID, url, undefined, {
+        byHelper: true,
+      })
+    );
+
+    expect(getFailureSignal(err)?.failure_stage).toBe("ios_launch_url_not_running");
+  });
+
   it("returns after a bounded wait when the reader keeps naming the stopped app", async () => {
     const registry = tvReadsFrom([0, BUNDLE_ID]);
     const stop = vi.fn(async () => {});
 
     const { err, ms } = await run(
-      stopTvAppLeavingFront(registry, device, BUNDLE_ID, stop).then(() => undefined)
+      stopIosAppLeavingFront(registry, device, BUNDLE_ID, stop).then(() => undefined)
     );
 
     expect(err).toBeUndefined();
     expect(stop).toHaveBeenCalledOnce();
     expect(ms).toBeGreaterThanOrEqual(5_000);
     expect(ms).toBeLessThan(6_000);
+  });
+
+  // The launch goes on after it, so a cancelled restart leaves no app stopped.
+  it("ends the wait after the stop when the call is cancelled", async () => {
+    const controller = new AbortController();
+    const stop = vi.fn(async () => controller.abort());
+
+    const { err, ms } = await run(
+      stopIosAppLeavingFront(
+        tvReadsFrom([0, BUNDLE_ID]),
+        device,
+        BUNDLE_ID,
+        stop,
+        controller.signal
+      ).then(() => undefined)
+    );
+
+    expect(err).toBeUndefined();
+    expect(stop).toHaveBeenCalledOnce();
+    expect(ms).toBeLessThan(1_000);
   });
 
   // A reader that fails must not turn a restart into an app stopped and never launched.
@@ -447,7 +506,7 @@ describe("a URL launch on an Apple TV", () => {
       const stop = vi.fn(async () => {});
 
       const { err, ms } = await run(
-        stopTvAppLeavingFront(registry as any, device, BUNDLE_ID, stop).then(() => undefined)
+        stopIosAppLeavingFront(registry as any, device, BUNDLE_ID, stop).then(() => undefined)
       );
 
       expect(err).toBeUndefined();

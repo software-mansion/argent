@@ -398,7 +398,7 @@ describe("url on an iOS simulator, before the URL is opened", () => {
 
     await tool.execute!({}, { udid: SIM, bundleId: BUNDLE_ID, url: "myapp://x" });
 
-    const hold = vi.mocked(awaitIosAppInFront).mock.calls.at(-1)?.[5];
+    const hold = vi.mocked(awaitIosAppInFront).mock.calls.at(-1)?.[4]?.hold;
     expect(hold !== undefined).toBe(held);
   });
 
@@ -833,19 +833,40 @@ describe("url on an iOS simulator with the launch helper", () => {
       expect(steps()).toEqual(["terminate", `front ${HOME}`, "helper", "openurl"]);
     });
 
-    it("says the app was stopped when launch arguments cannot go through the fallback", async () => {
-      withHelper(() => helperExit(6));
+    // An InvalidToolInputError would say that nothing was done.
+    it.each([
+      ["the helper is unavailable for launch arguments", () => helperExit(6), ["-Flag"]],
+      [
+        "the simulator rejects the url",
+        () => helperExit(2, '{"ok":false,"code":"invalid_url","message":"bad"}\n'),
+        undefined,
+      ],
+    ])("says the app was stopped when %s", async (_case, reply, launchArgs) => {
+      withHelper(reply);
 
       const err = await failure(
         createRestartAppTool(tvRegistry(HOME)).execute!(
           {},
-          { udid: SIM, bundleId: BUNDLE_ID, url: URL, launchArgs: ["-Flag"] }
+          { udid: SIM, bundleId: BUNDLE_ID, url: URL, ...(launchArgs && { launchArgs }) }
         )
       );
 
-      expect(err).not.toBeInstanceOf(InvalidToolInputError);
-      expect(err.message).toContain(`${BUNDLE_ID} was stopped and not launched.`);
       expect(steps()).toEqual(["terminate", `front ${HOME}`, "helper"]);
+      expect(err).not.toBeInstanceOf(InvalidToolInputError);
+      expect(getFailureSignal(err)?.error_code).toBe("TOOL_INPUT_INVALID");
+      expect(err.message).toContain(`${BUNDLE_ID} was stopped first and may not be running.`);
+      expect(err.message).not.toContain("Nothing was stopped");
+    });
+
+    it("restart-app opens an http(s) link once the home screen is in front", async () => {
+      const registry = tvRegistry(BUNDLE_ID, HOME);
+
+      await createRestartAppTool(registry).execute!(
+        {},
+        { udid: SIM, bundleId: BUNDLE_ID, url: "https://example.com/a" }
+      );
+
+      expect(steps()).toEqual(["terminate", `front ${BUNDLE_ID}`, `front ${HOME}`, "openurl"]);
     });
   });
 
