@@ -305,6 +305,25 @@ describe("android-devtools connection lifecycle", () => {
     await instance.dispose();
   });
 
+  it("force-stops and terminates a helper whose own worker timed out", async () => {
+    const { instance, terminated } = await start();
+    answer = (method) =>
+      method === "getHierarchy"
+        ? {
+            error: {
+              type: "java.util.concurrent.TimeoutException",
+              message: "Helper worker timed out",
+            },
+          }
+        : { result: { ok: true } };
+
+    await expect(instance.api.getHierarchy()).rejects.toThrow("Helper worker timed out");
+    expect(log).toContain("force-stopped");
+    expect(terminated).toHaveLength(1);
+
+    await instance.dispose();
+  });
+
   it("keeps the helper when setText times out, since the text may have landed", async () => {
     const { instance, terminated } = await start();
     answer = (method) => (method === "setText" ? undefined : { result: { ok: true } });

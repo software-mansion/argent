@@ -1,4 +1,4 @@
-import { FAILURE_CODES, FailureError } from "@argent/registry";
+import { FAILURE_CODES, FailureError, getFailureSignal } from "@argent/registry";
 import type { Registry, ToolDependency } from "@argent/registry";
 import type { DescribeNode, DescribeTreeData } from "../../contract";
 import { adbExecOutBinary, isAndroidTv } from "../../../../utils/adb";
@@ -13,6 +13,7 @@ import {
 import { parseUiAutomatorDump } from "./uiautomator-parser";
 import {
   androidDevtoolsRef,
+  isHelperTimeout,
   type AndroidDevtoolsApi,
 } from "../../../../blueprints/android-devtools";
 import {
@@ -37,6 +38,44 @@ const ANDROID_TV_HINT =
   "(up/down/left/right/select/back/menu/home) to move focus, and `keyboard` to type, " +
   "rather than coordinate taps.";
 
+const APP_NOT_ANSWERING =
+  "The app on screen did not answer. Its main thread is busy or frozen, and taps wait until it is free. " +
+  "Use `screenshot` to see the screen, then describe again, or restart the app if it stays like this.";
+
+/** Android waits 5 s for a window that does not answer, Samsung phones 2 s. */
+const UNANSWERED_WINDOW_MS = 2_000;
+
+const DUMP_AFTER_HELPER_TIMEOUT_MS = 8_000;
+
+function isAppNotAnswering(dumpErr: unknown): boolean {
+  return (
+    getFailureSignal(dumpErr)?.error_kind === "timeout" ||
+    (dumpErr instanceof Error && dumpErr.message.includes("null root node"))
+  );
+}
+
+/** `uiautomator` reads only the active window, so windows of another app do not block it. */
+async function dumpAfterHelperTimeout(serial: string): Promise<string> {
+  try {
+    return await uiautomatorDump(serial, DUMP_AFTER_HELPER_TIMEOUT_MS);
+  } catch (err) {
+    throw isAppNotAnswering(err) ? appNotAnsweringError(err) : err;
+  }
+}
+
+function appNotAnsweringError(cause: unknown): FailureError {
+  return new FailureError(
+    APP_NOT_ANSWERING,
+    {
+      error_code: FAILURE_CODES.ANDROID_UIAUTOMATOR_CAPTURE_FAILED,
+      failure_stage: "android_app_not_answering",
+      failure_area: "tool_server",
+      error_kind: "timeout",
+    },
+    { cause: cause instanceof Error ? cause : undefined }
+  );
+}
+
 /**
  * Tries the `android-devtools` helper, falling back to `uiautomator dump` on any
  * error but an apksim one: the legacy path fails independently (APK install rejection, helper
@@ -60,6 +99,7 @@ export async function describeAndroid(
         ).readVisibleTab(pkg)
     : undefined;
 
+  let helperTimedOut = false;
   if (registry) {
     try {
       const device = resolveDevice(serial);
@@ -67,10 +107,12 @@ export async function describeAndroid(
       const devtools = await registry.resolveService<AndroidDevtoolsApi>(ref.urn, ref.options);
       // clearCache: the helper's node cache outlives a scroll in Jetpack Compose,
       // so a cached read still shows the rows from before the scroll.
-      const [{ xml }, size] = await Promise.all([
-        devtools.getHierarchy({ clearCache: true }),
-        devtools.getScreenSize(),
-      ]);
+      const hierarchy = devtools.getHierarchy({ clearCache: true });
+      const screenSize = devtools.getScreenSize();
+      // Fails along with the hierarchy, whose error names the cause.
+      screenSize.catch(() => undefined);
+      const { xml, elapsedMs } = await hierarchy;
+      const size = await screenSize;
       const capture = (x: string): Capture => ({
         tree: parseUiAutomatorDump(x, size.width, size.height),
         browser: chromeViewsIn(x, size),
@@ -81,9 +123,15 @@ export async function describeAndroid(
         size,
         readTab
       );
-      return withTabHint(read, "android-devtools", hint);
+      const unanswered = read.tree.children.length === 0 && elapsedMs >= UNANSWERED_WINDOW_MS;
+      return withTabHint(
+        read,
+        "android-devtools",
+        unanswered ? [hint, APP_NOT_ANSWERING].filter(Boolean).join("\n") : hint
+      );
     } catch (serviceErr) {
       if (isApksimServiceFailure(serviceErr)) throw serviceErr;
+      helperTimedOut = isHelperTimeout(serviceErr);
       // Debug level: the legacy path below is expected to recover, so this
       // shouldn't leak into the per-call result.
 
@@ -95,7 +143,10 @@ export async function describeAndroid(
     }
   }
 
-  const [size, raw] = await Promise.all([getAndroidScreenSize(serial), uiautomatorDump(serial)]);
+  const [size, raw] = await Promise.all([
+    getAndroidScreenSize(serial),
+    helperTimedOut ? dumpAfterHelperTimeout(serial) : uiautomatorDump(serial),
+  ]);
   const capture = (x: string): Capture => ({
     tree: parseDump(x, size),
     browser: chromeViewsIn(x, orientScreenSize(size, parseDumpRotation(x))),
@@ -222,7 +273,7 @@ async function awaitWebViewPublished(
   return (web && fill(last, web)) ?? { tree: last.tree, fromCdp: false };
 }
 
-async function uiautomatorDump(serial: string): Promise<string> {
+async function uiautomatorDump(serial: string, timeoutMs = 20_000): Promise<string> {
   // Per-call dump path so concurrent describes on the same serial don't cat each
   // other's half-written dump.
   const randomSuffix = `${Date.now().toString(36)}-${Math.floor(Math.random() * 1e9).toString(36)}`;
@@ -235,7 +286,7 @@ async function uiautomatorDump(serial: string): Promise<string> {
     adbExecOutBinary(
       serial,
       `uiautomator dump --compressed ${dumpPath} >/dev/null && cat ${dumpPath}; rm -f ${dumpPath}`,
-      { timeoutMs: 20_000 }
+      { timeoutMs }
     )
   );
   const raw = rawBuf.toString("utf-8");

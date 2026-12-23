@@ -143,6 +143,14 @@ export function classifyHelperSpawnFault(text: string): HelperSpawnFault {
     : "unknown";
 }
 
+/** No answer in time: the host gave up on the RPC, or the helper gave up on its worker. */
+export function isHelperTimeout(err: unknown): boolean {
+  return (
+    getFailureSignal(err)?.error_code === FAILURE_CODES.ANDROID_DEVTOOLS_RPC_TIMEOUT ||
+    (err instanceof Error && err.message.includes("Helper worker timed out"))
+  );
+}
+
 /** Carries the fault from {@link spawnHelper} to the repair path. */
 class HelperSpawnError extends FailureError {
   readonly fault: HelperSpawnFault;
@@ -646,11 +654,7 @@ export const androidDevtoolsBlueprint: ServiceBlueprint<AndroidDevtoolsApi, Devi
         // is killed with "already registered" and this helper is reused on every
         // later call (#1880). Stop it before the error reaches the fallback.
         // `setText` is left alone: its timeout means the text may have landed.
-        if (
-          !disposed &&
-          method !== "setText" &&
-          getFailureSignal(err)?.error_code === FAILURE_CODES.ANDROID_DEVTOOLS_RPC_TIMEOUT
-        ) {
+        if (!disposed && method !== "setText" && isHelperTimeout(err)) {
           events.emit("terminated", err instanceof Error ? err : undefined);
           await forceStopHelper();
         }
@@ -700,10 +704,7 @@ export const androidDevtoolsBlueprint: ServiceBlueprint<AndroidDevtoolsApi, Devi
         }
         // The RPC or the helper's worker ran out of time; the action may
         // still have landed.
-        if (
-          getFailureSignal(err)?.error_code === FAILURE_CODES.ANDROID_DEVTOOLS_RPC_TIMEOUT ||
-          (err instanceof Error && err.message.includes("Helper worker timed out"))
-        ) {
+        if (isHelperTimeout(err)) {
           return { focused: true, verified: false, timedOut: true };
         }
         throw err;
