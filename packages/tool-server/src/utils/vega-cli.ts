@@ -61,8 +61,8 @@ async function resolveVegaOrThrow(): Promise<string> {
   const path = await resolveVegaBinary();
   if (!path) {
     // A missing binary is classified upstream as TOOL_DEPENDENCY_MISSING: every tool path
-    // preflights it (boot-device's ensureDep("vega"); the reinstall/launch/restart Vega
-    // branches' requires:["vega"]) and the one non-tool caller, listVegaDevices, guards
+    // preflights it (boot-device's ensureDep("vega")) and the one non-tool caller,
+    // listVegaDevices, guards
     // with resolveVegaBinary() and degrades to []. So this throw never reaches the
     // telemetry boundary — a plain Error is enough.
     throw new Error(
@@ -524,22 +524,4 @@ export async function runVegaDevice(
 ): Promise<VegaRunResult> {
   const selector = await singleVvdSelector();
   return runVega(["device", ...subcommand, ...selector], options);
-}
-
-/**
- * Run `vega device <subcommand…>` against a device. `serial` is validated non-empty to
- * catch a caller that forgot to thread the udid; the actual target is resolved by
- * `runVegaDevice` (the running VVD's adb-transport serial), since the `vega` CLI does not
- * select by the `amazon-…` serial the udid carries.
- */
-export async function vegaDevice(
-  serial: string,
-  subcommand: string[],
-  options: { timeoutMs?: number } = {}
-): Promise<VegaRunResult> {
-  // Every real caller threads a non-empty `amazon-…` serial (Vega device classification
-  // requires that prefix), so this can only trip a direct caller that forgot the udid —
-  // never the registry/telemetry path, hence a plain Error without a code.
-  if (!serial) throw new Error("vegaDevice requires a non-empty device serial");
-  return runVegaDevice(subcommand, options);
 }

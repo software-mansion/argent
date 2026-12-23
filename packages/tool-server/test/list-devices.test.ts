@@ -784,17 +784,26 @@ describe("list-devices", () => {
       return { stdout: JSON.stringify({ running: true }), stderr: "" };
     }
     if (cmd.endsWith("vega") && args[0] === "device" && args[1] === "info") {
-      return { stdout: JSON.stringify({ product: "vvrp_aarch64", simulated: true }), stderr: "" };
+      // The adb probe gets no answer in these tests, so `device info` names the VVD.
+      return {
+        stdout: JSON.stringify({
+          hostname: "amazon-4a27df03c9777152",
+          product: "vvrp_aarch64",
+          simulated: true,
+        }),
+        stderr: "",
+      };
     }
     return null;
   }
 
-  // A `ps` listing with a `vega-virtual-device` process per console port.
+  // A `ps` listing with a `vega-virtual-device` process per console port, with pids
+  // (the `pid=,command=` form; the pid-less form parses the same way).
   function psWithVvds(...consolePorts: number[]): { stdout: string; stderr: string } {
-    const lines = ["/sbin/launchd", "/usr/libexec/secd"];
+    const lines = ["1 /sbin/launchd", "2 /usr/libexec/secd"];
     for (const p of consolePorts) {
       lines.push(
-        "/Users/me/vega/sdk/vega-sdk/main/0.22.6759/vvd/images/tv/vmtools/agent/qemu/" +
+        `${4000 + p} /Users/me/vega/sdk/vega-sdk/main/0.22.6759/vvd/images/tv/vmtools/agent/qemu/` +
           `darwin-aarch64/vega-virtual-device -avd-arch arm64 -ports ${p},${p + 1} ` +
           `-qemu -qmp unix:/tmp/qmp-socket-${p}.sock,server,nowait`
       );

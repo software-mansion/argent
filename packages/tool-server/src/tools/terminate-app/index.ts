@@ -19,7 +19,8 @@ import {
   tolerateNothingToTerminate,
 } from "../../utils/simctl-backend";
 import { adbShell, shellQuote } from "../../utils/adb";
-import { vegaDevice } from "../../utils/vega-cli";
+import { vegaTerminateApp } from "../../utils/vega-apps";
+import { resolveVegaTarget } from "../../utils/vega-target";
 
 const execFileAsync = promisify(execFile);
 
@@ -32,11 +33,8 @@ const capability: ToolCapability = {
   apple: { simulator: true },
   appleRemote: { simulator: true },
   android: { emulator: true, device: true, unknown: true },
-  vega: { vvd: true },
+  vega: { vvd: true, device: true },
 };
-
-// The vega CLI's error for an app that is not installed.
-const VEGA_NOT_INSTALLED = /App could not be determined/i;
 
 const zodSchema = z.object({
   udid: z.string().min(1).describe("Target device id from `list-devices`."),
@@ -114,14 +112,12 @@ Succeeds when the app is not running or not installed.`,
       },
     },
     vega: {
-      requires: ["vega"],
+      requires: ["vega-bridge"],
       handler: async (_services, { udid, bundleId }) => {
-        // Always true, as on Android: the CLI exits 0 for a running or stopped app and
-        // errors on one that is not installed.
-        await tolerateNothingToTerminate(
-          vegaDevice(udid, ["terminate-app", "-a", bundleId], { timeoutMs: 40_000 }),
-          VEGA_NOT_INSTALLED
-        );
+        // Always true, as on Android: a stopped app and one that is not installed
+        // both leave nothing to terminate.
+        const { serial } = await resolveVegaTarget(udid);
+        await vegaTerminateApp(serial, bundleId);
         return { terminated: true, bundleId };
       },
     },

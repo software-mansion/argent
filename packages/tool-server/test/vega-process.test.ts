@@ -5,6 +5,7 @@ import { existsSync } from "node:fs";
 import {
   parseVvdConsolePorts,
   parseVvdPids,
+  parseVvds,
   listRunningVvdConsolePorts,
   listRunningVvdPids,
   PS_ARGS,
@@ -113,6 +114,16 @@ describe("parseVvdPids", () => {
       "vega-virtual-device-wrapper"
     );
     expect(parseVvdPids(line)).toEqual([]);
+  });
+});
+
+describe("parseVvds", () => {
+  it("pairs each VVD's console port with its pid and command line", () => {
+    const ps = [vvdPidLine(75137, 5554), `  4242 ${ANDROID_EMULATOR}`, vvdPidLine(80001, 5556)];
+    expect(parseVvds(ps.join("\n"))).toEqual([
+      { pid: 75137, port: 5554, command: vvdLine(5554) },
+      { pid: 80001, port: 5556, command: vvdLine(5556) },
+    ]);
   });
 });
 

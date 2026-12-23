@@ -16,6 +16,8 @@ import { receivedSecretsVersion } from "../utils/received-secrets";
 import { typedSecretsVersion } from "../utils/typed-secrets";
 import { resolveAndroidBinary } from "../utils/android-binary";
 import { simctlArgsForUdid } from "../utils/ios-device-sets";
+import { resolveVegaBridge, vegaShell } from "../utils/vega-bridge";
+import { resolveVegaTarget } from "../utils/vega-target";
 
 export const DEVICE_LOG_CAPTURE_NAMESPACE = "DeviceLogCapture";
 
@@ -407,6 +409,11 @@ interface LogCommand {
   startTimeoutMs: number;
   /** Whether the start fails when that line does not arrive in time, or starts without it. */
   requiresStartLine: boolean;
+  /**
+   * Ends the device side of the stream after the host process is gone, for a
+   * stream the device does not end with its client. Best effort.
+   */
+  stopOnDevice?: () => Promise<void>;
 }
 
 /**
@@ -440,8 +447,50 @@ function logcatStartTime(dateOutput: string): string {
   return `${match[1]}${match[2] ?? ".0"}`;
 }
 
+/**
+ * Follows the Vega system log over adb from now on. The developer-mode shell (the
+ * VVD's, and a retail device's) refuses `journalctl` and offers `loggingctl log`,
+ * which takes no line count and reads `-S` only as `now`; a shell without
+ * `loggingctl` falls back to `journalctl`. A marker on the same stdout, printed 1 s
+ * after the follow starts, is the start line, so the start returns once the follow
+ * runs: that shell drops `logger` lines, so the device log cannot carry the marker.
+ *
+ * A device command under `adb shell` without a pty does not end when the host
+ * client does: a quiet log never hits the closed pipe. The shell writes its pid,
+ * which `exec` hands to the follow, so the stop can end it.
+ */
+async function vegaLogCommand(device: DeviceInfo): Promise<LogCommand> {
+  const bridge = await resolveVegaBridge();
+  if (!bridge) throw new Error("Neither `adb` nor the Vega SDK's `vda` was found.");
+  const { serial } = await resolveVegaTarget(device.id);
+  const id = randomUUID();
+  const marker = `device-logs-start ${id}`;
+  const pidFile = `/tmp/argent-device-logs-${id}.pid`;
+  return {
+    command: bridge.path,
+    args: [
+      "-s",
+      serial,
+      "shell",
+      `echo $$ > ${pidFile}; (sleep 1; echo '${marker}') & ` +
+        `if command -v loggingctl >/dev/null 2>&1; ` +
+        `then exec loggingctl log -f -o short_precise -S now; ` +
+        `else exec journalctl -f -n 0 -o short-precise; fi`,
+    ],
+    isStartLine: (text) => text.includes(marker),
+    startTimeoutMs: ANCHOR_TIMEOUT_MS,
+    requiresStartLine: true,
+    stopOnDevice: async () => {
+      await vegaShell(serial, `kill $(cat ${pidFile}) 2>/dev/null; rm -f ${pidFile}`, {
+        timeoutMs: 10_000,
+      });
+    },
+  };
+}
+
 async function logCommand(device: DeviceInfo): Promise<LogCommand> {
   if (device.platform === "android") return androidLogCommand(device);
+  if (device.platform === "vega") return vegaLogCommand(device);
   const args = await simctlArgsForUdid(device.id, [
     "spawn",
     device.id,
@@ -533,7 +582,10 @@ export const deviceLogCaptureBlueprint: ServiceBlueprint<DeviceLogCaptureApi, st
 
     const child: ChildProcess = spawn(log.command, log.args, {
       stdio: ["ignore", "pipe", "pipe"],
-      env: device.platform === "android" ? envWithoutAdbTrace() : process.env,
+      env:
+        device.platform === "android" || device.platform === "vega"
+          ? envWithoutAdbTrace()
+          : process.env,
       windowsHide: true,
     });
     const buffer = new LogBuffer(nextCursorByDevice.get(device.id) ?? 0);
@@ -573,6 +625,7 @@ export const deviceLogCaptureBlueprint: ServiceBlueprint<DeviceLogCaptureApi, st
       if (stopping) return;
       stopping = true;
       cleanupStreams();
+      log.stopOnDevice?.().catch(() => {});
       if (child.exitCode !== null || child.signalCode !== null) return;
       child.kill("SIGTERM");
       const timer = setTimeout(() => {

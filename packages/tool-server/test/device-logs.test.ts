@@ -21,7 +21,14 @@ vi.mock("../src/utils/android-binary", async (importOriginal) => ({
   resolveAndroidBinary: vi.fn(async () => "/sdk/platform-tools/adb"),
 }));
 
+// A Vega device on adb: the follow runs under the adb-protocol client.
+vi.mock("../src/utils/vega-bridge", () => ({
+  resolveVegaBridge: vi.fn(async () => ({ path: "/sdk/platform-tools/adb", flavor: "adb" })),
+  vegaShell: vi.fn(async () => ""),
+}));
+
 import { spawn } from "node:child_process";
+import { vegaShell } from "../src/utils/vega-bridge";
 import { adbShell } from "../src/utils/adb";
 import { deviceLogCaptureBlueprint, LogBuffer } from "../src/blueprints/device-log-capture";
 import { createDeviceLogsStartTool } from "../src/tools/device-logs/device-logs-start";
@@ -586,5 +593,40 @@ describe("device-logs tools", () => {
     await expect(started).rejects.toThrow(/stopped while it started/);
     expect(processes[0]!.kill).toHaveBeenCalledWith("SIGTERM");
     expect(processes[0]!.stdout.destroyed).toBe(true);
+  });
+
+  it("follows a Vega device's log from the marker its shell prints, and ends the device process on stop", async () => {
+    const { start, read, stop } = tools();
+    const udid = `vega-FIRETV${deviceNumber}`;
+    const starting = start.execute({}, { udid });
+    await vi.waitFor(() => expect(processes.length).toBe(1));
+    const [command, args] = vi.mocked(spawn).mock.calls[0]! as unknown as [string, string[]];
+    expect(command).toBe("/sdk/platform-tools/adb");
+    expect(args.slice(0, 3)).toEqual(["-s", `FIRETV${deviceNumber}`, "shell"]);
+    const script = args[3]!;
+    // The developer-mode shell refuses `journalctl`; `loggingctl` comes first.
+    expect(script).toMatch(/loggingctl log -f .*-S now.*else exec journalctl/);
+    const marker = /echo '(device-logs-start \S+)'/.exec(script)?.[1];
+    const pidFile = /echo \$\$ > (\S+);/.exec(script)?.[1];
+    expect(marker).toBeDefined();
+
+    processes[0]!.print("Dec 22 11:49:56.262827 host app[1]: before the marker", marker!);
+    await starting;
+    processes[0]!.print("Dec 22 11:49:57.000000 host app[1]: after");
+    await flush();
+    const { lines } = (await read.execute({}, { udid, since: 0 })) as { lines: string[] };
+    expect(lines).toEqual([
+      "Dec 22 11:49:56.262827 host app[1]: before the marker",
+      "Dec 22 11:49:57.000000 host app[1]: after",
+    ]);
+
+    await stop.execute({}, { udid });
+    await vi.waitFor(() =>
+      expect(vi.mocked(vegaShell)).toHaveBeenCalledWith(
+        `FIRETV${deviceNumber}`,
+        `kill $(cat ${pidFile}) 2>/dev/null; rm -f ${pidFile}`,
+        expect.anything()
+      )
+    );
   });
 });

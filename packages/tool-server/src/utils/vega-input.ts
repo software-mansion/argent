@@ -1,8 +1,8 @@
 /**
  * Vega input injection over host `adb`, no bundled binary.
  *
- * The stock on-device `inputd-cli` is run over `adb shell` against the single
- * connected VVD (serial `emulator-<consolePort>`, as in the screenshot path).
+ * The stock on-device `inputd-cli` is run over `adb shell` against the target's
+ * serial: `emulator-<consolePort>` for the VVD, the adb serial for a `vega-` device.
  * Its `button_press` / `send_text` drive the `inputmgr-key-injection` device,
  * producing real remote events the Cartesian focus engine acts on — unlike QMP
  * `send-key`, which reaches the QEMU virtual *keyboard* and is ignored there.
@@ -11,9 +11,10 @@
  * CI VVD (where the toolkit may never attach).
  */
 import { FAILURE_CODES, FailureError } from "@argent/registry";
-import { adbShell, shellQuote } from "./adb";
+import { shellQuote } from "./adb";
 import { InvalidToolInputError } from "./capability";
-import { emulatorSerial } from "./vega-automation";
+import { vegaShell } from "./vega-bridge";
+import { resolveVegaTarget } from "./vega-target";
 
 // TV-remote button → Linux input KEY_ name accepted by `inputd-cli button_press`.
 // Verified on-device: select must be KEY_ENTER (KEY_SELECT is a no-op) and home
@@ -62,9 +63,14 @@ export const NAMED_KEYCODES: Record<string, string> = {
   ...Object.fromEntries(Array.from({ length: 12 }, (_, i) => [`f${i + 1}`, `KEY_FN_F${i + 1}`])),
 };
 
-// Settle between presses so the focus engine keeps up (CI's llvmpipe render is
-// slow).
-const SETTLE_BETWEEN_PRESSES_S = 0.3;
+// Key down-to-up time of one press. The default `short` press holds the key for
+// about 200 ms. The device queues key events, so the presses need no sleep
+// between them: 30 ms holds keep every focus move on a Fire TV device and on the
+// VVD, and 12 presses take 1.5 s instead of 7.8 s.
+const PRESS_HOLD_MS = 30;
+// send_text waits 100 ms between characters by default. 10 ms types the same
+// text, 26 characters in 3.1 s instead of 5.4 s on a Fire TV device.
+const TEXT_INTERVAL_MS = 10;
 
 /** Map a path of buttons to the `inputd-cli` KEY_ codes. */
 export function remoteButtonsToKeycodes(buttons: RemoteButton[]): string[] {
@@ -88,7 +94,7 @@ function inputUnavailableError(out: string): FailureError {
   const detail = out.trim().slice(0, 200);
   const message = DEV_SHELL_DOWN_RE.test(out)
     ? `Vega input is unavailable: the on-device developer shell isn't running, so ` +
-      `'inputd-cli' can't be reached over adb — this means the VVD's developer mode is off. ` +
+      `'inputd-cli' can't be reached over adb — this means the device's developer mode is off. ` +
       `Enable it (\`vsm developer-mode enable\`, e.g. via \`vega device shell\`) and retry. ` +
       `Device output: ${detail}`
     : `Vega input channel is not usable: 'inputd-cli get_screen_size' returned no ` +
@@ -102,7 +108,7 @@ function inputUnavailableError(out: string): FailureError {
 }
 
 /**
- * Run `inputd-cli` subcommands on the VVD in a single `adb shell` round-trip,
+ * Run `inputd-cli` subcommands on the device in a single shell round trip,
  * gated on the channel being live (see the note above).
  *
  * The device-side `case` gate skips the presses unless `get_screen_size` printed
@@ -113,32 +119,34 @@ function inputUnavailableError(out: string): FailureError {
  * Callers must pass shell-safe subcommands: KEY_ codes come from the whitelisted
  * maps above; free text is wrapped with `shellQuote` before it reaches here.
  */
-async function injectViaInputd(subcommands: string[]): Promise<void> {
+async function injectViaInputd(udid: string, subcommands: string[]): Promise<void> {
   if (subcommands.length === 0) return;
-  const { serial } = await emulatorSerial();
-  const presses = subcommands
-    .map((s) => `inputd-cli ${s} >/dev/null 2>&1 || true`)
-    .join(`; sleep ${SETTLE_BETWEEN_PRESSES_S}; `);
+  const { serial } = await resolveVegaTarget(udid);
+  const presses = subcommands.map((s) => `inputd-cli ${s} >/dev/null 2>&1 || true`).join("; ");
   const script =
     `sz=$(inputd-cli get_screen_size 2>&1); printf '%s\\n' "$sz"; ` +
     `case "$sz" in *[0-9]*x*[0-9]*) ${presses} ;; esac`;
   // `tv-remote` admits up to 64 buttons × repeat 50 (~3200 presses), so a fixed
   // timeout would SIGKILL the adb child mid-sequence and leave a schema-valid
-  // call partially injected. Budget the cumulative sleeps plus per-press exec
-  // overhead, over a base for the probe and adb round-trip.
-  const PER_PRESS_BUDGET_MS = SETTLE_BETWEEN_PRESSES_S * 1_000 + 200;
+  // call partially injected. Budget the per-press hold and exec overhead, over a
+  // base for the probe and adb round-trip.
+  const PER_PRESS_BUDGET_MS = PRESS_HOLD_MS + 200;
   const timeoutMs = 15_000 + subcommands.length * PER_PRESS_BUDGET_MS;
-  const out = await adbShell(serial, script, { timeoutMs });
+  const out = await vegaShell(serial, script, { timeoutMs });
   if (!SCREEN_SIZE_RE.test(out)) throw inputUnavailableError(out);
 }
 
-/** Inject a path of D-pad/remote buttons via the on-device `inputd-cli`. */
-export async function injectVegaButtons(buttons: RemoteButton[]): Promise<void> {
-  await injectViaInputd(remoteButtonsToKeycodes(buttons).map((code) => `button_press ${code}`));
+function pressOf(code: string): string {
+  return `button_press ${code} --holdDuration ${PRESS_HOLD_MS}`;
 }
 
-/** Press a single named key (keyboard tool `key` vocabulary). */
-export async function injectVegaNamedKey(name: string): Promise<void> {
+/** Inject a path of D-pad/remote buttons via the on-device `inputd-cli`. */
+export async function injectVegaButtons(udid: string, buttons: RemoteButton[]): Promise<void> {
+  await injectViaInputd(udid, remoteButtonsToKeycodes(buttons).map(pressOf));
+}
+
+/** Press a named key (keyboard tool `key` vocabulary) `repeat` times in one round trip. */
+export async function injectVegaNamedKey(udid: string, name: string, repeat = 1): Promise<void> {
   const lower = name.toLowerCase();
   // Own-property check: `name` is free text, so "constructor" would otherwise
   // pass the falsy guard with `Object.prototype.constructor`.
@@ -155,11 +163,14 @@ export async function injectVegaNamedKey(name: string): Promise<void> {
       }
     );
   }
-  await injectViaInputd([`button_press ${code}`]);
+  await injectViaInputd(
+    udid,
+    Array.from({ length: repeat }, () => pressOf(code))
+  );
 }
 
 /** Type text into the focused field via `inputd-cli send_text`. */
-export async function injectVegaText(text: string): Promise<void> {
+export async function injectVegaText(udid: string, text: string): Promise<void> {
   // send_text reads the rest of the line, so an embedded newline would silently
   // truncate the text. Caller input error (HTTP 400), as on Android.
   if (/[\n\r]/.test(text)) {
@@ -169,5 +180,5 @@ export async function injectVegaText(text: string): Promise<void> {
       error_kind: "validation",
     });
   }
-  await injectViaInputd([`send_text ${shellQuote(text)}`]);
+  await injectViaInputd(udid, [`send_text ${shellQuote(text)} --interval ${TEXT_INTERVAL_MS}`]);
 }

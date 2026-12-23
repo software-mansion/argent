@@ -137,6 +137,7 @@ Returns \`{ lines, cursor, omitted?, dropped?, stopped? }\`. Pass \`cursor\` as 
       capability: deviceLogsCapability,
       ios: impl,
       android: impl,
+      vega: impl,
     }),
   };
 }

@@ -3,9 +3,11 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 // The running VVD's console port / pids come from the process table; mock that source.
 const listRunningVvdConsolePorts = vi.fn();
 const listRunningVvdPids = vi.fn();
+const listRunningVvds = vi.fn();
 vi.mock("../src/utils/vega-process", () => ({
   listRunningVvdConsolePorts: (...a: unknown[]) => listRunningVvdConsolePorts(...a),
   listRunningVvdPids: (...a: unknown[]) => listRunningVvdPids(...a),
+  listRunningVvds: (...a: unknown[]) => listRunningVvds(...a),
 }));
 
 // stopVvd asks the CLI to stop first; mock it so we can make it succeed or throw.
@@ -15,12 +17,11 @@ vi.mock("../src/utils/vega-cli", () => ({
 }));
 
 // discoverVegaConsolePort also confirms the VVD's `emulator-<port>` is adb-ready;
-// mock the `adb devices` call but keep the real parser.
+// mock the `devices` call of the adb-protocol client; the real parser stays.
 const runAdb = vi.fn();
-vi.mock("../src/utils/adb", async () => {
-  const actual = await vi.importActual<typeof import("../src/utils/adb")>("../src/utils/adb");
-  return { ...actual, runAdb: (...a: unknown[]) => runAdb(...a) };
-});
+vi.mock("../src/utils/vega-bridge", () => ({
+  vegaRun: (...a: unknown[]) => runAdb(...a),
+}));
 
 import { discoverVegaConsolePort, MultipleVegaDevicesError, stopVvd } from "../src/utils/vega-vvd";
 
@@ -34,24 +35,35 @@ function adbDevices(...serials: string[]): { stdout: string; stderr: string } {
 beforeEach(() => {
   listRunningVvdConsolePorts.mockReset();
   listRunningVvdPids.mockReset();
+  listRunningVvds.mockReset();
   runVega.mockReset();
   runAdb.mockReset();
   runAdb.mockResolvedValue(adbDevices("emulator-5556")); // adb-ready by default
 });
 
+function vvd(port: number, pid: number) {
+  return {
+    port,
+    pid,
+    command: `/sdk/vvd/images/tv/vega-virtual-device -ports ${port},${port + 1}`,
+  };
+}
+
 describe("discoverVegaConsolePort", () => {
+  // The adb-registration check is skipped for a VVD process seen before, so each
+  // test uses its own pid.
   it("returns the sole running VVD's console port once it is adb-ready", async () => {
-    listRunningVvdConsolePorts.mockResolvedValue(new Set([5556]));
+    listRunningVvds.mockResolvedValue([vvd(5556, 101)]);
     expect(await discoverVegaConsolePort()).toBe(5556);
   });
 
   it("throws an actionable error when no VVD process is running", async () => {
-    listRunningVvdConsolePorts.mockResolvedValue(new Set());
+    listRunningVvds.mockResolvedValue([]);
     await expect(discoverVegaConsolePort()).rejects.toThrow(/No running Vega Virtual Device/);
   });
 
   it("throws a typed MultipleVegaDevicesError when more than one VVD is running", async () => {
-    listRunningVvdConsolePorts.mockResolvedValue(new Set([5554, 5556]));
+    listRunningVvds.mockResolvedValue([vvd(5554, 102), vvd(5556, 103)]);
     await expect(discoverVegaConsolePort()).rejects.toBeInstanceOf(MultipleVegaDevicesError);
     await expect(discoverVegaConsolePort()).rejects.toThrow(
       /Multiple Vega Virtual Devices detected/
@@ -59,8 +71,22 @@ describe("discoverVegaConsolePort", () => {
   });
 
   it("waits for adb and throws a clear error if the VVD's emulator never registers", async () => {
-    listRunningVvdConsolePorts.mockResolvedValue(new Set([5556]));
+    listRunningVvds.mockResolvedValue([vvd(5556, 104)]);
     runAdb.mockResolvedValue(adbDevices()); // emulator-5556 absent from `adb devices`
+    await expect(discoverVegaConsolePort({ adbReadyTimeoutMs: 0 })).rejects.toThrow(
+      /has not registered with adb/
+    );
+  });
+
+  it("checks adb registration again when a new VVD process takes the port", async () => {
+    listRunningVvds.mockResolvedValue([vvd(5556, 105)]);
+    await discoverVegaConsolePort();
+    await discoverVegaConsolePort();
+    expect(runAdb).toHaveBeenCalledTimes(1);
+
+    // Restarted VVD on the same port, not yet on adb.
+    listRunningVvds.mockResolvedValue([vvd(5556, 106)]);
+    runAdb.mockResolvedValue(adbDevices());
     await expect(discoverVegaConsolePort({ adbReadyTimeoutMs: 0 })).rejects.toThrow(
       /has not registered with adb/
     );

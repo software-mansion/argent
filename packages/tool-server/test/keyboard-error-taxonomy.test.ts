@@ -122,11 +122,17 @@ describe("keyboard backends — input rejection is a 400 with a uniform telemetr
   });
 
   it("vega: unknown key → 400 + KEYBOARD_KEY_UNSUPPORTED", async () => {
-    await expectInvalidInput(injectVegaNamedKey("pageup"), FAILURE_CODES.KEYBOARD_KEY_UNSUPPORTED);
+    await expectInvalidInput(
+      injectVegaNamedKey("amazon-test", "pageup"),
+      FAILURE_CODES.KEYBOARD_KEY_UNSUPPORTED
+    );
   });
 
   it("vega: newline in text → 400 + VEGA_TEXT_INVALID", async () => {
-    await expectInvalidInput(injectVegaText("a\nb"), FAILURE_CODES.VEGA_TEXT_INVALID);
+    await expectInvalidInput(
+      injectVegaText("amazon-test", "a\nb"),
+      FAILURE_CODES.VEGA_TEXT_INVALID
+    );
   });
 
   it("android: unknown key → 400 + KEYBOARD_KEY_UNSUPPORTED", async () => {
@@ -178,7 +184,7 @@ describe("keyboard backends — input rejection is a 400 with a uniform telemetr
 
   it("vega: prototype-chain key name → 400 + KEYBOARD_KEY_UNSUPPORTED", async () => {
     await expectInvalidInput(
-      injectVegaNamedKey("constructor"),
+      injectVegaNamedKey("amazon-test", "constructor"),
       FAILURE_CODES.KEYBOARD_KEY_UNSUPPORTED
     );
   });

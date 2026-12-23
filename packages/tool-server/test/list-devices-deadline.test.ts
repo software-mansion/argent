@@ -6,10 +6,13 @@ import {
 } from "../src/tools/devices/list-devices";
 import { EXTERNAL_PROBE_TIMEOUT_MS } from "../src/utils/external-devices";
 import {
-  VEGA_DISCOVERY_LIST_TIMEOUT_MS,
+  VEGA_DISCOVERY_PROBE_TIMEOUT_MS,
   VEGA_DISCOVERY_INFO_TIMEOUT_MS,
+  VEGA_ADB_DEVICES_TIMEOUT_MS,
+  VEGA_ADB_PROBE_TIMEOUT_MS,
 } from "../src/utils/vega-devices";
 import { VVD_PS_PROBE_TIMEOUT_MS } from "../src/utils/vega-process";
+import { VEGA_WHICH_VDA_TIMEOUT_MS } from "../src/utils/vega-bridge";
 import { ADB_DEVICES_TIMEOUT_MS, ENRICH_TIMEOUT_MS } from "../src/utils/adb";
 import { HARMONY_LIST_TIMEOUT_MS, HDC_LIST_TIMEOUT_MS } from "../src/utils/harmony-devices";
 
@@ -26,16 +29,25 @@ const MIN_MARGIN_MS = 3_000;
 
 describe("discovery timeout vs backstop invariant", () => {
   it("the Vega branch's full worst case stays comfortably under the branch deadline", () => {
-    // The recovery path runs, serially: the `device list` timeout, the recovery-gate
-    // `ps` probe, the `-d emulator-<port>` selector `ps` probe (inside runVegaDevice),
-    // and the `device info` timeout. (A *timed-out* list skips recovery, so this is the
-    // non-timeout-failure / empty-list ceiling — the true long pole.)
+    // The recovery path runs, serially: the running-VVD `ps` probe, the adb probe
+    // timeout, the `-d emulator-<port>` selector `ps` probe (inside runVegaDevice), and
+    // the `device info` timeout.
     const vegaWorstCase =
-      VEGA_DISCOVERY_LIST_TIMEOUT_MS + 2 * VVD_PS_PROBE_TIMEOUT_MS + VEGA_DISCOVERY_INFO_TIMEOUT_MS;
+      VEGA_DISCOVERY_PROBE_TIMEOUT_MS +
+      2 * VVD_PS_PROBE_TIMEOUT_MS +
+      VEGA_DISCOVERY_INFO_TIMEOUT_MS;
     expect(vegaWorstCase).toBeLessThan(BRANCH_DEADLINE_MS);
     // A real margin (not just "<"), so a slightly-slow-but-completing branch on a
     // loaded machine isn't cut off at the deadline.
     expect(BRANCH_DEADLINE_MS - vegaWorstCase).toBeGreaterThanOrEqual(MIN_MARGIN_MS);
+  });
+
+  it("the Vega adb-transport discovery, which runs alongside the VVD's, also fits", () => {
+    // Resolving the client (`vega which vda` when `adb` is absent), one `devices`
+    // call, then the concurrent per-transport probes.
+    const vegaAdbWorstCase =
+      VEGA_WHICH_VDA_TIMEOUT_MS + VEGA_ADB_DEVICES_TIMEOUT_MS + VEGA_ADB_PROBE_TIMEOUT_MS;
+    expect(BRANCH_DEADLINE_MS - vegaAdbWorstCase).toBeGreaterThanOrEqual(MIN_MARGIN_MS);
   });
 
   it("the Android branch's full worst case stays comfortably under the branch deadline", () => {

@@ -4,9 +4,9 @@ import { UnsupportedOperationError } from "../../../utils/capability";
 import { injectVegaNamedKey, injectVegaText } from "../../../utils/vega-input";
 import type { KeyboardParams, KeyboardResult } from "../types";
 
-// Input is injected over `adb` (on-device `inputd-cli`). `requires: ["adb"]` is
-// preflighted by dispatchByPlatform before the handler runs, so a missing adb
-// fails with a 424 install hint rather than a spawn ENOENT.
+// Input is injected over adb (on-device `inputd-cli`). `requires: ["vega-bridge"]`
+// is preflighted by dispatchByPlatform before the handler runs, so a host with
+// neither `adb` nor `vda` fails with a 424 install hint rather than a spawn ENOENT.
 async function runVega(device: DeviceInfo, params: KeyboardParams): Promise<KeyboardResult> {
   if (params.clear) {
     throw new UnsupportedOperationError(
@@ -19,20 +19,18 @@ async function runVega(device: DeviceInfo, params: KeyboardParams): Promise<Keyb
   // ../index.ts rejects a request carrying both `text` and `key`, so at most one
   // of these two branches runs.
   if (params.text) {
-    await injectVegaText(params.text);
+    await injectVegaText(params.udid, params.text);
     keysPressed += [...params.text].length;
   }
   if (params.key) {
     const count = params.repeat ?? 1;
-    for (let i = 0; i < count; i++) {
-      await injectVegaNamedKey(params.key);
-      keysPressed++;
-    }
+    await injectVegaNamedKey(params.udid, params.key, count);
+    keysPressed += count;
   }
   return { typed: params.text ?? params.key ?? "", keys: keysPressed };
 }
 
 export const vegaImpl: PlatformImpl<Record<string, unknown>, KeyboardParams, KeyboardResult> = {
-  requires: ["adb"],
+  requires: ["vega-bridge"],
   handler: (_services, params, device) => runVega(device, params),
 };

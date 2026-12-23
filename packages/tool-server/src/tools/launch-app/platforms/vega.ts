@@ -1,6 +1,6 @@
 import type { PlatformImpl } from "../../../utils/cross-platform-tool";
-import { vegaDevice } from "../../../utils/vega-cli";
-import { ensureAutomationToolkitEnabled } from "../../../utils/vega-automation";
+import { vegaLaunchApp } from "../../../utils/vega-apps";
+import { resolveVegaTarget } from "../../../utils/vega-target";
 import type { LaunchAppParams, LaunchAppResult, LaunchAppVegaServices } from "../types";
 
 /**
@@ -8,19 +8,15 @@ import type { LaunchAppParams, LaunchAppResult, LaunchAppVegaServices } from "..
  * the package's manifest.toml); `activity` is Android-only and ignored, and Vega
  * has no native-devtools injection, hence no services.
  *
- * The automation-toolkit enable flag is only consulted at app launch, so it is
- * set first (best-effort) for `describe` to have an introspection server.
- *
- * `adb` is declared even though only `ensureAutomationToolkitEnabled` uses it: a
- * missing install then fails fast with an install hint instead of silently
- * leaving the launched app un-introspectable, while the `.catch` still tolerates
- * non-dep hiccups (e.g. VVD console-port discovery).
+ * The launch also enables the automation toolkit, which `describe` reads. Every
+ * Vega device, the VVD included, launches over adb with the on-device `vlcm`, so
+ * the `vega` CLI is not needed here.
  */
 export const vegaImpl: PlatformImpl<LaunchAppVegaServices, LaunchAppParams, LaunchAppResult> = {
-  requires: ["vega", "adb"],
+  requires: ["vega-bridge"],
   handler: async (_services, params) => {
-    await ensureAutomationToolkitEnabled(params.udid).catch(() => {});
-    await vegaDevice(params.udid, ["launch-app", "-a", params.bundleId], { timeoutMs: 60_000 });
+    const { serial } = await resolveVegaTarget(params.udid);
+    await vegaLaunchApp(serial, params.bundleId);
     return { launched: true, bundleId: params.bundleId };
   },
 };

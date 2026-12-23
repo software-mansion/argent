@@ -74,7 +74,7 @@ const capability: ToolCapability = {
   appleRemote: { simulator: true },
   android: { emulator: true, device: true, unknown: true },
   chromium: { app: true },
-  vega: { vvd: true },
+  vega: { vvd: true, device: true },
   harmony: { device: true },
   macos: { app: true, catalyst: true },
 };
@@ -375,10 +375,12 @@ Use when you need a baseline image, visual verification, or the screen state aft
         return registerHostCapture(ctx, params, pngPath, "Apple TV");
       }
 
-      // Vega captures host-side via the Android emulator console (`adb emu`);
-      // resolving the iOS/Android-only simulator-server blueprint would throw.
+      // Vega captures over adb: the VVD through its emulator console, other Vega
+      // devices on the device. Resolving the iOS/Android-only simulator-server
+      // blueprint would throw.
       if (device.platform === "vega") {
-        const pngPath = await captureVegaScreenshotPng({ scale: params.scale });
+        await ensureDep("vega-bridge");
+        const pngPath = await captureVegaScreenshotPng(device.id, { scale: params.scale });
         return registerHostCapture(ctx, params, pngPath, "Vega (Fire TV)");
       }
 

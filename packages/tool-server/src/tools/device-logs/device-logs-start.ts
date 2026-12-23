@@ -39,7 +39,7 @@ export function createDeviceLogsStartTool(registry: Registry): ToolDefinition<Pa
   };
   return {
     id: "device-logs-start",
-    description: `Start capturing the native system log of an iOS simulator (\`log stream\`) or Android device (logcat) from now on.
+    description: `Start capturing the native system log of an iOS simulator (\`log stream\`), Android device (logcat), or Vega device (\`loggingctl log\`) from now on.
 Use when debugging native crashes, app or OS log output, or anything outside the JS console. For React Native JS logs, use \`debugger-log-registry\`.
 Returns \`{ cursor }\`: pass it as \`since\` to \`device-logs\` to read only lines logged after this point. A capture already running with the same \`grep\` keeps its lines; another \`grep\` restarts it. Stop with \`device-logs-stop\`.`,
     zodSchema,
@@ -58,6 +58,7 @@ Returns \`{ cursor }\`: pass it as \`since\` to \`device-logs\` to read only lin
       capability: deviceLogsCapability,
       ios: { ...impl, requires: ["xcrun"] },
       android: { ...impl, requires: ["adb"] },
+      vega: { ...impl, requires: ["vega-bridge"] },
     }),
   };
 }

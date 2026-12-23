@@ -319,12 +319,15 @@ describe("vega input classifications", () => {
   // Both validate before any `adb`/inputd I/O, so they throw synchronously on
   // bad input on the real typing path — no device needed to pin the code.
   it("classifies newline-bearing text as VEGA_TEXT_INVALID", async () => {
-    expectCode(await captureError(injectVegaText("line1\nline2")), FAILURE_CODES.VEGA_TEXT_INVALID);
+    expectCode(
+      await captureError(injectVegaText("amazon-test", "line1\nline2")),
+      FAILURE_CODES.VEGA_TEXT_INVALID
+    );
   });
 
   it("classifies an unknown named key as KEYBOARD_KEY_UNSUPPORTED", async () => {
     expectCode(
-      await captureError(injectVegaNamedKey("not-a-real-key")),
+      await captureError(injectVegaNamedKey("amazon-test", "not-a-real-key")),
       FAILURE_CODES.KEYBOARD_KEY_UNSUPPORTED
     );
   });

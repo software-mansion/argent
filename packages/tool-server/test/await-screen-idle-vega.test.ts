@@ -16,6 +16,16 @@ vi.mock("../src/utils/android-binary", async (importOriginal) => {
   };
 });
 
+// `vda` is the fallback client; keep it out of reach so "missing" means missing.
+vi.mock("../src/utils/vega-bridge", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../src/utils/vega-bridge")>();
+  return {
+    ...actual,
+    resolveVegaBridge: async () =>
+      adbInstalled ? { path: "/usr/bin/adb", flavor: "adb" as const } : null,
+  };
+});
+
 import { FAILURE_CODES, FailureError } from "@argent/registry";
 import { createAwaitScreenIdleTool } from "../src/tools/await-screen-idle";
 import { MultipleVegaDevicesError } from "../src/utils/vega-vvd";
@@ -33,7 +43,7 @@ describe("await-screen-idle on Vega", () => {
     fetchVegaPageSource.mockReset();
     adbInstalled = true;
     __resetDepCacheForTests();
-    __primeDepCacheForTests(["adb"]);
+    __primeDepCacheForTests(["vega-bridge"]);
   });
 
   it("settles by polling the Vega automation toolkit", async () => {
@@ -142,7 +152,7 @@ describe("await-screen-idle on Vega", () => {
     expect(fetchVegaPageSource).toHaveBeenCalledTimes(1);
   });
 
-  it("fails fast with the adb install hint when adb is missing", async () => {
+  it("fails fast with the install hint when neither adb nor vda is installed", async () => {
     __resetDepCacheForTests();
     adbInstalled = false;
     const tool = createAwaitScreenIdleTool({} as any);

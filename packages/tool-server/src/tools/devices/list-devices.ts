@@ -36,6 +36,7 @@ import {
   harmonyDeviceId,
   harmonyEmulatorId,
   macosAppIdFromBundleId,
+  vegaDeviceSerial,
 } from "../../utils/device-info";
 import { listHarmonyInstances, listHarmonyHdcTargets } from "../../utils/harmony-devices";
 import { isHarmonyEnabled } from "../../utils/harmony-flag";
@@ -49,6 +50,7 @@ import type { MacosAppKind } from "../../utils/macos-app-kind";
 import { discoverChromiumDevices, type ChromiumDevice } from "../../utils/chromium-discovery";
 import {
   listVegaDevices,
+  listVegaAdbDevices,
   filterVvdShadowsFromAndroid,
   type VegaDevice,
 } from "../../utils/vega-devices";
@@ -711,7 +713,7 @@ async function resolveVvdShadowAdbSerials<T extends { serial: string }>(
 //
 // It must sit ABOVE every branch's full worst case, or it stops being a last resort
 // and truncates branches that would have completed, dropping real devices. The long
-// pole is Vega at ~20s (6s `device list` + two serial 5s `ps` probes + 4s `device
+// pole is Vega at ~18s (two serial 5s `ps` probes + the 4s adb probe + 4s `device
 // info` on the recovery path); Android is ~11s; the two HarmonyOS branches run
 // concurrently and top out at the 8s `hdc list targets`; the external branch is
 // ~6s (0.8s liveness probe + the 5s foldable budget); iOS / AVD-list / Chromium
@@ -980,11 +982,20 @@ Use when starting a session to discover target ids. Returns { devices, notes? }.
           [],
           "chromium"
         ),
-        withDeadline(
-          listVegaDevices().catch(() => []),
-          [],
-          "vega"
-        ),
+        // The VVD (via the `vega` CLI) and Vega devices on adb transports are found
+        // concurrently, each under its own deadline, so a slow VVD never drops them.
+        Promise.all([
+          withDeadline(
+            listVegaDevices().catch(() => []),
+            [],
+            "vega"
+          ),
+          withDeadline(
+            listVegaAdbDevices().catch(() => []),
+            [],
+            "vega-adb"
+          ),
+        ]).then(([vvds, devices]) => [...vvds, ...devices]),
         harmonyEnabled
           ? withDeadline(
               listHarmonyInstances().catch(() => []),
@@ -1092,8 +1103,13 @@ Use when starting a session to discover target ids. Returns { devices, notes? }.
       const vvdShadowSerials = await resolveVvdShadowAdbSerials(androidTagged, vega);
       // An ended cloud lease that adb could not disconnect yet: no device behind it any more.
       const endedCloudSerials = endedCloudAndroidSerials(androidTagged.map((d) => d.serial));
+      // A Vega device on adb also shows up in `adb devices`: list it once, as vega.
+      const vegaAdbSerials = vega
+        .map((d) => (d.serial ? vegaDeviceSerial(d.serial) : null))
+        .filter((serial): serial is string => serial !== null);
       const shadowSerials = new Set([
         ...vvdShadowSerials,
+        ...vegaAdbSerials,
         ...externalShadows,
         ...endedCloudSerials,
       ]);
