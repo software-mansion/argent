@@ -65,8 +65,10 @@ async function recordedServer(
   const headers: Array<Record<string, unknown>> = [];
   const s = createServer((req, res) => {
     headers.push(req.headers);
-    // Every tool-server lists its tools, however old it is.
-    res.writeHead(req.url === "/tools" ? 200 : status, { "Content-Type": "application/json" });
+    // Every tool-server has this route, however old it is.
+    res.writeHead(req.url === "/registry/snapshot" ? 200 : status, {
+      "Content-Type": "application/json",
+    });
     res.end(JSON.stringify(body));
   });
   servers.push(s);

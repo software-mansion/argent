@@ -70,8 +70,8 @@ async function fakeServer(
 
 /** A tool-server older than `GET /device-usage`. */
 const oldToolServer = (req: IncomingMessage) =>
-  req.url === "/tools"
-    ? { status: 200, body: { tools: [] } }
+  req.url === "/registry/snapshot"
+    ? { status: 200, body: {} }
     : { status: 404, body: "<!DOCTYPE html>Cannot GET" };
 
 async function record(bundle: string, port: number, extra: object = {}): Promise<void> {
@@ -266,6 +266,15 @@ describe("readDeviceUsageReport", () => {
     expect((await readDeviceUsageReport()).unread).toMatchObject([
       { bundlePath: live, reason: expect.stringMatching(/^HTTP 404: /) },
     ]);
+  });
+
+  it("tells an older tool-server by routes that reset no idle timer", async () => {
+    const old = await fakeServer(oldToolServer);
+    await record("/old/tool-server.cjs", old.port);
+
+    expect((await readDeviceUsageReport()).unread).toHaveLength(1);
+    // `/tools` would keep the tool-server running for as long as a program polls.
+    expect(old.paths).toEqual(["/device-usage", "/registry/snapshot"]);
   });
 
   it("does not call another program on a stale record's port an older version", async () => {

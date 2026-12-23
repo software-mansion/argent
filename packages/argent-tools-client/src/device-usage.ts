@@ -3,7 +3,6 @@ import {
   argentHomeRefusal,
   formatToolsServerUrl,
   healthCheckHost,
-  isToolsServerHealthy,
   isToolsServerProcessAlive,
   readAllToolsServerStates,
   UnsafeArgentHomeError,
@@ -114,21 +113,23 @@ export async function fetchDeviceUsage(homeDir?: string): Promise<DeviceUsage[]>
 /** The devices, why the tool-server did not list them, or `null` when nothing listens at `url`. */
 async function readServer(
   url: string,
-  { token, pid, bundlePath, host, port }: ToolsServerState
+  { token, pid, bundlePath }: ToolsServerState
 ): Promise<DeviceUsage[] | UnreadToolServer | null> {
   const unread = (reason: string): UnreadToolServer => ({ url, pid, bundlePath, reason });
   try {
-    const res = await fetch(`${url}/device-usage`, {
+    const init = {
       headers: token ? { Authorization: `Bearer ${token}` } : {},
       signal: AbortSignal.timeout(DEVICE_USAGE_TIMEOUT_MS),
-    });
+    };
+    const res = await fetch(`${url}/device-usage`, init);
     if (!res.ok) {
       await res.body?.cancel().catch(() => {});
-      // Another program can hold a stale record's port, and answer 404 too.
-      const isOld =
-        res.status === 404 &&
-        (await isToolsServerHealthy(port, host, DEVICE_USAGE_TIMEOUT_MS, token));
-      return unread(isOld ? OLD_TOOL_SERVER_REASON : `HTTP ${res.status}`);
+      if (res.status !== 404) return unread(`HTTP ${res.status}`);
+      // Another program can hold a stale record's port, and answer 404 too. Every
+      // tool-server has this route. Unlike `/tools`, it resets no idle timer.
+      const probe = await fetch(`${url}/registry/snapshot`, init);
+      await probe.body?.cancel().catch(() => {});
+      return unread(probe.ok ? OLD_TOOL_SERVER_REASON : "HTTP 404");
     }
     const body = (await res.json()) as { devices?: unknown } | null;
     return Array.isArray(body?.devices)
