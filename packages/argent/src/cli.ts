@@ -51,6 +51,25 @@ argent v${version}
 
 Usage: argent <command> [options]
 
+Drive an app from a shell:
+  argent run list-devices                      Find a running device, or start one with boot-device
+  export ARGENT_UDID=<id>                      Replaces --udid. Set it again in each new shell
+  argent run launch-app --bundleId <id> --capture
+  argent run tap --x 0.5 --y 0.32 --capture
+  argent run type --text "hello" --capture     Tap the field first. --clear empties it, --key enter submits
+  argent run swipe --fromX 0.5 --fromY 0.8 --toX 0.5 --toY 0.3 --capture      Scrolls down
+  argent run home --capture                    Also: long-press --x --y, and back (iOS has no back button)
+
+  --capture waits until the screen settles, then prints its element tree. Skip describe after it.
+  Tap the @(x,y) that the tree shows next to an element. Do not guess points from a screenshot.
+  Read text, values, and switch states from the tree.
+  The on-screen keyboard can move or cover fields. Take the next field's point from the new tree.
+  Send steps you already know in one call:
+    argent run run-sequence --capture --steps-json '[{"tool":"tap","args":{"x":0.5,"y":0.2}},{"tool":"type","args":{"text":"hello"}}]'
+  Wait for slow content: argent run await-ui-element --condition visible --selector-json '{"text":"Done"}' --capture
+  Type credentials as {{secret:NAME}}. Leave the tool-server and the user's Metro running.
+  Guides for E2E tests, React Native, profiling, and other devices: argent run get-skill
+
 Commands:
   mcp         ${installerHelpEntry("mcp")}
   init        ${installerHelpEntry("init")}

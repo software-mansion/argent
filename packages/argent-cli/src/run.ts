@@ -8,7 +8,6 @@ import {
   containsSecretPlaceholder,
   shouldAutoDescribe,
   shouldAutoScreenshot,
-  type ToolMeta,
   type ToolsServerPaths,
   type MaterializedImage,
 } from "@argent/tools-client";
@@ -35,6 +34,7 @@ import {
 import { exitAfterFlush } from "./e2e.js";
 import { captureAfterAction } from "./run-capture.js";
 import { applyDeviceFromEnv, envDeviceField, envDeviceWhen } from "./run-device-env.js";
+import { findToolByName, toolNotFoundMessage, type NamedTool } from "./short-names.js";
 
 export interface RunCommandOptions {
   paths: ToolsServerPaths;
@@ -98,7 +98,7 @@ async function readStdin(): Promise<string> {
   });
 }
 
-function printToolHelp(meta: ToolMeta): void {
+function printToolHelp({ label, meta }: NamedTool): void {
   const description = meta.description?.trim() ?? "";
   const schema = meta.inputSchema as JsonSchema | undefined;
   // A tool with its own `args` field shows `--args` as a per-field
@@ -106,7 +106,7 @@ function printToolHelp(meta: ToolMeta): void {
   const hasOwnArgsField = schema?.properties?.args !== undefined;
   const isImageTool = meta.outputHint === "image";
   const capturesAfterAction = shouldAutoScreenshot(meta.name);
-  console.log(`argent run ${meta.name} [flags]`);
+  console.log(`argent run ${label} [flags]`);
   if (description) console.log(`\n${description}\n`);
   console.log("Flags:");
   console.log(formatSchemaUsage(withoutGlobalFlags(schema)));
@@ -247,10 +247,10 @@ export async function run(argv: string[], options: RunCommandOptions): Promise<v
   telemetryInit("cli");
   const startedAt = performance.now();
   const client = createToolsClient({ paths: options.paths, cacheToolList: true });
-  const { fetchTool, callTool, baseUrl } = client;
-  const [toolName, ...rest] = argv;
+  const { fetchTool, fetchTools, callTool, baseUrl } = client;
+  const [typedName, ...rest] = argv;
 
-  if (!toolName || toolName === "--help" || toolName === "-h") {
+  if (!typedName || typedName === "--help" || typedName === "-h") {
     console.log(`Usage: argent run <tool> [flags]
 
 Invoke a tool exposed by the argent tool-server. Run \`argent tools\` to list
@@ -258,10 +258,13 @@ available tools, or \`argent tools describe <name>\` to see one tool's flags.
 
 Examples:
   argent run list-devices
-  argent run gesture-tap --udid <UDID> --x 0.5 --y 0.5
+  argent run tap --udid <UDID> --x 0.5 --y 0.5
   argent run screenshot --udid <UDID> --out ./screen.png
   argent run run-sequence --udid <UDID> --steps-json '[{"tool":"button","args":{"button":"home"}}]'
   argent run gesture-tap --args '{"udid":"<UDID>","x":0.5,"y":0.5}'
+
+Short names: tap (gesture-tap), swipe (gesture-swipe), type (keyboard),
+long-press, home, back. A run-sequence step takes them too.
 
 Interaction tools return the result without waiting for the screen to settle.
 Pass --capture for a settled screenshot path and element tree on stderr, or
@@ -292,8 +295,8 @@ settled=false or debugger-status's not_connected.
   } catch (err) {
     if (err instanceof FlagParseException) {
       console.error(`Error: ${err.message}\n`);
-      console.error(`Run \`argent run ${toolName} --help\` to see this tool's flags.`);
-      await trackRunFailure(toolName, startedAt, {
+      console.error(`Run \`argent run ${typedName} --help\` to see this tool's flags.`);
+      await trackRunFailure(typedName, startedAt, {
         error_code: FAILURE_CODES.CLI_RUN_FLAG_PARSE_FAILED,
         failure_stage: "cli_run_split_options",
         failure_area: "cli",
@@ -305,10 +308,10 @@ settled=false or debugger-status's not_connected.
   }
   const { json, capture, outPath, argvForFlags } = cliOptions;
 
-  const meta = await fetchTool(toolName);
-  if (!meta) {
-    console.error(`Tool "${toolName}" not found. Run \`argent tools\` to list available tools.`);
-    await trackRunFailure(toolName, startedAt, {
+  const named = await findToolByName(typedName, fetchTool);
+  if (!named) {
+    console.error(toolNotFoundMessage(typedName, await fetchTools()));
+    await trackRunFailure(typedName, startedAt, {
       error_code: FAILURE_CODES.CLI_RUN_TOOL_NOT_FOUND,
       failure_stage: "cli_run_fetch_tool",
       failure_area: "cli",
@@ -317,6 +320,7 @@ settled=false or debugger-status's not_connected.
     process.exit(1);
   }
 
+  const { toolName, meta, toArgs } = named;
   const schema = meta.inputSchema as JsonSchema | undefined;
   const deviceField = envDeviceField(meta.name, schema);
 
@@ -345,7 +349,7 @@ settled=false or debugger-status's not_connected.
         )
       );
     } else {
-      printToolHelp(meta);
+      printToolHelp(named);
       console.log();
       console.error(`Error: ${summary}`);
     }
@@ -377,7 +381,7 @@ settled=false or debugger-status's not_connected.
   }
 
   if (parsed.helpRequested) {
-    printToolHelp(meta);
+    printToolHelp(named);
     return;
   }
 
@@ -457,6 +461,8 @@ settled=false or debugger-status's not_connected.
       envHint
     );
   }
+
+  payload = toArgs(payload);
 
   // Not left to the tool-server: its message would name the global `--out`, and it accepts
   // Windows-absolute paths, which are cwd-relative on POSIX.
