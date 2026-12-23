@@ -4,7 +4,9 @@ import {
   type AXForegroundAppResponse,
   type AXServiceApi,
 } from "../blueprints/ax-service";
+import type { NativeDevtoolsApi } from "../blueprints/native-devtools";
 import { isTvOsSimulator } from "./ios-devices";
+import { isRemoteTvOsSimulator } from "./sim-remote";
 import { settleWithin, sleepOrAbort } from "./timing";
 
 /**
@@ -19,12 +21,18 @@ const IN_FRONT_POLL_MS = 100;
 /** The system app: named in front for the home screen, and under a system alert there. */
 export const SYSTEM_APP = "com.apple.springboard";
 
+function isAppleTv(device: DeviceInfo): Promise<boolean> {
+  return device.platform === "ios-remote"
+    ? isRemoteTvOsSimulator(device.id)
+    : isTvOsSimulator(device.id);
+}
+
 /**
  * Start the accessibility service {@link awaitIosAppInFront} reads, so it comes
  * up while the launch arms the simulator. An Apple TV runs none.
  */
 export function startIosFrontAppReader(registry: Registry, device: DeviceInfo): void {
-  void isTvOsSimulator(device.id)
+  void isAppleTv(device)
     .then((tv) => {
       if (tv) return;
       const ref = axServiceRef(device);
@@ -90,7 +98,7 @@ export async function awaitIosAppInFront(
   if (signal?.aborted) return "unknown";
   // A cold runtime lookup can itself need `simctl list`. An Apple TV runs no AX service.
   const tv = await settleWithin(
-    isTvOsSimulator(device.id).catch(() => false),
+    isAppleTv(device).catch(() => false),
     remaining(),
     signal
   );
@@ -141,4 +149,18 @@ export async function awaitIosAppInFront(
     if (!(await sleepOrAbort(delay, signal))) return "unknown";
   }
   return last ? verdictOf(last) : "unknown";
+}
+
+/** {@link awaitIosAppInFront} for Argent Cloud, with a note for an app that no longer runs. */
+export async function awaitRemoteIosAppInFront(
+  registry: Registry,
+  device: DeviceInfo,
+  bundleId: string,
+  nativeDevtools: NativeDevtoolsApi,
+  signal?: AbortSignal
+): Promise<{ note?: string }> {
+  const verdict = await awaitIosAppInFront(registry, device, bundleId, signal);
+  if (typeof verdict === "string" || "covered" in verdict) return {};
+  const running = await nativeDevtools.isAppRunning(bundleId).catch(() => true);
+  return running ? {} : { note: `${bundleId} is not running: it stopped right after the launch.` };
 }

@@ -15,7 +15,9 @@ vi.mock("node:child_process", async () => {
     ) => {
       if (args[0] === "simctl" && args[1] === "launch") events.push("launch");
       const callback = (typeof opts === "function" ? opts : cb!) as NonNullable<typeof cb>;
-      callback(null, { stdout: "", stderr: "" });
+      const stdout =
+        args[0] === "spawn" ? JSON.stringify({ exit_code: 0, stdout: "", stderr: "" }) : "";
+      callback(null, { stdout, stderr: "" });
     },
   };
 });
@@ -23,6 +25,10 @@ vi.mock("node:child_process", async () => {
 const tvOs = vi.hoisted(() => ({ value: false }));
 vi.mock("../src/utils/ios-devices", () => ({
   isTvOsSimulator: vi.fn(async () => tvOs.value),
+}));
+vi.mock("../src/utils/sim-remote", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../src/utils/sim-remote")>()),
+  isRemoteTvOsSimulator: vi.fn(async () => tvOs.value),
 }));
 
 vi.mock("../src/blueprints/native-devtools", async (importOriginal) => ({
@@ -36,6 +42,7 @@ import { createLaunchAppTool } from "../src/tools/launch-app";
 import { createRestartAppTool } from "../src/tools/restart-app";
 import { __primeDepCacheForTests, __resetDepCacheForTests } from "../src/utils/check-deps";
 import { isTvOsSimulator } from "../src/utils/ios-devices";
+import { isRemoteTvOsSimulator } from "../src/utils/sim-remote";
 
 const UDID = "AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA";
 const APP = "com.example.portrait";
@@ -44,10 +51,11 @@ const PREVIOUS = "com.example.landscape";
 /** The bundle ids the ax-service names as in front, one per read; the last one repeats. */
 let fronts: string[];
 let axUnavailable: boolean;
+let alertVisible: boolean;
 const foregroundApp = vi.fn(async () => {
   const bundleId = fronts.length > 1 ? fronts.shift()! : fronts[0]!;
   events.push(`front ${bundleId}`);
-  return { alertVisible: false, bundleId };
+  return { alertVisible, bundleId };
 });
 
 const registry = {
@@ -61,45 +69,59 @@ const registry = {
   }),
 } as unknown as Registry;
 
-const tools = [
+const isAppRunning = vi.fn(async () => true);
+
+const LOCAL = { host: "an iOS simulator", udid: UDID, services: {} };
+const CLOUD = {
+  host: "an Argent Cloud iOS simulator",
+  udid: `remote:${UDID}`,
+  services: { nativeDevtools: { isAppRunning } },
+};
+
+const toolsOn = ({ host, udid, services }: typeof LOCAL | typeof CLOUD) => [
   {
     name: "launch-app",
+    host,
     run: (signal?: AbortSignal) =>
       createLaunchAppTool(registry).execute!(
-        {},
-        { udid: UDID, bundleId: APP },
+        services,
+        { udid, bundleId: APP },
         { artifacts: new ArtifactStore(), signal }
       ),
     ok: { launched: true, bundleId: APP },
   },
   {
     name: "restart-app",
+    host,
     run: (signal?: AbortSignal) =>
       createRestartAppTool(registry).execute!(
-        {},
-        { udid: UDID, bundleId: APP },
+        services,
+        { udid, bundleId: APP },
         { artifacts: new ArtifactStore(), signal }
       ),
     ok: { restarted: true, bundleId: APP },
   },
-] as const;
+];
 
 beforeEach(() => {
   events.length = 0;
   fronts = [APP];
   axUnavailable = false;
+  alertVisible = false;
   tvOs.value = false;
   vi.mocked(isTvOsSimulator).mockImplementation(async () => tvOs.value);
+  vi.mocked(isRemoteTvOsSimulator).mockImplementation(async () => tvOs.value);
   foregroundApp.mockClear();
+  isAppRunning.mockReset().mockResolvedValue(true);
   __resetDepCacheForTests();
-  __primeDepCacheForTests(["xcrun"]);
+  __primeDepCacheForTests(["xcrun", "sim-remote"]);
 });
 
 afterEach(() => {
   vi.useRealTimers();
 });
 
-describe.each(tools)("$name on an iOS simulator", ({ run, ok }) => {
+describe.each([...toolsOn(LOCAL), ...toolsOn(CLOUD)])("$name on $host", ({ run, ok }) => {
   it("answers once the accessibility service names the started app in front", async () => {
     // The service still resolves the app that was in front for a while after
     // `simctl launch` returns; what is read then (the orientation captures and
@@ -116,10 +138,13 @@ describe.each(tools)("$name on an iOS simulator", ({ run, ok }) => {
     ]);
   });
 
-  it("starts the accessibility service before the launch", async () => {
+  it("does not wait out a system alert over the started app", async () => {
+    fronts = [PREVIOUS, APP];
+    alertVisible = true;
+
     await expect(run()).resolves.toEqual(ok);
 
-    expect(events.indexOf("ax")).toBeLessThan(events.indexOf("launch"));
+    expect(events.at(-1)).toBe(`front ${APP}`);
   });
 
   it("stops waiting after 5 s for an app that never comes to the front", async () => {
@@ -149,6 +174,7 @@ describe.each(tools)("$name on an iOS simulator", ({ run, ok }) => {
     async (end) => {
       vi.useFakeTimers();
       vi.mocked(isTvOsSimulator).mockImplementation(() => new Promise<boolean>(() => {}));
+      vi.mocked(isRemoteTvOsSimulator).mockImplementation(() => new Promise<boolean>(() => {}));
       const controller = new AbortController();
       let settled = false;
       const result = run(controller.signal).finally(() => (settled = true));
@@ -168,5 +194,35 @@ describe.each(tools)("$name on an iOS simulator", ({ run, ok }) => {
     await expect(run()).resolves.toEqual(ok);
 
     expect(events).not.toContain("ax");
+  });
+
+  it("starts the accessibility service before the launch", async () => {
+    await expect(run()).resolves.toEqual(ok);
+
+    expect(events.indexOf("ax")).toBeLessThan(events.indexOf("launch"));
+  });
+});
+
+describe.each(toolsOn(CLOUD))("$name on $host", ({ run, ok }) => {
+  it("adds a note when the app no longer runs", async () => {
+    vi.useFakeTimers();
+    fronts = [PREVIOUS];
+    isAppRunning.mockResolvedValue(false);
+    const result = run();
+
+    await vi.advanceTimersByTimeAsync(5_100);
+
+    await expect(result).resolves.toEqual({
+      ...ok,
+      note: `${APP} is not running: it stopped right after the launch.`,
+    });
+  });
+
+  it("does not ask if the app runs when it comes to the front", async () => {
+    fronts = [PREVIOUS, APP];
+
+    await expect(run()).resolves.toEqual(ok);
+
+    expect(isAppRunning).not.toHaveBeenCalled();
   });
 });

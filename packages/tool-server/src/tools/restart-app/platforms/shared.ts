@@ -3,8 +3,11 @@ import {
   FailureError,
   subprocessFailureMetadata,
   type DeviceInfo,
+  type InvokeToolOptions,
+  type Registry,
 } from "@argent/registry";
 import { precheckNativeDevtools } from "../../../blueprints/native-devtools";
+import { awaitRemoteIosAppInFront, startIosFrontAppReader } from "../../../utils/ios-front-app";
 import { enableAppAccessibilityBeforeLaunch } from "../../../utils/ios-host";
 import { SIM_REMOTE_TIMEOUT_MS, simRemoteExecError } from "../../../utils/sim-remote";
 import {
@@ -14,13 +17,15 @@ import {
 } from "../../../utils/simctl-backend";
 import type { RestartAppIosServices, RestartAppParams, RestartAppResult } from "../types";
 
-export function buildIosRestartHandler(backend: SimctlBackend) {
+export function buildIosRestartHandler(registry: Registry, backend: SimctlBackend) {
   return async (
     services: RestartAppIosServices,
     params: RestartAppParams,
-    device: DeviceInfo
+    device: DeviceInfo,
+    options?: InvokeToolOptions
   ): Promise<RestartAppResult> => {
     const { udid, bundleId } = params;
+    startIosFrontAppReader(registry, device);
     const blocked = await precheckNativeDevtools(services.nativeDevtools, udid);
     if (blocked) return blocked;
     // Alongside the terminate below: the launch needs both done, neither needs the other.
@@ -68,6 +73,13 @@ export function buildIosRestartHandler(backend: SimctlBackend) {
         { cause: err instanceof Error ? err : new Error(String(err)) }
       );
     }
-    return { restarted: true, bundleId };
+    const front = await awaitRemoteIosAppInFront(
+      registry,
+      device,
+      bundleId,
+      services.nativeDevtools,
+      options?.signal
+    );
+    return { restarted: true, bundleId, ...front };
   };
 }

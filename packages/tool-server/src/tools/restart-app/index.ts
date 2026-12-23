@@ -15,7 +15,7 @@ import type {
 } from "./types";
 import { makeIosImpl } from "./platforms/ios";
 import { iosDeviceImpl } from "./platforms/ios-device";
-import { iosRemoteImpl } from "./platforms/ios-remote";
+import { makeIosRemoteImpl } from "./platforms/ios-remote";
 import { androidImpl } from "./platforms/android";
 import { vegaImpl } from "./platforms/vega";
 import { harmonyImpl } from "./platforms/harmony";
@@ -110,7 +110,7 @@ Use when you need a clean in-memory app state without reinstalling. Returns { re
         capability,
         ios: forgettingUiOrientation(makeIosImpl(registry)),
         iosDevice: iosDeviceImpl,
-        iosRemote: forgettingUiOrientation(iosRemoteImpl),
+        iosRemote: forgettingUiOrientation(makeIosRemoteImpl(registry)),
         android: androidImpl,
         vega: vegaImpl,
         harmony: harmonyImpl,

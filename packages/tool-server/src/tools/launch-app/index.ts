@@ -16,7 +16,7 @@ import type {
 } from "./types";
 import { makeIosImpl } from "./platforms/ios";
 import { iosDeviceImpl } from "./platforms/ios-device";
-import { iosRemoteImpl } from "./platforms/ios-remote";
+import { makeIosRemoteImpl } from "./platforms/ios-remote";
 import { androidImpl } from "./platforms/android";
 import { chromiumImpl, type LaunchAppChromiumServices } from "./platforms/chromium";
 import { vegaImpl } from "./platforms/vega";
@@ -121,7 +121,7 @@ Common Android packages: com.android.settings, com.android.chrome, com.google.an
         capability,
         ios: forgettingUiOrientation(makeIosImpl(registry)),
         iosDevice: iosDeviceImpl,
-        iosRemote: forgettingUiOrientation(iosRemoteImpl),
+        iosRemote: forgettingUiOrientation(makeIosRemoteImpl(registry)),
         android: androidImpl,
         chromium: chromiumImpl,
         vega: vegaImpl,
