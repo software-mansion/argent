@@ -85,7 +85,12 @@ import {
   harmonyDeviceId,
   harmonyEmulatorId,
 } from "../../utils/device-info";
-import { claimPickedDevice, heldByAnotherSession } from "../../utils/device-claims";
+import {
+  claimKey,
+  claimPickedDevice,
+  deviceClaims,
+  heldByAnotherSession,
+} from "../../utils/device-claims";
 import {
   externalClaimForNativeId,
   isExternalId,
@@ -199,7 +204,11 @@ async function claimChromiumBooted(
 ): Promise<ElectronBootResult> {
   try {
     await claimBooted(ctx?.session, result);
-    if (ctx?.signal?.aborted) throw abortedBootError(label);
+    if (ctx?.signal?.aborted) {
+      // Left to idle out, the claim would fail another session's boot on this port.
+      if (ctx.session) deviceClaims.release(ctx.session, claimKey(result.id), { keepHeld: true });
+      throw abortedBootError(label);
+    }
     return result;
   } catch (err) {
     await stopBootedAndWait(result);

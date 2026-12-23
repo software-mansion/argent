@@ -211,6 +211,8 @@ describe("boot-device browser", () => {
             );
             expect(await isLoopbackPortAnswering(port)).toBe(false);
             expect(untrackMock.mock.calls).toEqual([[port]]);
+            // Its session claimed the device before it saw the cancel.
+            expect(deviceClaims.isClaimed(`chromium-cdp-${port}`)).toBe(false);
           } finally {
             restore();
           }
@@ -235,7 +237,7 @@ describe("boot-device browser", () => {
             controller.abort();
             release();
             await vi.waitFor(async () => expect(await isLoopbackPortAnswering(port)).toBe(false));
-            deviceClaims.release("mine");
+            // Another session's: the cancelled call left no claim on the port.
             await tool.execute!({}, params, { session: "theirs" } as ToolContext);
             events.push("replaced");
 
