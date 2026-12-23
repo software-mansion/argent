@@ -62,8 +62,10 @@ export function makeIosImpl(
       let note: string | undefined;
       if (params.url !== undefined) {
         // The URL launch stops the app itself, after its checks pass. With launch
-        // arguments only the launch helper runs, and `stop` makes it stop the app.
+        // arguments only the launch helper runs, and `stop` makes the launch stop the app.
         const opened = await launchIosSimulatorAppWithUrl({
+          registry,
+          device,
           udid: params.udid,
           bundleId: params.bundleId,
           url: params.url,
@@ -72,6 +74,7 @@ export function makeIosImpl(
           launchArgs: params.launchArgs,
           launchEnv,
           errorCode: FAILURE_CODES.IOS_LAUNCH_SIMCTL_FAILED,
+          signal: options?.signal,
         });
         note = await assertIosUrlLaunchInFront(
           registry,

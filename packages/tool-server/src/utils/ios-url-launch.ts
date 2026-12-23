@@ -10,11 +10,17 @@ import {
   type Registry,
 } from "@argent/registry";
 import type { AXForegroundAppResponse } from "../blueprints/ax-service";
-import { awaitIosAppInFront, SYSTEM_APP, type IosFrontHold } from "./ios-front-app";
+import {
+  awaitIosAppInFront,
+  isSystemApp,
+  stopTvAppLeavingFront,
+  type IosFrontHold,
+} from "./ios-front-app";
 import { localIosHost, runningAppPid } from "./ios-host";
 import { InvalidToolInputError } from "./capability";
 import { XcodeFirstLaunchPendingError } from "./dependency-errors";
 import { simctlArgsForUdid } from "./ios-device-sets";
+import { isTvOsSimulator } from "./ios-devices";
 import { SIMCTL_KILL_SIGNAL } from "./simctl-config";
 import { armSimulator } from "./simulator-watcher";
 import { appEnvFromSimctlEnv, launchWithHelper } from "./ios-launch-helper";
@@ -53,6 +59,8 @@ export interface IosUrlOpened {
 }
 
 export interface IosSimulatorUrlLaunch {
+  registry: Registry;
+  device: DeviceInfo;
   udid: string;
   bundleId: string;
   /**
@@ -70,6 +78,7 @@ export interface IosSimulatorUrlLaunch {
   launchEnv: NodeJS.ProcessEnv;
   /** The code a failed open reports under. */
   errorCode: FailureCode;
+  signal?: AbortSignal;
 }
 
 /**
@@ -94,6 +103,11 @@ export interface IosSimulatorUrlLaunch {
  * arguments, so a call with them fails there instead of starting the app
  * without them.
  *
+ * On an Apple TV, an app that dies in front makes the system open the home
+ * screen, and the helper opens the app right after its own stop: when that
+ * open comes first, the home screen ends up in front of the app. There the app
+ * is stopped first, and opened once another app is named in front.
+ *
  * Returns how the URL reached the app, for {@link assertIosUrlLaunchInFront}.
  */
 export async function launchIosSimulatorAppWithUrl(
@@ -107,29 +121,45 @@ export async function launchIosSimulatorAppWithUrl(
     await armSimulator(udid);
   };
   let prepared: Promise<void> | undefined;
+  let stopped = false;
   if (isWebScheme(scheme)) {
     // Else a link for an app that is not installed waits for it and blames the domain.
     await appBundlePath(udid, bundleId, launch.errorCode);
   } else {
     await assertAppDeclaresScheme(udid, bundleId, scheme, launch.errorCode);
     await (prepared = prepare());
+    if (launch.stop && (await isTvOsSimulator(udid).catch(() => false))) {
+      const { stop } = launch;
+      await stopTvAppLeavingFront(launch.registry, launch.device, bundleId, stop, launch.signal);
+      stopped = true;
+    }
     const launched = await launchWithHelper({
       udid,
       bundleId,
       url,
-      terminate: launch.stop !== undefined,
+      terminate: launch.stop !== undefined && !stopped,
       launchArgs: launch.launchArgs,
       appEnv: appEnvFromSimctlEnv(launch.launchEnv),
       errorCode: launch.errorCode,
     });
     if (launched === true) return { byHelper: true };
     if (launch.launchArgs?.length) {
-      throw new InvalidToolInputError(
+      const why =
         "Launch arguments and a `url` cannot be combined on this simulator: the launch helper " +
-          "cannot be used, and the fallback passes no arguments. Nothing was stopped or " +
-          `launched. Drop the launch arguments or the \`url\`. ${launched}`,
-        { failure_stage: "ios_launch_url_fallback_with_args" }
-      );
+        "cannot be used, and the fallback passes no arguments.";
+      const fix = `Drop the launch arguments or the \`url\`. ${launched}`;
+      // A refusal must come before the app is stopped.
+      if (stopped) {
+        throw new FailureError(`${why} ${bundleId} was stopped and not launched. ${fix}`, {
+          error_code: launch.errorCode,
+          failure_stage: "ios_launch_url_fallback_with_args_after_stop",
+          failure_area: "tool_server",
+          error_kind: "validation",
+        });
+      }
+      throw new InvalidToolInputError(`${why} Nothing was stopped or launched. ${fix}`, {
+        failure_stage: "ios_launch_url_fallback_with_args",
+      });
     }
     await simctl(udid, [
       "spawn",
@@ -155,7 +185,7 @@ export async function launchIosSimulatorAppWithUrl(
       );
     });
   }
-  await launch.stop?.();
+  if (!stopped) await launch.stop?.();
   const [, appsBefore] = await Promise.all([
     prepared ?? prepare(),
     launch.stop ? undefined : localIosHost.listRunningBundleIds(udid).catch(() => undefined),
@@ -260,9 +290,9 @@ async function assertAppDeclaresScheme(
  * routed the URL to an app that may have been in front before it
  * (`opened.ranBefore`), no other app may come forward while the system could
  * still bring one. When the home screen or no app is in front at the end, or
- * the accessibility service gives no answer (an Apple TV runs none, and a busy
- * one can miss the wait), the app's process tells a crash from an app left in
- * the background. A system alert over the app cannot tell the app's own prompt
+ * the app in front cannot be read (a busy reader can miss the wait), the app's
+ * process tells a crash from an app left in the background. An Apple TV names
+ * no system alert. A system alert over the app cannot tell the app's own prompt
  * from one that asks to open the link in another app, so a running app under
  * one passes with the returned note.
  *
@@ -295,14 +325,15 @@ export async function assertIosUrlLaunchInFront(
     bundleId,
     signal,
     URL_IN_FRONT_TIMEOUT_MS,
-    hold
+    hold,
+    true
   );
   if (verdict === "in-front" || signal?.aborted) return undefined;
   const byHelper = opened?.byHelper ?? false;
   const front =
     verdict === "unknown" ? undefined : "other" in verdict ? verdict.other : verdict.covered;
   // Another app in front says enough; the home screen or no app does not.
-  const otherApp = front?.bundleId !== undefined && front.bundleId !== SYSTEM_APP;
+  const otherApp = front?.bundleId !== undefined && !isSystemApp(front.bundleId);
   if (typeof verdict === "object" && "other" in verdict && otherApp) {
     const gone =
       stopped && (await runningAppPid(device.id, bundleId).catch(() => undefined)) === null;
@@ -337,7 +368,7 @@ function frontText(bundleId: string, front: AXForegroundAppResponse): string {
   const app =
     front.bundleId === bundleId
       ? "a system alert is showing over it"
-      : front.bundleId === SYSTEM_APP
+      : isSystemApp(front.bundleId)
         ? "the home screen is in front"
         : front.bundleId
           ? `${front.bundleId} is in front`

@@ -80,6 +80,7 @@ import { createRestartAppTool } from "../src/tools/restart-app";
 import { InvalidToolInputError } from "../src/utils/capability";
 import { __primeDepCacheForTests, __resetDepCacheForTests } from "../src/utils/check-deps";
 import { rememberDeviceSet } from "../src/utils/ios-device-sets";
+import { isTvOsSimulator } from "../src/utils/ios-devices";
 import { awaitIosAppInFront } from "../src/utils/ios-front-app";
 import { __resetLaunchHelperForTests, appEnvFromSimctlEnv } from "../src/utils/ios-launch-helper";
 import { __resetTypedSecretsForTesting, typedSecrets } from "../src/utils/typed-secrets";
@@ -741,6 +742,97 @@ describe("url on an iOS simulator with the launch helper", () => {
     expect(err.message).not.toContain(URL);
     expect(helperCalls()).toHaveLength(1);
     expect(simctlSteps().map(([verb]) => verb)).toEqual(["get_app_container"]);
+  });
+
+  describe("on an Apple TV", () => {
+    const HOME = "com.apple.HeadBoard";
+
+    /**
+     * A registry whose TV focus reader names each of `fronts` in turn, then the
+     * last one, and logs each read among the device commands.
+     */
+    function tvRegistry(...fronts: Array<string | undefined>) {
+      const tv = {
+        describe: async () => {
+          const bundleId = fronts.length > 1 ? fronts.shift() : fronts[0];
+          exec.calls.push({ cmd: "front", args: [String(bundleId)] });
+          return { bundleId, focused: null, focusable: [] };
+        },
+      };
+      return {
+        resolveService: vi.fn(async (urn: string) =>
+          urn.startsWith("TvControl:") ? tv : nativeApi
+        ),
+      } as any;
+    }
+
+    /** The terminate, the front reads, and the helper run, in order. */
+    function steps(): string[] {
+      return exec.calls.flatMap(({ cmd, args }) =>
+        cmd === HELPER
+          ? ["helper"]
+          : cmd === "front"
+            ? [`front ${args[0]}`]
+            : cmd === "xcrun" && args.includes("terminate")
+              ? ["terminate"]
+              : []
+      );
+    }
+
+    beforeEach(() => {
+      vi.mocked(isTvOsSimulator).mockResolvedValue(true);
+      return () => vi.mocked(isTvOsSimulator).mockResolvedValue(false);
+    });
+
+    // An app that dies in front makes tvOS open the home screen. A helper that
+    // stops and opens the app in one call can open it first, behind the home screen.
+    it("restart-app stops the app and launches it once the home screen is in front", async () => {
+      withHelper();
+      const registry = tvRegistry(BUNDLE_ID, undefined, "com.apple.PineBoard", HOME);
+
+      await createRestartAppTool(registry).execute!(
+        {},
+        { udid: SIM, bundleId: BUNDLE_ID, url: URL, launchArgs: ["-Flag"] }
+      );
+
+      expect(steps()).toEqual([
+        "terminate",
+        `front ${BUNDLE_ID}`,
+        "front undefined",
+        "front com.apple.PineBoard",
+        `front ${HOME}`,
+        "helper",
+      ]);
+      expect(helperCalls()[0]).not.toContain("--terminate");
+      expect(helperCalls()[0]?.slice(-2)).toEqual(["--", "-Flag"]);
+    });
+
+    it("launch-app gives the URL to the running app without stopping it", async () => {
+      withHelper();
+
+      await createLaunchAppTool(tvRegistry(BUNDLE_ID)).execute!(
+        {},
+        { udid: SIM, bundleId: BUNDLE_ID, url: URL }
+      );
+
+      expect(steps()).toEqual(["helper"]);
+      expect(helperCalls()[0]).not.toContain("--terminate");
+    });
+
+    it("says the app was stopped when launch arguments cannot go through the fallback", async () => {
+      withHelper(() => helperExit(6));
+
+      const err = await failure(
+        createRestartAppTool(tvRegistry(HOME)).execute!(
+          {},
+          { udid: SIM, bundleId: BUNDLE_ID, url: URL, launchArgs: ["-Flag"] }
+        )
+      );
+
+      expect(err).not.toBeInstanceOf(InvalidToolInputError);
+      expect(err.message).toContain(`${BUNDLE_ID} was stopped and not launched.`);
+      expect(steps()).toEqual(["terminate", `front ${HOME}`, "helper"]);
+    });
   });
 
   it("says the app may have exited at start when the helper gave it the URL and it is gone", async () => {

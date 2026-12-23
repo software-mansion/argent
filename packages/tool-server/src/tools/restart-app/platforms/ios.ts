@@ -60,6 +60,8 @@ export function makeIosImpl(
       let note: string | undefined;
       if (params.url !== undefined) {
         const opened = await launchIosSimulatorAppWithUrl({
+          registry,
+          device,
           udid,
           bundleId,
           url: params.url,
@@ -68,6 +70,7 @@ export function makeIosImpl(
           launchArgs: params.launchArgs,
           launchEnv,
           errorCode: FAILURE_CODES.IOS_RESTART_LAUNCH_FAILED,
+          signal: options?.signal,
         });
         note = await assertIosUrlLaunchInFront(
           registry,

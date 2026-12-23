@@ -277,15 +277,17 @@ The Argent launch helper sends custom links directly to the app without an “Op
 
 - If the helper is missing or incompatible with Xcode or macOS, Argent uses `simctl openurl`. Argent saves a scheme approval on the simulator. The approval suppresses future prompts for that scheme, but another app can still handle the link.
 - For HTTP and HTTPS links, the system always selects the app. The app must have an association with the domain.
-- If the system must open the link, omit `launchArgs`. Otherwise, Argent rejects the call before it stops the app.
+- If the system must open the link, omit `launchArgs`. Otherwise, Argent rejects the call before it stops the app. On tvOS, Argent stops the app first, so the call fails after the app has stopped.
 
 If the helper fails during launch or reaches its 30-second timeout, Argent does not retry. Check the app before you retry because the helper may already have stopped or started it.
 
-On iOS, Argent waits up to 15 seconds for the app to come to the foreground. When the system routes a link to a running app, Argent checks for 2 seconds whether another app opens. This check can extend to 6 seconds if another app starts. Check the destination screen even if the app stays in the foreground.
+On a tvOS simulator, when Argent stops the app first (`restart-app`, or `launch-app` with `launchArgs`), it waits up to 5 seconds for the app to leave the foreground before it opens the app with the link. Otherwise the home screen can come up over the restarted app.
+
+Argent waits up to 15 seconds for the app to come to the foreground. When the system routes a link to a running app, Argent checks for 2 seconds whether another app opens. This check can extend to 6 seconds if another app starts. Check the destination screen even if the app stays in the foreground.
 
 - The tool fails if another app or the home screen stays in front, or if no app comes to the foreground. The error indicates if the app stopped and did not restart.
 - If a system alert covers the running app, the tool returns a `note`. Use `describe` to check whether the alert asks to open the link in another app. If the app is no longer running, the tool fails.
-- If Argent cannot read the foreground app, as on tvOS, the check fails only if the app is not running.
+- If Argent cannot read the foreground app, the check fails only if the app is not running. On tvOS, Argent reads the foreground app but cannot see system alerts.
 
 **Android**
 
