@@ -8,6 +8,7 @@ import {
   IOS_REMOTE_AUDIO_SESSION_NAMESPACE,
   iosRemoteAudioSessionBlueprint,
 } from "../src/blueprints/ios-remote-audio-session";
+import { remoteMachineBlueprint } from "../src/blueprints/remote-machine";
 import { createStopAllSimulatorServersTool } from "../src/tools/simulator/stop-all-simulator-servers";
 import { InvalidToolInputError } from "../src/utils/capability";
 import { proxyStop, simctlSpawn } from "../src/utils/sim-remote";
@@ -76,6 +77,7 @@ function startFeeder(port: number, token: string): void {
 }
 
 vi.mock("../src/utils/sim-remote", () => ({
+  watchMachine: vi.fn(async () => ({ ended: new Promise<void>(() => {}), stop: () => {} })),
   proxyStart: vi.fn(async () => {}),
   proxyStop: vi.fn(async () => {}),
   injectDylib: vi.fn(async () => {}),
@@ -209,6 +211,7 @@ describe("remote audio feeder link", () => {
 
   it("is disconnected by stop-all-simulator-servers scoped to its device", async () => {
     const registry = new Registry();
+    registry.registerBlueprint(remoteMachineBlueprint);
     registry.registerBlueprint(iosRemoteAudioSessionBlueprint);
     const urn = `${IOS_REMOTE_AUDIO_SESSION_NAMESPACE}:${UDID}`;
     await tone(await registry.resolveService<RemoteAudioSession>(urn));

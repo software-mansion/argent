@@ -38,6 +38,7 @@ import {
   type IosNetworkRecordStore,
   type IosNetworkRecords,
 } from "./ios-network-records";
+import { remoteMachineDependency } from "./remote-machine";
 
 // Re-exported for native-devtools-env.test.ts, which imports them from here.
 export { buildDyldInsertLibraries, withdrawDyldInsertLibraries };
@@ -820,6 +821,8 @@ export const nativeDevtoolsBlueprint: ServiceBlueprint<NativeDevtoolsApi, Device
   getURN(device: DeviceInfo) {
     return nativeDevtoolsRef(device).urn;
   },
+
+  getDependencies: remoteMachineDependency,
 
   async factory(_deps, _payload, options, signal) {
     const opts = options as unknown as NativeDevtoolsFactoryOptions | undefined;

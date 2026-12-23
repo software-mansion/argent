@@ -15,6 +15,7 @@ import { clearActiveScreenRecording } from "../utils/screen-recording-reminder";
 import { recordReapedSession } from "../utils/reaped-sessions";
 import { parseMacosAppBundleId, stripRemotePrefix } from "../utils/device-info";
 import { macosAppBlueprint } from "./macos-app";
+import { remoteMachineDependency } from "./remote-machine";
 
 // Session for the `screen-recording-*` tools, one shape for every platform.
 // Local iOS/Android captures pace simulator-server's MJPEG stream into an
@@ -255,7 +256,9 @@ export const screenRecordingSessionBlueprint: ServiceBlueprint<
   // URN's payload: the device id.
   getDependencies(context: DeviceInfo | string): Record<string, string> {
     const deviceId = typeof context === "string" ? context : context.id;
-    return parseMacosAppBundleId(deviceId) ? { macosApp: macosAppBlueprint.getURN(deviceId) } : {};
+    return parseMacosAppBundleId(deviceId)
+      ? { macosApp: macosAppBlueprint.getURN(deviceId) }
+      : remoteMachineDependency(deviceId);
   },
 
   async factory(_deps, _payload, options) {

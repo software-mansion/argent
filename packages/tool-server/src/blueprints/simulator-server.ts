@@ -43,6 +43,7 @@ import {
   reapAndroidScreenSharingAgent,
   trackAgentReap,
 } from "../utils/android-agent-reap";
+import { remoteMachineDependency } from "./remote-machine";
 
 export const SIMULATOR_SERVER_NAMESPACE = "SimulatorServer";
 
@@ -652,6 +653,7 @@ export const simulatorServerBlueprint: ServiceBlueprint<SimulatorServerApi, Devi
   getURN(device: DeviceInfo) {
     return `${SIMULATOR_SERVER_NAMESPACE}:${device.id}`;
   },
+  getDependencies: remoteMachineDependency,
   /**
    * A wedged simulator-server (sim un-booted, native server crashed) can keep its
    * process alive while no longer listening, so it never emits `exit`, the

@@ -17,6 +17,7 @@ import {
 import { assertExternalCapability } from "../utils/external-devices";
 import { pickIosHost, type IosEndpoint } from "../utils/ios-host";
 import { axServiceSocketPath } from "../utils/socket-tag";
+import { remoteMachineDependency } from "./remote-machine";
 import { asUiOrientation, type UiOrientation } from "../tools/describe/contract";
 
 // Moved to ../utils/ax-prefs; re-exported so existing import paths keep working.
@@ -512,6 +513,8 @@ export const axServiceBlueprint: ServiceBlueprint<AXServiceApi, DeviceInfo> = {
   getURN(device: DeviceInfo) {
     return `${AX_SERVICE_NAMESPACE}:${device.id}`;
   },
+
+  getDependencies: remoteMachineDependency,
 
   async factory(_deps, _payload, options) {
     const opts = options as unknown as AxServiceFactoryOptions | undefined;
