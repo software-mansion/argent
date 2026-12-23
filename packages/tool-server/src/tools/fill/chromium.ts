@@ -1,6 +1,7 @@
 import type { DeviceInfo, Registry } from "@argent/registry";
 import { FAILURE_CODES, FailureError, getFailureSignal } from "@argent/registry";
 import { chromiumCdpRef, type ChromiumCdpApi } from "../../blueprints/chromium-cdp";
+import { fillDialog } from "../../utils/chromium-dialog";
 import {
   noFocusedFieldError,
   notVerifiedError,
@@ -270,6 +271,7 @@ export async function fillChromium(
       }),
     () => pageNotAnsweringError("fill_chromium_connect", PAGE_ANSWER_TIMEOUT_MS)
   );
+  if (fillDialog(api, text)) return { verified: true };
   await withTimeoutError(
     () => api.cdp.send("Runtime.evaluate", { expression: "0" }, PAGE_ANSWER_TIMEOUT_MS),
     () => pageNotAnsweringError("fill_chromium_page_blocked", PAGE_ANSWER_TIMEOUT_MS)

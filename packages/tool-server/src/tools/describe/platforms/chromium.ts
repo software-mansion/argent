@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { FAILURE_CODES, FailureError, getFailureSignal } from "@argent/registry";
 import type { ChromiumCdpApi } from "../../../blueprints/chromium-cdp";
+import { dialogTree } from "../../../utils/chromium-dialog";
 import type { CDPClient } from "../../../utils/debugger/cdp-client";
 import type { DescribeNode, DescribeTreeData } from "../contract";
 
@@ -3736,8 +3737,17 @@ export async function describeChromium(
   api: ChromiumCdpApi,
   limits: ChromiumWalkLimits = DEFAULT_WALK_LIMITS
 ): Promise<DescribeTreeData> {
-  await api.refreshViewport();
-  return evaluateDescribeDom(api.cdp, limits);
+  const dialog = api.dialogs?.current();
+  if (dialog) return dialogTree(dialog);
+  try {
+    await api.refreshViewport();
+    return await evaluateDescribeDom(api.cdp, limits);
+  } catch (err) {
+    // A dialog that opened during the read stopped it.
+    const opened = api.dialogs?.current();
+    if (opened) return dialogTree(opened);
+    throw err;
+  }
 }
 
 // The page script, compiled once per page. The page keeps it as a function that the

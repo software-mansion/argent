@@ -205,6 +205,7 @@ export type AdaptiveScreenshotReason =
   | "opaque-visual-surface"
   | "occluded-overlay"
   | "unlabeled-controls"
+  | "page-blocked"
   | "rich-tree";
 
 export interface AdaptiveScreenshotInput {
@@ -507,6 +508,10 @@ function hasDegradedHint(hint: unknown): boolean {
 export function evaluateAdaptiveScreenshot(
   input: AdaptiveScreenshotInput
 ): AdaptiveScreenshotDecision {
+  // A JavaScript dialog blocks the Chromium page: a screenshot of it only fails.
+  if ((input.describeResult as { source?: unknown } | null | undefined)?.source === "cdp-dialog") {
+    return { capture: false, reason: "page-blocked" };
+  }
   if (input.alwaysFlag) return { capture: true, reason: "always-flag" };
   const canonical = normalizeToolName(input.toolName);
   if (isVisualActionTool(canonical, input.args)) {

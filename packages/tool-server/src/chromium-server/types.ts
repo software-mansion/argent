@@ -6,6 +6,7 @@
 
 import type { TypedEventEmitter } from "@argent/registry";
 import type { CDPClient } from "../utils/debugger/cdp-client";
+import type { ChromiumDialogs } from "./dialogs";
 import type { TabsManager } from "./tabs";
 import type { NetworkManager } from "./network";
 
@@ -162,6 +163,8 @@ export interface ChromiumServer {
   /** The active tab is the one `cdp` (and every page-scoped tool) is connected
    * to; switching re-points `cdp` in place. */
   readonly tabs: TabsManager;
+  /** Undefined when the browser endpoint is not available, so dialogs go unseen. */
+  readonly dialogs?: ChromiumDialogs;
   /** Passive CDP request recording for the active page, capped ring buffer. */
   readonly network: NetworkManager;
   readonly events: TypedEventEmitter<ServerEvents>;

@@ -246,6 +246,7 @@ const FOCUS_REPORTING_SOURCES: ReadonlySet<DescribeSource> = new Set([
   "native-devtools",
   "android-devtools",
   "cdp-dom",
+  "cdp-dialog",
   "macos-devtools",
   "macos-fallback",
 ]);
@@ -1841,7 +1842,9 @@ async function waitForCondition(
       }
       lastReadTrusted = !blind;
       fallbackHint =
-        blind && step.condition === "hidden" && data.source === "macos-fallback"
+        blind &&
+        step.condition === "hidden" &&
+        (data.source === "macos-fallback" || data.source === "cdp-dialog")
           ? data.hint
           : undefined;
       if (

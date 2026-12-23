@@ -133,7 +133,7 @@ On a local iOS simulator, `boot-device` fails if `simctl list` does not answer w
 
 For app selection and system prompts, see [Open a URL](#open-a-url).
 
-On Chromium, `open-url` fails when the URL does not load a page, start a download, or run as a `javascript:` URL. Examples are a URL with no scheme, an unknown scheme, `tel:`, `mailto:`, a host that does not resolve, a response with no content, and a navigation that a `beforeunload` handler on the current page cancels. An HTTP error status such as 404 does not make the tool fail, even when Chromium shows its own error page for it. In headless Chrome, a 401 that asks for credentials makes the tool fail.
+On Chromium, `open-url` fails when the URL does not load a page, start a download, or run as a `javascript:` URL. Examples are a URL with no scheme, an unknown scheme, `tel:`, `mailto:`, a host that does not resolve, a response with no content, and a navigation that a `beforeunload` handler on the current page cancels. An HTTP error status such as 404 does not make the tool fail, even when Chromium shows its own error page for it. In headless Chrome, a 401 that asks for credentials makes the tool fail. When the page asks before it is left, `open-url` fails with `CHROMIUM_DIALOG_OPEN` and the navigation waits for the answer. See [JavaScript dialogs on Chromium](#javascript-dialogs-on-chromium).
 
 On Chromium, when every tab or window is closed, `list-devices` still lists the browser or Electron app with an empty title and URL. `open-url` then opens a tab first, and other tools fail with `CHROMIUM_CDP_NO_PAGE_TARGET`. An Electron app cannot open a tab, so `open-url` fails there too.
 
@@ -657,6 +657,26 @@ On an iOS simulator, `paste` reads the field back in the same way as `keyboard`.
 On apksim, `paste` enters the text in the focused field and leaves the clipboard unchanged.
 
 On Chromium, `keyboard` inserts a character outside ASCII, such as `Ż` or an emoji, as text. The page receives an `input` event for it, but no `keydown` or `keyup`.
+
+### JavaScript dialogs on Chromium
+
+A JavaScript `alert`, `confirm`, or `prompt`, or the question that a page asks before it is left (`beforeunload`), blocks a Chromium page. Until someone answers it, the page cannot be read, tapped, or captured. Argent never answers a dialog on its own.
+
+While a dialog is open, `describe` returns `source: "cdp-dialog"` and shows the dialog instead of the page: its type, its message, and its buttons.
+
+| To do this         | Use                                                                                                    |
+| ------------------ | ------------------------------------------------------------------------------------------------------ |
+| Accept the dialog  | `gesture-tap` on **OK** or **Leave**, or `keyboard` with `key: "enter"`                                |
+| Dismiss the dialog | `gesture-tap` on **Cancel**, or `keyboard` with `key: "escape"`                                        |
+| Answer a prompt    | `keyboard` with `text`, then accept the dialog. The first text replaces the default text of the prompt |
+
+The positions of the buttons are Argent’s own. They are not where the browser draws the dialog.
+
+Other tools that need the page, such as `screenshot` and `debugger-evaluate`, fail at once with `CHROMIUM_DIALOG_OPEN` and quote the dialog. `await-ui-element` does not report an element as `hidden` while a dialog keeps the page from being read.
+
+- **Dialogs in other tabs.** `chromium-tabs` with `action: "list"` shows `dialog` on each tab that has one. Select the tab to answer it. A dialog in a popup can also block the tab that opened the popup.
+- **Dialogs that opened before Argent connected.** Chromium does not let Argent see or answer them. The first tool fails after 10 seconds. Close the dialog in the browser, or use `open-url` to leave the page, which discards its state. In an Electron app, `open-url` cannot leave the page, so restart the app.
+- **Electron.** Electron does not support `prompt`. It cancels a `beforeunload` question itself, so `open-url` fails and the app stays on the page.
 
 ### Alerts and permission prompts
 
@@ -1728,7 +1748,7 @@ On Chromium, `fill` fails with `FILL_UNSUPPORTED_FIELD` and changes nothing for:
 - whitespace around an address in an email input
 - focus in a cross-origin frame, a closed shadow root, or an `<embed>`
 
-When a Chromium page does not answer for 10 seconds (for example, while it shows a JavaScript dialog), `fill` fails with `FILL_NOT_VERIFIED`. If the page does not answer before the edit, `fill` changes nothing.
+When a JavaScript prompt that Argent can answer is open on a Chromium page, `fill` sets the text of the prompt. When a Chromium page does not answer for 10 seconds (for example, because a dialog opened before Argent connected), `fill` fails with `FILL_NOT_VERIFIED`. If the page does not answer before the edit, `fill` changes nothing.
 
 `terminate-app` works on iOS and tvOS simulators, Android emulators and devices, and Vega Virtual Devices. On an iOS simulator it succeeds with `terminated: false` when the app is not running or not installed. Android and Vega always report `terminated: true`. Physical iPhones and Mac apps are not supported yet.
 

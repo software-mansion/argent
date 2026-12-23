@@ -63,9 +63,10 @@ export function notAnsweredError(stage: string): FailureError {
 export function pageNotAnsweringError(stage: string, waitedMs: number): FailureError {
   return new FailureError(
     `The page did not answer for ${waitedMs / 1000} s, so fill changed nothing. A JavaScript ` +
-      "dialog (alert, confirm or prompt) may be open, or the page is busy or has crashed. Argent " +
-      "cannot close a dialog: ask the user to close it, then retry. A retry fills a busy page " +
-      "once its task ends. If no dialog is open and it still does not answer, restart the app.",
+      "dialog (alert, confirm or prompt) that opened before Argent connected may block it, or the " +
+      "page is busy or has crashed. Argent cannot answer such a dialog: ask the user to close it, " +
+      "then retry. A retry fills a busy page once its task ends. If no dialog is open and it still " +
+      "does not answer, restart the app.",
     {
       error_code: FAILURE_CODES.FILL_NOT_VERIFIED,
       failure_stage: stage,

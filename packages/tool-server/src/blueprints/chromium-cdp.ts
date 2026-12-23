@@ -29,6 +29,8 @@ type ChromiumFactoryOptions = Record<string, unknown> & {
   answerTimeoutMs?: number;
   /** See `openTabIfNone` on `createChromiumServer`; applies only when this resolve connects. */
   openTabIfNone?: boolean;
+  /** See `leaveBlockedPage` on `createChromiumServer`; applies only when this resolve connects. */
+  leaveBlockedPage?: boolean;
 };
 
 /**
@@ -98,6 +100,8 @@ export interface ChromiumCdpApi {
   rootDomNodeId: number | null;
   /** Full abstraction layer; new callers should use this. */
   server: ChromiumServer;
+  /** See `dialogs` on `ChromiumServer`. */
+  dialogs?: ChromiumServer["dialogs"];
   /** Re-read the viewport after a resize so normalized → CSS pixel math stays accurate. */
   refreshViewport(): Promise<ViewportSize>;
   /** Cached viewport from the most recent connect / refresh. */
@@ -176,6 +180,7 @@ export const chromiumCdpBlueprint: ServiceBlueprint<ChromiumCdpApi, DeviceInfo> 
       port,
       answerTimeoutMs: opts?.answerTimeoutMs,
       openTabIfNone: opts?.openTabIfNone,
+      leaveBlockedPage: opts?.leaveBlockedPage,
     });
     const rootDomNodeId = await getDocumentNodeId(server.cdp);
 
@@ -190,6 +195,7 @@ export const chromiumCdpBlueprint: ServiceBlueprint<ChromiumCdpApi, DeviceInfo> 
       pageWebSocketUrl: server.pageWebSocketUrl,
       rootDomNodeId,
       server,
+      dialogs: server.dialogs,
       getViewport: () => server.getViewport(),
       refreshViewport: () => server.refreshViewport(),
       dispatchMouseEvent: async (event: MouseEventArgs) => {

@@ -30,7 +30,8 @@ export interface ConsoleAPICalledParams {
 export type CDPClientEvents = {
   connected: () => void;
   disconnected: (error?: Error) => void;
-  event: (method: string, params: Record<string, unknown>) => void;
+  /** `sessionId` names the attached target on a browser-level connection. */
+  event: (method: string, params: Record<string, unknown>, sessionId?: string) => void;
   bindingCalled: (name: string, payload: string) => void;
   scriptParsed: (script: ScriptInfo) => void;
   paused: (params: Record<string, unknown>) => void;
@@ -119,6 +120,7 @@ function runtimeException(details: CDPExceptionDetails): FailureError {
 }
 
 interface PendingRequest {
+  method: string;
   resolve: (result: unknown) => void;
   reject: (error: Error) => void;
   timer: ReturnType<typeof setTimeout>;
@@ -169,6 +171,11 @@ export class CDPClient {
    * modern inspector: it relies on `Runtime.callFunctionOn`.
    */
   private readonly awaitPromisesInApp: boolean;
+  /**
+   * Why `method` cannot run now, when something the client does not see blocks
+   * the page. {@linkcode send} rejects with it instead of waiting out a timeout.
+   */
+  blockedReason?: (method: string) => FailureError | undefined;
 
   constructor(wsUrl: string, options?: { sendOrigin?: boolean; awaitPromisesInApp?: boolean }) {
     this.wsUrl = wsUrl;
@@ -450,7 +457,8 @@ export class CDPClient {
   send(
     method: string,
     params?: Record<string, unknown>,
-    timeout = DEFAULT_TIMEOUT_MS
+    timeout = DEFAULT_TIMEOUT_MS,
+    sessionId?: string
   ): Promise<unknown> {
     return new Promise((resolve, reject) => {
       if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
@@ -467,6 +475,9 @@ export class CDPClient {
       if (this.paused && BLOCKED_WHILE_PAUSED.has(method)) {
         return reject(this.pausedError(method));
       }
+
+      const blocked = this.blockedReason?.(method);
+      if (blocked) return reject(blocked);
 
       const id = this.nextId++;
       const timer = setTimeout(() => {
@@ -491,6 +502,7 @@ export class CDPClient {
       }, timeout);
 
       this.pending.set(id, {
+        method,
         resolve: (result) => {
           this.trackDomain(method);
           resolve(result);
@@ -499,8 +511,25 @@ export class CDPClient {
         timer,
       });
 
-      this.ws.send(JSON.stringify({ id, method, params: params ?? {} }));
+      this.ws.send(JSON.stringify({ id, method, params: params ?? {}, sessionId }));
     });
+  }
+
+  /**
+   * Settles requests the page will not answer until something else happens.
+   * `verdict` gives the error to fail a request with, "delivered" for one that
+   * reached the page and needs no answer, or undefined to keep waiting. The
+   * page still runs what it was sent.
+   */
+  settlePending(verdict: (method: string) => FailureError | "delivered" | undefined): void {
+    for (const [id, request] of [...this.pending]) {
+      const settled = verdict(request.method);
+      if (settled === undefined) continue;
+      this.pending.delete(id);
+      clearTimeout(request.timer);
+      if (settled === "delivered") request.resolve({});
+      else request.reject(settled);
+    }
   }
 
   async evaluate(
@@ -793,7 +822,7 @@ export class CDPClient {
       this.events.emit("resumed");
     }
 
-    this.events.emit("event", method, params);
+    this.events.emit("event", method, params, msg.sessionId as string | undefined);
   }
 
   private trackDomain(method: string): void {

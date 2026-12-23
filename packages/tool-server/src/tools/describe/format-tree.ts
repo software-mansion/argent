@@ -789,6 +789,7 @@ export function formatDescribeTree(root: DescribeNode, opts: FormatDescribeOptio
     opts.source === "uiautomator+cdp" ||
     opts.source === "android-devtools+cdp" ||
     opts.source === "cdp-dom" ||
+    opts.source === "cdp-dialog" ||
     opts.source === "vega-automation" ||
     opts.source === "harmony-uitest" ||
     // Physical iOS: the runner reports a parent/child tree. Nested mode keeps that structure.

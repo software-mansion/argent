@@ -139,5 +139,6 @@ export async function queryChromiumTree(
     tree: adaptChromiumTreeForFlows(data.tree),
     source: data.source,
     ...(data.truncated ? { truncated: true } : {}),
+    ...(data.source === "cdp-dialog" ? { hint: data.hint } : {}),
   };
 }
