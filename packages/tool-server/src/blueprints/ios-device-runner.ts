@@ -28,6 +28,11 @@ import { createRunnerCommandSender, TunnelConnectError } from "../utils/ios-devi
 import { isIosDeviceTransportError } from "../utils/ios-device/usbmux-protocol";
 import { readRunnerCrashSummary } from "../utils/ios-device/runner-crash";
 import {
+  freeProfileLimitMessage,
+  leftoverRunnerApps,
+  removeLeftoverRunners,
+} from "../utils/ios-device/free-profile-limit";
+import {
   createRunnerClient,
   isRunnerWedgedError,
   waitForRunnerReady,
@@ -242,7 +247,7 @@ async function startRunner(
           error_kind: "timeout",
         }
       ),
-      { runnerExited: true, runnerLogText: logText }
+      { runnerExited: true, runnerLogText: logText, runnerLogPath: launched.logPath }
     );
   } finally {
     // Drop this listener. The factory listener owns exits after ready. terminated then fires once.
@@ -253,6 +258,58 @@ async function startRunner(
     launched,
     client,
   };
+}
+
+/**
+ * Start the runner. When runners other teams left hold some of the phone's
+ * free-profile slots, remove them and start once more.
+ */
+async function startRunnerInFreeSlot(
+  udid: string,
+  artifact: RunnerArtifact,
+  signing: RunnerSigningConfig,
+  tunnelAddress?: string | null
+): Promise<{ launched: LaunchedRunner; client: RunnerClient }> {
+  let removed: string[] = [];
+
+  for (;;) {
+    try {
+      return await startRunner(udid, artifact, tunnelAddress);
+    } catch (error) {
+      const { runnerLogText = "", runnerLogPath = "" } = error as {
+        runnerLogText?: string;
+        runnerLogPath?: string;
+      };
+      const leftovers =
+        removed.length === 0 ? leftoverRunnerApps(runnerLogText, signing.appBundleId) : [];
+
+      if (leftovers.length > 0) {
+        await removeLeftoverRunners(udid, leftovers);
+        removed = leftovers;
+        continue;
+      }
+
+      const message = freeProfileLimitMessage(runnerLogText, {
+        udid,
+        logPath: runnerLogPath,
+        ownAppBundleId: signing.appBundleId,
+        removed,
+      });
+
+      if (!message) throw error;
+
+      throw new FailureError(
+        message,
+        {
+          error_code: FAILURE_CODES.IOS_DEVICE_RUNNER_FREE_PROFILE_LIMIT,
+          failure_stage: "ios_device_runner_install",
+          failure_area: "tool_server",
+          error_kind: "subprocess",
+        },
+        { cause: error as Error }
+      );
+    }
+  }
 }
 
 /**
@@ -276,15 +333,16 @@ async function buildAndStartRunner(
   }
 
   try {
-    return await startRunner(udid, artifact, tunnelAddress);
+    return await startRunnerInFreeSlot(udid, artifact, signing, tunnelAddress);
   } catch (error) {
     const logText = (error as { runnerLogText?: string }).runnerLogText ?? "";
     if (!isProfileMissingDeviceFailure(logText) && !isProfileExpiredFailure(logText)) throw error;
     // The profile lacks this device or has expired. Rebuild against the device:
     // automatic signing registers it and mints a fresh profile. Retry once.
-    return await startRunner(
+    return await startRunnerInFreeSlot(
       udid,
       await ensureRunnerArtifact(signing, { destinationUdid: udid, force: true }),
+      signing,
       tunnelAddress
     );
   }

@@ -1,8 +1,12 @@
-import { ensureDeviceReady } from "../../src/utils/ios-device/devicectl";
+import { ensureDeviceReady, uninstallApp } from "../../src/utils/ios-device/devicectl";
 import { EventEmitter } from "node:events";
 import type { ChildProcess } from "node:child_process";
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { FAILURE_CODES, getFailureSignal, type DeviceInfo } from "@argent/registry";
+import { freeProfileCapLog } from "../helpers/free-profile-cap";
 import { iosDeviceRunnerBlueprint } from "../../src/blueprints/ios-device-runner";
 import { reserveLaunchMeasurement } from "../../src/utils/ios-device/runner-reservation";
 import { IosDeviceTransportError } from "../../src/utils/ios-device/usbmux-protocol";
@@ -25,6 +29,7 @@ import { readRunnerCrashSummary } from "../../src/utils/ios-device/runner-crash"
 
 vi.mock("../../src/utils/ios-device/devicectl", () => ({
   ensureDeviceReady: vi.fn(async () => null),
+  uninstallApp: vi.fn(async () => {}),
 }));
 vi.mock("../../src/utils/ios-device/runner-build", () => ({
   ensureRunnerArtifact: vi.fn(async () => ({
@@ -372,6 +377,123 @@ describe("ios-device-runner blueprint: launch child exits during the readiness w
 
     expect(terminated).toHaveLength(1);
     expect(unhandled).toEqual([]);
+  });
+});
+
+describe("ios-device-runner blueprint: the free-profile cap", () => {
+  const LEFTOVER_APPS = [
+    "com.argent.runner.t5w6h93822s.uitests.xctrunner",
+    "com.argent.runner.t5w6h93822s",
+  ];
+  let logDir: string;
+
+  beforeEach(async () => {
+    logDir = await mkdtemp(join(tmpdir(), "argent-runner-cap-"));
+  });
+
+  afterEach(async () => {
+    // A failed test can leave queued launches behind; clearAllMocks keeps them.
+    vi.mocked(launchRunner).mockReset();
+    vi.mocked(waitForRunnerListeningPort).mockReset();
+    vi.mocked(isProfileExpiredFailure).mockReset();
+    await rm(logDir, { recursive: true, force: true });
+  });
+
+  /** One failed launch per log, in order; later launches become ready. */
+  async function failLaunches(...logs: string[]) {
+    stubLaunch();
+    for (const [index, log] of logs.entries()) {
+      const logPath = join(logDir, `runner-${index}.log`);
+      await writeFile(logPath, log);
+      vi.mocked(launchRunner).mockResolvedValueOnce({
+        child: new EventEmitter() as unknown as ChildProcess,
+        logPath,
+        resultBundlePath: RESULT_BUNDLE_PATH,
+      });
+      vi.mocked(waitForRunnerListeningPort).mockRejectedValueOnce(
+        new Error("xcodebuild exited (code 65) before the runner became ready")
+      );
+    }
+  }
+
+  it("removes the runner another team left in a slot and starts once more", async () => {
+    await failLaunches(freeProfileCapLog());
+
+    await callFactory();
+
+    expect(vi.mocked(uninstallApp).mock.calls).toEqual([
+      [DEVICE_UDID, LEFTOVER_APPS[0]],
+      [DEVICE_UDID, LEFTOVER_APPS[1]],
+    ]);
+    expect(launchRunner).toHaveBeenCalledTimes(2);
+  });
+
+  it("reports the cap instead of the trust advice when no leftover runner holds a slot", async () => {
+    await failLaunches(
+      freeProfileCapLog(["5DPZ5EKAD8.com.example.mine", "2D63C2YCBH.com.example.other"])
+    );
+
+    const error = (await rejectionOf(callFactory())) as Error;
+
+    expect(error.message).toBe(
+      "The iPhone's free developer profile has no slot for Argent's UI-test runner. " +
+        "The slots hold com.example.mine, com.example.other. Delete an app the user picks, " +
+        `on the phone or with xcrun devicectl device uninstall app --device ${DEVICE_UDID} ` +
+        "<bundle-id>, or sign under a paid team. To sign under a different team, set " +
+        "ARGENT_IOS_TEAM_ID in the tool-server's environment: argent server stop && " +
+        "ARGENT_IOS_TEAM_ID=<team-id> argent server start --detach " +
+        `Log: ${join(logDir, "runner-0.log")}`
+    );
+    expect(getFailureSignal(error)?.error_code).toBe(
+      FAILURE_CODES.IOS_DEVICE_RUNNER_FREE_PROFILE_LIMIT
+    );
+    expect(uninstallApp).not.toHaveBeenCalled();
+    expect(launchRunner).toHaveBeenCalledTimes(1);
+  });
+
+  it("removes leftovers once and reports a cap that remains", async () => {
+    // The leftover is still listed after its removal: one round, no loop.
+    await failLaunches(freeProfileCapLog(), freeProfileCapLog());
+
+    const error = (await rejectionOf(callFactory())) as Error;
+
+    expect(error.message).toContain(
+      `Argent removed the runners other teams left there (${LEFTOVER_APPS.join(", ")}), ` +
+        "and that was not enough."
+    );
+    expect(error.message).toContain(`Log: ${join(logDir, "runner-1.log")}`);
+    expect(getFailureSignal(error)?.error_code).toBe(
+      FAILURE_CODES.IOS_DEVICE_RUNNER_FREE_PROFILE_LIMIT
+    );
+    expect(uninstallApp).toHaveBeenCalledTimes(2);
+    expect(launchRunner).toHaveBeenCalledTimes(2);
+  });
+
+  it("frees a slot for the runner the profile retry rebuilt", async () => {
+    await failLaunches("profile expired", freeProfileCapLog());
+    vi.mocked(isProfileExpiredFailure).mockImplementation((log) => log === "profile expired");
+
+    await callFactory();
+
+    expect(ensureRunnerArtifact).toHaveBeenLastCalledWith(SIGNING_CONFIG, {
+      destinationUdid: DEVICE_UDID,
+      force: true,
+    });
+    expect(uninstallApp).toHaveBeenCalledTimes(2);
+    expect(launchRunner).toHaveBeenCalledTimes(3);
+  });
+
+  it("does not start again when a leftover cannot be removed", async () => {
+    await failLaunches(freeProfileCapLog());
+    vi.mocked(uninstallApp).mockRejectedValueOnce(new Error("Failed to uninstall app: locked"));
+
+    const error = (await rejectionOf(callFactory())) as Error;
+
+    expect(error.message).toContain(
+      `uninstalling ${LEFTOVER_APPS[0]}, a runner another team left there, failed: ` +
+        "Failed to uninstall app: locked"
+    );
+    expect(launchRunner).toHaveBeenCalledTimes(1);
   });
 });
 

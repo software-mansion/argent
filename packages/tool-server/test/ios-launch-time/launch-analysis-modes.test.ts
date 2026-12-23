@@ -27,6 +27,8 @@ import {
 } from "../../src/utils/ios-launch-time/workflow";
 import { reserveInteractionRunner } from "../../src/utils/ios-device/runner-reservation";
 import { iosDeviceRunnerBlueprint } from "../../src/blueprints/ios-device-runner";
+import { uninstallApp } from "../../src/utils/ios-device/devicectl";
+import { freeProfileCapLog } from "../helpers/free-profile-cap";
 
 // Pins what each mode's execute() passes to xcodebuild / xctrace and how it
 // turns the exports into a result. Device steps are stubbed.
@@ -117,6 +119,11 @@ vi.mock("../../src/utils/ios-launch-time/workflow", async (importOriginal) => {
     }),
   };
 });
+
+vi.mock("../../src/utils/ios-device/devicectl", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../src/utils/ios-device/devicectl")>()),
+  uninstallApp: vi.fn(async () => {}),
+}));
 
 vi.mock("../../src/utils/ios-device/runner-signing", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../src/utils/ios-device/runner-signing")>()),
@@ -721,6 +728,48 @@ describe('mode "measure"', () => {
       failure_command: "xcodebuild",
       failure_exit_code: 65,
     });
+  });
+
+  it("removes a runner another team left in a slot and runs the launch test once more", async () => {
+    state.simulator = false;
+    vi.mocked(runLogged).mockImplementationOnce(async (_command, _args, options) => {
+      await writeFile(options.logPath, freeProfileCapLog());
+      throw new CommandExitError("xcodebuild exited with 65", 65, null);
+    });
+    vi.mocked(uninstallApp).mockClear();
+
+    const result = await measureLaunch(params({ mode: "measure", device_id: "UDID-1" }));
+
+    expect(vi.mocked(uninstallApp).mock.calls).toEqual([
+      ["UDID-1", "com.argent.runner.t5w6h93822s.uitests.xctrunner"],
+      ["UDID-1", "com.argent.runner.t5w6h93822s"],
+    ]);
+    expect(vi.mocked(runLogged).mock.calls.filter(([, args]) => args[0] === "test")).toHaveLength(
+      2
+    );
+    expect(result).toMatchObject({ samplesCollected: 5 });
+  });
+
+  it("names the removed leftovers when the cap remains", async () => {
+    state.simulator = false;
+    state.runnerError = new CommandExitError("xcodebuild exited with 65", 65, null);
+    state.runnerLog = freeProfileCapLog();
+    vi.mocked(uninstallApp).mockClear();
+
+    const { error, signal } = await failure(
+      measureLaunch(params({ mode: "measure", device_id: "UDID-1" }))
+    );
+
+    expect(error.message).toContain(
+      "Argent removed the runners other teams left there (" +
+        "com.argent.runner.t5w6h93822s.uitests.xctrunner, com.argent.runner.t5w6h93822s), " +
+        "and that was not enough."
+    );
+    expect(signal.error_code).toBe(FAILURE_CODES.LAUNCH_ANALYSIS_FREE_PROFILE_LIMIT);
+    expect(uninstallApp).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(runLogged).mock.calls.filter(([, args]) => args[0] === "test")).toHaveLength(
+      2
+    );
   });
 
   it("reports a runner signing failure on an iPhone", async () => {
