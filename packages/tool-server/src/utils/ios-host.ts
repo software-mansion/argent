@@ -27,8 +27,8 @@ import { isTvOsSimulator } from "./ios-devices";
 import { prepareLocalAxPrefs } from "./ax-prefs";
 import { settleWithin } from "./timing";
 import {
-  proxyStart as simRemoteProxyStart,
-  proxyStop as simRemoteProxyStop,
+  reverseStart as simRemoteReverseStart,
+  reverseStop as simRemoteReverseStop,
   simctlSpawn as simRemoteSpawn,
   injectDylib as simRemoteInjectDylib,
   setSimulatorEnv as simRemoteSetSimulatorEnv,
@@ -757,8 +757,8 @@ export const remoteIosHost: IosHost = {
     return { accessibilityPrefsEnabled: true };
   },
   spawnAxDaemon: spawnAxDaemonRemote,
-  startProxy: simRemoteProxyStart,
-  stopProxy: simRemoteProxyStop,
+  startProxy: simRemoteReverseStart,
+  stopProxy: simRemoteReverseStop,
 };
 
 export function pickIosHost(device: DeviceInfo): IosHost {
