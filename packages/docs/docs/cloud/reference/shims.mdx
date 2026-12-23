@@ -36,13 +36,13 @@ In fish, `eval` applies nothing and prints no error. Use `source`.
 
 ## Files and exports
 
-The command writes these files: `xcrun`, `xcodebuild`, `plutil`, `applesimutils`, `xcode-select`, `open`, `appium-host.cjs`, and a stand-in `Xcode.app`.
+The command writes these files: `xcrun`, `xcodebuild`, `plutil`, `applesimutils`, `xcode-select`, `open`, `appium-host.cjs`, `appium-coresim.cjs`, and a stand-in `Xcode.app`.
 
 The printed code:
 
 - exports `ARGENT_CLOUD_SHIM_DIR` and `ARGENT_CLOUD_BIN` (plus `SIM_REMOTE_SHIM_DIR` and `SIM_REMOTE_BIN` for compatibility),
 - adds the directory to the front of `PATH` once,
-- on Linux, adds `--require <DIR>/appium-host.cjs` to `NODE_OPTIONS`. This preload tells the Appium driver that it runs on macOS. It applies to Appium entry points only.
+- adds `--require <DIR>/appium-host.cjs` to `NODE_OPTIONS`. This preload sends the simulator calls that the Appium driver makes inside its own process to the hosted simulator. On Linux, it also tells the driver that it runs on macOS. It applies to Appium entry points only. `argent-cloud` 1.10.2 and earlier add it on Linux only and do not write `appium-coresim.cjs`.
 
 ## What each shim does
 

@@ -15,6 +15,7 @@ The [Appium](https://appium.io) XCUITest driver calls the Apple tools `xcrun`, `
 
 - The Argent Cloud CLI and a session that you hold. See [Installation](/docs/cloud/fundamentals/installation).
 - The stock `appium` server with the `xcuitest` driver. Install the driver with `appium driver install xcuitest`.
+- With `argent-cloud` 1.10.2 or earlier, version 12.12.6 or earlier of the driver. Install it with `appium driver install xcuitest@12.12.6`. With a later driver, these CLI versions fail with `Unknown device or simulator UDID`. Run `argent cloud --version` to see your version.
 - A version of Node.js that Appium supports.
 
 ## Start an Appium session
@@ -70,12 +71,12 @@ Appium builds WebDriverAgent with `xcodebuild`, which needs Xcode. The simulator
 
 Appium keeps one `xcodebuild` process per server, so the launch cost applies one time per server. The MJPEG tunnel makes `mobile: startRecordingScreen` and the MJPEG screenshot path work.
 
-On Linux, the driver refuses a simulator session unless Node.js reports macOS. The printed code of `install-shims` adds a preload to `NODE_OPTIONS` that reports macOS to the Appium entry points only.
+Version 12.13.0 and later of the driver call the simulator framework of macOS directly and not through `xcrun`. The printed code of `install-shims` adds a preload to `NODE_OPTIONS` that sends these calls to the hosted simulator. On Linux, the driver also refuses a simulator session unless Node.js reports macOS, and the preload reports it. The preload applies to the Appium entry points only.
 
 ## Limits
 
 - Appium sees the Xcode version from `ARGENT_CLOUD_SHIM_XCODE_VERSION` (default `26.0`), because nothing reports the version on the simulator host. Appium gates a few behaviors by the major version.
-- Permission changes go through `simctl privacy`. Notification, health, and Face ID permissions are not available.
+- Permission changes go through `simctl privacy`. Camera, notification, health, and Face ID permissions are not available.
 - The version of the XCUITest driver should bundle the WebDriverAgent release that the simulator host ships. A mismatch is a warning from the driver.
 
 The [test driver shims reference](/docs/cloud/reference/shims) describes the stand-ins.
