@@ -199,6 +199,7 @@ describe("url input", () => {
     );
 
     expect(adb.calls).toEqual([
+      `cmd package query-activities --brief -a android.intent.action.VIEW -d 'https://example.com/x' '${BUNDLE_ID}'; true`,
       `am start -W -a android.intent.action.VIEW -d 'https://example.com/x' '${BUNDLE_ID}' 2>&1 || true`,
     ]);
     expect(err.message).toContain("`url` '{{secret:BAD}}' is not a valid http(s) URL.");
@@ -912,7 +913,10 @@ describe("url on Android", () => {
 
     await tool.execute!({}, { udid: EMULATOR, bundleId: BUNDLE_ID, url: URL });
 
-    expect(adb.calls).toEqual([START]);
+    expect(adb.calls).toEqual([
+      `cmd package query-activities --brief -a android.intent.action.VIEW -d 'myapp://p/a?x=1&y='\\''2'\\''#frag' '${BUNDLE_ID}'; true`,
+      START,
+    ]);
   });
 
   it("targets the named activity with the same action and data", async () => {
@@ -1140,6 +1144,78 @@ describe("url on Android, an app that does not take the link", () => {
       "cmd package query-activities",
       "am force-stop 'dev.example.app'",
       "am start -W",
+    ]);
+  });
+});
+
+describe("url on Android, an app with two activities that take the link", () => {
+  const QUERY = `cmd package query-activities --brief -a android.intent.action.VIEW -d 'myapp://x' '${BUNDLE_ID}'; true`;
+  const RESOLVE = `cmd package resolve-activity --brief -a android.intent.action.VIEW -d 'myapp://x' '${BUNDLE_ID}'; true`;
+  const match = (activity: string, isDefault = true) =>
+    `  Activity #0:\n    priority=0 preferredOrder=0 match=0x208000 specificIndex=-1 isDefault=${isDefault}\n` +
+    `    ${BUNDLE_ID}/${activity}\n`;
+  // As Android 16 prints it for two activities whose filters both take the link.
+  const TWO = `2 activities found:\n${match(".DualA")}${match(".DualB")}`;
+  const RESOLVER =
+    "priority=0 preferredOrder=0 match=0x0 specificIndex=-1 isDefault=false\n" +
+    "android/com.android.internal.app.ResolverActivity\n";
+
+  function android(query: string, resolved: string): void {
+    adb.reply = (cmd) => (cmd === QUERY ? query : cmd === RESOLVE ? resolved : "Status: ok\n");
+  }
+
+  it.each([
+    ["restart-app", createRestartAppTool, "ANDROID_RESTART_FAILED", "The app was not stopped."],
+    ["launch-app", createLaunchAppTool, "ANDROID_LAUNCH_AM_START_FAILED", "The link was not sent."],
+  ])(
+    "%s refuses before it stops the app or sends the link",
+    async (_tool, create, code, ending) => {
+      android(TWO, RESOLVER);
+      const tool = create(makeRegistry());
+
+      const err = await failure(
+        tool.execute!({}, { udid: EMULATOR, bundleId: BUNDLE_ID, url: "myapp://x" })
+      );
+
+      expect(err.message).toContain(ending);
+      expect(err.message).toContain("`activity`");
+      expect(getFailureSignal(err)).toMatchObject({
+        error_code: code,
+        failure_stage: "android_launch_url_several_activities",
+      });
+      expect(adb.calls).toEqual([QUERY, RESOLVE]);
+    }
+  );
+
+  it.each([
+    ["the user picked one of them with Always", TWO, `${BUNDLE_ID}/.DualB\n`],
+    [
+      "only one of them has category DEFAULT",
+      `2 activities found:\n${match(".DualA")}${match(".DualB", false)}`,
+      RESOLVER,
+    ],
+    ["Android's answer cannot be read", TWO, ""],
+  ])("restart-app stops and starts the app when %s", async (_case, query, resolved) => {
+    android(query, resolved);
+    const tool = createRestartAppTool(makeRegistry());
+
+    await tool.execute!({}, { udid: EMULATOR, bundleId: BUNDLE_ID, url: "myapp://x" });
+
+    expect(adb.calls).toContain(`am force-stop '${BUNDLE_ID}'`);
+    expect(adb.calls.at(-1)).toMatch(/^am start -W/);
+  });
+
+  it("launch-app with `activity` sends the link to it with no check", async () => {
+    android(TWO, RESOLVER);
+    const tool = createLaunchAppTool(makeRegistry());
+
+    await tool.execute!(
+      {},
+      { udid: EMULATOR, bundleId: BUNDLE_ID, url: "myapp://x", activity: ".DualB" }
+    );
+
+    expect(adb.calls).toEqual([
+      `am start -W -a android.intent.action.VIEW -d 'myapp://x' -n '${BUNDLE_ID}/.DualB' 2>&1 || true`,
     ]);
   });
 });

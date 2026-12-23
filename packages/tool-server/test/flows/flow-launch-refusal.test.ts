@@ -125,15 +125,17 @@ const UNRESOLVED =
   "Starting: Intent { act=android.intent.action.VIEW dat=myapp://x }\n" +
   "Error: Activity not started, unable to resolve Intent { act=android.intent.action.VIEW dat=myapp://x }\n";
 
-function android(query: string, pmPath: string, amStart = ""): void {
+function android(query: string, pmPath: string, amStart = "", resolved = ""): void {
   adb.reply = (cmd) =>
     cmd.startsWith("cmd package query-activities")
       ? query
-      : cmd.startsWith("pm path")
-        ? pmPath
-        : cmd.startsWith("am start")
-          ? amStart
-          : "";
+      : cmd.startsWith("cmd package resolve-activity")
+        ? resolved
+        : cmd.startsWith("pm path")
+          ? pmPath
+          : cmd.startsWith("am start")
+            ? amStart
+            : "";
 }
 
 beforeEach(() => {
@@ -188,6 +190,17 @@ describe("restart-app url failures as the launch step reads them", () => {
     ],
     ["android_restart_url_not_taken", EMULATOR, () => android(ACTIVITY(false), INSTALLED)],
     ["android_launch_url_not_installed", EMULATOR, () => android(ACTIVITY(false), "")],
+    [
+      "android_launch_url_several_activities",
+      EMULATOR,
+      () =>
+        android(
+          ACTIVITY(true) + ACTIVITY(true),
+          INSTALLED,
+          "",
+          "android/com.android.internal.app.ResolverActivity\n"
+        ),
+    ],
   ])("counts %s as a failure before the stop", async (stage, udid, setup) => {
     setup();
     const err = await restartError(udid);

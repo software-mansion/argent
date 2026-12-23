@@ -780,6 +780,7 @@ const RESTART_STAGES_BEFORE_STOP: ReadonlySet<string> = new Set([
   "ios_launch_url_helper_device_set_not_found",
   "android_restart_url_not_taken",
   "android_launch_url_not_installed",
+  "android_launch_url_several_activities",
 ]);
 
 /**

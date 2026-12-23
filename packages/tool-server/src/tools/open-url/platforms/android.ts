@@ -4,6 +4,7 @@ import { runAdb } from "../../../utils/adb";
 import { isApksim, unsupportedOnApksim } from "../../../utils/apksim";
 import { assertHasScheme } from "../../../utils/launch-url";
 import {
+  assertNoAndroidUrlChooser,
   followNativeNetworkCapture,
   startAndroidAppWithUrl,
 } from "../../launch-app/platforms/android";
@@ -28,6 +29,13 @@ export const androidImpl: PlatformImpl<OpenUrlServices, OpenUrlParams, OpenUrlRe
       assertHasScheme(params.url, params.url);
       // The intent `launch-app` with `url` sends: a running activity that
       // takes it receives it in `onNewIntent`.
+      await assertNoAndroidUrlChooser(
+        params.udid,
+        params.bundleId,
+        params.url,
+        undefined,
+        FAILURE_CODES.ANDROID_OPEN_URL_FAILED
+      );
       const note = await startAndroidAppWithUrl(
         params.udid,
         params.bundleId,
