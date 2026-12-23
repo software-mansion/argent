@@ -46,16 +46,22 @@ const debuggerStatus = {
   },
 };
 
+const bootTargets = [
+  "udid",
+  "avdName",
+  "vvdImage",
+  "harmonyInstance",
+  "electronAppPath",
+  "browser",
+  "macosAppPath",
+];
+
 const bootDevice = {
   name: "boot-device",
   inputSchema: {
     type: "object",
     properties: {
-      ...Object.fromEntries(
-        ["udid", "avdName", "vvdImage", "harmonyInstance", "electronAppPath", "macosAppPath"].map(
-          (name) => [name, { type: "string" }]
-        )
-      ),
+      ...Object.fromEntries(bootTargets.map((name) => [name, { type: "string" }])),
       port: { type: "number" },
     },
   },
@@ -158,14 +164,11 @@ describe("ARGENT_UDID in argent run", () => {
     expect(toolsClientMock.callTool).toHaveBeenCalledWith("boot-device", { udid: "ENV-DEVICE" });
   });
 
-  it.each(["udid", "avdName", "vvdImage", "harmonyInstance", "electronAppPath", "macosAppPath"])(
-    "leaves boot-device alone when the call passes %s",
-    async (field) => {
-      toolsClientMock.fetchTool.mockResolvedValue(bootDevice);
-      await invoke(["boot-device", "--args", JSON.stringify({ [field]: "X" })]);
-      expect(toolsClientMock.callTool).toHaveBeenCalledWith("boot-device", { [field]: "X" });
-    }
-  );
+  it.each(bootTargets)("leaves boot-device alone when the call passes %s", async (field) => {
+    toolsClientMock.fetchTool.mockResolvedValue(bootDevice);
+    await invoke(["boot-device", "--args", JSON.stringify({ [field]: "X" })]);
+    expect(toolsClientMock.callTool).toHaveBeenCalledWith("boot-device", { [field]: "X" });
+  });
 
   it("leaves boot-device alone when the call passes an Android emulator option", async () => {
     toolsClientMock.fetchTool.mockResolvedValue(bootDevice);

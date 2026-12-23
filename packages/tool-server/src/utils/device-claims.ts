@@ -233,13 +233,15 @@ export class DeviceClaims implements LeaseHolder {
   /**
    * Claims every device for `session` for the length of one call of `toolId`,
    * or names the first one another session or tool-server holds. Call `done`
-   * when the call ends, saying whether it succeeded.
+   * when the call ends, saying whether it succeeded. Rejects, with nothing
+   * claimed, when `signal` aborts first.
    */
   async claim(
     session: string,
     devices: readonly string[],
     toolId?: string,
-    args?: unknown
+    args?: unknown,
+    signal?: AbortSignal
   ): Promise<ClaimResult> {
     const keys = devices.map(foldCase);
     this.count(this.taking, keys, 1);
@@ -251,7 +253,7 @@ export class DeviceClaims implements LeaseHolder {
         const device = devices[keys.indexOf(elsewhere.device)] ?? elsewhere.device;
         return { ok: false, device, hold: elsewhere.hold };
       }
-      return await this.claimHere(session, devices, toolId, args);
+      return await this.claimHere(session, devices, toolId, args, signal);
     } finally {
       this.count(this.taking, keys, -1);
     }
@@ -289,12 +291,14 @@ export class DeviceClaims implements LeaseHolder {
     session: string,
     devices: readonly string[],
     toolId?: string,
-    args?: unknown
+    args?: unknown,
+    signal?: AbortSignal
   ): Promise<ClaimResult> {
     const here =
       (await this.firstHeldHere(session, devices)) ?? this.claimedMeanwhile(session, devices);
     if (here !== undefined) return { ok: false, device: here };
 
+    signal?.throwIfAborted();
     const held = devices.map((device) => this.hold(device, session));
     return {
       ok: true,
@@ -912,18 +916,23 @@ function duration(ms: number): string {
 }
 
 /** Claims a device a tool picked itself, after the HTTP gate saw no device in its arguments. */
-export function claimPickedDevice(session: string | undefined, deviceId: string): Promise<EndCall> {
-  return claimPickedDevices(session, [deviceId]);
+export function claimPickedDevice(
+  session: string | undefined,
+  deviceId: string,
+  signal?: AbortSignal
+): Promise<EndCall> {
+  return claimPickedDevices(session, [deviceId], signal);
 }
 
 /** Claims all of `deviceIds` or, when another session holds one, none of them. */
 export async function claimPickedDevices(
   session: string | undefined,
-  deviceIds: readonly string[]
+  deviceIds: readonly string[],
+  signal?: AbortSignal
 ): Promise<EndCall> {
   const keys = deviceIds.map(claimKey);
   if (!session) return deviceClaims.callWithoutSession(keys);
-  const claim = await deviceClaims.claim(session, keys);
+  const claim = await deviceClaims.claim(session, keys, undefined, undefined, signal);
   if (!claim.ok) {
     throw new DeviceInUseError(claim.device, session, claim.hold);
   }

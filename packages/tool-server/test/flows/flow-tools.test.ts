@@ -376,6 +376,17 @@ describe("flow-start-recording edge cases", () => {
     expect(result.restarted).toBeUndefined();
     expect(result.discardedSteps).toBeUndefined();
   });
+
+  it("describes a booted browser's e2e test as a fragment, never a chromium launch", () => {
+    // boot-device with `browser` returns the browser binary as appPath, which
+    // a `launch: { chromium: … }` would boot as an Electron app.
+    const prereq = flowStartRecordingTool.zodSchema!.shape.executionPrerequisite.description;
+    // Only a test that starts in the browser: a multi-device one may launch another app first.
+    expect(prereq).toMatch(
+      /test that starts in a browser booted with `browser` is a fragment \(no launch form\)/
+    );
+    expect(prereq).toMatch(/never point `chromium:` at a browser binary/);
+  });
 });
 
 // ── flow-add-echo ────────────────────────────────────────────────────

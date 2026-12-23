@@ -469,7 +469,7 @@ For an Android activity other than the launcher, record `tool: restart-app` with
 
 Argent resolves relative Chromium paths from the directory of the root test file, even for a `launch` inside a fragment. [Over a link](#e2e-tests-over-a-link), starting Chromium requires an absolute path on the tool-server.
 
-For Chromium and Electron, open the window before recording. Save its path and arguments in `launch`. Argent uses that window throughout the recording.
+For Chromium and Electron, open the window before recording. Save its path and arguments in `launch`. Argent uses that window throughout the recording. A browser that `boot-device` starts with `browser` has no `launch:` form. Boot it before the run.
 
 - To attach to a running window on replay, pass `--device`.
 - To start the app before setup scripts, omit `--device` and pass `--platform chromium`. This requires a leading `launch` with a `chromium` entry. Argent infers the platform if the launch or `requires` specifies only Chromium.
@@ -756,7 +756,7 @@ Argent ignores the top 6% of full-screen snapshots except on Mac apps. For a Mac
 - **Replay.** A missing baseline, a changed crop size, or a mismatch above `maxMismatch` fails the step. The limit is a percentage from 0 to 100. The default is 0.5%.
 - **Updates.** On a known good screen, run `argent e2e run team-favorite --update-baselines` or call `e2e-execute` with `updateBaselines: true`. Review the images, then replay without the option to verify them.
 
-Argent stores images in `__baselines__/<test>/` beside the YAML file. Each baseline depends on the platform, capture size, and crop selector. Local and remote iOS simulators share matching baselines. Keep desktop window sizes consistent. Mac captures include attached menus and dialogs at one pixel per point.
+Argent stores images in `__baselines__/<test>/` beside the YAML file. Each baseline depends on the platform, capture size, and crop selector. Local and remote iOS simulators share matching baselines. Keep desktop window sizes consistent. To size a browser that `boot-device` starts with `browser`, pass `--window-size=<w>,<h>` in `electronArgs`. The capture shows only the page area, so the capture is shorter than the window. A windowed browser also multiplies the capture size by the scale factor of the display, and a headless browser does not. Boot the browser with the same arguments on every run. Mac captures include attached menus and dialogs at one pixel per point.
 
 To change the directory, set [`e2e.baselinesDirectory`](/docs/reference/configuration#available-keys) relative to the project root. For example, `visuals` puts the baselines for `.argent/e2e/cart/checkout.yaml` in `visuals/cart/checkout/`. Move existing images yourself. The directory must stay inside the Git repository, or inside the project without Git. Tests outside the two test directories keep adjacent baselines.
 

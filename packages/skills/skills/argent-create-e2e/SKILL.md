@@ -15,7 +15,7 @@ For step syntax, see [e2e YAML](references/e2e-yaml.md). Via MCP, call `get-skil
 
 1. **Define the starting state and the evidence.** A standalone test launches its app. For a fragment, prepare the entry state and describe it in `executionPrerequisite`.
 2. **Start before the first action.** Call `e2e-start-recording` with a fresh `name`, absolute `project_root`, and `udid` from `list-devices`. Keep the same device throughout. Reusing a name can discard a live recording or overwrite a client file.
-   - Boot Chromium or Electron first. Recording attaches to that window. Save its path and arguments for replay.
+   - Boot Chromium or Electron first. Recording attaches to that window. Save its path and arguments for replay. A browser booted with `browser` has no `launch:` form, so a test that starts in it is a fragment; tell the user rather than pointing `launch:` at the browser binary.
    - For a native Mac app, read [Mac e2e](references/macos-e2e.md) before acting. Record both the command and its Open or Save dialog (`tool: file-panel`) through `e2e-add-step`.
    - On HarmonyOS, check [supported steps](references/harmonyos-e2e.md) before recording. The runner has no UI tree.
    - Use `argent-targets` for specialized device setup. Vega supports TV tests. Apple TV and Android TV are unsupported.
