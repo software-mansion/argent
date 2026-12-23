@@ -19,7 +19,7 @@ function fakeChromiumApi(visibility = "visible") {
   return {
     getViewport: () => ({ width: 800, height: 600, devicePixelRatio: 1 }),
     dispatchMouseEvent: vi.fn().mockResolvedValue(undefined),
-    server: { sendWheel: vi.fn().mockResolvedValue(undefined) },
+    server: { scroll: vi.fn().mockResolvedValue(undefined) },
     cdp: { send: vi.fn().mockResolvedValue({ result: { value: visibility } }) },
   };
 }
@@ -87,7 +87,7 @@ describe("hidden-window guard on chromium mouse tools", () => {
       )
     );
     expect(err.message).toMatch(/^Cannot scroll: the Chromium window is hidden/);
-    expect(api.server.sendWheel).not.toHaveBeenCalled();
+    expect(api.server.scroll).not.toHaveBeenCalled();
     expect(getFailureSignal(err)?.error_code).toBe(FAILURE_CODES.CHROMIUM_WINDOW_HIDDEN);
     // The scroll stage predates the CHROMIUM_WINDOW_HIDDEN migration, which kept
     // the spelling so rows from either side of it stay joinable.

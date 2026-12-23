@@ -144,6 +144,11 @@ export interface ChromiumServer {
   sendRotate(direction: Rotation): Promise<void>;
   /** `dx`/`dy` are CSS pixels, unlike the normalized `point`. */
   sendWheel(point: Point, dx: number, dy: number): Promise<void>;
+  /**
+   * A whole wheel scroll over `durationMs`; `dx`/`dy` are CSS pixels. Resolves
+   * once the page has scrolled.
+   */
+  scroll(point: Point, dx: number, dy: number, durationMs: number): Promise<void>;
   /** Records the intent only; no native bridge exists yet. */
   setClipboardSync(enabled: boolean): Promise<void>;
   /** Writes through the renderer's Clipboard API. */

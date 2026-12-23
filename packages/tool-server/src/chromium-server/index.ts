@@ -2,7 +2,7 @@ import { TypedEventEmitter } from "@argent/registry";
 import { connectCdp, primePageSession } from "./cdp-session";
 import { ClipboardSyncState, setClipboardText } from "./clipboard";
 import { FpsTracker } from "./fps";
-import { sendButton, sendKey, sendRotate, sendTouch, sendWheel } from "./input";
+import { sendButton, sendKey, sendRotate, sendTouch, sendWheel, synthesizeScroll } from "./input";
 import { goBack, goForward, navigate, reload } from "./navigation";
 import { ScreencastManager } from "./screencast";
 import { captureScreenshot, copyScreenshotToClipboard } from "./screenshot";
@@ -115,6 +115,8 @@ export async function createChromiumServer(
     sendButton: (button: ButtonType, direction: KeyDirection) => sendButton(cdp, button, direction),
     sendRotate: (direction: Rotation) => sendRotate(cdp, viewport, direction),
     sendWheel: (point: Point, dx: number, dy: number) => sendWheel(cdp, viewport, point, dx, dy),
+    scroll: (point: Point, dx: number, dy: number, durationMs: number) =>
+      synthesizeScroll(cdp, viewport, point, dx, dy, durationMs),
     setClipboardSync: async (enabled: boolean) => {
       // No native bridge yet, and nothing records the flag either — `set` is
       // empty, by the reasoning in `ClipboardSyncState`'s own docstring. What

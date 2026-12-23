@@ -5,6 +5,7 @@ import {
   sendRotate,
   sendTouch,
   sendWheel,
+  synthesizeScroll,
 } from "../src/chromium-server/input";
 import type { CDPClient } from "../src/utils/debugger/cdp-client";
 
@@ -108,6 +109,51 @@ describe("chromium-server/input", () => {
       await sendWheel(cdp, viewport, { x: 0.5, y: 0.5 }, 0, 0);
       const send = (cdp as unknown as { send: ReturnType<typeof vi.fn> }).send;
       expect(send).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("synthesizeScroll", () => {
+    async function sent(point: { x: number; y: number }, dx: number, dy: number, ms: number) {
+      const cdp = stubCdp();
+      await synthesizeScroll(cdp, viewport, point, dx, dy, ms);
+      return (cdp as unknown as { send: ReturnType<typeof vi.fn> }).send.mock.calls;
+    }
+
+    it("scrolls down and right as one mouse gesture that lasts durationMs", async () => {
+      expect(await sent({ x: 0.5, y: 0.25 }, 300, 400, 2000)).toEqual([
+        [
+          "Input.synthesizeScrollGesture",
+          {
+            x: 400,
+            y: 150,
+            xDistance: -300,
+            yDistance: -400,
+            // 500px along the diagonal in 2s.
+            speed: 250,
+            gestureSourceType: "mouse",
+          },
+          // Longer than the scroll, or a long one would always time out.
+          12_000,
+        ],
+      ]);
+    });
+
+    it("starts inside the viewport at its right and bottom edges", async () => {
+      const [call] = await sent({ x: 1, y: 1 }, 0, 100, 300);
+      expect(call![1]).toMatchObject({ x: 799, y: 599 });
+    });
+
+    it.each([
+      { name: "a pixel over a long time", dy: 1, ms: 60_000, speed: 1 },
+      { name: "no duration", dy: 160, ms: 0, speed: 10_000 },
+    ])("sends a valid speed for $name", async ({ dy, ms, speed }) => {
+      const [call] = await sent({ x: 0.5, y: 0.5 }, 0, dy, ms);
+      expect(call![1]).toMatchObject({ speed });
+    });
+
+    it("rejects non-finite deltas and skips a zero one", async () => {
+      await expect(sent({ x: 0, y: 0 }, 0, NaN, 300)).rejects.toThrow(/non-finite/i);
+      expect(await sent({ x: 0, y: 0 }, 0, 0, 300)).toEqual([]);
     });
   });
 
