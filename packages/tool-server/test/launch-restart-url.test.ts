@@ -809,6 +809,17 @@ describe("url on an iOS simulator with the launch helper", () => {
       expect(helperCalls()[0]?.slice(-2)).toEqual(["--", "-Flag"]);
     });
 
+    it("launch-app with launch arguments waits for the home screen too", async () => {
+      withHelper();
+
+      await createLaunchAppTool(tvRegistry(BUNDLE_ID, HOME)).execute!(
+        {},
+        { udid: SIM, bundleId: BUNDLE_ID, url: URL, launchArgs: ["-Flag"] }
+      );
+
+      expect(steps()).toEqual(["terminate", `front ${BUNDLE_ID}`, `front ${HOME}`, "helper"]);
+    });
+
     it("launch-app gives the URL to the running app without stopping it", async () => {
       withHelper();
 

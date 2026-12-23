@@ -424,30 +424,31 @@ describe("a URL launch on an Apple TV", () => {
   });
 
   // A new simulator used right after its first boot can read so with the app in front.
-  it.each([
-    ["never names an app", [[0, undefined]], 6_000],
-    [
-      "stops naming one",
-      [
-        [0, HEADBOARD],
-        [300, undefined],
-      ],
-      16_000,
-    ],
-  ] as Array<[string, Array<[number, string | undefined]>, number]>)(
-    "passes the running app with a note when the reader %s",
-    async (_case, reads, limit) => {
-      const { err, note, ms } = await run(
-        assertIosUrlLaunchInFront(tvReadsFrom(...reads), device, BUNDLE_ID, url, undefined, {
-          byHelper: true,
-        })
-      );
+  it("passes the running app with a note when the reader never names an app", async () => {
+    const { err, note } = await run(
+      assertIosUrlLaunchInFront(tvReadsFrom([0, undefined]), device, BUNDLE_ID, url, undefined, {
+        byHelper: true,
+      })
+    );
 
-      expect(err).toBeUndefined();
-      expect(note).toContain("could not read which app is in front");
-      expect(ms).toBeLessThan(limit);
-    }
-  );
+    expect(err).toBeUndefined();
+    expect(note).toContain("could not read which app is in front");
+  });
+
+  it("fails when the reader named the home screen and then no app", async () => {
+    const { err } = await run(
+      assertIosUrlLaunchInFront(
+        tvReadsFrom([0, HEADBOARD], [14_800, undefined]),
+        device,
+        BUNDLE_ID,
+        url,
+        undefined,
+        { byHelper: true }
+      )
+    );
+
+    expect(getFailureSignal(err)?.error_code).toBe("IOS_LAUNCH_URL_NOT_IN_FRONT");
+  });
 
   it("fails when the app is gone and the reader names no app", async () => {
     apps.launchctl = launchctl(SAFARI);

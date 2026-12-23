@@ -24,12 +24,6 @@ const IN_FRONT_POLL_MS = 100;
  * returned (tvOS 27.0).
  */
 const TV_LEFT_FRONT_TIMEOUT_MS = 5_000;
-/**
- * On a new Apple TV simulator used within moments of its first `simctl boot`,
- * the TV focus reader named no app until a reboot, with the app in front
- * (tvOS 26.5). A wait in which it named none for this long ends.
- */
-const TV_UNNAMED_TIMEOUT_MS = 5_000;
 /** The system app: named in front for the home screen, and under a system alert there. */
 const SYSTEM_APP = "com.apple.springboard";
 /**
@@ -175,8 +169,9 @@ interface IosFrontWait {
  *
  * An Apple TV runs no accessibility service. With `readTv` the wait reads its
  * TV focus reader instead, which names no system alert; without it the
- * verdict there is no answer. `unnamed`: that reader names no app, which it can
- * do with the app in front ({@link TV_UNNAMED_TIMEOUT_MS}).
+ * verdict there is no answer. `unnamed`: that reader named no app in the whole
+ * wait. On a new simulator used within moments of its first `simctl boot`, it
+ * named none until a reboot, with the app in front (tvOS 26.5).
  */
 export async function awaitIosAppInFront(
   registry: Registry,
@@ -214,7 +209,6 @@ export async function awaitIosAppInFront(
     kind(front) !== "app" ? { other: front } : front.alertVisible ? { covered: front } : "in-front";
   let last: AXForegroundAppResponse | undefined;
   let anyNamed = false;
-  const unnamedBy = Date.now() + TV_UNNAMED_TIMEOUT_MS;
   let heldSince: number | undefined;
   let holdMs = hold?.ms ?? 0;
   while (remaining() > 0) {
@@ -224,7 +218,6 @@ export async function awaitIosAppInFront(
     // Until the app is named, the system app or no app is in front while it starts.
     last = front.value;
     anyNamed ||= last.bundleId !== undefined;
-    if (tv.value && !anyNamed && Date.now() >= unnamedBy) return "unnamed";
     const read = kind(front.value);
     const named = front.value.bundleId === bundleId;
     if (named && !hold) return verdictOf(front.value);
@@ -244,5 +237,5 @@ export async function awaitIosAppInFront(
     if (!(await sleepOrAbort(delay, signal))) return "unknown";
   }
   if (!last) return "unknown";
-  return tv.value && last.bundleId === undefined ? "unnamed" : verdictOf(last);
+  return tv.value && !anyNamed ? "unnamed" : verdictOf(last);
 }
