@@ -89,11 +89,11 @@ In `<Flow>Trace.cfg`, set the specification, the model's constants, and `CHECK_D
 1. Replay the counterexample and the control. Each writes `recording.json` and its screenshots to `out/<name>/`.
 2. Read the exit code of each replay:
 
-   | Exit code | Meaning                                                                                        |
-   | --------- | ---------------------------------------------------------------------------------------------- |
-   | 0         | The app did what the model predicts, wherever it was read                                      |
-   | 1         | The app did something else. Look at the output and the code, and expect a mistake in the model |
-   | 2         | The replay itself failed. Fix the step it names and replay again                               |
+   | Exit code | Meaning                                                                                                      |
+   | --------- | ------------------------------------------------------------------------------------------------------------ |
+   | 0         | The app did what the model predicts, wherever it was read                                                    |
+   | 1         | The app did something else. If the replay hit the moment that the bug needs, look for a mistake in the model |
+   | 2         | The replay itself failed. Fix the step it names and replay again                                             |
 
 3. If both replays finished, run `argent model validate` with `--rule <RuleName>` on both recordings:
 

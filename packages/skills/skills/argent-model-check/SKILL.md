@@ -97,7 +97,7 @@ Commit: `<sha>`
 ```
 
 - **Source** says who decided: `user`, `documented` with the place (a spec, test, comment, or UI text), or `assumed` when you inferred it. Don't write `documented` for what the code happens to do.
-- **Result** is `not checked`, `holds in the model`, `predicted to break`, `confirmed on <device>, <date>`, or `not reproduced`.
+- **Result** is `not checked`, `holds in the model`, `predicted to break`, or `confirmed on <device>, <date>`.
 - For a broken rule, add three lines under the result: the steps in the user's words, the cause in the code, and the evidence.
 - **IDs** are permanent. Never reuse or renumber one.
 - Repeat each rule's ID and sentence in a comment above its definition in the model.
@@ -108,16 +108,23 @@ The user's version wins. If the sentence in `rules.md` differs from the one in t
 
 ## Act on the verdict
 
-| Verdict            | How you know                                                                                          | What to do                                                                                                        |
-| ------------------ | ----------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
-| **Confirmed**      | `validate` exits with 3 for the counterexample and with 0 for the control                             | Copy `recording.json` and the `step-*.png` files of both replays to `evidence/<name>/`. Record a regression test. |
-| **Model is wrong** | `validate` exits with 1, or the app took a path that the model doesn't have                           | Find the difference in the code, fix the model, and go back to step 4.                                            |
-| **Not reproduced** | `validate` exits with 0, or `replay` exits with 1 because the app didn't show what the model predicts | Check whether the race window was open. If it was, treat the model as wrong.                                      |
-| **Replay failed**  | `replay` exits with 2                                                                                 | Says nothing about the bug. Fix the mapping and replay again. After three failures, report it as unconfirmed.     |
+A replay ends in one of three cases. Check them in this order:
+
+| Case                          | How you know                                                                                                         | What to do                                                                                                                                                       |
+| ----------------------------- | -------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **The replay proves nothing** | `replay` or `validate` exits with 2, the control breaks the rule, or the replay missed the moment that the bug needs | Don't change the model. Fix the device, the backend, or the mapping, and replay again. After three failures, report the bug as unconfirmed.                      |
+| **The model is wrong**        | The replay hit that moment, and `validate` exits with 0 for the counterexample or with 1 for either recording        | Find the code that the model gets wrong, update the model, and go back to step 4.                                                                                |
+| **The bug is in the app**     | `validate` exits with 3 for the counterexample and with 0 for the control                                            | Don't change the model. Copy `recording.json` and the `step-*.png` files of both replays to `evidence/<name>/`, record a regression test, and [report](#report). |
+
+- **The moment that the bug needs** is usually short, such as after the server got a request and before the app gets the answer. Check in the app that the replay hit it. For example, a request whose answer was lost waits to be sent again. An exit code of 0 doesn't show that.
+- **Change the model only to match the code.** If you can't find the code that explains the difference, look for a problem in the replay instead.
+- **A wrong model doesn't rule out the bug.** If the rule still breaks after the update, replay the new counterexample.
 
 **Regression test.** Don't add the generated `replay.yaml` to the user's suite. It waits for the wrong result, so it passes while the bug exists and fails after the fix. Record a separate test with `argent-create-e2e` that does the same steps and asserts the rule at the end. The recorder doesn't save a check that fails, so add that one to the file by hand. Run the test once on the current build to see it fail for the right reason, and tell the user that it fails until the bug is fixed.
 
-Fix the app only if the user asks. After a fix, update the model to match the new code, run every rule again, and replay the same counterexample. The rule should hold in both, and the regression test should pass.
+Fix the app only if the user asks, and only after you write the report. `argent model report` checks the recordings against the current model, so it can't confirm a bug that the model no longer has. Copy `out/report.html` to `evidence/<name>/` to keep it.
+
+After a fix, follow [Update a model](#update-a-model) and replay the same counterexample. `replay` should exit with 1, because the app no longer shows the bug. The rule should hold in the model, and the regression test should pass.
 
 ## Update a model
 
