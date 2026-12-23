@@ -233,7 +233,7 @@ steps:
       - await: { visible: { text: Read }, timeout: 10000 }
 ```
 
-Replace `DEVICE_A` and `DEVICE_B` with names that describe the role of each device in the test. Declare at least two names. A name starts with a letter and can contain letters, digits, `_`, and `-`. Each name takes the fields of [`requires`](#requires). An empty map (`{}`) accepts any device. The file needs `version: 3` and cannot also have a top-level `requires`. A `run` fragment cannot declare `devices`. Older versions of Argent refuse the file.
+Replace `DEVICE_A` and `DEVICE_B` with names that describe the role of each device in the test. Declare at least two names. A name starts with a letter and can contain letters, digits, `_`, and `-`. Each name takes the fields of [`requires`](#requires). An empty map (`{}`) accepts any device. The file needs `version: 3` and cannot also have a top-level `requires`. Older versions of Argent refuse the file. A `run` fragment cannot declare `devices`. Argent refuses a multi-device test before step 1 if one of its fragments does. This includes a fragment in a `when` block that does not run. If Argent cannot parse a fragment, the `run` step fails when Argent runs it.
 
 Use `await` with a `timeout` on the device that waits for a change from another device. In the example, `DEVICE_B` waits up to 10 seconds for the message from `DEVICE_A`.
 

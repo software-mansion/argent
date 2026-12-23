@@ -75,9 +75,8 @@ interface LeadingLaunchEnv {
  * the CLI and MCP renderers number differently again, and already disagree with
  * each other. {@link refusedArgReason} says which counting its number uses.
  *
- * A `run:` target is deliberately not followed: the fragment resolves at run
- * time, so reading it here would duplicate that lookup.
- * `execRunStep` repeats the pass where the fragment loads.
+ * A `run:` target is not followed: a caller that needs the fragment's steps
+ * loads it and walks it too.
  */
 export function* walkSteps(
   steps: FlowStep[],
@@ -329,11 +328,10 @@ async function findUnrunnableScript(flow: FlowFile): Promise<string | undefined>
 
 /**
  * Why a loaded `run:` fragment is refused before any of its steps runs, or
- * undefined: the root flow's load-time gates, applied to the fragment at the
- * only moment its steps exist. One function for both callers:
- * `execRunStep`, which charges the refusal to the `run:` step, and
+ * undefined: the root flow's load-time gates, applied to the fragment. One
+ * function for `execRunStep`, which charges the refusal to the `run:` step,
  * {@link scanLeadingLaunch}, which must not follow a launch into a fragment
- * the executor refuses.
+ * the executor refuses, and {@link followRun}, which reports it.
  */
 export async function fragmentLoadRefusal(
   schemas: ToolSchemaLookup,
@@ -341,13 +339,21 @@ export async function fragmentLoadRefusal(
   target: string
 ): Promise<string | undefined> {
   const shown = escapeInline(target);
-  if (usesDevices(fragment)) {
-    return `fragment "${shown}" declares devices. A run: fragment runs on the device of the block that runs it, so it cannot declare devices or hold device blocks`;
-  }
+  if (usesDevices(fragment)) return fragmentDevicesReason(target);
   const refusedArg = findRefusedToolArg(schemas, fragment);
   if (refusedArg) return `fragment "${shown}" ${refusedArgReason(refusedArg)}`;
   const unrunnableScript = await findUnrunnableScript(fragment);
   return unrunnableScript ? `fragment "${shown}" cannot run. ${unrunnableScript}` : undefined;
+}
+
+/**
+ * Why the `run:` fragment `target`, which declares devices, is refused.
+ * When another fragment runs it, `chain` lists the display names from the
+ * root test to it, since `target` is spelled as that fragment wrote it.
+ */
+function fragmentDevicesReason(target: string, chain?: string[]): string {
+  const via = chain ? `, reached through ${chain.join(" → ")},` : "";
+  return `fragment "${escapeInline(target)}"${via} declares devices. A run: fragment runs on the device of the block that runs it, so it cannot declare devices or hold device blocks`;
 }
 
 /** Every {@link refusedToolArgs} hit in a `run:` fragment, as `e2e-check` reports them. */
@@ -698,6 +704,53 @@ export function deviceBlockRefusal(
   };
 }
 
+/**
+ * The refusal of the multi-device e2e test `flowName` when a `run:` step
+ * reaches, through its chain of fragments, a fragment that declares devices.
+ * `execRunStep` refuses that fragment only when its step loads it, after the
+ * blocks before it have acted on their devices. Each hop is resolved from the
+ * executor's run stack (`seed`) as it resolves it ({@link guardRunHop},
+ * {@link loadRunHop}). A hop those refuse, a fragment that does not parse
+ * included, is left to its `run:` step.
+ */
+export async function devicesFragmentRefusal(
+  flow: FlowFile,
+  seed: RunStackEntry[],
+  project: ProjectAccess,
+  flowName: string
+): Promise<PreflightRefusal | undefined> {
+  if (!flow.devices) return undefined;
+  const rootDisplay = seed.at(-1)!.display;
+  const queue: { target: string; where: string; stack: RunStackEntry[] }[] = [];
+  for (const { step, where } of walkFlow(flow)) {
+    if (step.kind === "run") queue.push({ target: step.flow, where, stack: seed });
+  }
+  // Breadth first, so a fragment is first reached by its shortest chain, the
+  // one the depth guard cuts last: reading it once is enough.
+  const seen = new Set<string>();
+  for (const { target, where, stack } of queue) {
+    const guarded = await guardRunHop(project, stack, rootDisplay, target);
+    if ("refusal" in guarded || seen.has(guarded.hop.canonical)) continue;
+    const { hop, display } = guarded;
+    seen.add(hop.canonical);
+    const loaded = await loadRunHop(hop, target);
+    if ("refusal" in loaded) continue;
+    const inner = [...stack, { canonical: hop.canonical, display }];
+    if (usesDevices(loaded.fragment)) {
+      const chain = inner.slice(seed.length - 1).map((entry) => entry.display);
+      const reason = fragmentDevicesReason(target, chain.length > 2 ? chain : undefined);
+      return {
+        code: FAILURE_CODES.FLOW_FILE_INVALID,
+        message: `E2E test "${flowName}" was not run. Its ${where} (counting every step as written) cannot run: ${reason}.`,
+      };
+    }
+    for (const { step } of walkFlow(loaded.fragment)) {
+      if (step.kind === "run") queue.push({ target: step.flow, where, stack: inner });
+    }
+  }
+  return undefined;
+}
+
 /** The {@link findUnrunnableScript} refusal of the root e2e test `flowName`. */
 export async function unrunnableScriptRefusal(
   flow: FlowFile,
@@ -1015,6 +1068,7 @@ async function checkTest(
   const refusals = [
     deviceBlockRefusal(walk.schemas, flow, flowName),
     ...refusedArgRefusals(walk.schemas, flow, flowName),
+    await devicesFragmentRefusal(flow, stack, walk.project, flowName),
     await unrunnableScriptRefusal(flow, flowName),
     vars && unsetVarRefusal(flow, flowName, scopeVars(vars)),
     flow.executionPrerequisite
