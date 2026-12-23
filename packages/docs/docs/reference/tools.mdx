@@ -289,7 +289,7 @@ On iOS, Argent waits up to 15 seconds for the app to come to the foreground. Whe
 
 **Android**
 
-Argent sends a `VIEW` intent to the specified package. If the link fails, check that the app is installed and that an intent filter matches the URL. `restart-app` checks for a matching activity before it stops the app. To bypass the filters, specify `activity`.
+Argent sends a `VIEW` intent to the specified package. If the link fails, check that the app is installed and that an intent filter matches the URL. `restart-app` checks for a matching activity before it stops the app, except for a `content://` link. To bypass the filters, specify `activity`.
 
 If several activities match and Android would ask the user to choose one, the tool fails before it sends the link. `restart-app` does not stop the app. To send the link to one of the activities, call `launch-app` or `restart-app` with `activity`.
 
