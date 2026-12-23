@@ -5,6 +5,7 @@ import * as path from "node:path";
 import { FAILURE_CODES, FailureError, type FailureSignal } from "@argent/registry";
 import { browserWebSocketUrl } from "../../chromium-server/cdp-session";
 import { CDPClient } from "../../utils/debugger/cdp-client";
+import { isLoopbackPortAnswering } from "../../utils/free-port";
 import { pidIsAlive } from "../../utils/process-kill";
 import { PS_BIN } from "../../utils/vega-process";
 import {
@@ -352,6 +353,13 @@ async function answersOnProfile(
   }
   // An abort during the disconnect, which can take a second, reaches no listener.
   if (signal?.aborted) throw abortedBootError("Browser");
+  // Nor does an exit then. The port closes before the exit is reaped.
+  if (ours && !(await isLoopbackPortAnswering(port))) {
+    throw new FailureError(
+      `Browser boot: the browser on port ${port} exited right after it started.`,
+      IDENTITY_CHECK_FAILURE
+    );
+  }
   return ours;
 }
 
