@@ -480,7 +480,8 @@ export async function bindTestDevices(
     hold(name, device, !Object.hasOwn(given, name));
   }
   const unbound: string[] = [];
-  const heldMatches: string[] = [];
+  // Held devices the refusal names, keyed by claimKey, so each is named once.
+  const heldMatches = new Map<string, string>();
   for (const name of names) {
     if (bound.has(name) || opts.boots?.has(name)) continue;
     const requires = declared[name]!;
@@ -503,11 +504,16 @@ export async function bindTestDevices(
       return eligible.map(deviceEntryId).find((id) => id !== undefined);
     };
     const free = await pickFrom(async (id) => takenByName(id) || (await heldElsewhere(id)));
-    const held = free === undefined ? await pickFrom(takenByName) : undefined;
+    // Look past a held device an earlier name already reports, so names with
+    // the same requirements report the held matches in order, as they take
+    // the free ones.
+    const named = (id: string) => heldMatches.has(claimKey(resolveDevice(id).id));
+    const held =
+      free === undefined ? await pickFrom((id) => takenByName(id) || named(id)) : undefined;
     const pick = free ?? (ctx?.session ? held : undefined);
     if (pick === undefined) {
       unbound.push(name);
-      if (held !== undefined) heldMatches.push(held);
+      if (held !== undefined) heldMatches.set(claimKey(resolveDevice(held).id), held);
     } else hold(name, resolveDevice(pick), true);
   }
   if (unbound.length > 0) {
@@ -516,8 +522,8 @@ export async function bindTestDevices(
     throw requirementsError(
       `No booted device is left for ${wants.join(", ")}.` +
         (taken ? ` Bound so far: ${taken}.` : "") +
-        (heldMatches.length > 0
-          ? ` Other sessions hold ${heldMatches.join(", ")}, which a run without a session does not pick.`
+        (heldMatches.size > 0
+          ? ` Other sessions hold ${[...heldMatches.values()].join(", ")}, which a run without a session does not pick.`
           : "") +
         ` Boot a device for each name, or bind it with --device <name>=<id>.`
     );
