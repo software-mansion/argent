@@ -1,4 +1,4 @@
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { promisify } from "node:util";
 import { z } from "zod";
 
@@ -312,6 +312,64 @@ export async function proxyStop(udid: string, port: number): Promise<void> {
   } catch {
     // best-effort cleanup
   }
+}
+
+export interface MachineWatch {
+  /**
+   * Resolves once this login stops driving the machine it had when the watch
+   * began: a release, a logout, another acquire. Rejects when the watch itself
+   * ends another way, which says nothing about the machine.
+   */
+  ended: Promise<void>;
+  stop(): void;
+}
+
+/**
+ * Watch the machine this login drives, through the client's `watch-machine`.
+ *
+ * The client closes every tunnel when the login stops driving a machine, and
+ * the machine's simulators are restored from their template when its lease
+ * ends, so whatever was set up on one is gone by then.
+ *
+ * Resolves once the client says it is watching, so a change from then on is
+ * seen. Rejects if the client exits first.
+ */
+export async function watchMachine(signal?: AbortSignal): Promise<MachineWatch> {
+  const bin = await argentCloudBin();
+  const child = spawn(bin, ["watch-machine"], {
+    env: argentCloudEnv(),
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  let stderr = "";
+  child.stderr.setEncoding("utf8").on("data", (chunk: string) => {
+    stderr = (stderr + chunk).slice(-4096);
+  });
+  const failure = (reason: string, cause?: unknown) =>
+    new Error(`${argentCloudCommand()} watch-machine failed: ${asArgentCloudCommand(reason)}`, {
+      cause,
+    });
+  const ended = new Promise<void>((resolve, reject) => {
+    child.once("error", (err: NodeJS.ErrnoException) => {
+      if (err.code === "ENOENT") forgetArgentCloudBin();
+      reject(failure(err.message, err));
+    });
+    child.once("close", (code, killedBy) => {
+      if (code === 0) resolve();
+      else reject(failure(stderr.trim() || `exited with ${killedBy ?? code}`));
+    });
+  });
+  const stop = () => {
+    child.kill();
+  };
+  signal?.addEventListener("abort", stop, { once: true });
+  const watching = new Promise<"watching">((resolve) => {
+    child.stdout.once("data", () => resolve("watching"));
+  });
+  const first = await Promise.race([watching, ended]);
+  if (first !== "watching") {
+    throw failure("the machine changed before the watch began");
+  }
+  return { ended, stop };
 }
 
 // The runner may first have to spawn simulator-server (up to 30 s) before it

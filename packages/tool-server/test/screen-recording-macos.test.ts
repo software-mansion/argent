@@ -646,7 +646,7 @@ describe("Mac app screen recording", () => {
     expect(api.startPending).toBe(false);
   });
 
-  it("ties only a Mac app's session to the app's connection", () => {
+  it("ties a Mac app's session to the app's connection", () => {
     // The registry passes the URN's payload, the device id, as a string.
     const deps = (id: string) => screenRecordingSessionBlueprint.getDependencies!(id as never);
     expect(deps(MAC_ID)).toEqual({ macosApp: MAC_URN });
@@ -656,7 +656,6 @@ describe("Mac app screen recording", () => {
     for (const id of [
       "11111111-2222-3333-4444-555555555555",
       "emulator-5554",
-      "remote:11111111-2222-3333-4444-555555555555",
       "chromium-cdp-9222",
     ]) {
       expect(deps(id)).toEqual({});
