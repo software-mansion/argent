@@ -243,9 +243,14 @@ jobs:
 
       - name: Install Chrome
         if: needs.changes.outputs.relevant == 'true'
-        # The hosted image ships it; the self-hosted VMs do not.
+        # The hosted image ships it; the self-hosted VMs do not, and their download can time out.
         run: |
-          [ -d "/Applications/Google Chrome.app" ] || brew install --cask google-chrome
+          [ -d "/Applications/Google Chrome.app" ] && exit 0
+          for attempt in 1 2 3; do
+            brew install --cask google-chrome && exit 0
+            echo "::warning::Chrome install attempt $attempt failed."
+          done
+          exit 1
 
       - name: Boot + drive the runner's Chrome
         if: needs.changes.outputs.relevant == 'true'
