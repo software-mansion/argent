@@ -67,6 +67,11 @@ vi.mock("@argent/tools-client", () => ({
   killToolServer: vi.fn().mockResolvedValue(undefined),
   killToolServerForInstallDir: vi.fn().mockResolvedValue(0),
 }));
+const settlePnpmInstall = vi.hoisted(() =>
+  vi.fn<(root: string, installError: Error | null) => Promise<Error | null>>(async () => null)
+);
+// Runs the real pnpm; pnpm-builds.test.ts covers it.
+vi.mock("../src/pnpm-builds.js", () => ({ settlePnpmInstall }));
 vi.mock("../src/first-run-notice.js", () => ({
   resolveTelemetryConsent: vi.fn(async () => ({ kind: "resolved" })),
 }));
@@ -1041,6 +1046,16 @@ describe("update — local pnpm project", () => {
       ]);
       // realpath: os.tmpdir() is a symlink on macOS, and process.cwd() resolves it.
       expect(fs.realpathSync(pnpmCalls[0]![2].cwd!)).toBe(fs.realpathSync(projDir));
+      const settledRoot = settlePnpmInstall.mock.lastCall![0];
+      expect(fs.realpathSync(settledRoot)).toBe(fs.realpathSync(projDir));
+
+      // The new version is on disk, but it does not start.
+      fs.writeFileSync(
+        localPkgJson,
+        JSON.stringify({ name: "@swmansion/argent", version: "1.0.0" })
+      );
+      settlePnpmInstall.mockResolvedValueOnce(new Error("broken build"));
+      await expect(update(args())).rejects.toMatchObject({ code: 1 });
     }
   );
 });

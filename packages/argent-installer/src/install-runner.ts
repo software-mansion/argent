@@ -25,6 +25,7 @@ import {
   isYarnPnp,
 } from "./utils.js";
 import { yarnClassicNote } from "./package-manager.js";
+import { settlePnpmInstall } from "./pnpm-builds.js";
 import { runShellCommand, runTrustingDisk, ShellCommandError } from "./shell.js";
 import { probeGlobalInstallTarget, unwritableGlobalTargetMessage } from "./global-prefix.js";
 import { PACKAGE_NAME } from "./constants.js";
@@ -88,17 +89,20 @@ async function installLocally(opts: { fromTar: string | null; tel: InitTelemetry
     process.exit(1);
   }
 
+  const pm = detectProjectPackageManager(projectRoot);
+
   // Reuse only when the project's OWN package.json declares the dep AND it is
   // on disk: mere resolvability could be a hoisted or transitive copy the
   // manifest never backs, so teammates' `npm install` wouldn't get argent.
   if (isDeclaredLocally(projectRoot) && isLocallyInstalled(projectRoot) && !fromTar) {
     const startedAt = performance.now();
     p.log.info(`${PACKAGE_NAME} is already a devDependency ${pc.dim(`(${projectRoot})`)}.`);
+    if (pm === "pnpm")
+      await requireWorkingPnpmInstall(projectRoot, "already_installed", null, startedAt, tel);
     await tel.trackPackageAction("already_installed", startedAt, true);
     return;
   }
 
-  const pm = detectProjectPackageManager(projectRoot);
   const installTarget = fromTar ? installSpec(fromTar) : PACKAGE_NAME;
   // Declared but not materialized (fresh clone): the plain project install
   // honors the committed pin — `add` would resolve to @latest and rewrite it.
@@ -207,18 +211,28 @@ async function installLocally(opts: { fromTar: string | null; tel: InitTelemetry
 
   if (installError) {
     p.log.warn(pc.dim(`${pm} exited non-zero but ${PACKAGE_NAME} is installed — continuing.`));
-    if (pm === "pnpm") {
-      p.log.info(
-        pc.dim(
-          `pnpm blocks dependency build scripts by default. ${PACKAGE_NAME} does not need them; ` +
-            `run ${pc.cyan("pnpm approve-builds")} only if you want optional native features ` +
-            `(e.g. source-level profiling).`
-        )
-      );
-    }
   }
+  if (pm === "pnpm")
+    await requireWorkingPnpmInstall(projectRoot, "fresh_install", installError, startedAt, tel);
 
   await tel.trackPackageAction("fresh_install", startedAt, true, undefined, attemptTelemetry());
+}
+
+// Files on disk are not enough under pnpm: exits the process when Argent does
+// not start from them, so init never configures editors for a broken install.
+async function requireWorkingPnpmInstall(
+  projectRoot: string,
+  action: "fresh_install" | "already_installed",
+  installError: Error | null,
+  startedAt: number,
+  tel: InitTelemetry
+): Promise<void> {
+  const error = await settlePnpmInstall(projectRoot, installError);
+  if (!error) return;
+  p.log.error(`${PACKAGE_NAME} is installed but does not start: ${error.message}`);
+  await tel.trackPackageAction(action, startedAt, false, INSTALL_LOCAL_PACKAGE_FAILED);
+  await tel.finalize(INSTALL_LOCAL_PACKAGE_FAILED);
+  process.exit(1);
 }
 
 async function runGlobal(opts: {

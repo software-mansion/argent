@@ -51,6 +51,7 @@ import { parseTargetFlags, decideInstallTargets, promptInstallTargets } from "./
 import { execShellCommandSync, runTrustingDisk } from "./shell.js";
 import { probeGlobalInstallTarget, unwritableGlobalTargetMessage } from "./global-prefix.js";
 import { ownsGlobalInstall, yarnClassicNote } from "./package-manager.js";
+import { settlePnpmInstall } from "./pnpm-builds.js";
 import { reportSkillRefresh } from "./skills.js";
 import { reportRetiredFiles } from "./retired-files.js";
 import { PACKAGE_NAME } from "./constants.js";
@@ -782,6 +783,19 @@ export async function update(args: string[]): Promise<void> {
               : `Check the project's node_modules layout.`)
         );
         return { failed: UPDATE_PACKAGE_ACTION_FAILED };
+      }
+      if (mode === "local" && pm === "pnpm") {
+        const startError = await settlePnpmInstall(projectRoot, installError);
+        if (startError) {
+          await trackPackageAction(
+            packageAction,
+            packageActionStartedAt,
+            false,
+            UPDATE_PACKAGE_ACTION_FAILED
+          );
+          p.log.error(`${PACKAGE_NAME} is installed but does not start: ${startError.message}`);
+          return { failed: UPDATE_PACKAGE_ACTION_FAILED };
+        }
       }
       await trackPackageAction(packageAction, packageActionStartedAt, true);
       return "updated";
