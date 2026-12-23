@@ -688,7 +688,9 @@ Argent home (ARGENT_HOME_DIR, default ~/.argent). Starts no tool-server and
 resets no idle timer.
 
 Exits 1 when a running tool-server could not be read; its devices are then
-missing from the list. With --json, those tool-servers are under "unread".
+missing from the list. With --json, those tool-servers are under "unread". A
+tool-server whose Argent version has no device usage counts as not read, since
+its devices can be in use. Update or stop it to read them.
 
 Flags:
   --json                  Print machine-readable JSON: {"devices": [...], "unread": [...]}.

@@ -22,7 +22,7 @@ export interface DeviceUsage {
 /** A running tool-server whose devices are unknown, because it did not list them. */
 export interface UnreadToolServer {
   url: string;
-  /** Why, such as `HTTP 404` from a tool-server too old to have the route. */
+  /** Why, such as `HTTP 500`, or a tool-server too old to have the route. */
   reason: string;
 }
 
@@ -33,6 +33,13 @@ export interface DeviceUsageReport {
 }
 
 const DEVICE_USAGE_TIMEOUT_MS = 2_000;
+
+/**
+ * Why a tool-server answered `404`: its Argent version predates the route. Its
+ * devices can still be in use, so it is unread rather than skipped.
+ */
+const OLD_TOOL_SERVER_REASON =
+  "HTTP 404: the tool-server runs an Argent version without GET /device-usage";
 
 /**
  * `GET /device-usage` of every tool-server recorded in this Argent home, merged
@@ -107,7 +114,7 @@ async function readServer(
     });
     if (!res.ok) {
       await res.body?.cancel().catch(() => {});
-      return `HTTP ${res.status}`;
+      return res.status === 404 ? OLD_TOOL_SERVER_REASON : `HTTP ${res.status}`;
     }
     const body = (await res.json()) as { devices?: unknown } | null;
     return Array.isArray(body?.devices) ? (body.devices as DeviceUsage[]) : "no device list";

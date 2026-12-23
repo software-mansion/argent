@@ -52,6 +52,8 @@ afterEach(async () => {
   );
 });
 
+const OLD_REASON = "HTTP 404: the tool-server runs an Argent version without GET /device-usage";
+
 const output = () => (logSpy.mock.calls as unknown[][]).map((c) => c.join(" ")).join("\n");
 const errors = () => (errSpy.mock.calls as unknown[][]).map((c) => c.join(" ")).join("\n");
 
@@ -126,7 +128,7 @@ describe("argent server usage", () => {
     );
   });
 
-  it("lists a tool-server it could not read under unread and exits 1", async () => {
+  it("lists a tool-server too old for the route under unread and exits 1", async () => {
     await recordedServer(200, { devices: [{ id: "U1", lastUsedAt: 1, busy: false }] });
     const old = await recordedServer(404, {});
 
@@ -135,9 +137,9 @@ describe("argent server usage", () => {
     expect(process.exitCode).toBe(1);
     expect(JSON.parse(output())).toEqual({
       devices: [{ id: "U1", lastUsedAt: 1, busy: false }],
-      unread: [{ url: old.url, reason: "HTTP 404" }],
+      unread: [{ url: old.url, reason: OLD_REASON }],
     });
-    expect(errors()).toContain(`could not read the devices of ${old.url} (HTTP 404)`);
+    expect(errors()).toContain(`could not read the devices of ${old.url} (${OLD_REASON}).`);
     expect(output()).not.toContain("token-");
   });
 
@@ -148,7 +150,7 @@ describe("argent server usage", () => {
 
     expect(process.exitCode).toBe(1);
     expect(output()).toBe("");
-    expect(errors()).toContain(`could not read the devices of ${old.url} (HTTP 404)`);
+    expect(errors()).toContain(`could not read the devices of ${old.url} (${OLD_REASON}).`);
   });
 
   it("prints the empty-list line in the table when every tool-server was read", async () => {

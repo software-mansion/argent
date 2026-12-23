@@ -148,7 +148,9 @@ describe("fetchDeviceUsage", () => {
     );
 
     expect(performance.now() - startedAt).toBeLessThan(3_500);
-    expect(failure).toContain(`http://127.0.0.1:${old.port} (HTTP 404)`);
+    expect(failure).toContain(
+      `http://127.0.0.1:${old.port} (HTTP 404: the tool-server runs an Argent version without GET /device-usage)`
+    );
     expect(failure).toContain(`http://127.0.0.1:${other.port} (no device list)`);
     expect(failure).toContain(`http://127.0.0.1:${reset.port} (other side closed)`);
     expect(failure).toContain(`http://127.0.0.1:${hung.port} (`);
@@ -222,7 +224,10 @@ describe("readDeviceUsageReport", () => {
     expect(report.unread.sort((a, b) => a.url.localeCompare(b.url))).toEqual(
       [
         { url: `http://127.0.0.1:${failing.port}`, reason: "HTTP 500" },
-        { url: `http://127.0.0.1:${old.port}`, reason: "HTTP 404" },
+        {
+          url: `http://127.0.0.1:${old.port}`,
+          reason: "HTTP 404: the tool-server runs an Argent version without GET /device-usage",
+        },
         { url: `http://127.0.0.1:${hung.port}`, reason: expect.stringMatching(/./) },
       ].sort((a, b) => a.url.localeCompare(b.url))
     );
