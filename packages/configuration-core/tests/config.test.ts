@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import * as os from "node:os";
@@ -52,6 +52,49 @@ describe("readConfigObject / updateConfig", () => {
     fs.mkdirSync(argentHomeDir(), { recursive: true });
     fs.writeFileSync(configFilePath(), "not json{", "utf8");
     expect(readConfigObject()).toEqual({});
+  });
+
+  it("keeps a malformed file beside the one a write starts", () => {
+    const malformed = '{ "telemetry": { "enabled": false }, }\n';
+    fs.mkdirSync(argentHomeDir(), { recursive: true });
+    fs.writeFileSync(configFilePath(), malformed, "utf8");
+    const stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+    try {
+      updateConfig((c) => {
+        c.notices = { first_run_shown: true };
+      });
+      expect(readConfigFile()).toEqual({ notices: { first_run_shown: true } });
+      const kept = fs.readdirSync(argentHomeDir()).filter((name) => name !== "config.json");
+      expect(kept).toEqual([expect.stringMatching(/^config\.invalid-\d+\.json$/)]);
+      expect(fs.readFileSync(path.join(argentHomeDir(), kept[0]!), "utf8")).toBe(malformed);
+      expect(stderr).toHaveBeenCalledExactlyOnceWith(expect.stringContaining(kept[0]!));
+    } finally {
+      stderr.mockRestore();
+    }
+  });
+
+  it("reads a file that starts with a byte order mark, and keeps its settings on a write", () => {
+    fs.mkdirSync(argentHomeDir(), { recursive: true });
+    fs.writeFileSync(configFilePath(), '\uFEFF{ "telemetry": { "enabled": false } }', "utf8");
+    expect(readConfigObject()).toEqual({ telemetry: { enabled: false } });
+    updateConfig((c) => {
+      c.notices = { first_run_shown: true };
+    });
+    expect(readConfigFile()).toEqual({
+      telemetry: { enabled: false },
+      notices: { first_run_shown: true },
+    });
+    expect(fs.readdirSync(argentHomeDir())).toEqual(["config.json"]);
+  });
+
+  it("starts from an empty file without keeping a copy", () => {
+    fs.mkdirSync(argentHomeDir(), { recursive: true });
+    fs.writeFileSync(configFilePath(), "", "utf8");
+    updateConfig((c) => {
+      c.telemetry = { enabled: false };
+    });
+    expect(readConfigFile()).toEqual({ telemetry: { enabled: false } });
+    expect(fs.readdirSync(argentHomeDir())).toEqual(["config.json"]);
   });
 
   it("creates and persists a new key", () => {

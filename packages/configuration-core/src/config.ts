@@ -15,16 +15,41 @@ export function readConfigObject(
   scope: FlagScope = "global",
   options: ConfigPathOptions = {}
 ): Record<string, unknown> {
+  return parseConfig(readRawConfig(configFilePath(scope, options))) ?? {};
+}
+
+/** The file's text without a byte order mark; `""` when it is missing or unreadable. */
+function readRawConfig(filePath: string): string {
   try {
-    const raw = fs.readFileSync(configFilePath(scope, options), "utf8");
-    const json = JSON.parse(raw) as unknown;
-    if (json && typeof json === "object" && !Array.isArray(json)) {
-      return json as Record<string, unknown>;
-    }
+    return fs.readFileSync(filePath, "utf8").replace(/^\uFEFF/, "");
   } catch {
-    /* missing or malformed — treat as a fresh document */
+    return "";
   }
-  return {};
+}
+
+/** The document `raw` holds: `{}` when blank, null when it is not a JSON object. */
+function parseConfig(raw: string): Record<string, unknown> | null {
+  if (raw.trim() === "") return {};
+  try {
+    const json = JSON.parse(raw) as unknown;
+    return isPlainObject(json) ? json : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Copies a config that isn't valid JSON next to itself before a write replaces
+ * it: one typo in a hand-edited file must not cost its other settings.
+ */
+function keepInvalidConfig(filePath: string): void {
+  const kept = path.join(path.dirname(filePath), `config.invalid-${Date.now()}.json`);
+  fs.copyFileSync(filePath, kept);
+  // stderr: `argent mcp` speaks JSON-RPC on stdout.
+  process.stderr.write(
+    `[argent] ${filePath} is not a valid JSON object, so its settings had no effect. ` +
+      `Argent saved it as ${kept} and started a new file.\n`
+  );
 }
 
 // Config keys are dotted paths into the nested document. The helpers below
@@ -175,6 +200,7 @@ function releaseConfigLock(lock: ConfigLock): void {
  *
  * `mutate` patches the existing document in place, which is then written to a
  * temp file and renamed, so a crash mid-write leaves the previous config intact.
+ * A document that isn't valid JSON is kept beside the new one.
  *
  * The whole read → mutate → publish cycle runs under a cross-process lock:
  * without it two processes both read the old document, each patches only its
@@ -192,7 +218,9 @@ export function updateConfig(
   const finalPath = configFilePath(scope, options);
   const lock = acquireConfigLock(finalPath);
   try {
-    const next = readConfigObject(scope, options);
+    const stored = parseConfig(readRawConfig(finalPath));
+    if (stored === null) keepInvalidConfig(finalPath);
+    const next = stored ?? {};
     mutate(next);
 
     const tmpPath = path.join(dir, `.config.tmp.${process.pid}.${crypto.randomUUID()}`);
