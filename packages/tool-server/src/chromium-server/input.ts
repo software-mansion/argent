@@ -125,14 +125,7 @@ export async function sendButton(
   );
 }
 
-/** One wheel event; `dx`/`dy` are CSS pixels, unlike the normalized `point`. */
-export async function sendWheel(
-  cdp: CDPClient,
-  viewport: ViewportSize,
-  point: Point,
-  dx: number,
-  dy: number
-): Promise<void> {
+function assertFiniteDelta(dx: number, dy: number): void {
   if (!Number.isFinite(dx) || !Number.isFinite(dy)) {
     throw new FailureError(`Chromium wheel: non-finite delta dx=${dx}, dy=${dy}`, {
       error_code: FAILURE_CODES.CHROMIUM_INPUT_INVALID,
@@ -141,6 +134,17 @@ export async function sendWheel(
       error_kind: "validation",
     });
   }
+}
+
+/** One wheel event; `dx`/`dy` are CSS pixels, unlike the normalized `point`. */
+export async function sendWheel(
+  cdp: CDPClient,
+  viewport: ViewportSize,
+  point: Point,
+  dx: number,
+  dy: number
+): Promise<void> {
+  assertFiniteDelta(dx, dy);
   if (dx === 0 && dy === 0) return;
   const pixel = toCssPixels(point, viewport);
   await cdp.send("Input.dispatchMouseEvent", {
@@ -152,6 +156,46 @@ export async function sendWheel(
     deltaX: dx,
     deltaY: dy,
   });
+}
+
+/** A shorter scroll is over within a frame or two, and its speed can overflow CDP's int32. */
+const MIN_SCROLL_MS = 16;
+/** What a page may take on top of the scroll itself, as for any other command. */
+const SCROLL_ANSWER_TIMEOUT_MS = 10_000;
+
+/**
+ * A whole wheel scroll; `dx`/`dy` are CSS pixels. Chromium paces it, so it lasts
+ * `durationMs` at any refresh rate, and the page sees one gesture. Separate
+ * `sendWheel` calls cannot do that: a CSS scroll-snap animation can start between
+ * two of them, and the stop then differs per run.
+ */
+export async function synthesizeScroll(
+  cdp: CDPClient,
+  viewport: ViewportSize,
+  point: Point,
+  dx: number,
+  dy: number,
+  durationMs: number
+): Promise<void> {
+  assertFiniteDelta(dx, dy);
+  if (dx === 0 && dy === 0) return;
+  const pixel = toCssPixels(point, viewport);
+  const lengthMs = Math.max(MIN_SCROLL_MS, durationMs);
+  await cdp.send(
+    "Input.synthesizeScrollGesture",
+    {
+      // Chromium rejects a gesture that starts on the right or bottom edge.
+      x: Math.min(pixel.x, Math.max(0, viewport.width - 1)),
+      y: Math.min(pixel.y, Math.max(0, viewport.height - 1)),
+      // A positive distance scrolls up or left, the opposite of a wheel delta.
+      xDistance: -dx,
+      yDistance: -dy,
+      // Pixels per second along the path, a whole number.
+      speed: Math.max(1, Math.round((Math.hypot(dx, dy) * 1000) / lengthMs)),
+      gestureSourceType: "mouse",
+    },
+    lengthMs + SCROLL_ANSWER_TIMEOUT_MS
+  );
 }
 
 const ROTATION_DEGREES: Record<Rotation, 0 | 90 | 180 | 270> = {

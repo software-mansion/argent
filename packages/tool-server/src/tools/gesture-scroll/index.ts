@@ -18,6 +18,11 @@ function scrollDirection(params: Params): string {
   return `${vertical} and ${horizontal}`;
 }
 
+/** `Math.round` rounds -0.5 up, so a scroll and its opposite would end a pixel apart. */
+function roundAwayFromZero(value: number): number {
+  return Math.sign(value) * Math.round(Math.abs(value));
+}
+
 // Desktop only: a Chromium renderer scrolls with wheel events and a Mac app
 // through its in-app library, so touch platforms use `gesture-swipe` instead.
 const capability: ToolCapability = {
@@ -85,33 +90,15 @@ Returns \`{ scrolled: true, timestampMs }\`. Fails if CDP is unreachable<flag:ma
     const chromium = services.chromium as ChromiumCdpApi;
     await assertChromiumWindowVisible(chromium, "scroll");
     const vp = chromium.getViewport();
-    // Whole pixels, in total and per event: a page keeps the fraction of a wheel
-    // delta and adds it to its next scroll, so a fractional delta stops a pixel
-    // off depending on what was scrolled before. Split on the magnitude and sign
-    // each event: `Math.round` breaks half-pixel ties upward, so a split of the
-    // signed total leaves equal and opposite scrolls a pixel apart.
-    const signX = Math.sign(params.deltaX ?? 0);
-    const signY = Math.sign(params.deltaY ?? 0);
-    const totalDx = Math.round(Math.abs(params.deltaX ?? 0) * vp.width);
-    const totalDy = Math.round(Math.abs(params.deltaY ?? 0) * vp.height);
-    const durationMs = params.durationMs ?? 300;
-    // ~60fps chunks: one giant delta can skip virtualized-list rendering and
-    // scroll-linked animations.
-    const steps = Math.max(1, Math.round(durationMs / 16));
-    const point = { x: params.x, y: params.y };
-    let sentDx = 0;
-    let sentDy = 0;
-    // No pause between events: a send resolves once the page has taken the event,
-    // which is a frame apart already. A longer gap lets a CSS scroll-snap
-    // animation start between two events and pull the offset, and the number of
-    // such gaps differed per run, so the scroll stopped a snap point apart.
-    for (let i = 0; i < steps; i++) {
-      const dx = Math.round((totalDx * (i + 1)) / steps) - sentDx;
-      const dy = Math.round((totalDy * (i + 1)) / steps) - sentDy;
-      sentDx += dx;
-      sentDy += dy;
-      await chromium.server.sendWheel(point, signX * dx, signY * dy);
-    }
+    // Whole pixels: a page keeps the fraction of a delta and adds it to its next
+    // scroll, so a fractional scroll stops a pixel off depending on what was
+    // scrolled before.
+    await chromium.server.scroll(
+      { x: params.x, y: params.y },
+      roundAwayFromZero((params.deltaX ?? 0) * vp.width),
+      roundAwayFromZero((params.deltaY ?? 0) * vp.height),
+      params.durationMs ?? 300
+    );
     return { scrolled: true, timestampMs };
   },
 };
