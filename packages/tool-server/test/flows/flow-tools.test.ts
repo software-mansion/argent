@@ -381,8 +381,10 @@ describe("flow-start-recording edge cases", () => {
     // boot-device with `browser` returns the browser binary as appPath, which
     // a `launch: { chromium: … }` would boot as an Electron app.
     const prereq = flowStartRecordingTool.zodSchema!.shape.executionPrerequisite.description;
-    expect(prereq).toMatch(/browser booted with `browser` has no launch form/);
-    expect(prereq).toMatch(/stays a fragment/);
+    // Only a test that starts in the browser: a multi-device one may launch another app first.
+    expect(prereq).toMatch(
+      /test that starts in a browser booted with `browser` is a fragment \(no launch form\)/
+    );
     expect(prereq).toMatch(/never point `chromium:` at a browser binary/);
   });
 });
