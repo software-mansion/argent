@@ -26,12 +26,6 @@ const cdpDisconnect = vi.fn();
 vi.mock("../src/chromium-server/cdp-session", () => ({
   browserWebSocketUrl: (port: number, signal?: AbortSignal) => wsUrlMock(port, signal),
 }));
-// Whether the booted port still accepts connections after the identity check.
-const answeringMock = vi.fn();
-vi.mock("../src/utils/free-port", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../src/utils/free-port")>()),
-  isLoopbackPortAnswering: (port: number) => answeringMock(port),
-}));
 vi.mock("../src/utils/debugger/cdp-client", () => ({
   CDPClient: class {
     connect = (timeoutMs?: number) => cdpConnect(timeoutMs);
@@ -217,6 +211,9 @@ describe("browserExecutableCandidates", () => {
 });
 
 /** A launch that succeeds and a browser that reports the profile it was given. */
+/** How long the identity check watches for an exit once it has disconnected. */
+const EXIT_SETTLE_MS = 250;
+
 function bootsAndIdentifies(): void {
   bootElectronAppMock.mockReset();
   bootElectronAppMock.mockResolvedValue({ platform: "chromium", port: 9333, pid: process.pid });
@@ -231,8 +228,6 @@ function bootsAndIdentifies(): void {
   cdpConnect.mockImplementation(async () => {});
   wsUrlMock.mockReset();
   wsUrlMock.mockImplementation(async () => WS_URL);
-  answeringMock.mockReset();
-  answeringMock.mockResolvedValue(true);
 }
 
 describe("bootBrowser", () => {
@@ -795,6 +790,10 @@ describe("bootBrowser", () => {
     installed.set(chrome!, "exec");
     const other = path.join(os.tmpdir(), "argent-browser-OTHER1");
     cdpSend.mockResolvedValue({ commandLine: `chrome --user-data-dir=${other}` });
+    // The lost port is the cause to name, even when its own browser has exited too.
+    cdpDisconnect.mockImplementation(async () => {
+      bootElectronAppMock.mock.lastCall![0].onProcessGone();
+    });
     const err = await bootBrowser({ browser: "chrome", port: 9333 }).catch((e: unknown) => e);
 
     expect(getFailureSignal(err)).toMatchObject({
@@ -852,7 +851,7 @@ describe("bootBrowser", () => {
         return WS_URL;
       });
       const boot = bootBrowser({ browser: "chrome" });
-      await vi.advanceTimersByTimeAsync(10_000);
+      await vi.advanceTimersByTimeAsync(10_000 + EXIT_SETTLE_MS);
       await expect(boot).resolves.toMatchObject({ port: 9333 });
       // Without a signal of its own the request gives up after 5 s.
       expect(signal).toBeInstanceOf(AbortSignal);
@@ -881,7 +880,7 @@ describe("bootBrowser", () => {
           })
       );
       const boot = bootBrowser({ browser: "chrome" });
-      await vi.advanceTimersByTimeAsync(15_000);
+      await vi.advanceTimersByTimeAsync(15_000 + EXIT_SETTLE_MS);
       await expect(boot).resolves.toMatchObject({ port: 9333 });
     } finally {
       vi.useRealTimers();
@@ -991,7 +990,9 @@ describe("bootBrowser", () => {
     const controller = new AbortController();
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
-      await bootBrowser({ browser: "chrome", signal: controller.signal });
+      const boot = bootBrowser({ browser: "chrome", signal: controller.signal });
+      await vi.advanceTimersByTimeAsync(EXIT_SETTLE_MS);
+      await boot;
       expect(vi.getTimerCount()).toBe(0);
       expect(getEventListeners(controller.signal, "abort")).toEqual([]);
     } finally {
@@ -1047,11 +1048,11 @@ describe("bootBrowser", () => {
     });
   });
 
-  it("fails when the browser exits after it identified itself, before its exit is reaped", async () => {
+  it("fails when the browser exits while the identity check disconnects", async () => {
     installed.set(chrome!, "exec");
-    // It dies while the check's connection closes.
+    // Its socket closes before its exit is reaped.
     cdpDisconnect.mockImplementation(async () => {
-      answeringMock.mockResolvedValue(false);
+      setTimeout(() => bootElectronAppMock.mock.lastCall![0].onProcessGone(), 50);
     });
     const err = await bootBrowser({ browser: "chrome" }).catch((e: unknown) => e);
     expect((err as Error).message).toBe(
@@ -1061,7 +1062,6 @@ describe("bootBrowser", () => {
       error_code: FAILURE_CODES.CHROMIUM_CDP_UNREACHABLE,
       failure_stage: "browser_identity_check",
     });
-    expect(answeringMock.mock.calls).toEqual([[9333]]);
     expect(killMock).toHaveBeenCalledWith(9333);
   });
 

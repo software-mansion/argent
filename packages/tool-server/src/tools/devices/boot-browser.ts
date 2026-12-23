@@ -5,7 +5,6 @@ import * as path from "node:path";
 import { FAILURE_CODES, FailureError, type FailureSignal } from "@argent/registry";
 import { browserWebSocketUrl } from "../../chromium-server/cdp-session";
 import { CDPClient } from "../../utils/debugger/cdp-client";
-import { isLoopbackPortAnswering } from "../../utils/free-port";
 import { pidIsAlive } from "../../utils/process-kill";
 import { PS_BIN } from "../../utils/vega-process";
 import {
@@ -295,6 +294,11 @@ async function answersOnProfile(
   gone: Promise<void>,
   signal?: AbortSignal
 ): Promise<boolean> {
+  const exits = () =>
+    Promise.race([
+      gone.then(() => true),
+      new Promise<false>((resolve) => setTimeout(resolve, EXIT_SETTLE_MS, false).unref()),
+    ]);
   const deadline = new AbortController();
   let browser: CDPClient | undefined;
   const check = (async () => {
@@ -310,13 +314,9 @@ async function answersOnProfile(
     // The random dir name is matched rather than the path, which Windows may quote.
     return commandLine?.includes(path.basename(profileDir)) ?? false;
   })().catch(async (err: unknown) => {
-    const exited = await Promise.race([
-      gone.then(() => true),
-      new Promise<false>((resolve) => setTimeout(resolve, EXIT_SETTLE_MS, false).unref()),
-    ]);
     throw new FailureError(
       `Browser boot: the browser on port ${port} ` +
-        `${exited ? "exited" : "could not be identified"} right after it started: ` +
+        `${(await exits()) ? "exited" : "could not be identified"} right after it started: ` +
         (err instanceof Error ? err.message : String(err)),
       IDENTITY_CHECK_FAILURE,
       { cause: err instanceof Error ? err : new Error(String(err)) }
@@ -351,10 +351,10 @@ async function answersOnProfile(
     check.catch(() => {});
     await browser?.disconnect().catch(() => {});
   }
-  // An abort during the disconnect, which can take a second, reaches no listener.
+  // Nothing above reports an exit or abort during the disconnect, which can take a second.
+  const exited = ours && (await exits());
   if (signal?.aborted) throw abortedBootError("Browser");
-  // Nor does an exit then. The port closes before the exit is reaped.
-  if (ours && !(await isLoopbackPortAnswering(port))) {
+  if (exited) {
     throw new FailureError(
       `Browser boot: the browser on port ${port} exited right after it started.`,
       IDENTITY_CHECK_FAILURE
