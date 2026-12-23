@@ -16,6 +16,7 @@ const execFileAsync = promisify(execFile);
 
 import { stripRemotePrefix } from "./device-info";
 import {
+  ArgentCloudUnavailableError,
   argentCloudBin,
   argentCloudCommand,
   argentCloudEnv,
@@ -27,8 +28,43 @@ import { simulatorRuntimeKind } from "./ios-devices";
 export const SIM_REMOTE_TIMEOUT_MS = 30_000;
 
 /** The `execFile` rejection behind a `run()` failure, which holds `killed`, `code` and `signal`. */
-export function simRemoteExecError(err: unknown): { killed?: boolean } {
-  return ((err as { cause?: unknown }).cause ?? err) as { killed?: boolean };
+export function simRemoteExecError(err: unknown): Error & { killed?: boolean } {
+  const exec = (err as { cause?: unknown }).cause ?? err;
+  return exec instanceof Error ? exec : new Error(String(exec));
+}
+
+/** What the client printed when it failed, stderr first; empty when it printed nothing. */
+function clientOutput(err: unknown): string {
+  const { stderr, stdout } = simRemoteExecError(err) as { stderr?: string; stdout?: string };
+  return asArgentCloudCommand((stderr ?? "").trim() || (stdout ?? "").trim());
+}
+
+const sentence = (text: string): string => (/[.!?]$/.test(text) ? text : `${text}.`);
+
+/** Why the client failed, as sentences; undefined when it ran and printed nothing. */
+function clientFailureReason(err: unknown): string | undefined {
+  const output = clientOutput(err);
+  if (output) {
+    // The client's own errors are an `error:` line and `hint:` lines; simctl's output has neither.
+    return output
+      .replace(/^\s*error:\s*/m, "")
+      .split(/\n\s*hint:\s*/)
+      .map((part) => sentence(part.trim()))
+      .join(" ");
+  }
+  if (err instanceof ArgentCloudUnavailableError) return sentence(err.message);
+  const exec = simRemoteExecError(err) as NodeJS.ErrnoException;
+  // Only a failed spawn: the message of any other failure holds the command line.
+  if (exec.syscall?.startsWith("spawn")) {
+    return sentence(`the Argent Cloud client did not start: ${exec.message}`);
+  }
+  return undefined;
+}
+
+/** Ends a tool's failure message with why the client failed, or with a full stop. */
+export function withClientFailure(message: string, err: unknown): string {
+  const reason = clientFailureReason(err);
+  return reason ? `${message}: ${reason}` : `${message}.`;
 }
 
 interface SimRemoteOptions {
@@ -57,11 +93,9 @@ async function run(args: string[], options?: SimRemoteOptions): Promise<{ stdout
     const { stdout } = await pending;
     return { stdout };
   } catch (err) {
-    const e = err as NodeJS.ErrnoException & { stderr?: string; stdout?: string };
+    const e = err as NodeJS.ErrnoException;
     if (e.code === "ENOENT") forgetArgentCloudBin();
-    const stderr = (e.stderr ?? "").trim();
-    const stdout = (e.stdout ?? "").trim();
-    const suffix = asArgentCloudCommand(stderr || stdout || e.message);
+    const suffix = clientOutput(err) || asArgentCloudCommand(e.message);
     throw new Error(`${argentCloudCommand()} ${args.join(" ")} failed: ${suffix}`, { cause: err });
   }
 }

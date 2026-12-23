@@ -6,7 +6,11 @@ import {
 } from "@argent/registry";
 import { precheckNativeDevtools } from "../../../blueprints/native-devtools";
 import { enableAppAccessibilityBeforeLaunch } from "../../../utils/ios-host";
-import { SIM_REMOTE_TIMEOUT_MS, simRemoteExecError } from "../../../utils/sim-remote";
+import {
+  SIM_REMOTE_TIMEOUT_MS,
+  simRemoteExecError,
+  withClientFailure,
+} from "../../../utils/sim-remote";
 import {
   SIMCTL_NOTHING_TO_TERMINATE,
   tolerateNothingToTerminate,
@@ -39,7 +43,10 @@ export function buildIosLaunchHandler(backend: SimctlBackend) {
         throw new FailureError(
           timedOut
             ? `Terminating iOS app ${params.bundleId} on ${params.udid} to apply launchArgs did not finish within ${SIM_REMOTE_TIMEOUT_MS / 1000}s.`
-            : `Terminating iOS app ${params.bundleId} on ${params.udid} to apply launchArgs failed.`,
+            : withClientFailure(
+                `Terminating iOS app ${params.bundleId} on ${params.udid} to apply launchArgs failed`,
+                err
+              ),
           {
             error_code: FAILURE_CODES.IOS_LAUNCH_SIMCTL_FAILED,
             failure_stage: "ios_launch_app_simctl_terminate",
@@ -47,7 +54,7 @@ export function buildIosLaunchHandler(backend: SimctlBackend) {
             error_kind: timedOut ? "timeout" : "subprocess",
             ...subprocessFailureMetadata(exec, "sim_remote"),
           },
-          { cause: err instanceof Error ? err : new Error(String(err)) }
+          { cause: exec }
         );
       }
     }
@@ -60,7 +67,7 @@ export function buildIosLaunchHandler(backend: SimctlBackend) {
       throw new FailureError(
         timedOut
           ? `Launching iOS app ${params.bundleId} on ${params.udid} did not finish within ${SIM_REMOTE_TIMEOUT_MS / 1000}s.`
-          : `Failed to launch iOS app ${params.bundleId} on ${params.udid}.`,
+          : withClientFailure(`Failed to launch iOS app ${params.bundleId} on ${params.udid}`, err),
         {
           error_code: FAILURE_CODES.IOS_LAUNCH_SIMCTL_FAILED,
           failure_stage: "ios_launch_app_simctl_launch",
@@ -68,7 +75,7 @@ export function buildIosLaunchHandler(backend: SimctlBackend) {
           error_kind: timedOut ? "timeout" : "subprocess",
           ...subprocessFailureMetadata(exec, "sim_remote"),
         },
-        { cause: err instanceof Error ? err : new Error(String(err)) }
+        { cause: exec }
       );
     }
     return { launched: true, bundleId: params.bundleId };

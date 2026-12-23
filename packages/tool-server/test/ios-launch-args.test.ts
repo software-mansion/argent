@@ -26,6 +26,7 @@ import type { NativeDevtoolsApi } from "../src/blueprints/native-devtools";
 import { createLaunchAppTool } from "../src/tools/launch-app";
 import { createRestartAppTool } from "../src/tools/restart-app";
 import { __primeDepCacheForTests, __resetDepCacheForTests } from "../src/utils/check-deps";
+import { formatErrorForAgent } from "../src/utils/format-error";
 
 const IOS_UDID = "AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA";
 const REMOTE_UDID = `remote:${IOS_UDID}`;
@@ -276,7 +277,9 @@ found nothing to terminate`;
         (e: unknown) => e
       );
 
-      expect((err as Error).message).toMatch(/^Terminating iOS app dev\.example\.app .* failed/);
+      expect((err as Error).message).toMatch(
+        /^Terminating iOS app dev\.example\.app .* failed.*: orchestrator: connection reset by peer\.$/
+      );
       expect(getFailureSignal(err)).toEqual({
         error_code: code,
         failure_stage: stage,
@@ -340,8 +343,63 @@ found nothing to terminate`;
         failure_command: "sim_remote",
         failure_exit_code: 4,
       });
+      expect((err as Error).message).toMatch(/: launch refused\.$/);
     }
   );
+
+  it.each(remoteTerminateCases)(
+    "%s on a remote simulator words the client's error and hint as sentences",
+    async (_id, run) => {
+      failRemote("launch", {
+        code: 1,
+        stderr: "error: you no longer hold a machine\n  hint: Run: argent-cloud acquire\n",
+      });
+
+      await expect(run()).rejects.toThrow(
+        /: you no longer hold a machine\. Run: argent cloud acquire\.$/
+      );
+    }
+  );
+
+  it.each(remoteTerminateCases)(
+    "%s on a remote simulator gives simctl's output at most twice in a tool response",
+    async (_id, run) => {
+      const line = "The request was denied by service delegate (SBMainWorkspace)";
+      const stderr = `An error was encountered processing the command:\n${line}`;
+      failRemote("launch", { code: 4, stderr, message: `Command failed: sim-remote\n${stderr}` });
+
+      const err = await run().then(
+        () => null,
+        (e: unknown) => e
+      );
+
+      expect((err as Error).message).toContain(stderr);
+      expect(formatErrorForAgent(err).split(line)).toHaveLength(3);
+    }
+  );
+
+  it.each(remoteTerminateCases)(
+    "%s on a remote simulator says when the client did not start",
+    async (_id, run) => {
+      failRemote("launch", {
+        code: "EACCES",
+        syscall: "spawn sim-remote",
+        message: "spawn sim-remote EACCES",
+      });
+
+      await expect(run()).rejects.toThrow(
+        /: the Argent Cloud client did not start: spawn sim-remote EACCES\.$/
+      );
+    }
+  );
+
+  it("launch-app on a remote simulator does not repeat the command line of a silent failure", async () => {
+    failRemote("launch", { code: 1 });
+
+    await expect(remoteTerminateCases[0][1]()).rejects.toThrow(
+      new RegExp(`^Failed to launch iOS app dev\\.example\\.app on ${REMOTE_UDID}\\.$`)
+    );
+  });
 
   it.each([
     ["launch-app", remoteTerminateCases[0][1], "IOS_LAUNCH_SIMCTL_FAILED", /^Launching iOS app/],
