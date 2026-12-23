@@ -929,6 +929,7 @@ describe("claimTargets", () => {
     expect(claimTargets({ device_id: EMU })).toEqual([EMU]);
     expect(claimTargets({ device: EMU, project_root: "/p" })).toEqual([EMU]);
     expect(claimTargets({ devices: [SIM, EMU, SIM] })).toEqual([SIM, EMU]);
+    expect(claimTargets({ device_map: { alice: SIM, bob: EMU } })).toEqual([SIM, EMU]);
     expect(claimTargets({ udid: `ext:acme-1:${SIM}` })).toEqual([SIM]);
     expect(claimTargets({ udid: SIM.toLowerCase() })).toEqual([SIM]);
     expect(claimTargets({ udid: "argent-cloud:android" })).toEqual([]);

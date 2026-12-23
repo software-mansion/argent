@@ -77,4 +77,5 @@ Restart the count after failure, error, cancellation, changes to the test or bas
 - Read [Network checks](references/network-checks.md) when a request is part of the expected outcome.
 - Read [Local scripts](references/local-scripts.md) for requested scripted setup, cleanup, or checks.
 - Read [Suites](references/suites.md) when one test depends on state left by another.
+- Read [Multi-device tests](references/multi-device.md) when one test drives two or more devices.
 - Read [Reliability and recovery](references/reliability-and-recovery.md) when repairing a test or when the tool's diagnostic leaves a failure unresolved.

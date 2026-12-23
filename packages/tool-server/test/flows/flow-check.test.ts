@@ -192,7 +192,7 @@ describe("e2e-check", () => {
     expect((await check("bad-top")).problems).toEqual([
       expect.objectContaining({
         message:
-          "Invalid e2e test file: unknown key `bogus` — allowed top-level keys: version, executionPrerequisite, requires, vars, steps, shutdown",
+          "Invalid e2e test file: unknown key `bogus` — allowed top-level keys: version, executionPrerequisite, requires, devices, vars, steps, shutdown",
       }),
     ]);
   });

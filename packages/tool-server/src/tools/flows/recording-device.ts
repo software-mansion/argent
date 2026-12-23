@@ -12,8 +12,11 @@ import {
   type StatusBarRelease,
 } from "../../utils/status-bar-pins";
 
-/** What holds a binding: a recording session. */
-interface BindingHolder {
+/**
+ * What holds a binding: a recording session on one device, or one device of a
+ * multi-device recording.
+ */
+export interface BindingHolder {
   binding?: DeviceBinding;
 }
 
@@ -39,6 +42,11 @@ export interface DeviceBinding {
   statusBar?: Promise<StatusBarRelease | null>;
   lapse?: NodeJS.Timeout;
   released?: boolean;
+  /**
+   * The take a restart took the binding over from, while the restart has not
+   * registered its recording yet: a restart that fails gives it back.
+   */
+  from?: { holder: BindingHolder; name: string };
 }
 
 /** The live bindings, by {@link claimKey}. */
@@ -67,22 +75,24 @@ class DeviceBoundError extends DeviceInUseError {
 /**
  * Takes `device` for the recording `name` in one synchronous step, so two
  * starts cannot both take it. A device that another live recording holds is
- * refused. `replaced` is the take a restart discards: a restart on its device
- * takes that binding over, pin included, so dropping the old take meanwhile
- * does not release it.
+ * refused. `replaced` holds the devices of the take a restart discards: a
+ * restart on one of them takes that binding over, pin included, so dropping
+ * the old take meanwhile does not release it.
  */
 export function reserveRecordingDevice(
   name: string,
   device: DeviceInfo,
-  replaced?: BindingHolder | null
+  replaced: readonly BindingHolder[] = []
 ): DeviceBinding {
   if (closed) throw new Error("The tool-server is shutting down. Nothing ran.");
   const deviceKey = claimKey(device.id);
   const held = bindings.get(deviceKey);
-  if (held && replaced && held === replaced.binding) {
-    delete replaced.binding;
+  const holder = held && replaced.find((h) => h.binding === held);
+  if (held && holder) {
+    delete holder.binding;
     clearTimeout(held.lapse);
     held.owner = undefined;
+    held.from = { holder, name: held.name };
     held.name = name;
     return held;
   }
@@ -92,30 +102,68 @@ export function reserveRecordingDevice(
   return binding;
 }
 
+/**
+ * Takes every device of `devices` for the recording `name`, or none: a device
+ * that another live recording holds refuses the call before any device is
+ * taken, so a refused restart leaves the take it would replace as it was.
+ * Synchronous, as {@link reserveRecordingDevice}.
+ */
+export function reserveRecordingDevices(
+  name: string,
+  devices: readonly DeviceInfo[],
+  replaced: readonly BindingHolder[] = []
+): DeviceBinding[] {
+  if (closed) throw new Error("The tool-server is shutting down. Nothing ran.");
+  for (const device of devices) {
+    const held = bindings.get(claimKey(device.id));
+    if (held && !replaced.some((h) => h.binding === held)) {
+      throw new DeviceBoundError(device.id, held.name);
+    }
+  }
+  return devices.map((device) => reserveRecordingDevice(name, device, replaced));
+}
+
+/** The hold of a live recording on `deviceId`, if one holds it. */
+export function recordingHolding(deviceId: string): Readonly<DeviceBinding> | undefined {
+  return bindings.get(claimKey(deviceId));
+}
+
 /** Makes `holder` the recording that holds its binding: from here on, only it releases it. */
 export function ownRecordingDevice(holder: BindingHolder): void {
-  if (holder.binding && !holder.binding.released) holder.binding.owner = holder;
+  if (holder.binding && !holder.binding.released) {
+    holder.binding.owner = holder;
+    delete holder.binding.from;
+  }
 }
 
 /**
  * Gives back a reservation whose start failed. One taken over from a restarted
- * take is released: that take's next step line takes the device again.
+ * take goes back to that take, while it still records (`replacedLive`): one
+ * dropped meanwhile releases the device.
  */
-export function cancelReservation(binding: DeviceBinding): void {
-  if (binding.owner === undefined) void releaseBinding(binding);
+export function cancelReservation(binding: DeviceBinding, replacedLive = false): void {
+  if (binding.owner !== undefined) return;
+  const from = binding.from;
+  if (!from || binding.released || !replacedLive) {
+    void releaseBinding(binding);
+    return;
+  }
+  delete binding.from;
+  binding.name = from.name;
+  binding.owner = from.holder;
+  from.holder.binding = binding;
+  touchRecordingDevice(from.holder);
 }
 
 /**
  * Pins the status bar for the binding `holder` holds, and keeps the caller's
- * device claim. `replaced` is the take a restart discards: its binding, on
- * another device, is released first. Resolves `pinned`, `failed` when the
- * device has a status bar that could not be pinned, or `none`.
+ * device claim. Resolves `pinned`, `failed` when the device has a status bar
+ * that could not be pinned, or `none`.
  */
 export async function holdRecordingDevice(
   holder: BindingHolder,
-  opts: { replaced?: BindingHolder | null; session?: string; signal?: AbortSignal }
+  opts: { session?: string; signal?: AbortSignal }
 ): Promise<"pinned" | "failed" | "none"> {
-  if (opts.replaced) await releaseRecordingDevice(opts.replaced);
   ownRecordingDevice(holder);
   const binding = holder.binding;
   if (!binding || binding.released) return "none";

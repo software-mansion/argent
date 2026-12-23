@@ -81,7 +81,7 @@ Returns { problems }: each problem that makes e2e-execute refuse the e2e test be
 each step that fails when it runs for a reason a device does not change, in this e2e test and in the
 run: fragments and nested e2e tests its steps reach. Pass vars to check with the vars a run would set.
 Each problem holds at?, code? and message.
-at lists the steps from the e2e test to the problem, each { step, run?, e2e?, when? }.
+at lists the steps from the e2e test to the problem, each { step, run?, e2e?, when?, device? }.
 Pass exactly one e2e test source: name (under project_root) or e2e_test_path.`,
     zodSchema,
     readOnly: true,
