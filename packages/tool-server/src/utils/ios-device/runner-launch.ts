@@ -163,6 +163,12 @@ export async function launchRunner(opts: {
 /** The runner's NSLog line once its listener is ready, with the port it actually bound. */
 const LISTENING_LINE_RE = /ARGENT_RUNNER_LISTENING port=(\d+)/;
 const LISTENING_POLL_INTERVAL_MS = 250;
+const LISTENER_FAILED_LINE_RE = /ARGENT_RUNNER_LISTENER_FAILED error=(.+)/;
+
+/** Why the runner's listener could not serve, from its launch log, or null. */
+export function runnerListenerFailure(logText: string): string | null {
+  return LISTENER_FAILED_LINE_RE.exec(logText)?.[1]?.trim() ?? null;
+}
 
 /**
  * Poll the launch log until the runner reports the port it bound on

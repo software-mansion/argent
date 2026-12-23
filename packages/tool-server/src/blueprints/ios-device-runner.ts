@@ -18,6 +18,7 @@ import {
   killStaleRunnersForDevice,
   launchRunner,
   resolveRunnerSigningConfig,
+  runnerListenerFailure,
   waitForRunnerListeningPort,
   type LaunchedRunner,
   type RunnerArtifact,
@@ -225,14 +226,20 @@ async function startRunner(
     killRunnerProcess(launched.child);
 
     const logText = await fs.readFile(launched.logPath, "utf8").catch(() => "");
+    const listenerFailure = runnerListenerFailure(logText);
 
     throw Object.assign(
       withFailureSignal(
         new Error(
-          `The on-device runner did not become ready: ${String((error as Error).message)}. ` +
-            `Check the log at ${launched.logPath}. If this is the first run, unlock the ` +
-            `device and trust the developer app under Settings > General > VPN & Device ` +
-            `Management.`,
+          listenerFailure
+            ? `The on-device runner could not listen${
+                tunnelAddress ? ` on the device's tunnel address ${tunnelAddress}` : ""
+              }: ${listenerFailure}. Check the log at ${launched.logPath}. Reconnect the ` +
+                `device, then retry.`
+            : `The on-device runner did not become ready: ${String((error as Error).message)}. ` +
+                `Check the log at ${launched.logPath}. If this is the first run, unlock the ` +
+                `device and trust the developer app under Settings > General > VPN & Device ` +
+                `Management.`,
           { cause: error }
         ),
         {
@@ -242,7 +249,7 @@ async function startRunner(
           error_kind: "timeout",
         }
       ),
-      { runnerExited: true, runnerLogText: logText }
+      { runnerExited: true, runnerLogText: logText, runnerListenerFailed: listenerFailure !== null }
     );
   } finally {
     // Drop this listener. The factory listener owns exits after ready. terminated then fires once.
@@ -257,7 +264,8 @@ async function startRunner(
 
 /**
  * Build the runner artifact and start it. Retries once when the profile is
- * missing this device or has expired.
+ * missing this device or has expired, or when the runner could not listen on
+ * a tunnel address that CoreDevice has since replaced.
  */
 async function buildAndStartRunner(
   udid: string,
@@ -278,6 +286,11 @@ async function buildAndStartRunner(
   try {
     return await startRunner(udid, artifact, tunnelAddress);
   } catch (error) {
+    if (tunnelAddress && (error as { runnerListenerFailed?: boolean }).runnerListenerFailed) {
+      const current = await ensureDeviceReady(udid);
+      if (!current || current === tunnelAddress) throw error;
+      return await startRunner(udid, artifact, current);
+    }
     const logText = (error as { runnerLogText?: string }).runnerLogText ?? "";
     if (!isProfileMissingDeviceFailure(logText) && !isProfileExpiredFailure(logText)) throw error;
     // The profile lacks this device or has expired. Rebuild against the device:
