@@ -69,6 +69,14 @@ If a main step fails, Argent skips to cleanup. The report shows the first failur
 
 Use a [suite](/docs/reference/e2e-yaml#suites) when one test needs data from another. For example, one test creates a post, and the next test edits it. By default, Argent skips the second test if the first one fails.
 
+## Test two or more devices
+
+One E2E test can drive two or more devices, for example two users of a chat app. Each part of the test names its device, and Argent runs the parts in file order. Name the devices in the prompt:
+
+> Record a test named chat-message on two Android emulators. DEVICE_A sends “Hello.” DEVICE_B checks that the message arrives, and DEVICE_A checks that it shows “Read.”
+
+The agent sends each step to its device, and Argent groups the steps of each device into parts. When you ask for a replay, name the device of each part. Otherwise, Argent picks a booted device for each part. See [Multi-device E2E tests](/docs/reference/e2e-yaml#multi-device-e2e-tests).
+
 <a id="limits" />
 
 ## Platform support
@@ -79,6 +87,7 @@ Argent supports E2E tests on iOS, Android, Chromium, Electron, Mac apps, and Fir
 
 - “Replay checkout on the iOS simulator and the Android emulator. Show me the first step where the results differ.”
 - “Record checkout from a cart with one item. Check the total and the order confirmation.”
+- “Run the chat test with DEVICE_A on the iOS simulator and DEVICE_B on the Android emulator.”
 - “Profile the search test before and after the fix. Compare the time until the results appear.”
 
 See the [E2E reference](/docs/reference/e2e-yaml) for all test steps and the [tools reference](/docs/reference/tools#e2e) for the recording tools.

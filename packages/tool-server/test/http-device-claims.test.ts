@@ -32,7 +32,7 @@ vi.mock("../src/utils/emulator-console", async (importOriginal) => ({
 const releaseWebDriver = vi.hoisted(() =>
   vi.fn(async (id: string) => (id.startsWith("webdriver-") ? { id } : null))
 );
-const openWebDriver = vi.hoisted(() => [] as { id: string; openedBy: string }[]);
+const openWebDriver = vi.hoisted(() => [] as { id: string; openedBy?: string }[]);
 vi.mock("../src/utils/webdriver/sessions", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../src/utils/webdriver/sessions")>()),
   releaseWebDriverDevice: releaseWebDriver,
@@ -287,6 +287,18 @@ describe("device claims over HTTP", () => {
 
     expect((await release(server, "a")).body.data).toEqual({ released: [device] });
     expect(releaseWebDriver.mock.calls[0]?.[0]).toBe(device);
+  });
+
+  it("leaves a WebDriver session opened without an Argent session open when an agent that used it ends", async () => {
+    const server = app();
+    const device = "webdriver-appium-789abc";
+    openWebDriver.push({ id: device });
+    releaseWebDriver.mockClear();
+    await tap(server, device, "b");
+
+    expect((await release(server, "b")).body.data).toEqual({ released: [device] });
+
+    expect(releaseWebDriver).not.toHaveBeenCalled();
   });
 
   it("keeps the device claimed until a cancelled call has stopped", async () => {

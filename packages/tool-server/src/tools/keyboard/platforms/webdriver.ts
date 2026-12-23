@@ -9,8 +9,8 @@ import { requireWebDriverDevice } from "../../../utils/webdriver/sessions";
 import type { KeyboardParams, KeyboardResult } from "../types";
 
 async function typeWebDriver(udid: string, params: KeyboardParams): Promise<KeyboardResult> {
-  if (params.key) webDriverKeyValue(params.key);
   const device = requireWebDriverDevice(udid);
+  if (params.key) webDriverKeyValue(device.os, params.key);
   if (params.clear) await webDriverClearFocused(device);
   let keys = 0;
   if (params.text) {

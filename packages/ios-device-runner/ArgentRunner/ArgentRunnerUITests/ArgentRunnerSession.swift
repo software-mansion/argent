@@ -105,6 +105,7 @@ final class ArgentRunnerSession: XCTestCase {
     func testServeCommands() throws {
         let port = Self.configuredPort()
         NSLog("ARGENT_RUNNER_STARTING requestedPort=%d", Int(port))
+        RunnerExplainer.show()
 
         let done = expectation(description: "argent runner shutdown")
         finishLock.lock()

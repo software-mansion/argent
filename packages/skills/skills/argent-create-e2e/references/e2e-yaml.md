@@ -173,6 +173,10 @@ Locally, fragment cleanup recorded in the main list is typically deferred until 
 
 Over a link, use a current CLI or MCP adapter for file-backed `run:` and `snapshot:` steps. Prefer regular files under `project_root`. The actual destination of a symlink must be in an allowed location and have a supported extension. For declared `tool:` file arguments, use absolute paths to PNG, YAML, or supported audio files such as WAV and MP3.
 
+## Multi-device tests
+
+For one test that drives two or more devices with `devices:` and `device:` blocks, read [Multi-device tests](multi-device.md). It covers the file rules, recording, and binding devices for replay.
+
 ## Vars
 
 Set ordinary test inputs with `e2e-start-recording.vars` or `e2e-set-vars` before recording steps that use them. Reference them as `"{{var:NAME}}"`. Supply a value or a fallback such as `"{{var:NAME ?? guest}}"`. Override defaults with `e2e-execute.vars` or `--var NAME=value`. For credentials, use secret placeholders and keep them out of selectors, logs, and expected text.

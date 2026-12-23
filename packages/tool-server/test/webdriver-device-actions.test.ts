@@ -13,6 +13,10 @@ vi.mock("../src/utils/webdriver/sessions", () => ({
   requireWebDriverDevice: (id: string) => ({ id, os: "ios" }),
 }));
 
+vi.mock("../src/utils/webdriver/wire", () => ({
+  hubError: (err: unknown) => (err as { answer?: unknown }).answer ?? null,
+}));
+
 const IOS = { id: "webdriver-appium-abc123", os: "ios" } as WebDriverDevice;
 
 function screenshotBase64(): string {
@@ -62,6 +66,10 @@ describe("WebDriver Android typing", () => {
   const android = { id: "webdriver-appium-def456", os: "android" } as WebDriverDevice;
   const FIELD = { "element-6066-11e4-a52e-4f735466cecf": "field-1" };
 
+  const noElement = () => {
+    throw Object.assign(new Error("not found"), { answer: { error: "no such element" } });
+  };
+
   function hub(answers: Record<string, () => unknown>) {
     command.mockImplementation(async (_device, _method, path: string, body) => {
       const key = body?.script ?? path;
@@ -71,26 +79,52 @@ describe("WebDriver Android typing", () => {
     });
   }
 
-  it("types at the cursor: UiAutomator2's element value command replaces the field", async () => {
+  it("types at the cursor: the element value command replaces the field, autocorrect changes key events", async () => {
     hub({ "/element": () => FIELD, "mobile: type": () => null });
 
-    await webDriverType(android, "zażółć");
+    await webDriverType(android, "teh");
 
     expect(command).toHaveBeenCalledWith(android, "POST", "/execute/sync", {
       script: "mobile: type",
-      args: [{ text: "zażółć" }],
+      args: [{ text: "teh" }],
     });
   });
 
-  it("refuses to type when no field has focus: mobile: type would type nowhere", async () => {
-    hub({
-      "/element": () => {
-        throw new Error("no such element");
-      },
-      "mobile: type": () => null,
+  it("types %s as it is: Appium's input text command would turn it into a space", async () => {
+    const typed: string[] = [];
+    command.mockImplementation(async (_device, _method, path: string, body) => {
+      if (path === "/element") return FIELD;
+      typed.push(body.args[0].text);
+      return null;
     });
 
+    await webDriverType(android, "50%s off");
+
+    expect(typed).toEqual(["50%", "s off"]);
+  });
+
+  it("refuses to type when no field has focus: mobile: type would type nowhere", async () => {
+    hub({ "/element": noElement, "mobile: isKeyboardShown": () => false });
+
     await expect(webDriverType(android, "lost")).rejects.toThrow(/No text field has focus/);
-    expect(command).toHaveBeenCalledTimes(1);
+  });
+
+  it("types into a field that a full-screen keyboard covers", async () => {
+    const type = vi.fn();
+    hub({ "/element": noElement, "mobile: isKeyboardShown": () => true, "mobile: type": type });
+
+    await webDriverType(android, "landscape");
+
+    expect(type).toHaveBeenCalledTimes(1);
+  });
+
+  it("reports an ended session as such, not as a missing focus", async () => {
+    hub({
+      "/element": () => {
+        throw new Error("No WebDriver session is open");
+      },
+    });
+
+    await expect(webDriverType(android, "lost")).rejects.toThrow(/No WebDriver session is open/);
   });
 });

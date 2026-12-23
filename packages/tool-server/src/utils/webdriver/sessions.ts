@@ -27,10 +27,12 @@ const WEBDRIVER_BOOT_PREFIX = "webdriver:";
 
 const APP_CAPABILITY = "appium:app";
 const UDID_CAPABILITY = "appium:udid";
+/** Without it XCUITest reads and taps the app under a system alert, and never shows the alert. */
+const SYSTEM_ALERTS_CAPABILITY = "appium:settings[respectSystemAlerts]";
 const DEFAULT_NEW_SESSION_TIMEOUT_S = 10 * 60;
 const COMMAND_TIMEOUT_MS = 90_000;
 const RELEASE_TIMEOUT_MS = 15_000;
-/** Past this long without a tool call, Argent stops keeping the session alive and the hub's idle timeout ends it. */
+/** Past this long without a tool call, Argent stops keeping the session alive, and the hub's idle timeout runs. */
 const KEEP_ALIVE_LIMIT_MS = 15 * 60_000;
 
 export interface WebDriverDevice {
@@ -329,7 +331,7 @@ function reserveDevice(
   capabilities: Capabilities,
   session: string | undefined
 ): () => void {
-  const udid = stringCapability(capabilities, UDID_CAPABILITY);
+  const udid = requestedUdid(capabilities);
   if (udid) refuseBusyDevice(provider, udid, session);
   else if (provider.allocatesDevices === false) refuseBusyServer(provider, hub, session);
   else return () => {};
@@ -356,14 +358,12 @@ function errorMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
-function keepAliveIntervalMs(provider: WebDriverProvider, capabilities: Capabilities): number {
-  const idleMs = provider.idleTimeoutSeconds(capabilities) * 1000;
-  return Math.min(60_000, Math.max(5_000, Math.floor(idleMs / 3)));
-}
-
-function startKeepAlive(device: WebDriverDevice, intervalMs: number): NodeJS.Timeout {
+function startKeepAlive(device: WebDriverDevice, idleTimeoutMs: number): NodeJS.Timeout {
+  const intervalMs = Math.min(60_000, Math.max(5_000, Math.floor(idleTimeoutMs / 3)));
   const timer = setInterval(() => {
-    if (Date.now() - device.lastUsedAt > KEEP_ALIVE_LIMIT_MS) return;
+    const unusedMs = Date.now() - device.lastUsedAt;
+    if (unusedMs > KEEP_ALIVE_LIMIT_MS + idleTimeoutMs) void releaseWebDriverDevice(device.id);
+    if (unusedMs > KEEP_ALIVE_LIMIT_MS) return;
     wireCommand(
       device.hub,
       "GET",
@@ -444,6 +444,14 @@ async function requestSession(
   try {
     return await newSession(hub, request, newSessionTimeoutMs(provider));
   } catch (err) {
+    if (hubError(err)?.error === "unknown command") {
+      throw failure(
+        `${provider.name} takes no sessions at ${new URL(hub.url).host}. Check the path of its URL.`,
+        FAILURE_CODES.WEBDRIVER_SESSION_START_FAILED,
+        "webdriver_hub_path",
+        "validation"
+      );
+    }
     if (!isAuthRejected(err)) throw err;
     throw credentialsRejected(provider, errorMessage(err), "webdriver_hub_auth");
   }
@@ -522,7 +530,8 @@ async function startSession(
 ): Promise<WebDriverDevice> {
   const canceled = signal ? AbortSignal.any([signal, shutdown.signal]) : shutdown.signal;
   const { capabilities, uploadKey } = await uploadLocalApp(provider, providerHub, merged, signal);
-  const request = provider.prepareCapabilities(capabilities);
+  const iosDefaults = osOf(merged) === "ios" ? { [SYSTEM_ALERTS_CAPABILITY]: true } : {};
+  const request = provider.prepareCapabilities({ ...iosDefaults, ...capabilities });
   const { hub, session, reservation } = await openSession(
     provider,
     providerHub,
@@ -556,16 +565,23 @@ async function startSession(
     lastUsedAt: Date.now(),
     links,
   };
-  device.keepAlive = startKeepAlive(device, keepAliveIntervalMs(provider, request));
+  device.keepAlive = startKeepAlive(device, provider.idleTimeoutSeconds(request) * 1000);
   devices.set(id, device);
   return device;
+}
+
+/** The device `appium:udid` names. XCUITest picks a connected one for `auto`. */
+function requestedUdid(capabilities: Capabilities): string | undefined {
+  const udid = stringCapability(capabilities, UDID_CAPABILITY);
+  return udid === "auto" ? undefined : udid;
 }
 
 /** XCUITest reports the device it picked as `udid`, UiAutomator2 as `deviceUDID`. */
 function sessionUdid(request: Capabilities, effective: Capabilities): string | undefined {
   return (
-    stringCapability(request, UDID_CAPABILITY) ??
-    stringCapability(effective, UDID_CAPABILITY, "udid", "deviceUDID")
+    requestedUdid(request) ??
+    requestedUdid(effective) ??
+    stringCapability(effective, "udid", "deviceUDID")
   );
 }
 
@@ -587,7 +603,8 @@ export function requireWebDriverDevice(id: string): WebDriverDevice {
 function sessionNotOpen(id: string): FailureError {
   const provider = id.slice(WEBDRIVER_ID_PREFIX.length).split("-", 1)[0] ?? "";
   return failure(
-    `No WebDriver session is open for ${id}: its hub ended it, it was released, or the tool-server restarted. ` +
+    `No WebDriver session is open for ${id}: its hub ended it (for example, after 15 minutes without a tool call), its device disconnected, ` +
+      `it was released, or the tool-server restarted. ` +
       `Open a new one with boot-device \`${WEBDRIVER_BOOT_PREFIX}${provider}\`.`,
     FAILURE_CODES.WEBDRIVER_SESSION_NOT_FOUND,
     "webdriver_device_lookup",

@@ -8,6 +8,8 @@ tests="$runner/PlugIns/ArgentRunnerUITests.xctest"
 
 cp "$tests/Assets.car" "$tests/AppIcon60x60@2x.png" "$runner/"
 plutil -replace CFBundleDisplayName -string "Argent Runner" "$runner/Info.plist"
+# Without this key, iOS 26 and earlier show the app in a small letterboxed window.
+plutil -replace UILaunchScreen -json '{}' "$runner/Info.plist"
 plutil -replace CFBundleIcons -json "$(plutil -extract CFBundleIcons json -o - "$tests/Info.plist")" "$runner/Info.plist"
 
 # Only a bundle Xcode signed has a seal; the template executable carries

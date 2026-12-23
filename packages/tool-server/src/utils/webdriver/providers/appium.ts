@@ -5,6 +5,8 @@ import { hubFromUrl, type Capabilities } from "../wire";
 
 const NEW_COMMAND_TIMEOUT = "appium:newCommandTimeout";
 const DEFAULT_NEW_COMMAND_TIMEOUT_S = 120;
+/** Without it UiAutomator2 keeps an installed app of the same version, so a rebuilt app never runs. */
+const ENFORCE_APP_INSTALL = "appium:enforceAppInstall";
 
 function isHttpUrl(value: string): boolean {
   try {
@@ -47,9 +49,11 @@ export const appiumProvider: WebDriverProvider = {
     return getAppiumCapabilities() ?? {};
   },
   prepareCapabilities(capabilities: Capabilities) {
-    return NEW_COMMAND_TIMEOUT in capabilities
-      ? capabilities
-      : { ...capabilities, [NEW_COMMAND_TIMEOUT]: DEFAULT_NEW_COMMAND_TIMEOUT_S };
+    return {
+      [NEW_COMMAND_TIMEOUT]: DEFAULT_NEW_COMMAND_TIMEOUT_S,
+      ...("appium:app" in capabilities ? { [ENFORCE_APP_INSTALL]: true } : {}),
+      ...capabilities,
+    };
   },
   idleTimeoutSeconds(capabilities: Capabilities) {
     const value = capabilities[NEW_COMMAND_TIMEOUT];

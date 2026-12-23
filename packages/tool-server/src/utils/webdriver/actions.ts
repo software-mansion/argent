@@ -3,11 +3,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PNG } from "pngjs";
 import { FAILURE_CODES } from "@argent/registry";
+import { splitForVerbatimPercent } from "../android-input";
 import { InvalidToolInputError } from "../capability";
 import { scaleDecodedPng } from "../png-scale";
 import { webDriverCommand, type WebDriverDevice } from "./sessions";
+import type { WebDriverOs } from "./provider";
+import { hubError } from "./wire";
 
-interface WindowRect {
+interface ScreenSize {
   width: number;
   height: number;
 }
@@ -20,25 +23,29 @@ interface Point {
 const TAP_HOLD_MS = 50;
 const MULTI_TAP_GAP_MS = 100;
 
-/** The screen size in the units W3C actions take (Android pixels, iOS points). */
-export async function windowRect(device: WebDriverDevice): Promise<WindowRect> {
-  const rect = (await webDriverCommand(device, "GET", "/window/rect")) as Partial<WindowRect>;
-  return { width: rect.width ?? 0, height: rect.height ?? 0 };
+/**
+ * The screen size in the units W3C actions take (Android pixels, iOS points).
+ * On iOS `/window/rect` is the app's window, which can be narrower than the screen.
+ */
+export async function screenSize(device: WebDriverDevice): Promise<ScreenSize> {
+  if (device.os === "ios") {
+    const info = (await mobile(device, "deviceScreenInfo", {})) as { screenSize?: ScreenSize };
+    if (info.screenSize) return info.screenSize;
+  }
+  const { width, height } = (await webDriverCommand(device, "GET", "/window/rect")) as ScreenSize;
+  return { width, height };
 }
 
-function toWindowPoint(rect: WindowRect, x: number, y: number): Point {
+function toScreenPoint(size: ScreenSize, x: number, y: number): Point {
   const clamp = (v: number, max: number) => Math.max(0, Math.min(max - 1, Math.round(v * max)));
-  return { x: clamp(x, rect.width), y: clamp(y, rect.height) };
+  return { x: clamp(x, size.width), y: clamp(y, size.height) };
 }
 
-function touchActions(id: string, steps: unknown[]): unknown {
-  return {
-    actions: [{ type: "pointer", id, parameters: { pointerType: "touch" }, actions: steps }],
-  };
-}
-
-async function performActions(device: WebDriverDevice, actions: unknown): Promise<void> {
-  await webDriverCommand(device, "POST", "/actions", actions);
+async function performTouch(device: WebDriverDevice, steps: unknown[]): Promise<void> {
+  const parameters = { pointerType: "touch" };
+  await webDriverCommand(device, "POST", "/actions", {
+    actions: [{ type: "pointer", id: "finger", parameters, actions: steps }],
+  });
 }
 
 export async function webDriverScreenshotPng(
@@ -63,7 +70,7 @@ export async function webDriverTap(
   y: number,
   clickCount: number
 ): Promise<void> {
-  const point = toWindowPoint(await windowRect(device), x, y);
+  const point = toScreenPoint(await screenSize(device), x, y);
   const steps: unknown[] = [];
   for (let i = 0; i < clickCount; i++) {
     if (i > 0) steps.push({ type: "pause", duration: MULTI_TAP_GAP_MS });
@@ -74,36 +81,31 @@ export async function webDriverTap(
       { type: "pointerUp", button: 0 }
     );
   }
-  await performActions(device, touchActions("finger", steps));
+  await performTouch(device, steps);
 }
 
-export interface WebDriverStroke {
-  points: Point[];
+interface WebDriverSwipe {
+  from: Point;
+  to: Point;
   durationMs: number;
   /** Rest at the last point before lifting, so the release has no fling. */
   endHoldMs?: number;
 }
 
-/** A one-finger drag through `points` (fractions of the screen) over `durationMs`. */
-export async function webDriverStroke(
+/** A one-finger drag between two points (fractions of the screen) over `durationMs`. */
+export async function webDriverSwipe(
   device: WebDriverDevice,
-  { points, durationMs, endHoldMs = 0 }: WebDriverStroke
+  { from, to, durationMs, endHoldMs = 0 }: WebDriverSwipe
 ): Promise<void> {
-  const rect = await windowRect(device);
-  const [first, ...rest] = points.map((p) => toWindowPoint(rect, p.x, p.y));
-  if (!first) return;
-  const stepMs = rest.length > 0 ? Math.max(1, Math.round(durationMs / rest.length)) : 0;
-  await performActions(
-    device,
-    touchActions("finger", [
-      { type: "pointerMove", duration: 0, x: first.x, y: first.y },
-      { type: "pointerDown", button: 0 },
-      { type: "pause", duration: 20 },
-      ...rest.map((p) => ({ type: "pointerMove", duration: stepMs, x: p.x, y: p.y })),
-      ...(endHoldMs > 0 ? [{ type: "pause", duration: endHoldMs }] : []),
-      { type: "pointerUp", button: 0 },
-    ])
-  );
+  const size = await screenSize(device);
+  await performTouch(device, [
+    { type: "pointerMove", duration: 0, ...toScreenPoint(size, from.x, from.y) },
+    { type: "pointerDown", button: 0 },
+    { type: "pause", duration: 20 },
+    { type: "pointerMove", duration: durationMs, ...toScreenPoint(size, to.x, to.y) },
+    { type: "pause", duration: endHoldMs },
+    { type: "pointerUp", button: 0 },
+  ]);
 }
 
 /** W3C key codes (WebDriver spec, "keyboard actions"). */
@@ -121,15 +123,17 @@ const WEBDRIVER_KEYS: Record<string, string> = {
   "arrow-down": "",
 };
 
-const WEBDRIVER_KEY_NAMES = Object.keys(WEBDRIVER_KEYS);
+/** XCUITest types the other key codes as text. */
+const IOS_KEYS = ["enter", "return", "backspace", "delete", "space"];
 
-export function webDriverKeyValue(key: string): string {
+export function webDriverKeyValue(os: WebDriverOs, key: string): string {
   const lower = key.toLowerCase();
-  const value = Object.hasOwn(WEBDRIVER_KEYS, lower) ? WEBDRIVER_KEYS[lower] : undefined;
+  const supported = os === "ios" ? IOS_KEYS : Object.keys(WEBDRIVER_KEYS);
+  const value = supported.includes(lower) ? WEBDRIVER_KEYS[lower] : undefined;
   if (value === undefined) {
     throw new InvalidToolInputError(
-      `Key '${key}' is not available on a WebDriver device. Supported: ` +
-        `${WEBDRIVER_KEY_NAMES.join(", ")}.`,
+      `Key '${key}' is not available on a WebDriver ${os === "ios" ? "iOS" : "Android"} device. ` +
+        `Supported: ${supported.join(", ")}.`,
       {
         error_code: FAILURE_CODES.KEYBOARD_KEY_UNSUPPORTED,
         failure_stage: "webdriver_keyboard_resolve_key",
@@ -142,8 +146,9 @@ export function webDriverKeyValue(key: string): string {
 
 const W3C_ELEMENT_KEY = "element-6066-11e4-a52e-4f735466cecf";
 
-/** Android's focused element can be a launcher icon; only an EditText takes text. */
-const ANDROID_FOCUSED_FIELD = 'new UiSelector().focused(true).className("android.widget.EditText")';
+/** Android's focused element can be a launcher icon; only these classes take text. */
+const ANDROID_FOCUSED_FIELD =
+  'new UiSelector().focused(true).classNameMatches(".*(EditText|AutoCompleteTextView)")';
 
 /** The focused text field, or null when none has focus. */
 async function focusedFieldId(device: WebDriverDevice): Promise<string | null> {
@@ -157,8 +162,9 @@ async function focusedFieldId(device: WebDriverDevice): Promise<string | null> {
   try {
     const element = (await lookup) as Record<string, string> | null;
     return element?.[W3C_ELEMENT_KEY] ?? element?.ELEMENT ?? null;
-  } catch {
-    return null;
+  } catch (err) {
+    if (hubError(err)?.error === "no such element") return null;
+    throw err;
   }
 }
 
@@ -177,15 +183,24 @@ async function setElementValue(device: WebDriverDevice, element: string, text: s
 }
 
 /**
- * Types at the cursor of the focused field. UiAutomator2 runs the element value
- * command as a replace of the whole text, and its key actions cannot type
- * non-ASCII characters. iOS (XCUITest) types only through the focused element.
+ * Types at the cursor of the focused field. UiAutomator2's element value command
+ * replaces the whole text, and the phone's autocorrect changes its key actions.
+ * `mobile: type` ends in `input text`, so `%` needs the same split as on a local phone.
  */
 export async function webDriverType(device: WebDriverDevice, text: string): Promise<void> {
   const element = await focusedFieldId(device);
+  if (device.os === "android") {
+    if (!element && !(await isAndroidKeyboardShown(device))) throw noFocusedField();
+    for (const part of splitForVerbatimPercent(text)) await mobile(device, "type", { text: part });
+    return;
+  }
   if (!element) throw noFocusedField();
-  if (device.os === "ios") await setElementValue(device, element, text);
-  else await mobile(device, "type", { text });
+  await setElementValue(device, element, text);
+}
+
+/** In landscape a full-screen keyboard can cover the focused field, so the lookup does not find it. */
+async function isAndroidKeyboardShown(device: WebDriverDevice): Promise<boolean> {
+  return (await mobile(device, "isKeyboardShown", {})) === true;
 }
 
 async function webDriverKeyActions(device: WebDriverDevice, values: string[]): Promise<void> {
@@ -193,27 +208,32 @@ async function webDriverKeyActions(device: WebDriverDevice, values: string[]): P
     { type: "keyDown", value },
     { type: "keyUp", value },
   ]);
-  await performActions(device, { actions: [{ type: "key", id: "keyboard", actions }] });
+  await webDriverCommand(device, "POST", "/actions", {
+    actions: [{ type: "key", id: "keyboard", actions }],
+  });
 }
 
 /** Presses a named key. iOS keys go to the focused field, the only target XCUITest has for them. */
 export async function webDriverPressKey(device: WebDriverDevice, key: string): Promise<void> {
-  const value = webDriverKeyValue(key);
+  const value = webDriverKeyValue(device.os, key);
   if (device.os === "android") {
     await webDriverKeyActions(device, [value]);
     return;
   }
   const element = await focusedFieldId(device);
   if (!element) throw noFocusedField();
-  await webDriverCommand(device, "POST", `/element/${element}/value`, {
-    text: value,
-    value: [value],
-  });
+  await setElementValue(device, element, value);
 }
 
 /** Empties the focused field. */
 export async function webDriverClearFocused(device: WebDriverDevice): Promise<void> {
   const element = await focusedFieldId(device);
+  if (!element && device.os === "android" && (await isAndroidKeyboardShown(device))) {
+    throw new InvalidToolInputError(
+      "The keyboard covers the text field, so it cannot be cleared. Press the back button to close the keyboard, then try again.",
+      { failure_stage: "webdriver_keyboard_covers_field" }
+    );
+  }
   if (!element) throw noFocusedField();
   await webDriverCommand(device, "POST", `/element/${element}/clear`);
 }
@@ -242,11 +262,16 @@ export async function webDriverActivateApp(device: WebDriverDevice, appId: strin
   await mobile(device, "activateApp", appArgs(device, appId));
 }
 
+/** UiAutomator2 fails when the app still runs after `timeout`, 500 ms by default. */
+const ANDROID_TERMINATE_TIMEOUT_MS = 10_000;
+
 export async function webDriverTerminateApp(
   device: WebDriverDevice,
   appId: string
 ): Promise<boolean> {
-  return (await mobile(device, "terminateApp", appArgs(device, appId))) !== false;
+  const timeout = device.os === "android" ? { timeout: ANDROID_TERMINATE_TIMEOUT_MS } : {};
+  const answer = await mobile(device, "terminateApp", { ...appArgs(device, appId), ...timeout });
+  return answer !== false;
 }
 
 export async function webDriverOpenUrl(

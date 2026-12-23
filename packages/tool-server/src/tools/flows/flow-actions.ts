@@ -2943,6 +2943,12 @@ export async function runDirective(env: ActionEnv, step: DirectiveStep): Promise
           : "rotate is unsupported on HarmonyOS — `uinput -T -m` is the platform's only multi-contact injection and it moves each finger along ONE straight line per call, with no way to chain segments into an arc; drive the app's own rotate control with `tap`, or `pinch`, which is a straight-line gesture and does run here",
     };
   }
+  if (
+    env.device.platform === "webdriver" &&
+    (step.kind === "long-press" || step.kind === "pinch" || step.kind === "rotate")
+  ) {
+    return { ok: false, reason: `${step.kind} is unsupported on WebDriver devices` };
+  }
   // Reject Mac-only tap options before waiting for the target.
   if (step.kind === "tap" && step.button === "right" && env.device.platform !== "macos") {
     const platform = env.device.platform;

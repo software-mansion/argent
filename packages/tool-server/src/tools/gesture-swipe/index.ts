@@ -14,7 +14,7 @@ import {
   remainingBudget,
   toDevicePoint,
 } from "../../utils/harmony-uitest";
-import { webDriverStroke } from "../../utils/webdriver/actions";
+import { webDriverSwipe } from "../../utils/webdriver/actions";
 import { requireWebDriverDevice } from "../../utils/webdriver/sessions";
 import { ensureDep } from "../../utils/check-deps";
 import { sendCommand } from "../../utils/simulator-client";
@@ -83,10 +83,10 @@ interface Result {
   warning?: string;
 }
 
-// Touch platforms only: on a desktop renderer a mouse drag selects text instead
-// of scrolling, so Chromium callers use `gesture-scroll` (wheel-based) instead.
 const WEBDRIVER_MOMENTUM_FREE_HOLD_MS = 300;
 
+// Touch platforms only: on a desktop renderer a mouse drag selects text instead
+// of scrolling, so Chromium callers use `gesture-scroll` (wheel-based) instead.
 const capability: ToolCapability = {
   apple: { simulator: true, device: true },
   appleRemote: { simulator: true },
@@ -179,11 +179,9 @@ Physical iOS: an edge gesture (back-swipe) needs \`fromX: 0\` exactly; \`duratio
     const device = resolveDevice(params.udid);
 
     if (device.platform === "webdriver") {
-      await webDriverStroke(requireWebDriverDevice(device.id), {
-        points: [
-          { x: params.fromX, y: params.fromY },
-          { x: params.toX, y: params.toY },
-        ],
+      await webDriverSwipe(requireWebDriverDevice(device.id), {
+        from: { x: params.fromX, y: params.fromY },
+        to: { x: params.toX, y: params.toY },
         durationMs: duration,
         endHoldMs: momentumFree ? WEBDRIVER_MOMENTUM_FREE_HOLD_MS : 0,
       });

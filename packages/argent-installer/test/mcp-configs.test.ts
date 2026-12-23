@@ -1228,6 +1228,18 @@ describe("Codex adapter", () => {
     expect(content).toContain("[mcp_servers.argent]");
   });
 
+  it("throws when config.toml is malformed instead of silently overwriting", () => {
+    const configPath = path.join(tmpDir, ".codex", "config.toml");
+    fs.mkdirSync(path.dirname(configPath), { recursive: true });
+    const bogus = 'approval_policy = "on-request"\nmodel = gpt-5-codex\n';
+    fs.writeFileSync(configPath, bogus);
+
+    const refusal = /Failed to parse TOML at .*config\.toml, line 2: [^\n]*$/;
+    expect(() => adapter.write(configPath, getMcpEntry())).toThrow(refusal);
+    expect(() => adapter.addAllowlist!(tmpDir, "local")).toThrow(refusal);
+    expect(fs.readFileSync(configPath, "utf8")).toBe(bogus);
+  });
+
   it("addAllowlist writes approval_mode per tool under mcp_servers.argent.tools (local)", () => {
     const configPath = path.join(tmpDir, ".codex", "config.toml");
     adapter.write(configPath, getMcpEntry());
@@ -2549,6 +2561,15 @@ describe("injectCodexRules / removeCodexRules", () => {
     const content = fs.readFileSync(configPath, "utf8");
     expect(content).toContain("Always use TypeScript.");
     expect(content).toContain("Use argent tools for simulator control.");
+  });
+
+  it("throws when config.toml is malformed instead of silently overwriting", () => {
+    const configPath = path.join(tmpDir, "config.toml");
+    const bogus = "model = gpt-5-codex\n";
+    fs.writeFileSync(configPath, bogus);
+
+    expect(() => injectCodexRules(configPath, rulesDir)).toThrow(/Failed to parse TOML/);
+    expect(fs.readFileSync(configPath, "utf8")).toBe(bogus);
   });
 
   it("replaces existing argent section on re-inject", () => {

@@ -1,20 +1,20 @@
 ---
 sidebar_position: 1
-sidebar_label: Appium
+sidebar_label: Devices on an Appium server
 title: Drive devices on an Appium server with Argent
 description: Connect Argent to an Appium server. The agent then reads the screen, taps, types, and runs e2e tests on the Android and iOS devices of that server.
 sidebar_custom_props:
   icon: brand-appium
 ---
 
-# Appium
+# Devices on an Appium server
 
-Argent drives Android and iOS devices that an [Appium](https://appium.io) server controls. The server can run on your computer, in your network, or at a device cloud.
+Argent drives Android and iOS devices that an [Appium](https://appium.io) server controls. The server can run on your computer, in your network, or at a device cloud. For the opposite direction, see [Run Appium tests on Argent Cloud](/docs/cloud/integrations/test-frameworks/appium).
 
 ## Prerequisites
 
 - An Appium server, version 2 or later.
-- The UiAutomator2 driver for Android devices, the XCUITest driver for iOS devices, or both. Install a driver with `appium driver install uiautomator2` or `appium driver install xcuitest`.
+- The UiAutomator2 driver for Android devices, the XCUITest driver for iOS devices, or both. Install a driver with `appium driver install uiautomator2` or `appium driver install xcuitest`. The latest drivers need the latest Appium. For an older server, install a driver version that supports it.
 - A device that the server can use: an emulator, a simulator, or a physical device.
 
 ## Connect Argent to the server
@@ -43,18 +43,18 @@ Ask the agent to open a device on the Appium server. The agent can give capabili
 
 For an iOS simulator, use `"platformName": "iOS"`, `"appium:automationName": "XCUITest"`, and the UDID of the simulator. The first iOS session can take about one minute.
 
-To install your app at the start of the session, set `appium:app` to the absolute path of the `.apk` or `.app` file on the computer of the Appium server. On a Windows computer, use a path such as `C:\apps\my.apk`.
+To install your app at the start of the session, set `appium:app` to the absolute path of the `.apk` or `.app` file on the computer of the Appium server. On a Windows computer, use a path such as `C:\apps\my.apk`. Every new session installs the file again. To keep the installed app, set `appium:enforceAppInstall` to `false`.
 
 ## What the agent can do
 
 The agent reads the screen, takes screenshots, taps, swipes, types, and presses buttons. The agent also starts and restarts apps, opens URLs, and runs [e2e tests](/docs/reference/e2e-yaml). These limits apply:
 
-- Logs, network capture, profiling, screen recording, JavaScript debugging, pinch, and rotation do not work.
+- Logs, network capture, profiling, screen recording, JavaScript debugging, long press, pinch, and rotation do not work.
 - Apps start without launch arguments, and on Android with their launcher activity.
-- On iOS, `button` presses only `home`, `volumeUp`, and `volumeDown`.
-- The agent taps a text field before it types.
+- On iOS, `button` presses only `home`, `volumeUp`, and `volumeDown`, and `keyboard` presses only `enter`, `backspace`, and `space`.
+- The agent taps a text field before it types. On Android, Appium switches to its own keyboard while the agent types, then switches back.
 - A device has one session at a time. While a session is open, the agent gives `appium:udid` to open another device.
-- When the server ends the session, for example after a long pause, the agent must open the device again.
+- When the server ends the session, for example, after 15 minutes without a tool call, the agent must open the device again.
 
 ## Release the device
 

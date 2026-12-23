@@ -40,9 +40,13 @@ export function isAuthRejected(err: unknown): boolean {
   return err instanceof WebDriverCommandError && (err.status === 401 || err.status === 403);
 }
 
-/** The hub no longer knows the session: it timed out, crashed, or someone ended it. */
+/** UiAutomator2's answer to every command after its helper on the phone died, such as when the phone disconnected. */
+const ANDROID_HELPER_DIED = "instrumentation process is not running";
+
+/** The session takes no more commands: it timed out, crashed, or someone ended it. */
 export function isSessionGone(err: unknown): boolean {
-  return err instanceof WebDriverCommandError && err.wireError === "invalid session id";
+  if (!(err instanceof WebDriverCommandError)) return false;
+  return err.wireError === "invalid session id" || err.message.includes(ANDROID_HELPER_DIED);
 }
 
 /**
@@ -116,7 +120,7 @@ async function reachHub(
     const host = new URL(hub.url).host;
     const message = signal.aborted
       ? `The WebDriver hub at ${host} ${timeoutMessage}`
-      : `Cannot reach the WebDriver hub at ${host}: ${networkReason(err)}`;
+      : `Cannot reach the WebDriver hub at ${host}: ${networkReason(err)}. Check that it runs and that its URL is correct.`;
     throw unreachable(err, message, signal.aborted);
   }
 }
@@ -188,10 +192,13 @@ export async function wireCommand(
   return readResponse(method, path, raw);
 }
 
+/** An adb command that Appium quotes. It holds the typed text in adb's encoding, which secret redaction does not match. */
+const ADB_TYPED_TEXT = /\binput\W+text\b.*/;
+
 /** On one line. Appium puts the cause last, after the command that failed. */
 function shortened(message: string): string {
-  const line = message.trim().replace(/\s+/g, " ");
-  return line.length > 1000 ? `${line.slice(0, 1000)}…` : line;
+  const line = message.trim().replace(/\s+/g, " ").replace(ADB_TYPED_TEXT, "input text …");
+  return line.length > 1000 ? `${line.slice(0, 300)} … ${line.slice(-700)}` : line;
 }
 
 export interface NewSessionResult {

@@ -1425,7 +1425,7 @@ describe("parseFlow", () => {
       ["metadata: x", "unknown key `metadata`"],
     ])("names the allowed top-level keys for %j", async (line, unknown) => {
       expect(() => parseFlow(`${line}\nsteps: []\n`)).toThrow(
-        `Invalid e2e test file: ${unknown} — allowed top-level keys: version, executionPrerequisite, requires, vars, steps`
+        `Invalid e2e test file: ${unknown} — allowed top-level keys: version, executionPrerequisite, requires, devices, vars, steps`
       );
     });
   });
@@ -1469,6 +1469,22 @@ const BLOCK_DIRECTIVE_FLOWS: Record<
       { kind: "tap", selector: { text: "Buy", loose: true } },
     ],
   },
+  device: {
+    yaml:
+      [
+        "version: 3",
+        "devices: { alice: {}, bob: {} }",
+        "steps:",
+        "  - device: alice",
+        "    steps:",
+        "      - echo: On alice",
+        "      - tap: Send",
+      ].join("\n") + "\n",
+    children: [
+      { kind: "echo", message: "On alice" },
+      { kind: "tap", selector: { text: "Send", loose: true } },
+    ],
+  },
 };
 
 // Registering a kind in BLOCK_DIRECTIVE_KEYS exempts it from fromYamlStep's
@@ -1487,6 +1503,19 @@ const BLOCK_DIRECTIVE_SIBLING_REJECTIONS: Record<
         "\n"
       ) + "\n",
     message: "a when step takes exactly { when: <condition>, steps: [...] }",
+  },
+  device: {
+    yaml:
+      [
+        "version: 3",
+        "devices: { alice: {}, bob: {} }",
+        "steps:",
+        "  - device: alice",
+        "    steps:",
+        "      - echo: hi",
+        "    bogus: 1",
+      ].join("\n") + "\n",
+    message: "a device step takes exactly { device: <name from devices:>, steps: [...] }",
   },
 };
 

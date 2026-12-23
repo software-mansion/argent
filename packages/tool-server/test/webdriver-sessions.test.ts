@@ -1,9 +1,9 @@
-import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { WebDriverProvider } from "../src/utils/webdriver/provider";
 import {
   listWebDriverDevices,
@@ -96,6 +96,7 @@ describe("WebDriver capability merge", () => {
 
 describe("WebDriver app upload", () => {
   const dir = mkdtempSync(join(tmpdir(), "argent-webdriver-app-"));
+  afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
   it("refuses an .app folder and a file type the provider does not install, with its hint", async () => {
     const folder = join(dir, "Device.app");
@@ -376,6 +377,20 @@ describe("WebDriver session lifecycle", () => {
       expect(listWebDriverDevices()).toEqual([]);
     }
   );
+
+  it("forgets an unused device once its hub's idle timeout has passed", async () => {
+    vi.useFakeTimers();
+    try {
+      await openWebDriverSession({ provider: provider(), capabilities: {} });
+
+      await vi.advanceTimersByTimeAsync(15 * 60_000);
+      expect(listWebDriverDevices()).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(3 * 60_000);
+      expect(listWebDriverDevices()).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 
   it("reports a session the hub did not end", async () => {
     const device = await openWebDriverSession({ provider: provider(), capabilities: {} });

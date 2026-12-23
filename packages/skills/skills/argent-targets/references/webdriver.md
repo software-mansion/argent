@@ -15,5 +15,5 @@ A `platform: "webdriver"` entry is an Appium server (`kind: "hub"`, udid `webdri
 
 ## Gotchas
 
-- `keyboard` types only into the focused field: tap the field first. iOS has no `back` button: tap the app's back control.
+- `keyboard` types only into the focused field: tap the field first. iOS has no `back` button (tap the app's back control) and takes only the keys `enter`, `backspace`, and `space`.
 - An empty `describe` right after a launch is normal: describe again.

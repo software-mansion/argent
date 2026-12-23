@@ -326,12 +326,20 @@ export function resolveProjectRoot(startDir: string, homeDir: string = os.homedi
   }
 }
 
+// Throws on a file it cannot parse, as readYaml does: callers write the result
+// back with writeToml, so an empty fallback would erase the user's config.
 export function readToml(filePath: string): Record<string, unknown> {
   if (!fs.existsSync(filePath)) return {};
+  const text = fs.readFileSync(filePath, "utf8");
   try {
-    return parseToml(fs.readFileSync(filePath, "utf8")) as Record<string, unknown>;
-  } catch {
-    return {};
+    return parseToml(text) as Record<string, unknown>;
+  } catch (err) {
+    // The first line only: smol-toml appends an excerpt of the file.
+    const reason = (err instanceof Error ? err.message : String(err)).split("\n")[0];
+    const line = tomlErrorLine(err);
+    throw new Error(`Failed to parse TOML at ${filePath}, line ${line}: ${reason}`, {
+      cause: err,
+    });
   }
 }
 
@@ -455,12 +463,16 @@ export function readJsonc(filePath: string): Record<string, unknown> {
   return parsed ?? {};
 }
 
+function tomlErrorLine(err: unknown): number {
+  return (err as { line?: number }).line ?? 1;
+}
+
 function tomlSyntaxErrorLine(raw: string): number | null {
   try {
     parseToml(raw);
     return null;
   } catch (err) {
-    return (err as { line?: number }).line ?? 1;
+    return tomlErrorLine(err);
   }
 }
 

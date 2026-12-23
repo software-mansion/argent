@@ -303,6 +303,8 @@ describe("stepRequiresDevice", () => {
       "snapshot": true,
       "script": false,
       "output-check": false,
+      // The block's steps act on its device; the header reads none.
+      "device": false,
     };
     const samples: Record<FlowStep["kind"], FlowStep> = {
       "echo": { kind: "echo", message: "x" },
@@ -310,6 +312,7 @@ describe("stepRequiresDevice", () => {
       "tool": { kind: "tool", name: "tap", args: {} },
       "run": { kind: "run", flow: "other" },
       "when": { kind: "when", condition: { kind: "platform", platform: "ios" }, steps: [] },
+      "device": { kind: "device", device: "alice", steps: [] },
       "launch": { kind: "launch", app: { ios: "com.example" } },
       "tap": { kind: "tap", x: 0, y: 0 },
       "long-press": { kind: "long-press", x: 0, y: 0 },
