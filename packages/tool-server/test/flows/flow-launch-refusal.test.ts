@@ -120,7 +120,7 @@ function helperExit(
 const ACTIVITY = (isDefault: boolean) =>
   "1 activities found:\n  Activity #0:\n" +
   `    priority=0 preferredOrder=0 match=0x208000 specificIndex=-1 isDefault=${isDefault}\n` +
-  `    ${BUNDLE_ID}/.Main\n`;
+  `    ActivityInfo:\n      name=${BUNDLE_ID}.Main\n      enabled=true exported=true directBootAware=false\n`;
 const UNRESOLVED =
   "Starting: Intent { act=android.intent.action.VIEW dat=myapp://x }\n" +
   "Error: Activity not started, unable to resolve Intent { act=android.intent.action.VIEW dat=myapp://x }\n";

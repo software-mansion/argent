@@ -396,7 +396,7 @@ describe("open-url with bundleId on Android", () => {
 
     expect(res).toEqual({ opened: true, url: "myapp://orders/7?a=1&b=2" });
     expect(adb.calls).toEqual([
-      `cmd package query-activities --brief -a android.intent.action.VIEW -d 'myapp://orders/7?a=1&b=2' '${APP}'; true`,
+      `cmd package query-activities -a android.intent.action.VIEW -d 'myapp://orders/7?a=1&b=2' '${APP}'; true`,
       `am start -W -a android.intent.action.VIEW -d 'myapp://orders/7?a=1&b=2' '${APP}' 2>&1 || true`,
     ]);
   });
@@ -431,10 +431,10 @@ describe("open-url with bundleId on Android", () => {
   });
 
   it("refuses before sending the intent when Android would show a chooser", async () => {
-    const match = (activity: string) =>
-      "  Activity #0:\n    priority=0 preferredOrder=0 match=0x208000 specificIndex=-1 isDefault=true\n" +
-      `    ${APP}/${activity}\n`;
-    adb.activities = `2 activities found:\n${match(".DualA")}${match(".DualB")}`;
+    const match = (index: number, activity: string) =>
+      `  Activity #${index}:\n    priority=0 preferredOrder=0 match=0x208000 specificIndex=-1 isDefault=true\n` +
+      `    ActivityInfo:\n      name=${APP}${activity}\n      enabled=true exported=true directBootAware=false\n`;
+    adb.activities = `2 activities found:\n${match(0, ".DualA")}${match(1, ".DualB")}`;
     adb.resolved = "android/com.android.internal.app.ResolverActivity\n";
 
     const err = await failure(open({ udid: EMULATOR, url: "myapp://orders/7", bundleId: APP }));

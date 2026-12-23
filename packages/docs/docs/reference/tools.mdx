@@ -291,7 +291,11 @@ On iOS, Argent waits up to 15 seconds for the app to come to the foreground. Whe
 
 Argent sends a `VIEW` intent to the specified package. If the link fails, check that the app is installed and that an intent filter matches the URL. `restart-app` checks for a matching activity before it stops the app. To bypass the filters, specify `activity`.
 
-If several activities match and Android cannot choose one, the tool fails before it sends the link. `restart-app` does not stop the app. Retry with `activity`. If Argent cannot predict the chooser, Android shows it and the tool fails. Press Back to close the chooser, then retry with `activity`. If the link started a task with a standard-mode activity, Android can bring that task forward without sending the link again.
+If several activities match and Android would ask the user to choose one, the tool fails before it sends the link. `restart-app` does not stop the app. To send the link to one of the activities, call `launch-app` or `restart-app` with `activity`.
+
+On Android 9 and earlier, Argent cannot always predict the chooser. Android then shows it and the tool fails. In this case, `restart-app` has already stopped the app. Press Back to close the chooser, then send the link with `activity`.
+
+If the link started a task with a standard-mode activity, Android can bring that task forward without sending the link again.
 
 Android can deliver HTTPS links to the package even if the domain is unverified. Use `open-url` without an app ID to check which app Android selects.
 

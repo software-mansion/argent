@@ -199,7 +199,7 @@ describe("url input", () => {
     );
 
     expect(adb.calls).toEqual([
-      `cmd package query-activities --brief -a android.intent.action.VIEW -d 'https://example.com/x' '${BUNDLE_ID}'; true`,
+      `cmd package query-activities -a android.intent.action.VIEW -d 'https://example.com/x' '${BUNDLE_ID}'; true`,
       `am start -W -a android.intent.action.VIEW -d 'https://example.com/x' '${BUNDLE_ID}' 2>&1 || true`,
     ]);
     expect(err.message).toContain("`url` '{{secret:BAD}}' is not a valid http(s) URL.");
@@ -902,7 +902,7 @@ describe("url on Android", () => {
     await tool.execute!({}, { udid: EMULATOR, bundleId: BUNDLE_ID, url: URL });
 
     expect(adb.calls).toEqual([
-      `cmd package query-activities --brief -a android.intent.action.VIEW -d 'myapp://p/a?x=1&y='\\''2'\\''#frag' '${BUNDLE_ID}'; true`,
+      `cmd package query-activities -a android.intent.action.VIEW -d 'myapp://p/a?x=1&y='\\''2'\\''#frag' '${BUNDLE_ID}'; true`,
       `am force-stop '${BUNDLE_ID}'`,
       START,
     ]);
@@ -914,7 +914,7 @@ describe("url on Android", () => {
     await tool.execute!({}, { udid: EMULATOR, bundleId: BUNDLE_ID, url: URL });
 
     expect(adb.calls).toEqual([
-      `cmd package query-activities --brief -a android.intent.action.VIEW -d 'myapp://p/a?x=1&y='\\''2'\\''#frag' '${BUNDLE_ID}'; true`,
+      `cmd package query-activities -a android.intent.action.VIEW -d 'myapp://p/a?x=1&y='\\''2'\\''#frag' '${BUNDLE_ID}'; true`,
       START,
     ]);
   });
@@ -1074,12 +1074,12 @@ describe("url on Android, an app that does not take the link", () => {
   const UNRESOLVED =
     "Starting: Intent { act=android.intent.action.VIEW dat=myapp://x }\n" +
     "Error: Activity not started, unable to resolve Intent { act=android.intent.action.VIEW dat=myapp://x }\n";
-  const QUERY = `cmd package query-activities --brief -a android.intent.action.VIEW -d 'myapp://x' '${BUNDLE_ID}'; true`;
+  const QUERY = `cmd package query-activities -a android.intent.action.VIEW -d 'myapp://x' '${BUNDLE_ID}'; true`;
   // As Android 15 and 16 print it: an activity whose filter has no category DEFAULT is listed, but am start does not reach it.
   const NO_DEFAULT =
     "1 activities found:\n  Activity #0:\n" +
     "    priority=0 preferredOrder=0 match=0x208000 specificIndex=-1 isDefault=false\n" +
-    `    ${BUNDLE_ID}/.NoDefault\n`;
+    `    ActivityInfo:\n      name=${BUNDLE_ID}.NoDefault\n      enabled=true exported=true directBootAware=false\n`;
   const ACCEPTED = NO_DEFAULT.replace("isDefault=false", "isDefault=true");
 
   it("launch-app says an app that is not installed is not installed", async () => {
@@ -1149,20 +1149,34 @@ describe("url on Android, an app that does not take the link", () => {
 });
 
 describe("url on Android, an app with two activities that take the link", () => {
-  const QUERY = `cmd package query-activities --brief -a android.intent.action.VIEW -d 'myapp://x' '${BUNDLE_ID}'; true`;
+  const INTENT = `-a android.intent.action.VIEW -d 'myapp://x' '${BUNDLE_ID}'; true`;
+  const QUERY = `cmd package query-activities ${INTENT}`;
+  const RESOLVE = `cmd package resolve-activity --brief ${INTENT}`;
   // With MATCH_DEFAULT_ONLY, as `am start` resolves.
-  const RESOLVE = `cmd package resolve-activity --brief --query-flags 65536 -a android.intent.action.VIEW -d 'myapp://x' '${BUNDLE_ID}'; true`;
-  const match = (index: number, activity: string, isDefault = true) =>
+  const RESOLVE_DEFAULT_ONLY = `cmd package resolve-activity --brief --query-flags 65536 ${INTENT}`;
+  // As Android 9 and 16 print it, without the lines Argent does not read.
+  const match = (
+    index: number,
+    activity: string,
+    { isDefault = true, exported = true, permission = "" } = {}
+  ) =>
     `  Activity #${index}:\n    priority=0 preferredOrder=0 match=0x208000 specificIndex=-1 isDefault=${isDefault}\n` +
-    `    ${BUNDLE_ID}/${activity}\n`;
-  // As Android 16 prints it for two activities whose filters both take the link.
+    `    ActivityInfo:\n      name=${BUNDLE_ID}${activity}\n      packageName=${BUNDLE_ID}\n` +
+    `      enabled=true exported=${exported} directBootAware=false\n` +
+    (permission && `      permission=${permission}\n`) +
+    `      ApplicationInfo:\n        packageName=${BUNDLE_ID}\n        enabled=true minSdkVersion=23\n`;
   const TWO = `2 activities found:\n${match(0, ".DualA")}${match(1, ".DualB")}`;
   const RESOLVER =
     "priority=0 preferredOrder=0 match=0x0 specificIndex=-1 isDefault=false\n" +
     "android/com.android.internal.app.ResolverActivity\n";
 
   function android(query: string, resolved: string): void {
-    adb.reply = (cmd) => (cmd === QUERY ? query : cmd === RESOLVE ? resolved : "Status: ok\n");
+    adb.reply = (cmd) =>
+      cmd === QUERY
+        ? query
+        : cmd.startsWith("cmd package resolve-activity")
+          ? resolved
+          : "Status: ok\n";
   }
 
   it.each([
@@ -1184,15 +1198,40 @@ describe("url on Android, an app with two activities that take the link", () => 
         error_code: code,
         failure_stage: "android_launch_url_several_activities",
       });
+      // Without `--query-flags`, which Android 9 does not know.
       expect(adb.calls).toEqual([QUERY, RESOLVE]);
     }
   );
 
+  it("restart-app refuses when two activities stay after one that is not exported", async () => {
+    android(TWO + match(2, ".Internal", { exported: false }), RESOLVER);
+    const tool = createRestartAppTool(makeRegistry());
+
+    const err = await failure(
+      tool.execute!({}, { udid: EMULATOR, bundleId: BUNDLE_ID, url: "myapp://x" })
+    );
+
+    expect(getFailureSignal(err)?.failure_stage).toBe("android_launch_url_several_activities");
+    expect(adb.calls).toEqual([QUERY, RESOLVE]);
+  });
+
   it.each([
     ["the user picked one of them with Always", TWO, `${BUNDLE_ID}/.DualB\n`],
+    ["Android names an app's own .ResolverActivity", TWO, `${BUNDLE_ID}/.ResolverActivity\n`],
     [
       "only one of them has category DEFAULT",
-      `2 activities found:\n${match(0, ".DualA")}${match(1, ".DualB", false)}`,
+      `2 activities found:\n${match(0, ".DualA")}${match(1, ".DualB", { isDefault: false })}`,
+      RESOLVER,
+    ],
+    // Android names its resolver, which then opens the only activity the shell can start.
+    [
+      "only one of them is exported",
+      `2 activities found:\n${match(0, ".DualA")}${match(1, ".Internal", { exported: false })}`,
+      RESOLVER,
+    ],
+    [
+      "only one of them needs no permission",
+      `2 activities found:\n${match(0, ".DualA")}${match(1, ".Guarded", { permission: "dev.example.SIGNATURE" })}`,
       RESOLVER,
     ],
     ["Android's answer cannot be read", TWO, ""],
@@ -1206,17 +1245,32 @@ describe("url on Android, an app with two activities that take the link", () => 
     expect(adb.calls.at(-1)).toMatch(/^am start -W/);
   });
 
+  it.each(["query-activities", "resolve-activity"])(
+    "launch-app sends the link when the %s call fails",
+    async (command) => {
+      adb.reply = (cmd) => {
+        if (cmd.startsWith(`cmd package ${command}`)) throw new Error("adb timed out");
+        return cmd === QUERY ? TWO : "Status: ok\n";
+      };
+      const tool = createLaunchAppTool(makeRegistry());
+
+      await tool.execute!({}, { udid: EMULATOR, bundleId: BUNDLE_ID, url: "myapp://x" });
+
+      expect(adb.calls.at(-1)).toMatch(/^am start -W/);
+    }
+  );
+
   it("restart-app keeps an Always choice that a third activity without category DEFAULT would drop", async () => {
     // The user picked DualA with "Always" among the two activities `am start`
     // weighs. Resolving without MATCH_DEFAULT_ONLY also weighs MainActivity, so
     // Android drops that choice and names its resolver.
     const three =
       `3 activities found:\n${match(0, ".DualA")}${match(1, ".DualB")}` +
-      match(2, ".MainActivity", false);
+      match(2, ".MainActivity", { isDefault: false });
     adb.reply = (cmd) =>
       cmd === QUERY
         ? three
-        : cmd === RESOLVE
+        : cmd === RESOLVE_DEFAULT_ONLY
           ? `${BUNDLE_ID}/.DualA\n`
           : cmd.startsWith("cmd package resolve-activity")
             ? RESOLVER
@@ -1225,7 +1279,7 @@ describe("url on Android, an app with two activities that take the link", () => 
 
     await tool.execute!({}, { udid: EMULATOR, bundleId: BUNDLE_ID, url: "myapp://x" });
 
-    expect(adb.calls.slice(0, 2)).toEqual([QUERY, RESOLVE]);
+    expect(adb.calls.slice(0, 2)).toEqual([QUERY, RESOLVE_DEFAULT_ONLY]);
     expect(adb.calls).toContain(`am force-stop '${BUNDLE_ID}'`);
     expect(adb.calls.at(-1)).toMatch(/^am start -W/);
   });
