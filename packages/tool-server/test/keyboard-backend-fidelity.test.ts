@@ -14,7 +14,7 @@ import { injectVegaNamedKey, injectVegaText } from "../src/utils/vega-input";
 
 const IOS_SIM: DeviceInfo = { id: "TEST-UDID", platform: "ios", kind: "simulator" };
 const CHROMIUM: DeviceInfo = { id: "chromium-cdp-9222", platform: "chromium", kind: "app" };
-const VEGA: DeviceInfo = { id: "vega-serial", platform: "vega", kind: "vvd" };
+const VEGA: DeviceInfo = { id: "amazon-vvd", platform: "vega", kind: "vvd" };
 
 // HID usage IDs (key-codes.ts): letters are 0x04 + (c - 'a'), so h=11, i=12.
 // Written as literals, not read back out of the map under test.
@@ -320,7 +320,7 @@ describe("keyboard backends — emit exactly the action they were given", () => 
       // case-folded copy", at `vega.ts`'s call or inside `injectVegaText`.
       await vegaImpl.handler({}, { udid: VEGA.id, text: "Hi" }, VEGA);
 
-      expect(vi.mocked(injectVegaText).mock.calls.map((c) => c[0])).toEqual(["Hi"]);
+      expect(vi.mocked(injectVegaText).mock.calls).toEqual([[VEGA.id, "Hi"]]);
       expect(injectVegaNamedKey).not.toHaveBeenCalled();
     });
 
@@ -332,7 +332,7 @@ describe("keyboard backends — emit exactly the action they were given", () => 
       // focused tile.
       const result = await vegaImpl.handler({}, { udid: VEGA.id, key: "escape" }, VEGA);
 
-      expect(vi.mocked(injectVegaNamedKey).mock.calls.map((c) => c[0])).toEqual(["escape"]);
+      expect(vi.mocked(injectVegaNamedKey).mock.calls).toEqual([[VEGA.id, "escape", 1]]);
       expect(injectVegaText).not.toHaveBeenCalled();
       expect(result).toEqual({ typed: "escape", keys: 1 });
     });

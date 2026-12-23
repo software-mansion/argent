@@ -7,6 +7,7 @@ import { requireCurrentIosDeviceApp } from "../../utils/ios-device/app-session";
 import { getViewport, tapAt, toPoints } from "../../utils/ios-device/runner-commands";
 import { assertChromiumWindowVisible } from "../../utils/chromium-visibility";
 import { isIosPhysicalDevice, resolveDevice, harmonyConnectKey } from "../../utils/device-info";
+import { assertVegaTouch, injectVegaTap } from "../../utils/vega-input";
 import {
   HARMONY_INTERACTION_TIMEOUT_MS,
   assertHarmonyDisplayReady,
@@ -68,6 +69,8 @@ const capability: ToolCapability = {
   chromium: { app: true },
   harmony: { device: true },
   macos: { app: true, catalyst: true },
+  // A Vega device without a touchscreen input is refused in `execute`.
+  vega: { vvd: true, device: true },
 };
 
 // Timings keep a multi-tap inside the OS double-tap window, which separate
@@ -164,7 +167,7 @@ type Params = z.infer<typeof zodSchema>;
 export const gestureTapTool: ToolDefinition<Params, Result> = {
   id: "gesture-tap",
   description: `Press (tap, or click on Chromium<flag:macos-apps>/Mac</flag:macos-apps>) at normalized [0,1] coordinates taken from \`describe\`.
-Use when tapping a button, link, or control. Returns { tapped: true, timestampMs, reactivated?, warning? } (on physical iOS, \`reactivated: true\` means re-fronted; re-describe). Fails if the device backend is unreachable.`,
+Use when tapping a button, link, or control. Returns { tapped: true, timestampMs, reactivated?, warning? } (on physical iOS, \`reactivated: true\` means re-fronted; re-describe). Fails if the device backend is unreachable. Vega: only where the \`describe\` header says the device takes touch.`,
   zodSchema,
   alwaysLoad: true,
   // A physical iPhone's first call waits out the runner build, past the MCP fetch timeout,
@@ -192,8 +195,8 @@ Use when tapping a button, link, or control. Returns { tapped: true, timestampMs
     if (isIosPhysicalDevice(device)) {
       return { iosDeviceRunner: iosDeviceRunnerRef(device) };
     }
-    // No simulator-server controller exists for HarmonyOS.
-    if (device.platform === "harmony") return {};
+    // No simulator-server controller exists for HarmonyOS or Vega.
+    if (device.platform === "harmony" || device.platform === "vega") return {};
     return { simulatorServer: simulatorServerRef(device) };
   },
   async execute(services, params, ctx) {
@@ -262,6 +265,12 @@ Use when tapping a button, link, or control. Returns { tapped: true, timestampMs
       // viewport read fronts it first, so the tap then finds it foreground.
       const reactivated = viewport.reactivated === true || tap.reactivated;
       return { tapped: true, timestampMs, ...(reactivated ? { reactivated: true as const } : {}) };
+    }
+    if (device.platform === "vega") {
+      await ensureDep("vega-bridge");
+      await assertVegaTouch(device.id, "gesture-tap", ctx?.signal);
+      await injectVegaTap(device.id, params.x, params.y, clickCount, ctx?.signal);
+      return { tapped: true, timestampMs };
     }
     if (device.platform === "harmony") {
       await ensureDep("hdc");

@@ -321,7 +321,7 @@ async function captureFile(
   budgetMs: number
 ): Promise<{ path: string; warning?: string }> {
   if (env.device.platform === "vega") {
-    return { path: await captureVegaScreenshotPng({ scale: CAPTURE_SCALE }) };
+    return { path: await captureVegaScreenshotPng(env.device.id, { scale: CAPTURE_SCALE }) };
   }
   if (isIosPhysicalDevice(env.device)) {
     return { path: await captureIosDeviceFile(env, budgetMs) };

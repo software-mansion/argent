@@ -69,13 +69,13 @@ The agent folds and unfolds the iPhone Duo simulator and foldable Android emulat
 
 ## TV
 
-The agent moves through a TV app with the arrow and select buttons of the remote and reads which element has the focus. The agent does not use touch gestures on a TV.
+The agent moves through a TV app with the arrow and select buttons of the remote and reads which element has the focus. The agent does not use touch gestures on a TV, except on a Vega device with a touchscreen input, such as the Vega Virtual Device.
 
-| TV platform              | Devices               | Requirements                                                                                     |
-| ------------------------ | --------------------- | ------------------------------------------------------------------------------------------------ |
-| Apple TV                 | tvOS simulators       | macOS with Xcode and the tvOS simulator runtime (install it in the Components settings of Xcode) |
-| Android TV and Google TV | Emulators and devices | The same tools as [Android](#android)                                                            |
-| Fire TV                  | Vega Virtual Devices  | The Vega SDK and the Android SDK Platform Tools                                                  |
+| TV platform              | Devices                                      | Requirements                                                                                     |
+| ------------------------ | -------------------------------------------- | ------------------------------------------------------------------------------------------------ |
+| Apple TV                 | tvOS simulators                              | macOS with Xcode and the tvOS simulator runtime (install it in the Components settings of Xcode) |
+| Android TV and Google TV | Emulators and devices                        | The same tools as [Android](#android)                                                            |
+| Fire TV                  | Vega Virtual Devices and Vega devices on adb | The Android SDK Platform Tools or the Vega SDK. A Vega Virtual Device needs the Vega SDK         |
 
 <Video
   src="/video/tv.mp4"

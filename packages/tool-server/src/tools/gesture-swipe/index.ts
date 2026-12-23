@@ -5,6 +5,7 @@ import { iosDeviceRunnerRef, type IosDeviceRunnerApi } from "../../blueprints/io
 import { requireCurrentIosDeviceApp } from "../../utils/ios-device/app-session";
 import { dragBetween, getViewport, toPoints } from "../../utils/ios-device/runner-commands";
 import { isIosPhysicalDevice, resolveDevice, harmonyConnectKey } from "../../utils/device-info";
+import { assertVegaTouch, flingEnd, injectVegaSwipe } from "../../utils/vega-input";
 import {
   HARMONY_INTERACTION_TIMEOUT_MS,
   assertHarmonyDisplayReady,
@@ -88,6 +89,8 @@ const capability: ToolCapability = {
   appleRemote: { simulator: true },
   android: { emulator: true, device: true, unknown: true },
   harmony: { device: true },
+  // A Vega device without a touchscreen input is refused in `execute`.
+  vega: { vvd: true, device: true },
 };
 
 const zodSchema = z
@@ -141,7 +144,7 @@ export const gestureSwipeTool: ToolDefinition<Params, Result> = {
   // so a `${}` in it drops the tool out of the scan.
   description: `Execute a swipe/drag between two normalized [0,1] points on touch devices (swipe up, fromY > toY, to scroll down).
 Use when scrolling a list, dismissing a modal, or swiping between pages (not Chromium<flag:macos-apps>/Mac</flag:macos-apps>: use \`gesture-scroll\` / \`gesture-drag\`). Returns { swiped: true, timestampMs, reactivated?, warning? }. Fails if the touch backend is unreachable.
-Physical iOS: an edge gesture (back-swipe) needs \`fromX: 0\` exactly; \`durationMs\` sets drag speed, not time; \`momentum: false\` only rests 300ms at the end and does not damp.<flag:harmonyos> HarmonyOS: \`durationMs\` sets drag speed, clamped to 200–40000 px/s.</flag:harmonyos>`,
+Physical iOS: an edge gesture (back-swipe) needs \`fromX: 0\` exactly; \`durationMs\` sets drag speed, not time; \`momentum: false\` only rests 300ms at the end and does not damp.<flag:harmonyos> HarmonyOS: \`durationMs\` sets drag speed, clamped to 200–40000 px/s.</flag:harmonyos> Vega: only where the \`describe\` header says the device takes touch; \`durationMs\` is ignored.`,
   zodSchema,
   alwaysLoad: true,
   // A physical iPhone's first call waits out the runner build, past the MCP fetch timeout,
@@ -158,8 +161,8 @@ Physical iOS: an edge gesture (back-swipe) needs \`fromX: 0\` exactly; \`duratio
   capability,
   services: (params): Record<string, ServiceRef> => {
     const device = resolveDevice(params.udid);
-    // No simulator-server controller exists for HarmonyOS.
-    if (device.platform === "harmony") return {};
+    // No simulator-server controller exists for HarmonyOS or Vega.
+    if (device.platform === "harmony" || device.platform === "vega") return {};
 
     if (isIosPhysicalDevice(device)) {
       return { iosDeviceRunner: iosDeviceRunnerRef(device) };
@@ -173,6 +176,22 @@ Physical iOS: an edge gesture (back-swipe) needs \`fromX: 0\` exactly; \`duratio
     const timestampMs = Date.now();
     const device = resolveDevice(params.udid);
 
+    // Vega: one `inputd-cli swipe`. inputd sets its own pace, so `durationMs` is not
+    // used; `momentum` selects a fling or a drag. A fling travels far enough to reach
+    // a fling speed.
+    if (device.platform === "vega") {
+      await ensureDep("vega-bridge");
+      await assertVegaTouch(device.id, "gesture-swipe", ctx?.signal);
+      const from = { x: params.fromX, y: params.fromY };
+      const to = { x: params.toX, y: params.toY };
+      await injectVegaSwipe(
+        device.id,
+        [{ from, to: momentumFree ? to : flingEnd(from, to) }],
+        { fling: !momentumFree },
+        ctx?.signal
+      );
+      return { swiped: true, timestampMs };
+    }
     // HarmonyOS: one `uitest uiInput` call interpolates on-device.
     if (device.platform === "harmony") {
       await ensureDep("hdc");

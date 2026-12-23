@@ -46,7 +46,7 @@ describe("tv-remote execute — Vega", () => {
       {},
       { udid: VEGA_UDID, button: "down", repeat: 3 }
     );
-    expect(injectVegaButtons).toHaveBeenCalledWith(["down", "down", "down"]);
+    expect(injectVegaButtons).toHaveBeenCalledWith(VEGA_UDID, ["down", "down", "down"]);
     expect(res).toEqual({ pressed: ["down", "down", "down"], count: 3 });
   });
 
@@ -56,7 +56,7 @@ describe("tv-remote execute — Vega", () => {
       {},
       { udid: VEGA_UDID, button: ["up", "down"], repeat: 2 }
     );
-    expect(injectVegaButtons).toHaveBeenCalledWith(["up", "down", "up", "down"]);
+    expect(injectVegaButtons).toHaveBeenCalledWith(VEGA_UDID, ["up", "down", "up", "down"]);
     expect(res).toEqual({ pressed: ["up", "down", "up", "down"], count: 4 });
   });
 
@@ -66,7 +66,7 @@ describe("tv-remote execute — Vega", () => {
       {},
       { udid: VEGA_UDID, button: "select" }
     );
-    expect(injectVegaButtons).toHaveBeenCalledWith(["select"]);
+    expect(injectVegaButtons).toHaveBeenCalledWith(VEGA_UDID, ["select"]);
     expect(res.count).toBe(1);
   });
 
@@ -76,7 +76,7 @@ describe("tv-remote execute — Vega", () => {
       {},
       { udid: VEGA_UDID, button: "volumeUp" }
     );
-    expect(injectVegaButtons).toHaveBeenCalledWith(["volumeUp"]);
+    expect(injectVegaButtons).toHaveBeenCalledWith(VEGA_UDID, ["volumeUp"]);
     expect(res.count).toBe(1);
   });
 });

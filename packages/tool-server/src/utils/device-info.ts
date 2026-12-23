@@ -68,6 +68,24 @@ export const MACOS_APP_ID_PREFIX = "macos-app-";
  */
 const VEGA_SERIAL_PREFIX = "amazon-";
 
+/**
+ * argent-minted id of a Vega device driven over adb: `vega-<adb serial>`, e.g.
+ * `vega-G4N33M03351600UC` for a Fire TV on USB or `vega-192.168.1.20:5555` after
+ * `adb connect`. The local VVD keeps its `amazon-` id.
+ */
+const VEGA_DEVICE_ID_PREFIX = "vega-";
+
+export function vegaDeviceId(adbSerial: string): string {
+  return `${VEGA_DEVICE_ID_PREFIX}${adbSerial}`;
+}
+
+/** The adb serial behind a `vega-<serial>` id, or null for any other id (the VVD included). */
+export function vegaDeviceSerial(udid: string): string | null {
+  if (!udid.startsWith(VEGA_DEVICE_ID_PREFIX)) return null;
+  const serial = udid.slice(VEGA_DEVICE_ID_PREFIX.length);
+  return serial.length > 0 ? serial : null;
+}
+
 /** argent-minted HarmonyOS id prefix, as `chromium-cdp-` is. */
 export const HARMONY_ID_PREFIX = "harmony-";
 
@@ -142,6 +160,7 @@ export function classifyDevice(udid: string): Platform {
 
   if (udid.startsWith(REMOTE_PREFIX)) return "ios-remote";
   if (udid.startsWith(VEGA_SERIAL_PREFIX)) return "vega";
+  if (udid.startsWith(VEGA_DEVICE_ID_PREFIX)) return "vega";
   if (udid.startsWith(CHROMIUM_ID_PREFIX)) return "chromium";
   if (udid.startsWith(HARMONY_ID_PREFIX)) return "harmony";
   // By the prefix alone, never by the flag: the capability gate refuses an
@@ -169,9 +188,10 @@ export function isAndroidEmulatorSerial(serial: string): boolean {
  * simctl/adb/sim-remote. A Mac app id has no shape for its kind, so that one
  * comes from argent's record of the app (see `macosAppKind`).
  *
- * Vega is VVD-only: the tool-server neither connects to nor detects physical
- * Fire TV hardware, so every `amazon-` serial resolves to kind `vvd` and never
- * hits the `device` rejection in the `vega: { vvd: true }` capability gate.
+ * Vega: the local Vega Virtual Device (an `amazon-` id) is kind `vvd`. A
+ * `vega-<serial>` id is kind `device`: argent drives it over adb only, whether it
+ * is Fire TV hardware or a Vega device that runs elsewhere, so tools that work over
+ * adb declare `vega: { vvd: true, device: true }`.
  */
 export function resolveDevice(udid: string): DeviceInfo {
   const platform = classifyDevice(udid);
@@ -189,7 +209,9 @@ export function resolveDevice(udid: string): DeviceInfo {
       : platform === "ios-remote"
         ? "simulator"
         : platform === "vega"
-          ? "vvd"
+          ? shapeId.startsWith(VEGA_DEVICE_ID_PREFIX)
+            ? "device"
+            : "vvd"
           : platform === "harmony"
             ? shapeId.startsWith(HARMONY_EMULATOR_ID_PREFIX)
               ? "emulator"

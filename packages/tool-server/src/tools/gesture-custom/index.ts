@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { ServiceRef, ToolCapability, ToolDefinition } from "@argent/registry";
+import type { ServiceRef, ToolCapability, ToolContext, ToolDefinition } from "@argent/registry";
 import { simulatorServerRef, type SimulatorServerApi } from "../../blueprints/simulator-server";
 import { iosDeviceRunnerRef, type IosDeviceRunnerApi } from "../../blueprints/ios-device-runner";
 import { requireCurrentIosDeviceApp } from "../../utils/ios-device/app-session";
@@ -14,6 +14,8 @@ import {
 import { trainPaths } from "../../utils/ios-device/touch-paths";
 import { isIosPhysicalDevice, resolveDevice } from "../../utils/device-info";
 import { InvalidToolInputError } from "../../utils/capability";
+import { ensureDep } from "../../utils/check-deps";
+import { assertVegaTouch, injectVegaTrain } from "../../utils/vega-input";
 import { sendCommand } from "../../utils/simulator-client";
 import {
   forgetHeldTouch,
@@ -47,6 +49,8 @@ const capability: ToolCapability = {
   apple: { simulator: true, device: true },
   appleRemote: { simulator: true },
   android: { emulator: true, device: true, unknown: true },
+  // A Vega device without a touchscreen input is refused in `execute`.
+  vega: { vvd: true, device: true },
 };
 
 // Two Down/Up points within half a percent of the screen count as "the same
@@ -185,7 +189,9 @@ const eventSchema = z
   .strict();
 
 const zodSchema = z.object({
-  udid: z.string().describe("Target device id from `list-devices` (iOS UDID or Android serial)."),
+  udid: z
+    .string()
+    .describe("Target device id from `list-devices` (iOS UDID, Android serial, or Vega id)."),
   edge: z
     .enum(screenEdges)
     .optional()
@@ -243,6 +249,7 @@ Returns \`{ events, held?, reactivated? }\` (on physical iOS, \`reactivated: tru
   services: (params): Record<string, ServiceRef> => {
     const device = resolveDevice(params.udid);
     validateEdge(params, device);
+    if (device.platform === "vega") return {};
     if (isIosPhysicalDevice(device)) {
       return planIosDeviceGesture(params.events).kind !== "unsupported"
         ? { iosDeviceRunner: iosDeviceRunnerRef(device) }
@@ -250,9 +257,15 @@ Returns \`{ events, held?, reactivated? }\` (on physical iOS, \`reactivated: tru
     }
     return { simulatorServer: simulatorServerRef(device) };
   },
-  async execute(services, params) {
+  async execute(services, params, ctx?: ToolContext) {
     const device = resolveDevice(params.udid);
     validateEdge(params, device);
+    if (device.platform === "vega") {
+      await ensureDep("vega-bridge");
+      await assertVegaTouch(device.id, "gesture-custom", ctx?.signal);
+      await injectVegaTrain(device.id, params.events, ctx?.signal);
+      return { events: params.events.length };
+    }
     if (isIosPhysicalDevice(device)) {
       return runOnIosDevice(
         services.iosDeviceRunner as IosDeviceRunnerApi,

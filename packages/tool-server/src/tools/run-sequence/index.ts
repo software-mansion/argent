@@ -79,7 +79,7 @@ const capability: ToolCapability = {
   // Vega (Fire TV) is a valid target: its `tv-remote` / `keyboard` steps are
   // supported. Without this key the HTTP layer's `assertSupported` would reject
   // a Vega udid before any step runs.
-  vega: { vvd: true },
+  vega: { vvd: true, device: true },
   // Same for HarmonyOS.
   harmony: { device: true },
   // A Mac app takes the mouse and keyboard steps; touch-only steps fail at their own gate.

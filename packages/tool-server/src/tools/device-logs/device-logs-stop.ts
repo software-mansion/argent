@@ -38,6 +38,7 @@ Returns \`{ stopped }\`, \`false\` when no capture ran.`,
       capability: deviceLogsCapability,
       ios: impl,
       android: impl,
+      vega: impl,
     }),
   };
 }

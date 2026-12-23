@@ -8,7 +8,7 @@
  * 500 body is parsed into a real-looking tree, and a structured/empty error body is
  * misreported as an empty screen.
  *
- * vega-inspect's only host deps (adb forward + serial discovery) are stubbed so the
+ * vega-inspect's only host deps (the forward + target resolution) are stubbed so the
  * real fetchVegaPageSource/postJson talk to a fake local toolkit instead of a VVD.
  */
 import { describe, it, expect, vi, afterEach } from "vitest";
@@ -16,25 +16,22 @@ import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { once } from "node:events";
 
-const runAdb = vi.fn(async (..._a: unknown[]) => ({ stdout: "", stderr: "", code: 0 }));
-const emulatorSerial = vi.fn();
-vi.mock("../src/utils/adb", () => ({
-  runAdb: (...a: unknown[]) => runAdb(...a),
-  adbForward: async () => "",
+// The forward "returns" the fake toolkit's port.
+let toolkitPort = 0;
+vi.mock("../src/utils/vega-bridge", () => ({
+  vegaForward: async () => toolkitPort,
 }));
-vi.mock("../src/utils/vega-automation", () => ({
-  emulatorSerial: (...a: unknown[]) => emulatorSerial(...a),
+vi.mock("../src/utils/vega-target", () => ({
+  resolveVegaTarget: async () => ({ kind: "vvd", serial: "emulator-5554", consolePort: 5554 }),
 }));
 
-import { fetchVegaPageSource } from "../src/utils/vega-inspect";
+import { __resetVegaForwardsForTests, fetchVegaPageSource } from "../src/utils/vega-inspect";
 import { describeVega } from "../src/tools/describe/platforms/vega";
-
-// Must match HOST_PORT_OFFSET in vega-inspect.ts: forwarded host port = consolePort + 10000.
-const HOST_PORT_OFFSET = 10_000;
 
 let server: Server | undefined;
 
 afterEach(async () => {
+  __resetVegaForwardsForTests();
   if (server) {
     server.close();
     await once(server, "close").catch(() => {});
@@ -42,7 +39,7 @@ afterEach(async () => {
   }
 });
 
-/** Stand up a fake toolkit on a free port and point emulatorSerial at it. */
+/** Stand up a fake toolkit on a free port and point the forward at it. */
 async function fakeToolkit(status: number, body: string): Promise<void> {
   server = createServer((_req, res) => {
     res.statusCode = status;
@@ -51,11 +48,7 @@ async function fakeToolkit(status: number, body: string): Promise<void> {
   });
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
-  const hostPort = (server.address() as AddressInfo).port;
-  emulatorSerial.mockResolvedValue({
-    serial: "emulator-5554",
-    consolePort: hostPort - HOST_PORT_OFFSET,
-  });
+  toolkitPort = (server.address() as AddressInfo).port;
 }
 
 // A success-shaped page source with one focusable "Search" button — non-empty when
@@ -68,12 +61,12 @@ const PAGE =
 describe("fetchVegaPageSource honors the toolkit HTTP status", () => {
   it("rejects a non-2xx response even when its body is success-shaped", async () => {
     await fakeToolkit(500, JSON.stringify({ jsonrpc: "2.0", id: 1, result: PAGE }));
-    await expect(fetchVegaPageSource(2000)).rejects.toThrow(/HTTP 500/);
+    await expect(fetchVegaPageSource("amazon-test", 2000)).rejects.toThrow(/HTTP 500/);
   });
 
   it("resolves the page source on a 2xx response", async () => {
     await fakeToolkit(200, JSON.stringify({ jsonrpc: "2.0", id: 1, result: PAGE }));
-    await expect(fetchVegaPageSource(2000)).resolves.toContain("<root>");
+    await expect(fetchVegaPageSource("amazon-test", 2000)).resolves.toContain("<root>");
   });
 });
 

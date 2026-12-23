@@ -23,7 +23,7 @@ const capability: ToolCapability = {
   appleRemote: { simulator: true },
   android: { emulator: true, device: true, unknown: true },
   chromium: { app: true },
-  vega: { vvd: true },
+  vega: { vvd: true, device: true },
   harmony: { device: true },
   macos: { app: true, catalyst: true },
 };

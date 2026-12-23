@@ -753,6 +753,8 @@ interface FormatDescribeOptions {
   source: DescribeSource;
   /** Keep bare structural wrappers and contained duplicate child nodes. */
   raw?: boolean;
+  /** Vega only: the device also acts on touch gestures. */
+  touch?: boolean;
 }
 
 function isDefaultRoot(root: DescribeNode): boolean {
@@ -806,7 +808,9 @@ export function formatDescribeTree(root: DescribeNode, opts: FormatDescribeOptio
         : `Source: ${opts.source} | Mode: ${mode} | Coords: @(x,y) center, (x,y,w,h) bounds [0,1]`
     );
     header.push(
-      "Vega is remote-driven (no tap): plan `tv-remote` D-pad moves from `[focused]`/`[selected]`."
+      opts.touch
+        ? "Vega: plan `tv-remote` D-pad moves from `[focused]`/`[selected]`. This device also takes `gesture-*` touch at @(x,y), for controls that take no focus."
+        : "Vega is remote-driven (no tap): plan `tv-remote` D-pad moves from `[focused]`/`[selected]`."
     );
   } else if (isMacos) {
     // A Mac app has no touch gestures at all.

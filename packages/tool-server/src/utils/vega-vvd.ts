@@ -1,11 +1,13 @@
 import { FAILURE_CODES, FailureError } from "@argent/registry";
 import { runVega } from "./vega-cli";
-import { runAdb, parseAdbDevices } from "./adb";
-import { listRunningVvdConsolePorts, listRunningVvdPids } from "./vega-process";
+import { parseAdbDevices } from "./adb";
+import { vegaRun } from "./vega-bridge";
+import { listRunningVvdConsolePorts, listRunningVvdPids, listRunningVvds } from "./vega-process";
 
 /**
  * VVD lifecycle (start / stop / liveness) over `vega virtual-device`; console-port
- * discovery lives in `vega-process.ts`. All device I/O goes through `adb`, never QMP.
+ * discovery lives in `vega-process.ts`. All device I/O goes through the adb protocol
+ * (`vega-bridge.ts`), never QMP.
  */
 
 export class MultipleVegaDevicesError extends FailureError {
@@ -33,7 +35,7 @@ const ADB_READY_POLL_MS = 400;
 async function waitForAdbDevice(serial: string, timeoutMs: number): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   for (;;) {
-    const { stdout } = await runAdb(["devices"], { timeoutMs: 5_000 }).catch(() => ({
+    const { stdout } = await vegaRun(["devices"], { timeoutMs: 5_000 }).catch(() => ({
       stdout: "",
     }));
     if (parseAdbDevices(stdout).some((d) => d.serial === serial && d.state === "device")) return;
@@ -55,6 +57,11 @@ async function waitForAdbDevice(serial: string, timeoutMs: number): Promise<void
   }
 }
 
+// `<pid>:<port>` of the VVD process last seen registered with adb. Every Vega tool
+// call resolves the VVD, so this skips the `adb devices` round trip until the VVD
+// process changes.
+let registeredVvd: string | null = null;
+
 /**
  * Console port of the single running VVD, once its `emulator-<port>` adb serial is
  * registered (registration lags VVD start). `MultipleVegaDevicesError` if >1 runs.
@@ -62,8 +69,8 @@ async function waitForAdbDevice(serial: string, timeoutMs: number): Promise<void
 export async function discoverVegaConsolePort(
   opts: { adbReadyTimeoutMs?: number } = {}
 ): Promise<number> {
-  const ports = await listRunningVvdConsolePorts();
-  if (ports.size === 0) {
+  const vvds = await listRunningVvds();
+  if (vvds.length === 0) {
     throw new FailureError(
       "No running Vega Virtual Device found. Start one with `boot-device {vvdImage:...}` " +
         "(or `vega virtual-device start`) and retry.",
@@ -75,9 +82,13 @@ export async function discoverVegaConsolePort(
       }
     );
   }
-  if (ports.size > 1) throw new MultipleVegaDevicesError([...ports]);
-  const port = [...ports][0]!;
-  await waitForAdbDevice(`emulator-${port}`, opts.adbReadyTimeoutMs ?? 8_000);
+  if (vvds.length > 1) throw new MultipleVegaDevicesError(vvds.map((v) => v.port));
+  const { port, pid } = vvds[0]!;
+  const key = `${pid}:${port}`;
+  if (registeredVvd !== key) {
+    await waitForAdbDevice(`emulator-${port}`, opts.adbReadyTimeoutMs ?? 8_000);
+    registeredVvd = key;
+  }
   return port;
 }
 

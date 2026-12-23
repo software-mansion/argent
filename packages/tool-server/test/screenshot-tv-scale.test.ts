@@ -40,6 +40,13 @@ vi.mock("../src/utils/device-orientation", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../src/utils/device-orientation")>()),
   readAndroidSurfaceRotation: async () => null,
 }));
+// The VVD capture goes through the Vega adb-protocol client: `adb emu` here.
+vi.mock("../src/utils/vega-bridge", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../src/utils/vega-bridge")>()),
+  resolveVegaBridge: async () => ({ path: "/usr/bin/adb", flavor: "adb" }),
+  vegaBridgeFlavor: async () => "adb",
+  vegaRun: (argv: string[]) => runAdbMock(argv),
+}));
 vi.mock("../src/utils/vega-vvd", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../src/utils/vega-vvd")>()),
   discoverVegaConsolePort: async () => 5554,

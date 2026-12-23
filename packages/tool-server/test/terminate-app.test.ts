@@ -25,23 +25,20 @@ vi.mock("../src/utils/adb", async (importActual) => ({
   }),
 }));
 
-const vegaCalls: string[][] = [];
-let vegaStderr: string | null = null;
-vi.mock("../src/utils/vega-cli", async (importActual) => ({
-  ...(await importActual<typeof import("../src/utils/vega-cli")>()),
-  vegaDevice: vi.fn(async (_serial: string, args: string[]) => {
-    vegaCalls.push(args);
-    if (vegaStderr) {
-      // Shaped like runVega's rejection.
-      const argv = ["device", ...args, "-d", "emulator-5554"];
-      throw new Error(formatSubprocessFailure("vega", argv, { stderr: vegaStderr }));
-    }
-    return { stdout: "", stderr: "" };
+// The Vega branch terminates with the on-device `vlcm`, through vega-apps.
+const vegaCalls: Array<[string, string]> = [];
+let vegaFailure: Error | null = null;
+let vegaInstalled = true;
+vi.mock("../src/utils/vega-apps", () => ({
+  vegaTerminateApp: vi.fn(async (serial: string, appId: string) => {
+    vegaCalls.push([serial, appId]);
+    if (vegaFailure) throw vegaFailure;
+    return vegaInstalled;
   }),
 }));
+vi.mock("../src/utils/vega-vvd", () => ({ discoverVegaConsolePort: async () => 5554 }));
 
 import { terminateAppTool } from "../src/tools/terminate-app";
-import { formatSubprocessFailure } from "../src/utils/subprocess-error";
 import { UnsupportedOperationError } from "../src/utils/capability";
 import { SIMCTL_KILL_SIGNAL } from "../src/utils/simctl-config";
 import { FAILURE_CODES, getFailureSignal } from "@argent/registry";
@@ -56,27 +53,19 @@ const NOTHING_TO_TERMINATE =
   "found nothing to terminate\nUnderlying error (domain=NSPOSIXErrorDomain, code=3):\n" +
   '\tThe request to terminate "com.example.app" failed. found nothing to terminate';
 
-// Real vega CLI stderr for an app that is not installed.
-const VEGA_NOT_INSTALLED =
-  "Vega operation FAILED due to an irrecoverable error: Failed: App could not be determined\n" +
-  "Additional logs can be found at /home/user/vega/sdk/vega-sdk/main/0.23.8358/logs";
-// Real stderr when the device is not reachable.
-const VEGA_DEVICE_NOT_FOUND =
-  "Vega operation FAILED due to an irrecoverable error: Device not found: Cannot find an " +
-  "instance of Vega Virtual Device, launch the virtual device and try again.\n" +
-  "Additional logs can be found at /home/user/vega/sdk/vega-sdk/main/0.23.8358/logs";
 const VEGA_SERIAL = "amazon-4a27df03c9777152";
 
 const run = (udid: string) => terminateAppTool.execute!({}, { udid, bundleId: BUNDLE_ID });
 
 beforeEach(() => {
   execFailure = null;
-  vegaStderr = null;
+  vegaFailure = null;
+  vegaInstalled = true;
   execFileMock.mockClear();
   shellCalls.length = 0;
   vegaCalls.length = 0;
   __resetDepCacheForTests();
-  __primeDepCacheForTests(["xcrun", "sim-remote", "adb", "vega"]);
+  __primeDepCacheForTests(["xcrun", "sim-remote", "adb", "vega-bridge"]);
 });
 
 describe("terminate-app", () => {
@@ -139,23 +128,30 @@ describe("terminate-app", () => {
     await expect(run(udid)).resolves.toEqual({ terminated: false, bundleId: BUNDLE_ID });
   });
 
-  it("runs vega terminate-app on a Vega Virtual Device", async () => {
+  it("terminates the app on the VVD's emulator transport", async () => {
     await expect(run(VEGA_SERIAL)).resolves.toEqual({
       terminated: true,
       bundleId: BUNDLE_ID,
     });
-    expect(vegaCalls).toEqual([["terminate-app", "-a", BUNDLE_ID]]);
+    expect(vegaCalls).toEqual([["emulator-5554", BUNDLE_ID]]);
+  });
+
+  it("terminates the app on a vega- device's own serial", async () => {
+    await expect(run("vega-192.168.1.20:5555")).resolves.toEqual({
+      terminated: true,
+      bundleId: BUNDLE_ID,
+    });
+    expect(vegaCalls).toEqual([["192.168.1.20:5555", BUNDLE_ID]]);
   });
 
   it("reports terminated: true on Vega when the app is not installed", async () => {
-    vegaStderr = VEGA_NOT_INSTALLED;
+    vegaInstalled = false;
     await expect(run(VEGA_SERIAL)).resolves.toEqual({ terminated: true, bundleId: BUNDLE_ID });
-    expect(vegaCalls).toEqual([["terminate-app", "-a", BUNDLE_ID]]);
   });
 
-  it("propagates other vega CLI failures", async () => {
-    vegaStderr = VEGA_DEVICE_NOT_FOUND;
-    await expect(run(VEGA_SERIAL)).rejects.toThrow(/Device not found/);
+  it("propagates other Vega failures", async () => {
+    vegaFailure = new Error("adb -s emulator-5554 shell failed: device offline");
+    await expect(run(VEGA_SERIAL)).rejects.toThrow(/device offline/);
   });
 
   it.each([

@@ -423,7 +423,15 @@ export interface ToolCapability {
  * can surface verbatim.
  */
 export type ToolDependency =
-  "adb" | "xcrun" | "emulator" | "sim-remote" | "vega" | "harmony-emulator" | "hdc";
+  | "adb"
+  | "xcrun"
+  | "emulator"
+  | "sim-remote"
+  | "vega"
+  // An adb-protocol client for Vega devices: `adb`, or the Vega SDK's `vda`.
+  | "vega-bridge"
+  | "harmony-emulator"
+  | "hdc";
 
 export interface ToolDefinition<TParams = void, TResult = unknown> {
   id: string;

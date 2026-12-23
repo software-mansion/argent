@@ -40,7 +40,7 @@ Run `argent tools` to list them from the terminal, `argent tools describe <name>
 | `stop-simulator-server`      | Stop the transport session for one device and free its resources                                                                                                                                                                        |
 | `stop-all-simulator-servers` | Stop the services Argent runs for a device: simulator-server, native devtools, accessibility, TV daemons, Chromium CDP, screen recordings, profilers, debugger sessions, network capture (not on Vega), throttling, device log captures |
 | `stop-metro`                 | Stop the Metro bundler listening on a given port                                                                                                                                                                                        |
-| `device-logs-start`          | Start a capture of the native system log of an iOS simulator or Android device. See [Device logs](#device-logs)                                                                                                                         |
+| `device-logs-start`          | Start a capture of the native system log of an iOS simulator, Android device, or Vega device. See [Device logs](#device-logs)                                                                                                           |
 | `device-logs`                | Read the captured native log lines, filtered and from a cursor                                                                                                                                                                          |
 | `device-logs-stop`           | Stop the native log capture and drop its lines                                                                                                                                                                                          |
 
@@ -52,6 +52,8 @@ Run `argent tools` to list them from the terminal, `argent tools describe <name>
 - Without a catalog, `list-devices` shows one generic entry (`udid: "argent-cloud:android"`) while no hosted Android emulator runs.
 - A running Argent Cloud Android emulator has kind `device`, `cloud: true`, `instanceId`, optional `config`, and `foldable: true` when foldable.
 - A Chromium app has kind `app`. An iOS simulator, local or remote, has kind `simulator`.
+- A Vega Virtual Device has kind `vvd`. A stopped one has no serial, and `boot-device` starts it by its `vvdImage`.
+- A Vega device that adb reaches has kind `device` and the serial `vega-<adb serial>`. Argent lists it once, as Vega, not also as an Android device.
 
 `notes` is a list of short texts for the agent. Each note applies only to this call:
 
@@ -128,6 +130,8 @@ When the emulator installs the `.apk` with a warning, the result contains `warni
 On a local iOS simulator, `boot-device`, `launch-app`, `restart-app`, `reinstall-app`, `uninstall-app`, and `open-url` give `error_kind: "timeout"` when a `simctl` step does not finish within its time limit. The message names the step and the limit. On a remote simulator, `launch-app` and `restart-app` do the same for an Argent Cloud client step that does not finish within 30 seconds.
 
 On Android, `launch-app` and `restart-app` start the app with `am start -W`. Android waits until the app draws its first screen. On most devices, Android stops waiting after 10 seconds. A slow cold start can take longer. Then Android prints `Status: timeout`. Android started the app, but the app can still show a blank or splash screen. In this case, the tool succeeds and returns a `note`. Wait for the screen of the app before the next action. The tool fails when Android does not start the app (for example, when the activity does not exist).
+
+On Vega, `launch-app`, `restart-app`, `terminate-app`, and `reinstall-app` use the `vlcm` and `vpm` tools of the device. `restart-app` fails when the app is not installed. `reinstall-app` removes the package that the `.vpkg` file holds, then installs the file.
 
 On a local iOS simulator, `boot-device` fails if `simctl list` does not answer within 10 seconds, because Argent cannot read the state of the simulator. In that case, `list-devices` returns a note that says that the list can be incomplete.
 
@@ -417,7 +421,7 @@ A failure during a change can leave some settings changed. Use the undo argument
 
 ### Device logs
 
-`device-logs-start` captures the native system log of an iOS simulator (`log stream`) or an Android emulator or phone (logcat). The capture starts at the call. On Android, Argent writes one line with the tag `argent` to the device log. The line marks where the capture begins, and the capture leaves it out. The tool fails if the log process does not start, for example on a shut-down simulator. It continues until `device-logs-stop` or `stop-all-simulator-servers` stops it. The result has a `cursor`.
+`device-logs-start` captures the native system log of an iOS simulator (`log stream`), an Android emulator or phone (logcat), or a Vega device (`loggingctl log`, or `journalctl` where the device has no `loggingctl`). The capture starts at the call. On Android, Argent writes one line with the tag `argent` to the device log. The line marks where the capture begins, and the capture leaves it out. The tool fails if the log process does not start, for example on a shut-down simulator. It continues until `device-logs-stop` or `stop-all-simulator-servers` stops it. The result has a `cursor`.
 
 | Parameter | Tool                | Meaning                                                                                                                    |
 | --------- | ------------------- | -------------------------------------------------------------------------------------------------------------------------- |
@@ -637,6 +641,8 @@ The summary lists the overall status, the percentage of changed pixels, up to 10
 Until `screen-recording-stop` returns the video, every successful result of the [session](#device-claims) that started the recording has a note that names the device. Other sessions on the same tool-server do not get this note. A call without a session gets the note only for recordings started without a session.
 
 `gesture-tap`, `gesture-swipe`, `gesture-scroll`, `gesture-drag`, and `gesture-custom` require position coordinates from 0 to 1, inclusive, not pixels. Argent rejects coordinates outside this range before sending input and names the invalid coordinate. This also applies to calls in `run-sequence` and E2E steps. On a local iOS simulator, `gesture-custom` accepts `edge` for a system gesture. Use `top`, `right`, `bottom`, or `left` in upright screen coordinates. Send one finger with `Down`, optional `Move` events, and `Up`. After a simulator-server restart, the first `Down` can take up to 35 seconds. The `deltaX` and `deltaY` scroll distances can be negative or greater than 1.
+
+On Vega, `gesture-tap`, `gesture-swipe`, `gesture-custom`, `gesture-pinch`, and `gesture-rotate` work only on a device that has a touchscreen input. Argent reads the input devices of the device and refuses the tool on a device without one, for example a Fire TV device. Argent keeps the result for 5 minutes. `gesture-swipe` ignores `durationMs` there; `momentum` selects a fling or a drag. A fling shorter than about a third of the screen height continues in its direction, because a short fling is too slow for the app to detect. A `gesture-custom` train must start with `Down` and end with `Up`, and Argent plays only its first and last points.
 
 Argent rejects a `gesture-custom` call with an empty `events` list. To observe a pressed state on a simulator or emulator, send a `gesture-custom` train that ends without `Up`. The result has `held: true` and the finger stays down, so `screenshot`, `describe`, or `await-ui-element` can capture the pressed state. This does not apply to `edge` gestures or to a physical iPhone.
 
@@ -1737,7 +1743,7 @@ On Chromium, `fill` fails with `FILL_UNSUPPORTED_FIELD` and changes nothing for:
 
 When a Chromium page does not answer for 10 seconds (for example, while it shows a JavaScript dialog), `fill` fails with `FILL_NOT_VERIFIED`. If the page does not answer before the edit, `fill` changes nothing.
 
-`terminate-app` works on iOS and tvOS simulators, Android emulators and devices, and Vega Virtual Devices. On an iOS simulator it succeeds with `terminated: false` when the app is not running or not installed. Android and Vega always report `terminated: true`. Physical iPhones and Mac apps are not supported yet.
+`terminate-app` works on iOS and tvOS simulators, Android emulators and devices, and Vega devices. On an iOS simulator it succeeds with `terminated: false` when the app is not running or not installed. Android and Vega always report `terminated: true`. Physical iPhones and Mac apps are not supported yet.
 
 In `ui-tree`, fields a platform cannot report yet are listed in `unsupportedFields`. A node is `hidden` when no part of it is on screen inside its ancestors. On iOS, a node of web content is `obscured` when its frame is on screen but no part of it shows, because a CSS `overflow` clips it or something covers it. On iOS, while a system alert shows, `roots` holds the system app first and the app it covers second. Otherwise, a notification banner over the app is in a root of the system app after the app’s. On Android, `roots` holds one root per window, topmost first. A system dialog, such as a runtime permission prompt or a crash dialog, sets `alertVisible`, and every node of the app it covers is `covered`. When Android hides the app’s window under the dialog, `foregroundApp` is unset. `foreground-app` returns the same app as `bundleId`, and `alertVisible`, without reading the tree, plus the app’s `name` on iOS. On iOS, `interfaceOrientation` gives the orientation of the UI, as UIKit names it.
 

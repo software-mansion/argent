@@ -1,16 +1,19 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { FAILURE_CODES, getFailureSignal } from "@argent/registry";
 
-// Stub the adb round-trip (capture the shell command strings) but keep the real
-// `shellQuote` so the text-injection quoting is exercised, not mocked away.
+// Stub the shell round-trip (capture the shell command strings); the real
+// `shellQuote` stays, so the text-injection quoting is exercised, not mocked away.
 const adbShell = vi.fn();
-vi.mock("../src/utils/adb", async (importActual) => {
-  const actual = await importActual<typeof import("../src/utils/adb")>();
-  return { ...actual, adbShell: (...args: unknown[]) => adbShell(...args) };
-});
+vi.mock("../src/utils/vega-bridge", () => ({
+  vegaShell: (...args: unknown[]) => adbShell(...args),
+}));
 // Single VVD: the input path derives its serial from the emulator console port.
-vi.mock("../src/utils/vega-automation", () => ({
-  emulatorSerial: vi.fn(async () => ({ serial: "emulator-5554", consolePort: 5554 })),
+vi.mock("../src/utils/vega-target", () => ({
+  resolveVegaTarget: vi.fn(async () => ({
+    kind: "vvd",
+    serial: "emulator-5554",
+    consolePort: 5554,
+  })),
 }));
 
 import {
@@ -49,20 +52,19 @@ beforeEach(() => {
 
 describe("injectViaInputd — developer-mode / liveness gate", () => {
   it("runs the presses when get_screen_size reports a live channel", async () => {
-    await expect(injectVegaButtons(["down", "select"])).resolves.toBeUndefined();
+    await expect(injectVegaButtons("amazon-test", ["down", "select"])).resolves.toBeUndefined();
     const script = lastScript();
     expect(script).toContain("inputd-cli get_screen_size");
     // Presses are gated behind the size-shape `case` so a dead channel fails fast.
     expect(script).toContain('case "$sz" in *[0-9]*x*[0-9]*)');
-    expect(script).toContain("button_press KEY_DOWN >/dev/null 2>&1 || true");
-    expect(script).toContain("sleep 0.3");
+    expect(script).toContain("button_press KEY_DOWN --holdDuration 30 >/dev/null 2>&1 || true");
     // Path order preserved: down before select(=ENTER).
     expect(script.indexOf("KEY_DOWN")).toBeLessThan(script.indexOf("KEY_ENTER"));
   });
 
   it("fails with an actionable, classified error when developer mode is off", async () => {
     adbShell.mockResolvedValue(DEV_SHELL_DOWN);
-    const err = await captureError(injectVegaButtons(["down"]));
+    const err = await captureError(injectVegaButtons("amazon-test", ["down"]));
     expect(err.message).toMatch(/developer mode is off/i);
     expect(err.message).toContain("vsm developer-mode enable");
     // Classified for telemetry, not a bare 500.
@@ -71,7 +73,7 @@ describe("injectViaInputd — developer-mode / liveness gate", () => {
 
   it("uses the generic channel error (not the dev-mode hint) for an unrelated dead channel", async () => {
     adbShell.mockResolvedValue(""); // no <W>x<H>, no dev-shell signature
-    const err = await captureError(injectVegaButtons(["down"]));
+    const err = await captureError(injectVegaButtons("amazon-test", ["down"]));
     expect(err.message).toMatch(/input channel is not usable/i);
     expect(err.message).not.toMatch(/developer mode/i);
     expect(getFailureSignal(err)?.error_code).toBe(FAILURE_CODES.VEGA_INPUT_UNAVAILABLE);
@@ -80,7 +82,7 @@ describe("injectViaInputd — developer-mode / liveness gate", () => {
 
 describe("injectVegaText", () => {
   it("rejects embedded newlines (send_text would truncate the tail)", async () => {
-    await expect(injectVegaText("line1\nline2")).rejects.toThrow(/newline/i);
+    await expect(injectVegaText("amazon-test", "line1\nline2")).rejects.toThrow(/newline/i);
     // Guard runs before any device round-trip.
     expect(adbShell).not.toHaveBeenCalled();
   });
@@ -90,14 +92,14 @@ describe("injectVegaText", () => {
     // with an all-lowercase string a `.toLowerCase()` here emits the identical
     // command, and the keyboard backend's `typed` echoes the request rather
     // than what was sent — the same hole the android `input text` test names.
-    await injectVegaText("It's a test");
+    await injectVegaText("amazon-test", "It's a test");
     expect(lastScript()).toContain("send_text 'It'\\''s a test'");
   });
 });
 
 describe("injectVegaNamedKey", () => {
   it("maps a known key to its KEY_ code", async () => {
-    await injectVegaNamedKey("enter");
+    await injectVegaNamedKey("amazon-test", "enter");
     expect(lastScript()).toContain("button_press KEY_ENTER");
   });
 
@@ -117,7 +119,7 @@ describe("injectVegaNamedKey", () => {
     for (const [name, keycode] of Object.entries(NAMED_KEYCODES)) {
       adbShell.mockClear();
       adbShell.mockResolvedValue(SIZE_OK);
-      await injectVegaNamedKey(name);
+      await injectVegaNamedKey("amazon-test", name);
       expect(lastScript().match(/button_press \S+/g), `wrong keycode for "${name}"`).toEqual([
         `button_press ${keycode}`,
       ]);
@@ -127,7 +129,7 @@ describe("injectVegaNamedKey", () => {
   it("case-folds the named key, like every other backend", async () => {
     // `keyboard`'s `key` is a free `z.string()`, and the sim-server/android
     // backends fold case, so an uppercase name must not read as unknown here.
-    await injectVegaNamedKey("Arrow-Down");
+    await injectVegaNamedKey("amazon-test", "Arrow-Down");
     expect(lastScript()).toContain(`button_press ${NAMED_KEYCODES["arrow-down"]}`);
   });
 
@@ -136,7 +138,9 @@ describe("injectVegaNamedKey", () => {
     // The NAME is part of the contract — it is what a caller needs to retry, and
     // a bare `/Unknown Vega key/` prefix leaves stripping it green here, which
     // is the only place this backend's message is asserted at all.
-    await expect(injectVegaNamedKey("f13")).rejects.toThrow(/Unknown Vega key "f13"/);
+    await expect(injectVegaNamedKey("amazon-test", "f13")).rejects.toThrow(
+      /Unknown Vega key "f13"/
+    );
     expect(adbShell).not.toHaveBeenCalled();
   });
 });

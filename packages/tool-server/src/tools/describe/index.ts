@@ -14,6 +14,7 @@ import { describeIosDevice } from "./platforms/ios-device";
 import { describeChromium } from "./platforms/chromium";
 import { describeTv } from "./platforms/tv";
 import { describeVega, vegaRequires } from "./platforms/vega";
+import { vegaTouchWorks } from "../../utils/vega-input";
 import { describeHarmony, harmonyRequires } from "./platforms/harmony";
 import { describeMacos } from "./platforms/macos";
 import { chromiumCdpRef, type ChromiumCdpApi } from "../../blueprints/chromium-cdp";
@@ -27,9 +28,25 @@ import { InvalidToolInputError } from "../../utils/capability";
 
 // Renders the adapter-internal `tree` to text and drops it, so the caller (LLM)
 // never pays for the JSON tree. Most pruning stays in the per-platform adapters.
+/**
+ * The Vega tree, fresh or reused, plus whether the device takes touch, which the
+ * header tells the agent. The probe runs alongside the tree read and its verdict is
+ * cached per device. Only `describe` asks: the polling tools read the tree alone.
+ */
+async function describeVegaWithTouch(
+  udid: string,
+  cached: DescribeTreeData | undefined
+): Promise<DescribeTreeData> {
+  const [data, touch] = await Promise.all([
+    cached ?? describeVega(udid),
+    vegaTouchWorks(udid).catch(() => false),
+  ]);
+  return touch ? { ...data, touch: true } : data;
+}
+
 function withDescription(data: DescribeTreeData, raw?: boolean): DescribeResult {
   const out: DescribeResult = {
-    description: formatDescribeTree(data.tree, { source: data.source, raw }),
+    description: formatDescribeTree(data.tree, { source: data.source, raw, touch: data.touch }),
     source: data.source,
   };
   if (data.bundleId) out.bundleId = data.bundleId;
@@ -45,7 +62,7 @@ const capability: ToolCapability = {
   appleRemote: { simulator: true },
   android: { emulator: true, device: true, unknown: true },
   chromium: { app: true },
-  vega: { vvd: true },
+  vega: { vvd: true, device: true },
   harmony: { device: true },
   macos: { app: true, catalyst: true },
 };
@@ -171,7 +188,7 @@ function makeDescribeExecute(
       requires: vegaRequires,
       handler: async (_services, params, device, options) =>
         withDescription(
-          tryCached(device.id, params, options) ?? (await describeVega(params.udid)),
+          await describeVegaWithTouch(params.udid, tryCached(device.id, params, options)),
           params.raw
         ),
     },

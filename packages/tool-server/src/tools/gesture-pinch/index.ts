@@ -4,6 +4,7 @@ import { simulatorServerRef, type SimulatorServerApi } from "../../blueprints/si
 import { iosDeviceRunnerRef, type IosDeviceRunnerApi } from "../../blueprints/ios-device-runner";
 import { harmonyConnectKey, isIosPhysicalDevice, resolveDevice } from "../../utils/device-info";
 import { ensureDep } from "../../utils/check-deps";
+import { assertVegaTouch, injectVegaSwipe } from "../../utils/vega-input";
 import { pinchContacts, sendTouchEvent } from "../../utils/gesture-utils";
 import { requireCurrentIosDeviceApp } from "../../utils/ios-device/app-session";
 import { getViewport, touchPaths } from "../../utils/ios-device/runner-commands";
@@ -40,13 +41,15 @@ const capability: ToolCapability = {
   appleRemote: { simulator: true },
   android: { emulator: true, device: true, unknown: true },
   harmony: { device: true },
+  // A Vega device without a touchscreen input is refused in `execute`.
+  vega: { vvd: true, device: true },
 };
 
 const zodSchema = z.object({
   udid: z
     .string()
     .describe(
-      "Device id from `list-devices` (iOS UDID<flag:harmonyos>, HarmonyOS id,</flag:harmonyos> or Android serial)."
+      "Device id from `list-devices` (iOS UDID,<flag:harmonyos> HarmonyOS id,</flag:harmonyos> Android serial, or Vega id)."
     ),
   centerX: z.number().describe("Normalized center x."),
   centerY: z.number().describe("Normalized center y."),
@@ -87,14 +90,32 @@ Returns \`{ pinched: true, timestampMs, reactivated? }\` (on physical iOS, \`rea
   longRunning: true,
   services: (params): Record<string, ServiceRef> => {
     const device = resolveDevice(params.udid);
-    // No simulator-server controller exists for HarmonyOS.
-    if (device.platform === "harmony") return {};
+    // No simulator-server controller exists for HarmonyOS or Vega.
+    if (device.platform === "harmony" || device.platform === "vega") return {};
     if (isIosPhysicalDevice(device)) return { iosDeviceRunner: iosDeviceRunnerRef(device) };
     return { simulatorServer: simulatorServerRef(device) };
   },
   async execute(services, params, ctx) {
     const duration = params.durationMs ?? 300;
     const device = resolveDevice(params.udid);
+    // Vega: one two-finger `inputd-cli swipe` from the start to the end contacts.
+    if (device.platform === "vega") {
+      await ensureDep("vega-bridge");
+      await assertVegaTouch(device.id, "gesture-pinch", ctx?.signal);
+      const start = pinchContacts(params, 0);
+      const end = pinchContacts(params, 1);
+      const timestampMs = Date.now();
+      await injectVegaSwipe(
+        device.id,
+        [
+          { from: start.first, to: end.first },
+          { from: start.second, to: end.second },
+        ],
+        { fling: false },
+        ctx?.signal
+      );
+      return { pinched: true, timestampMs };
+    }
     // `uinput -T -m` moves both contacts in one call; a second call would
     // replace the first finger, not add to it.
     if (device.platform === "harmony") {
