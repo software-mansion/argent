@@ -2,6 +2,7 @@ import { FAILURE_CODES, FailureError } from "@argent/registry";
 import type { PlatformImpl } from "../../../utils/cross-platform-tool";
 import { runAdb } from "../../../utils/adb";
 import { isApksim, unsupportedOnApksim } from "../../../utils/apksim";
+import { launchNote, prepareCloudAndroidMetro } from "../../../utils/cloud-android/metro";
 import { assertHasScheme } from "../../../utils/launch-url";
 import {
   followNativeNetworkCapture,
@@ -26,6 +27,7 @@ export const androidImpl: PlatformImpl<OpenUrlServices, OpenUrlParams, OpenUrlRe
       // would read as a failed launch.
       if (await isApksim(params.udid)) throw unsupportedOnApksim("opening URLs");
       assertHasScheme(params.url, params.url);
+      const metroNote = await prepareCloudAndroidMetro(params.udid, params);
       // The intent `launch-app` with `url` sends: a running activity that
       // takes it receives it in `onNewIntent`.
       const note = await startAndroidAppWithUrl(
@@ -36,8 +38,9 @@ export const androidImpl: PlatformImpl<OpenUrlServices, OpenUrlParams, OpenUrlRe
         FAILURE_CODES.ANDROID_OPEN_URL_FAILED
       );
       const capture = await followNativeNetworkCapture(params.udid, params.bundleId);
-      return { opened: true, url: params.url, ...(note && { note }), ...capture };
+      return { opened: true, url: params.url, ...launchNote(note, metroNote), ...capture };
     }
+    const metroNote = await prepareCloudAndroidMetro(params.udid, { url: params.url });
     // `adb shell` re-parses the command in the device's shell, where `&`, `?`,
     // `#` and whitespace are metachars.
     const quoted = `'${params.url.replace(/'/g, "'\\''")}'`;
@@ -74,7 +77,11 @@ export const androidImpl: PlatformImpl<OpenUrlServices, OpenUrlParams, OpenUrlRe
         error_kind: "subprocess",
       });
     }
-    return { opened: true, url: params.url, note: httpDeepLinkNote(params.url) };
+    return {
+      opened: true,
+      url: params.url,
+      ...launchNote(httpDeepLinkNote(params.url), metroNote),
+    };
   },
 };
 

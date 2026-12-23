@@ -2,6 +2,7 @@ import { FAILURE_CODES, FailureError } from "@argent/registry";
 import type { PlatformImpl } from "../../../utils/cross-platform-tool";
 import { adbShell, shellQuote, isAndroidTv } from "../../../utils/adb";
 import { rememberLaunchedApp } from "../../../utils/apksim";
+import { launchNote, prepareCloudAndroidMetro } from "../../../utils/cloud-android/metro";
 import {
   assertAmStartOk,
   assertAndroidAppTakesUrl,
@@ -31,6 +32,7 @@ export const androidImpl: PlatformImpl<
         FAILURE_CODES.ANDROID_RESTART_FAILED
       );
     }
+    const metroNote = await prepareCloudAndroidMetro(udid, params);
     await adbShell(udid, `am force-stop ${shellQuote(bundleId)}`, { timeoutMs: 15_000 });
     if (params.url !== undefined) {
       const note = await startAndroidAppWithUrl(
@@ -41,7 +43,7 @@ export const androidImpl: PlatformImpl<
         FAILURE_CODES.ANDROID_RESTART_FAILED
       );
       const capture = await followNativeNetworkCapture(udid, bundleId);
-      return { restarted: true, bundleId, ...(note && { note }), ...capture };
+      return { restarted: true, bundleId, ...launchNote(note, metroNote), ...capture };
     }
     let component: string;
     let category: string | null = null;
@@ -72,6 +74,6 @@ export const androidImpl: PlatformImpl<
     }
     rememberLaunchedApp(udid, bundleId);
     const capture = await followNativeNetworkCapture(udid, bundleId);
-    return { restarted: true, bundleId, ...(note && { note }), ...capture };
+    return { restarted: true, bundleId, ...launchNote(note, metroNote), ...capture };
   },
 };

@@ -27,6 +27,7 @@ import {
  * | `acquire --platform android --json` | the daemon leases an emulator, opens its adb serial and keeps it alive |
  * | `release --lease <id> --json` | ends the lease |
  * | `status --json` | the leases this login holds |
+ * | `reverse start <id> <port>` | opens a reverse tunnel for the port |
  *
  * Use the selected CLI session for an existing login. Explicit pilot credentials
  * instead use a private session, which can log itself in without changing the user's login.
@@ -39,6 +40,7 @@ const SESSION_ENV = "ARGENT_CLOUD_SESSION";
 const DEFAULT_TIMEOUT_MS = 30_000;
 const LOGIN_TIMEOUT_MS = 60_000;
 const FOLD_TIMEOUT_MS = 30_000;
+const REVERSE_TIMEOUT_MS = 20_000;
 /** The instance may take 10 min to fetch the file and 15 min to install it. */
 const INSTALL_URL_TIMEOUT_MS = 26 * 60_000;
 
@@ -331,6 +333,26 @@ export async function fold(
     );
   }
   return result;
+}
+
+/**
+ * Lets the emulator of `leaseId` reach `port` of this computer as
+ * `10.0.2.2:<port>`. The client's daemon keeps the tunnel open until the lease
+ * ends, so a port that has one already is a success.
+ */
+export async function reverseStart(
+  config: CloudAndroidConfig,
+  leaseId: string,
+  port: number
+): Promise<void> {
+  try {
+    await runLoggedIn(config, ["reverse", "start", leaseId, String(port)], {
+      timeoutMs: REVERSE_TIMEOUT_MS,
+    });
+  } catch (err) {
+    if (err instanceof ArgentCloudCliError && /tunnel already active/.test(err.message)) return;
+    throw err;
+  }
 }
 
 /** What `install <lease> <https URL>` ended with. */

@@ -18,6 +18,7 @@ import {
   installTakesUrl,
   installUrl,
   release,
+  reverseStart,
   sessionAllowsAndroid,
 } from "../src/utils/cloud-android/cli";
 import {
@@ -85,6 +86,8 @@ if (args[0] === "fold") {
   console.log(JSON.stringify({ hinge_angle: angle, ...(args[2] === "half-open" ? { posture: "half-open" } : {}) }));
   process.exit(0);
 }
+if (args[0] === "reverse" && env.FAKE_REVERSE_ERROR) fail(1, "error: " + env.FAKE_REVERSE_ERROR);
+if (args[0] === "reverse") process.exit(0);
 if (args[0] === "status") { console.log(JSON.stringify({ router_url: "x", platforms: env.FAKE_PLATFORMS ? JSON.parse(env.FAKE_PLATFORMS) : undefined, leases: [ios, lease] })); process.exit(0); }
 if (args[0] === "release" && args[2] !== "l1") fail(1, "error: this login holds no lease named \`" + args[2] + "\`; \`argent-cloud status\` lists them");
 if (args[0] === "release") { console.log(JSON.stringify({ released: [lease] })); process.exit(0); }
@@ -455,6 +458,18 @@ describe("the Argent Cloud client's lease verbs", () => {
       kind: "failed",
       message: "you no longer hold a machine",
     });
+  });
+
+  it("opens a reverse tunnel by lease id, and takes one that is open already as success", async () => {
+    fs.writeFileSync(loggedIn, "1");
+    await reverseStart(CONFIG, "l1", 8081);
+    expect(calls()[0]!.args).toEqual(["reverse", "start", "l1", "8081"]);
+
+    process.env.FAKE_REVERSE_ERROR = "tunnel already active for port 8081";
+    await reverseStart(CONFIG, "l1", 8081);
+    process.env.FAKE_REVERSE_ERROR = "this instance's host does not have reverse tunnels yet";
+    await expect(reverseStart(CONFIG, "l1", 8081)).rejects.toMatchObject({ kind: "failed" });
+    delete process.env.FAKE_REVERSE_ERROR;
   });
 
   it("installs from a URL by lease id and returns a refusal with the package manager's output and the hint", async () => {

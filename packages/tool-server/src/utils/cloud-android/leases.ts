@@ -162,6 +162,7 @@ export interface CloudAndroidCli {
   releaseAll: typeof realCli.releaseAll;
   androidConfigs: typeof realCli.androidConfigs;
   fold: typeof realCli.fold;
+  reverseStart: typeof realCli.reverseStart;
   installTakesUrl: typeof realCli.installTakesUrl;
   installUrl: typeof realCli.installUrl;
 }
@@ -212,6 +213,7 @@ const defaultCli: CloudAndroidCli = {
   releaseAll: realCli.releaseAll,
   androidConfigs: realCli.androidConfigs,
   fold: realCli.fold,
+  reverseStart: realCli.reverseStart,
   installTakesUrl: realCli.installTakesUrl,
   installUrl: realCli.installUrl,
 };
@@ -1179,6 +1181,17 @@ export function cloudAndroidLeases(): Array<{
 export function cloudAndroidLeaseId(serial: string): string | undefined {
   const lease = leases.get(serial);
   return lease && !lease.ended ? lease.leaseId : undefined;
+}
+
+/**
+ * Opens a reverse tunnel for `port` on a held cloud Android emulator, through
+ * the Argent Cloud client. False when `serial` is not one.
+ */
+export async function reverseCloudAndroid(serial: string, port: number): Promise<boolean> {
+  const lease = leases.get(serial);
+  if (!lease || lease.ended) return false;
+  await cli.reverseStart(lease.config, lease.leaseId, port);
+  return true;
 }
 
 /** Moves the hinge of a held foldable cloud Android emulator through the Argent Cloud client. */

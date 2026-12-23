@@ -104,7 +104,18 @@ A daemon that a CLI version before 1.6.0 started cannot give its session to a ne
 
 ## Metro and the debugger
 
-When the agent connects the debugger or starts Metro, Argent automatically opens a reverse tunnel for the port. The hosted simulator loads the bundle from the Metro server on your computer. See [Connect to local servers](/docs/cloud/guides/local-servers).
+When the agent connects the debugger or starts Metro, Argent automatically opens a reverse tunnel for the port. The hosted simulator loads the bundle from the Metro server on your computer.
+
+On a hosted Android emulator that `boot-device` reserved, `launch-app`, `restart-app`, and `open-url` connect a debug React Native app to Metro before the app starts:
+
+- Argent reads the Metro port from the app. A server that you set in the developer menu of the app has priority over the port in the build.
+- Argent opens a reverse tunnel for the port. The app reaches Metro at `10.0.2.2`, the address that React Native uses on an emulator.
+- Argent runs `adb reverse` for the port, so an app that uses `localhost` also reaches Metro. Argent does not replace a reverse that you set for the same port.
+- The debugger tools connect the port that the agent gives them in the same way.
+
+In a link for an Expo development build, use `localhost` or `10.0.2.2` as the server address. A hosted emulator cannot reach the LAN address of your computer.
+
+See [Connect to local servers](/docs/cloud/guides/local-servers).
 
 ## Limits
 
