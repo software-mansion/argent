@@ -47,6 +47,7 @@ import { isFlagOffered } from "../../utils/capability";
 import { bindDeviceArgs } from "./flow-device";
 import { fetchFlowTree, supportsFlowTree } from "./flow-tree";
 import { quotedText, textQuoter } from "../../utils/typed-secrets";
+import { contentShift, skippedContent, type ScrollWindow } from "./flow-scroll-gap";
 import { elementLine, quotedCover, TREE_CUT } from "./flow-tree-text";
 import { holdsKeyboard, readIosSimulatorUiTree, SYSTEM_ALERT_COVER } from "./flow-ios-tree";
 import { iosTouchesDropped, measureMissingLibrary, type Press } from "./flow-ios-hit";
@@ -364,6 +365,10 @@ const HOLD_POLL_MS = 50;
 const MAX_SCROLL_ITERATIONS = 25;
 const SCROLL_INCREMENT = 0.5;
 const MIN_SCROLL_INCREMENT = 0.05;
+// Swipes one `scroll-to` spends on going back to content a swipe jumped past.
+const MAX_BACK_SWIPES = 10;
+// The first swipes back stop where they are sent; later ones fling, since the jump was long.
+const SLOW_BACK_SWIPES = 2;
 
 const FULL_SCREEN: DescribeFrame = { x: 0, y: 0, width: 1, height: 1 };
 
@@ -1361,6 +1366,17 @@ function anchorScrollFrames(tree: DescribeNode, anchor: { x: number; y: number }
   return frames;
 }
 
+const SKIPPED_CONTENT =
+  "; a swipe carried the list past content that scroll-to could not read, so the element may be " +
+  "there";
+
+const OPPOSITE: Record<ScrollDirection, ScrollDirection> = {
+  down: "up",
+  up: "down",
+  right: "left",
+  left: "right",
+};
+
 // The end of a scroll where neither start point moved anything: a swipe that
 // another view took looks the same, so say what to try.
 const NO_SWIPE_MOVED =
@@ -1602,6 +1618,35 @@ function fittedStart(
     : { x: fit(p.x, region.x, region.width, direction === "right" ? -1 : 1), y: p.y };
 }
 
+/** Where an increment went down, and how far it travelled. */
+interface SentSwipe {
+  at: { x: number; y: number };
+  travel: number;
+}
+
+/** 1 when a scroll toward `direction` goes toward the end of the list, else -1. */
+function towardEnd(direction: ScrollDirection): 1 | -1 {
+  return direction === "down" || direction === "right" ? 1 : -1;
+}
+
+/**
+ * Where a swipe back over `swipe` goes down: where that one lifted, kept off
+ * the edges of the scrolled window, since a swipe from the edge of the screen
+ * belongs to the system.
+ */
+function backStart(
+  { at, travel }: SentSwipe,
+  direction: ScrollDirection,
+  { frames, vertical }: ScrollWindow
+): { x: number; y: number } {
+  const window = boundingFrame(frames)!;
+  const lifted = (vertical ? at.y : at.x) - travel * towardEnd(direction);
+  const start = vertical ? window.y : window.x;
+  const size = vertical ? window.height : window.width;
+  const along = Math.min(start + size * 0.9, Math.max(start + size * 0.1, lifted));
+  return vertical ? { x: at.x, y: along } : { x: along, y: at.y };
+}
+
 /**
  * Dispatch one momentum-free scroll increment anchored at `anchor`, else at the
  * center of `region`. The anchor (the touch-down / wheel point) is what selects the scroll
@@ -1611,7 +1656,7 @@ function fittedStart(
  * point is clamped, so the down stays at the anchor and keeps latching to the
  * right container), sized to the clip window rather than the screen so
  * consecutive views of a small container's content still overlap, and at most
- * `limit`. Touch platforms use a `momentum: false` swipe (no fling); the pointer
+ * `limit`. Touch platforms use a `momentum: false` swipe unless `fling`; the pointer
  * desktops (Chromium, macOS) use `gesture-scroll`, whose deltas are the same
  * fractions of the window.
  */
@@ -1620,7 +1665,8 @@ async function scrollIncrement(
   direction: ScrollDirection,
   region: DescribeFrame,
   limit = Infinity,
-  anchor: { x: number; y: number } | undefined = undefined
+  anchor: { x: number; y: number } | undefined = undefined,
+  fling = false
 ): Promise<string | undefined> {
   const { x: cx, y: cy } = scrollAnchor(region, anchor);
   const dist = incrementDistance(direction, region, limit);
@@ -1661,8 +1707,7 @@ async function scrollIncrement(
         fromY: cy,
         toX: to.x,
         toY: to.y,
-        momentum: false,
-        durationMs: 600,
+        ...(fling ? { durationMs: 200 } : { momentum: false, durationMs: 600 }),
       })
     );
   } catch (err) {
@@ -1799,6 +1844,14 @@ async function scrollToVisible(
   // The last round judged the end and read again for the app's library: an
   // equal tree is the same end, judged with no capture and no swipe.
   let endWait = false;
+  let lastSwipe: SentSwipe | undefined;
+  // Each round that skipped nothing, with the swipes sent before it.
+  const reads: { tree: DescribeNode; swipes: number }[] = [];
+  let backSwipes = 0;
+  // Each swipe turns a whole page, so two reads share nothing and nothing is
+  // skipped.
+  let turnsPages = false;
+  let skipped = false;
   // The same for the `within` container, kept once a round used it.
   let withinWarning: string | undefined;
   // While recording, whether `within` drops its index (it matches one
@@ -1826,12 +1879,13 @@ async function scrollToVisible(
   });
   // The target never showed uncovered: say so when it looks stale, or that the tree was cut.
   // `end`: the scroll stopped moving, which a cut tree cannot vouch for.
-  const missed = async (reason: string, end = false): Promise<ScrollResolve> => {
+  const missed = async (why: string, end = false): Promise<ScrollResolve> => {
+    const reason = skipped ? `${why}${SKIPPED_CONTENT}` : why;
     // A scroll toward a cover at the leading edge (a sticky header) carries a
     // target it covers out of view.
     if (lastCover !== undefined && lastCover !== KEYBOARD_COVER && missingNow) {
       const leading = { down: "top", up: "bottom", right: "left", left: "right" }[direction];
-      const opposite = { down: "up", up: "down", right: "left", left: "right" }[direction];
+      const opposite = OPPOSITE[direction];
       return {
         reason:
           `${describeSelector(target)} was covered by ${lastCover}, and scrolling ${direction} ` +
@@ -1943,6 +1997,39 @@ async function scrollToVisible(
     }
     movedAny = true;
     return "moved";
+  };
+  // Goes back until content that a round read is in view again, so that the
+  // loop reads on from there. Returns the swipes that round took, if any did.
+  const goBack = async (
+    tree: DescribeNode,
+    swipe: SentSwipe,
+    scrolled: ScrollWindow
+  ): Promise<number | "not-found" | "aborted"> => {
+    const back = OPPOSITE[direction];
+    const from = backStart(swipe, direction, scrolled);
+    let previous: string | undefined;
+    for (let sent = 0; backSwipes < MAX_BACK_SWIPES && !keyboardDrawsAt(tree, from); sent++) {
+      const fling = sent >= SLOW_BACK_SWIPES;
+      const note = await scrollIncrement(env, back, FULL_SCREEN, swipe.travel, from, fling);
+      warning ??= note;
+      backSwipes++;
+      counter.scrolls++;
+      const settled = await settleTree(env);
+      if (!settled) return "aborted";
+      const read = reads.findLast(
+        (r) => contentShift(r.tree, settled.tree, scrolled) !== undefined
+      );
+      if (read) {
+        const shift = contentShift(read.tree, settled.tree, scrolled)!;
+        turnsPages = sent === 0 && read === reads.at(-1) && Math.abs(shift) < EDGE_EPS;
+        return read.swipes;
+      }
+      const now = treeFingerprint(settled.tree);
+      if (now === previous) break;
+      previous = now;
+    }
+    skipped = true;
+    return "not-found";
   };
   // The loop counts swipes: a round that reads again for the library sends none.
   for (let i = 0; i < MAX_SCROLL_ITERATIONS;) {
@@ -2293,7 +2380,25 @@ async function scrollToVisible(
         true
       );
     }
+    const scrolled: ScrollWindow = { frames: scope, vertical };
+    if (
+      touch &&
+      !frame &&
+      !turnsPages &&
+      prevTree &&
+      lastSwipe &&
+      skippedContent(prevTree, tree, scrolled, lastSwipe.travel * towardEnd(direction))
+    ) {
+      const resumeAt = await goBack(tree, lastSwipe, scrolled);
+      if (resumeAt === "aborted") return { aborted: true };
+      // What the loop reads again does not count toward its limit.
+      if (resumeAt !== "not-found") i = resumeAt;
+      prevTree = undefined;
+      lastSwipe = undefined;
+      continue;
+    }
     prevTree = tree;
+    reads.push({ tree, swipes: i });
 
     // A cut target moves no further than its visible start is from the
     // window's, or one taller than half the window would be carried past it.
@@ -2340,6 +2445,7 @@ async function scrollToVisible(
         ? await scrollIncrement(env, direction, retry, limit)
         : await scrollIncrement(env, direction, region, limit, at);
       warning ??= sent;
+      lastSwipe = { at, travel: incrementDistance(direction, region, limit) };
       i++;
       counter.scrolls++;
     } catch (err) {
