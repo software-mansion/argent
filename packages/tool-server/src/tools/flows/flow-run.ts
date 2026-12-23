@@ -38,7 +38,7 @@ import {
   appIdForPlatform,
   appLaunchArgs,
   appLaunchUrl,
-  authoringPlatform,
+  authoringPlatformOf,
   assertSafeFlowName,
   assertValidProjectRoot,
   blockSteps,
@@ -823,21 +823,21 @@ async function runLaunch(state: ExecState, app: Launch): Promise<DirectiveOutcom
 
   if (device.platform === "chromium") return runChromiumLaunch(state, app);
 
-  const bundleId = appIdForPlatform(app, device.platform);
+  const key = authoringPlatformOf(device);
+  const bundleId = appIdForPlatform(app, key);
   if (!bundleId) {
     // Name the platform the AUTHOR can write: "ios-remote" is not a launch-map
     // key, so quoting it would send the reader to a key the parser rejects.
     return {
       ok: false,
-      reason: `no app id declared for platform "${authoringPlatform(device.platform)}" — add a launch entry for it`,
+      reason: `no app id declared for platform "${key}" — add a launch entry for it`,
     };
   }
-  const key = authoringPlatform(device.platform);
   // A `native` entry can carry a URL to a platform that cannot start an app
   // with one, and an Argent Cloud simulator reads the `ios` entry. restart-app
   // refuses these too; this names the launch entry to change instead of the
   // tool's parameter. Nothing is stopped yet.
-  const url = appLaunchUrl(app, device.platform);
+  const url = appLaunchUrl(app, key);
   const noUrlOn =
     url !== undefined && urlLaunchUnsupported(device.platform)
       ? URL_LAUNCH_REFUSAL[device.platform]
@@ -1553,7 +1553,7 @@ export function newRecordingRunState(device: DeviceInfo, flow: FlowFile): Record
   const bundleId =
     pin?.kind === "launch"
       ? device.platform !== "chromium"
-        ? appIdForPlatform(pin.app, device.platform)
+        ? appIdForPlatform(pin.app, authoringPlatformOf(device))
         : undefined
       : // A reference resolves only in a replay: no pin, rather than a wrong one.
         launched && !launched.includes("{{")
@@ -3354,7 +3354,7 @@ async function execSteps(state: ExecState, steps: FlowStep[], scope: StepScope):
         step,
         state.output.doc,
         scopeVars(state, scope),
-        state.device?.platform
+        state.device ? authoringPlatformOf(state.device) : undefined
       );
       if (typesSecret(leaf)) state.secret.typed = true;
     } catch (err) {
@@ -3630,7 +3630,7 @@ async function execWhenStep(
       authored,
       state.output.doc,
       scopeVars(state, scope),
-      state.device?.platform
+      state.device ? authoringPlatformOf(state.device) : undefined
     );
   } catch (err) {
     if (!(err instanceof StepReferenceError)) throw err;
@@ -3654,7 +3654,7 @@ async function execWhenStep(
     // parser rejects "ios-remote" as a guard spelling, so without the fold
     // every iOS-only block would silently skip on a remote simulator.
     const guardEnv = deviceEnv(state);
-    const platform = authoringPlatform(guardEnv.device.platform);
+    const platform = authoringPlatformOf(guardEnv.device);
     met = platform === step.condition.platform;
   } else {
     const probe = await probeWhenCondition(
@@ -4228,7 +4228,7 @@ async function execLeafStep(
         // here with the tool's own capability message instead. The kind is read
         // again: any raw step can start the app (`tool: boot-device` does its
         // first start), and the start records the kind.
-        if (device?.platform === "macos") {
+        if (device?.platform === "macos" || device?.platform === "webdriver") {
           assertSupported(
             step.name,
             registry.getTool(step.name)?.capability,

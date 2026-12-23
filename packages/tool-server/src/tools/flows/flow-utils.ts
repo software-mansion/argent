@@ -12,6 +12,7 @@ import {
   isUnexpandedPath,
   LEGACY_E2E_DIRS,
   e2eDirFor,
+  type DeviceInfo,
   type Registry,
 } from "@argent/registry";
 import {
@@ -57,6 +58,7 @@ import { MACOS_APPS_FLAG, isFlagOffered, isToolExposed } from "../../utils/capab
 import { MACOS_MODIFIERS, type MacosModifier } from "../../utils/macos-modifiers";
 import { withKeyedLock } from "../../utils/keyed-lock";
 import { claimKey, deviceClaims } from "../../utils/device-claims";
+import { findWebDriverDevice } from "../../utils/webdriver/sessions";
 import type { RecordingRunState } from "./flow-run";
 import {
   __resetRecordingDevicesForTesting,
@@ -3068,6 +3070,12 @@ function namedLaunchPlatforms(): string[] {
  */
 export function authoringPlatform(platform: string): string {
   return platform === "ios-remote" ? "ios" : platform;
+}
+
+/** {@link authoringPlatform} of a device. A WebDriver device counts as the system it runs. */
+export function authoringPlatformOf(device: DeviceInfo): string {
+  if (device.platform !== "webdriver") return authoringPlatform(device.platform);
+  return findWebDriverDevice(device.id)?.os ?? device.platform;
 }
 
 // Keys a launch map accepts: the platforms plus the `native` shared-id shorthand.

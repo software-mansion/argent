@@ -22,6 +22,7 @@ import { chromiumImpl, type LaunchAppChromiumServices } from "./platforms/chromi
 import { vegaImpl } from "./platforms/vega";
 import { harmonyImpl } from "./platforms/harmony";
 import { macosImpl } from "./platforms/macos";
+import { webDriverImpl } from "./platforms/webdriver";
 
 // The bundleId alphabet plus `/` as the package/activity separator, with `.`
 // allowed as the head so `.MainActivity` works. Leading `-` is excluded for the
@@ -36,6 +37,7 @@ const capability: ToolCapability = {
   vega: { vvd: true },
   harmony: { device: true },
   macos: { app: true, catalyst: true },
+  webdriver: { device: true },
 };
 
 const zodSchema = z.object({
@@ -127,6 +129,7 @@ Common Android packages: com.android.settings, com.android.chrome, com.google.an
         vega: vegaImpl,
         harmony: harmonyImpl,
         macos: macosImpl,
+        webdriver: webDriverImpl,
       })
     ),
   };

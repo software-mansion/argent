@@ -87,6 +87,22 @@ export function asStringArray(raw: unknown): string[] | undefined {
   return out;
 }
 
+/** Accept a JSON object (not an array). */
+function asPlainObject(raw: unknown): Record<string, unknown> | undefined {
+  return typeof raw === "object" && raw !== null && !Array.isArray(raw)
+    ? (raw as Record<string, unknown>)
+    : undefined;
+}
+
+function isHttpUrl(value: string): boolean {
+  try {
+    const url = new URL(value);
+    return url.protocol === "http:" || url.protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+
 /**
  * How each shared validator describes the value it accepts. Keyed on the
  * validator itself, so swapping a key's `parse` swaps its description with it
@@ -195,6 +211,34 @@ export const CONFIG_SCHEMA: readonly ConfigDefinition[] = [
     expected: "a TCP port, 1-65535",
     merge: "prioritize-local",
     example: "5038",
+  },
+  {
+    key: "appium.url",
+    description:
+      "URL of an Appium server (2 or later) that argent opens WebDriver sessions on, with its " +
+      "base path if it has one. `boot-device` with `webdriver:appium` then drives a device of " +
+      "that server. `ARGENT_APPIUM_URL` in the tool-server's environment wins.",
+    scopes: ["project", "global"],
+    parse: (raw) => {
+      const value = asString(raw);
+      return value !== undefined && isHttpUrl(value) ? value : undefined;
+    },
+    expected:
+      "an http:// or https:// URL; percent-encode `@`, `:`, `/`, `%`, and `#` in the user name and key",
+    merge: "prioritize-local",
+    example: "http://127.0.0.1:4723",
+  },
+  {
+    key: "appium.capabilities",
+    description:
+      "Appium capabilities sent with every `webdriver:appium` session, such as " +
+      "`platformName`, `appium:automationName`, and `appium:udid`. The capabilities " +
+      "`boot-device` passes win key by key, also inside `<vendor>:options` objects.",
+    scopes: ["project", "global"],
+    parse: asPlainObject,
+    expected: "a JSON object",
+    merge: "prioritize-local",
+    example: '{"platformName":"Android","appium:automationName":"UiAutomator2"}',
   },
   {
     key: "recordings.directory",

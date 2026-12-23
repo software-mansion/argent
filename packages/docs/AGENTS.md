@@ -1,14 +1,16 @@
 # Docs site
 
 Docusaurus site for docs.swmansion.com/argent. Content lives in `docs/`, grouped into
-`fundamentals/`, `features/`, and `reference/` (each with a `_category_.json` for label
-and position).
+`fundamentals/`, `features/`, `integrations/`, and `reference/` (each with a
+`_category_.json` for label and position).
 
 - `features/` is a **conceptual overview**: what the agent can do and why it matters, in
   a few sentences per section, with videos. No tool tables, parameter names, enum values,
   or selector rules. End each page with a link to the tools reference.
 - `reference/` holds the **hard technical details**: tool names, parameters, values,
   limits, and exact behavior.
+- `integrations/` holds one short page per third-party device cloud or hub. Each page links
+  to the Appium page for the limits they all share.
 
 ## Products
 

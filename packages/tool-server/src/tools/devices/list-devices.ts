@@ -37,6 +37,9 @@ import {
   harmonyEmulatorId,
   macosAppIdFromBundleId,
 } from "../../utils/device-info";
+import type { WebDriverOs, WebDriverProvider } from "../../utils/webdriver/provider";
+import { WEBDRIVER_PROVIDERS } from "../../utils/webdriver/providers";
+import { listWebDriverDevices, webDriverBootId } from "../../utils/webdriver/sessions";
 import { listHarmonyInstances, listHarmonyHdcTargets } from "../../utils/harmony-devices";
 import { isHarmonyEnabled } from "../../utils/harmony-flag";
 import {
@@ -213,6 +216,54 @@ type AndroidAvdEntry = {
 
 type ChromiumListedDevice = ChromiumDevice & { kind: "app" };
 
+/**
+ * `kind: "hub"` is a configured WebDriver hub that `boot-device` opens a
+ * session on; `kind: "device"` is a device with an open session.
+ */
+type WebDriverListedDevice =
+  | { platform: "webdriver"; kind: "hub"; udid: string; name: string; state: "available" }
+  | {
+      platform: "webdriver";
+      kind: "device";
+      udid: string;
+      name: string;
+      os: WebDriverOs;
+      state: "connected";
+      sessionId: string;
+    };
+
+function hubIsSetUp(provider: WebDriverProvider, notes: string[]): boolean {
+  try {
+    return provider.hub() !== null;
+  } catch (err) {
+    notes.push(`${provider.name}: ${err instanceof Error ? err.message : String(err)}`);
+    return false;
+  }
+}
+
+function listWebDriverEntries(): { entries: WebDriverListedDevice[]; notes: string[] } {
+  const notes: string[] = [];
+  const hubs = WEBDRIVER_PROVIDERS.filter((provider) => hubIsSetUp(provider, notes)).map(
+    (provider): WebDriverListedDevice => ({
+      platform: "webdriver",
+      kind: "hub",
+      udid: webDriverBootId(provider),
+      name: provider.name,
+      state: "available",
+    })
+  );
+  const sessions = listWebDriverDevices().map((device): WebDriverListedDevice => ({
+    platform: "webdriver",
+    kind: "device",
+    udid: device.id,
+    name: device.name,
+    os: device.os,
+    state: "connected",
+    sessionId: device.sessionId,
+  }));
+  return { entries: [...sessions, ...hubs], notes };
+}
+
 type ListedDevice = (
   | AndroidDevice
   | AndroidAvdEntry
@@ -225,6 +276,7 @@ type ListedDevice = (
   | IosRemoteDevice
   | MacosAppDevice
   | VegaDevice
+  | WebDriverListedDevice
 ) & { claim?: ClaimOwner; holder?: ListedHolder };
 
 /** The other session that claims a device, as list-devices shows it. */
@@ -510,6 +562,7 @@ function readinessRank(d: ListedDevice): number {
   // A `Connected` target or a `running` instance is ready.
   if (d.platform === "harmony") return d.state === "Connected" || d.state === "running" ? 0 : 1;
   if (d.platform === "macos") return 0; // Mac apps are only listed while their process runs
+  if (d.platform === "webdriver") return d.kind === "device" ? 0 : 1;
   // Physical iOS: paired-but-unreachable ranks with shut-down devices.
   if ("kind" in d && d.kind === "device") return d.state === "connected" ? 0 : 1;
   return d.state === "Booted" ? 0 : 1; // ios + ios-remote
@@ -907,7 +960,7 @@ export function createListDevicesTool(
 ): ToolDefinition<Record<string, never>, ListDevicesResult> {
   return {
     id: LIST_DEVICES_TOOL_ID,
-    description: `List available targets (ready devices first): iOS simulators/iPhones, Android emulators/AVDs/phones, Chromium apps, Vega devices, <flag:harmonyos>HarmonyOS, </flag:harmonyos><flag:macos-apps>Mac apps, </flag:macos-apps>and Argent Cloud simulators (\`ios-remote\`).
+    description: `List available targets (ready devices first): iOS simulators/iPhones, Android emulators/AVDs/phones, Chromium apps, Vega devices, <flag:harmonyos>HarmonyOS, </flag:harmonyos><flag:macos-apps>Mac apps, </flag:macos-apps>Argent Cloud simulators (\`ios-remote\`), and WebDriver hubs and their devices (\`webdriver\`; \`boot-device\` a \`kind: 'hub'\` udid to open a session).
 Use when starting a session to discover target ids. Returns { devices, notes? }. Pass a ready device's \`udid\`, \`serial\`, or \`id\` to other tools; start stopped targets via \`boot-device\`. Use physical phones (\`kind: 'device'\`) only when asked. \`runtimeKind: 'tv'\` uses \`tv-remote\`, not gestures. Fails if device discovery errors; surface \`notes\` if a needed platform is unavailable. Skip a device with \`claim: 'another session'\`: another Argent session drives it. \`holder\` says which session, since when, whether it holds the device until it releases it (\`hold\`), and when its claim ends (\`endsInSeconds\`).
 \`inUse: true\` marks a device that a tool call used through a session that is still open on this tool-server, which every agent on this argent install shares, so it may be yours or another agent's; \`idleSeconds\` is the time since a tool last used it, and a large value suggests a forgotten session. A device that is not running never carries them. Informational only; blind to other argent installs, other programs, tools that only run a platform command (e.g. \`reinstall-app\`, native profiling<flag:macos-apps> past \`native-profiler-start\` on a Mac app</flag:macos-apps>, \`native-network-logs\` and \`network-conditions\` on Android, screen recording past \`screen-recording-start\` on a local device, \`keyboard\` on Android and \`describe\` there without its helper app, \`tv-remote\` on Android TV, or \`boot-device\` while the device boots), a debugger session connected with a \`logicalDeviceId\`, <flag:harmonyos>HarmonyOS, </flag:harmonyos>and every Vega tool except the debugger and network tools.`,
     zodSchema,
@@ -1166,6 +1219,7 @@ Use when starting a session to discover target ids. Returns { devices, notes? }.
         })),
       ];
 
+      const webDriver = listWebDriverEntries();
       const devices: ListedDevice[] = [
         ...iosTagged,
         ...iosPhysicalTagged,
@@ -1180,6 +1234,7 @@ Use when starting a session to discover target ids. Returns { devices, notes? }.
         ...vega,
         ...harmonyTagged,
         ...external.map(({ device, foldable }) => toListedExternal(device, foldable)),
+        ...webDriver.entries,
       ];
       devices.sort((a, b) => readinessRank(a) - readinessRank(b));
       const listed = await Promise.all(devices.map((device) => withClaim(device, ctx?.session)));
@@ -1215,6 +1270,7 @@ Use when starting a session to discover target ids. Returns { devices, notes? }.
         ...(external.length > 0 ? [EXTERNAL_DEVICES_HINT] : []),
         ...(foldableTimedOut.length > 0 ? [foldableCheckTimedOutHint(foldableTimedOut)] : []),
         ...(adbPrefix ? [adbServerHint(adbPrefix)] : []),
+        ...webDriver.notes,
       ];
 
       return { devices: withUsage(listed, registry), ...(notes.length > 0 ? { notes } : {}) };

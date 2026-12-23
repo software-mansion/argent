@@ -15,6 +15,7 @@ import { claimKey, deviceClaims } from "../../utils/device-claims";
 import { invokeSubTool } from "../../utils/sub-invoke";
 import {
   authoringPlatform,
+  authoringPlatformOf,
   blockSteps,
   type FlowFile,
   type FlowRequires,
@@ -47,7 +48,7 @@ export type FlowPlatform = SelectablePlatform;
 const DEVICE_ARG_KEYS = DEVICE_BIND_KEYS;
 
 interface RawDevice {
-  platform: FlowPlatform | "harmony";
+  platform: FlowPlatform | "harmony" | "webdriver";
   state?: string;
   udid?: string;
   serial?: string;
@@ -72,7 +73,7 @@ function deviceEntryId(d: RawDevice): string | undefined {
   // A remote row carries `udid` too (the `remote:`-prefixed id), not `serial`.
   // `harmony` is not auto-resolvable (`isBooted` has no arm) but may be named:
   // coordinate steps and `snapshot` run there.
-  if (d.platform === "ios" || d.platform === "ios-remote" || d.platform === "harmony") {
+  if (["ios", "ios-remote", "harmony", "webdriver"].includes(d.platform)) {
     return d.udid;
   }
   // A Mac app row carries its `macos-app-<bundle id>` id, as a Chromium row does.
@@ -187,6 +188,7 @@ const CONSTANT_RUNTIME_KIND: Partial<Record<Platform, FlowRuntimeKind>> = {
   chromium: "mobile",
   harmony: "mobile",
   vega: "tv",
+  webdriver: "mobile",
 };
 
 function platformMeets(platform: Platform, requires: FlowRequires): boolean {
@@ -234,7 +236,7 @@ async function probeRuntimeKind(device: DeviceInfo): Promise<FlowRuntimeKind | u
  * platform no file can name (HarmonyOS) is left out.
  */
 export async function recordedRequirements(device: DeviceInfo): Promise<FlowRequires> {
-  const platform = authoringPlatform(device.platform);
+  const platform = authoringPlatformOf(device);
   const named = (LAUNCH_PLATFORMS as readonly string[]).includes(platform);
   const runtimeKind = device.platform === "macos" ? undefined : await probeRuntimeKind(device);
   return {
@@ -251,7 +253,7 @@ export async function assertDeviceMeetsRequires(
 ): Promise<void> {
   if (!requires) return;
   assertPlatformMeetsRequires(
-    device.platform,
+    device.platform === "webdriver" ? (authoringPlatformOf(device) as Platform) : device.platform,
     requires,
     `device ${device.id} (${device.platform})`,
     subject

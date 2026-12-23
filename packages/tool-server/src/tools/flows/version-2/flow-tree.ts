@@ -64,6 +64,8 @@ const FLOW_TREE_SOURCES: Record<Platform, FlowTreeSource | null> = {
   "harmony": null,
   // The in-app library's tree; refuses when the macos-apps flag is off.
   "macos": (registry, device) => queryMacosTree(registry, device),
+  // This runner takes iOS simulators only.
+  "webdriver": null,
 };
 
 /** Absent, not down: every read fails by construction. */

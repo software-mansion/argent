@@ -1,6 +1,6 @@
 ---
 name: argent-targets
-description: Set up or drive Apple TV, Android TV, Fire TV (Vega), physical iPhones, Mac apps, HarmonyOS, or foldables. Use when targeting specialized platforms, booting iOS simulators or Android emulators, or troubleshooting Android SDK/AVD discovery and driving issues.
+description: Set up or drive Apple TV, Android TV, Fire TV (Vega), physical iPhones, Mac apps, HarmonyOS, foldables, or devices on an Appium server. Use when targeting specialized platforms, booting iOS simulators or Android emulators, or troubleshooting Android SDK/AVD discovery and driving issues.
 ---
 
 # Specialized targets and device setup
@@ -14,6 +14,7 @@ Routine iOS simulator, Android emulator, and Chromium driving needs no skill; fo
 - **Physical iPhone (`kind: "device"`)**: read [iOS device setup](references/ios-device-setup.md) for USB/CoreDevice tunnel, trust, or signing, and [iOS device interact](references/ios-device-interact.md) before driving it. Never use these for a simulator.
 - **Native Mac app (`platform: "macos"`)**: read [Mac app interact](references/macos.md). Never use for iOS or Electron/Chromium.
 - **TV (`runtimeKind: "tv"` or `platform: "vega"`)**: read [TV interact](references/tv.md) for Apple TV, Android TV, and Fire TV (Vega), plus [Vega](references/vega.md) for Fire TV specifics.
+- **Appium server (`platform: "webdriver"`)**: read [WebDriver](references/webdriver.md) before opening or driving a device on a `kind: "hub"` entry.
 - **Chromium, HarmonyOS, foldables, or advanced driving**: read [Chromium](references/chromium.md), [HarmonyOS](references/harmonyos.md), [Foldables](references/foldables.md), or [Advanced driving](references/advanced.md) when handling edge cases (`network-conditions` reset, LogBox dismissal, empty `describe` trees, `paste`/secrets, or `reinstall-app`).
 
 ## Quick routing rules

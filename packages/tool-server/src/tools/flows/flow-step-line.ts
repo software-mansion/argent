@@ -18,7 +18,7 @@ import { sleepOrAbort } from "../../utils/timing";
 import {
   MAX_BLOCK_DEPTH,
   appendStepToFlow,
-  authoringPlatform,
+  authoringPlatformOf,
   deferredShutdownBlocked,
   keepDeferredShutdown,
   describeSelector,
@@ -546,7 +546,7 @@ export async function addStepLine(
     });
     // The file names no device: a step acts on the device of its block.
     const line = session.lanes ? withoutDeviceIds(params.step) : params.step;
-    const platform = authoringPlatform(run.device.platform);
+    const platform = authoringPlatformOf(run.device);
     // A tagged step reads its block off the file, where the step lines before
     // it left it.
     const flow = params.when ? await recordedFlow(session) : session.flow;
@@ -1185,7 +1185,7 @@ async function checkTag(
       "flow_when_tag_device"
     );
   }
-  const platform = authoringPlatform(run.device.platform);
+  const platform = authoringPlatformOf(run.device);
   const flow = await recordedFlow(session);
   const plan = planTag(flow, block, guards, device.name);
   const other = [...plan.into, ...plan.open].filter((g) => otherPlatform(g, platform));

@@ -16,6 +16,8 @@ import { describeTv } from "./platforms/tv";
 import { describeVega, vegaRequires } from "./platforms/vega";
 import { describeHarmony, harmonyRequires } from "./platforms/harmony";
 import { describeMacos } from "./platforms/macos";
+import { describeWebDriver } from "./platforms/webdriver";
+import { requireWebDriverDevice } from "../../utils/webdriver/sessions";
 import { chromiumCdpRef, type ChromiumCdpApi } from "../../blueprints/chromium-cdp";
 import { resolveDevice, harmonyConnectKey } from "../../utils/device-info";
 import { isTvOsSimulator } from "../../utils/ios-devices";
@@ -48,6 +50,7 @@ const capability: ToolCapability = {
   vega: { vvd: true },
   harmony: { device: true },
   macos: { app: true, catalyst: true },
+  webdriver: { device: true },
 };
 
 interface ChromiumServices {
@@ -189,6 +192,16 @@ function makeDescribeExecute(
     macos: {
       handler: async (_services, params, device) =>
         withDescription(await describeMacos(registry, device), params.raw),
+    },
+    webdriver: {
+      handler: async (_services, params, device, options) => {
+        rejectBundleId(params);
+        return withDescription(
+          tryCached(device.id, params, options) ??
+            (await describeWebDriver(requireWebDriverDevice(device.id))),
+          params.raw
+        );
+      },
     },
   });
 }

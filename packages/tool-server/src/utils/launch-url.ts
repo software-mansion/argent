@@ -16,6 +16,7 @@ const UNSUPPORTED: Partial<Record<DeviceInfo["platform"], string>> = {
   "vega": "Vega",
   "chromium": "Chromium",
   "harmony": "HarmonyOS",
+  "webdriver": "WebDriver devices",
   // Its client cannot read the installed app's Info.plist, which the scheme check needs.
   "ios-remote": "Argent Cloud simulators",
 };

@@ -95,7 +95,7 @@ export function assertTypeableAndroidText(text: string): void {
 //
 // Both `input text` sinks — the phone keyboard path and the Android-TV blueprint's
 // per-word typing — go through `injectAndroidText`, so this stays single-sourced.
-function splitForVerbatimPercent(text: string): string[] {
+export function splitForVerbatimPercent(text: string): string[] {
   // Each `[^%]*%` chunk ends at (and includes) a `%`; the trailing `[^%]+` catches
   // the tail after the final `%`.
   return text.match(/[^%]*%|[^%]+/g) ?? [];

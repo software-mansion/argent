@@ -22,6 +22,8 @@ import { FLAG_META_KEY, renderFlagGated } from "../../utils/flag-gated-text";
 import { macosAppServices, macosClick, requireMacosApp } from "../../utils/macos-input";
 import { MACOS_MODIFIERS } from "../../utils/macos-modifiers";
 import { sendCommand } from "../../utils/simulator-client";
+import { webDriverTap } from "../../utils/webdriver/actions";
+import { requireWebDriverDevice } from "../../utils/webdriver/sessions";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -68,6 +70,7 @@ const capability: ToolCapability = {
   chromium: { app: true },
   harmony: { device: true },
   macos: { app: true, catalyst: true },
+  webdriver: { device: true },
 };
 
 // Timings keep a multi-tap inside the OS double-tap window, which separate
@@ -192,8 +195,8 @@ Use when tapping a button, link, or control. Returns { tapped: true, timestampMs
     if (isIosPhysicalDevice(device)) {
       return { iosDeviceRunner: iosDeviceRunnerRef(device) };
     }
-    // No simulator-server controller exists for HarmonyOS.
-    if (device.platform === "harmony") return {};
+    // No simulator-server controller exists for HarmonyOS or a WebDriver device.
+    if (device.platform === "harmony" || device.platform === "webdriver") return {};
     return { simulatorServer: simulatorServerRef(device) };
   },
   async execute(services, params, ctx) {
@@ -262,6 +265,10 @@ Use when tapping a button, link, or control. Returns { tapped: true, timestampMs
       // viewport read fronts it first, so the tap then finds it foreground.
       const reactivated = viewport.reactivated === true || tap.reactivated;
       return { tapped: true, timestampMs, ...(reactivated ? { reactivated: true as const } : {}) };
+    }
+    if (device.platform === "webdriver") {
+      await webDriverTap(requireWebDriverDevice(device.id), params.x, params.y, clickCount);
+      return { tapped: true, timestampMs };
     }
     if (device.platform === "harmony") {
       await ensureDep("hdc");

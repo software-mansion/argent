@@ -5,6 +5,7 @@ import { queryAndroidFullHierarchy } from "./flow-android-tree";
 import { queryChromiumTree } from "./flow-chromium-tree";
 import { queryVegaTree } from "./flow-vega-tree";
 import { queryMacosTree } from "./flow-macos-tree";
+import { queryWebDriverFlowTree } from "./flow-webdriver-tree";
 import type { DescribeTreeData } from "../describe/contract";
 
 /**
@@ -64,6 +65,7 @@ const FLOW_TREE_SOURCES: Record<Platform, FlowTreeSource | null> = {
   "harmony": null,
   // The in-app library's tree; refuses when the macos-apps flag is off.
   "macos": (registry, device) => queryMacosTree(registry, device),
+  "webdriver": (_registry, device) => queryWebDriverFlowTree(device),
 };
 
 /** Absent, not down: every read fails by construction. */

@@ -17,10 +17,10 @@ Run `argent tools` to list them from the terminal, `argent tools describe <name>
 
 | Tool                         | Description                                                                                                                                                                                                                             |
 | ---------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `list-devices`               | List iOS simulators, Android emulators and devices, Chromium apps, Mac apps, Vega (Fire TV) devices, and, with the `harmonyos` flag, HarmonyOS phones and emulators                                                                     |
-| `boot-device`                | Boot a simulator, emulator, Vega Virtual Device, or, with the `harmonyos` flag, a HarmonyOS emulator, spawn an Electron app, or start a Mac app                                                                                         |
+| `list-devices`               | List iOS simulators, Android emulators and devices, Chromium apps, Mac apps, Vega (Fire TV) devices, Appium servers and their open devices, and, with the `harmonyos` flag, HarmonyOS phones and emulators                              |
+| `boot-device`                | Boot a simulator, emulator, Vega Virtual Device, or, with the `harmonyos` flag, a HarmonyOS emulator, open a device on an Appium server, spawn an Electron app, or start a Mac app                                                      |
 | `shutdown-device`            | Shut down an iOS simulator or Android emulator. Argent first stops the services that it runs for the device                                                                                                                             |
-| `release-device`             | End the [device claim](#device-claims) of the session                                                                                                                                                                                   |
+| `release-device`             | End the [device claim](#device-claims) of the session, and the session of a device on an Appium server                                                                                                                                  |
 | `launch-app`                 | Open an app by bundle id (iOS) or package name (Android)                                                                                                                                                                                |
 | `list-apps`                  | List the apps installed on an iOS or Apple TV simulator or an Android device                                                                                                                                                            |
 | `restart-app`                | Terminate then relaunch an app                                                                                                                                                                                                          |
@@ -52,6 +52,7 @@ Run `argent tools` to list them from the terminal, `argent tools describe <name>
 - Without a catalog, `list-devices` shows one generic entry (`udid: "argent-cloud:android"`) while no hosted Android emulator runs.
 - A running Argent Cloud Android emulator has kind `device`, `cloud: true`, `instanceId`, optional `config`, and `foldable: true` when foldable.
 - A Chromium app has kind `app`. An iOS simulator, local or remote, has kind `simulator`.
+- An Appium server has platform `webdriver`, kind `hub`, and `udid` set to `webdriver:appium`. A device that `boot-device` opened on the server has platform `webdriver`, kind `device`, state `connected`, `os` (`android` or `ios`), and `sessionId`.
 
 `notes` is a list of short texts for the agent. Each note applies only to this call:
 
@@ -147,6 +148,14 @@ On Argent Cloud Android, `boot-device` reserves or reuses a hosted emulator when
 | `androidScreen`         | Custom display size in pixels (`width`, `height`, and optional `density` in DPI). Dimensions must be even numbers. Not supported on foldables. |
 
 Argent keeps one hosted Android emulator per distinct configuration, up to your plan limit, and reports the resolved configuration in `cloud.config`. Passing `force: true` replaces only the matching emulator.
+
+On an Appium server, `boot-device` opens a session when `udid` is `webdriver:appium`. It returns the device id (`webdriver-appium-<suffix>`) that the other tools take:
+
+| `boot-device` parameter | Description                                                                                                                                                                                                                                                                             |
+| ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `capabilities`          | Appium capabilities for the session, as an object. A capability here replaces the capability with the same name in [`appium.capabilities`](/docs/reference/configuration#available-keys), also inside a `<vendor>:options` object. The session needs `platformName`, `Android` or `iOS` |
+
+`boot-device` refuses `capabilities` for every other `udid`. See [Appium](/docs/integrations/appium) for the tools that work on these devices.
 
 On Android, `boot-device` accepts two parameters that let several emulators run one AVD at the same time (for example, one emulator per agent):
 
@@ -1730,7 +1739,7 @@ On Chromium, `fill` fails with `FILL_UNSUPPORTED_FIELD` and changes nothing for:
 
 When a Chromium page does not answer for 10 seconds (for example, while it shows a JavaScript dialog), `fill` fails with `FILL_NOT_VERIFIED`. If the page does not answer before the edit, `fill` changes nothing.
 
-`terminate-app` works on iOS and tvOS simulators, Android emulators and devices, and Vega Virtual Devices. On an iOS simulator it succeeds with `terminated: false` when the app is not running or not installed. Android and Vega always report `terminated: true`. Physical iPhones and Mac apps are not supported yet.
+`terminate-app` works on iOS and tvOS simulators, Android emulators and devices, Vega Virtual Devices, and devices on an Appium server. On an iOS simulator it succeeds with `terminated: false` when the app is not running or not installed. Android and Vega always report `terminated: true`. Physical iPhones and Mac apps are not supported yet.
 
 In `ui-tree`, fields a platform cannot report yet are listed in `unsupportedFields`. A node is `hidden` when no part of it is on screen inside its ancestors. On iOS, a node of web content is `obscured` when its frame is on screen but no part of it shows, because a CSS `overflow` clips it or something covers it. On iOS, while a system alert shows, `roots` holds the system app first and the app it covers second. Otherwise, a notification banner over the app is in a root of the system app after the app’s. On Android, `roots` holds one root per window, topmost first. A system dialog, such as a runtime permission prompt or a crash dialog, sets `alertVisible`, and every node of the app it covers is `covered`. When Android hides the app’s window under the dialog, `foregroundApp` is unset. `foreground-app` returns the same app as `bundleId`, and `alertVisible`, without reading the tree, plus the app’s `name` on iOS. On iOS, `interfaceOrientation` gives the orientation of the UI, as UIKit names it.
 

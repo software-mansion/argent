@@ -20,6 +20,7 @@ import { androidImpl } from "./platforms/android";
 import { vegaImpl } from "./platforms/vega";
 import { harmonyImpl } from "./platforms/harmony";
 import { macosImpl } from "./platforms/macos";
+import { webDriverImpl } from "./platforms/webdriver";
 
 // Same alphabet as launch-app's ACTIVITY_PATTERN: leading `.` for shorthand
 // activities like `.MainActivity`, no leading `-` (flag injection).
@@ -32,6 +33,7 @@ const capability: ToolCapability = {
   vega: { vvd: true },
   harmony: { device: true },
   macos: { app: true, catalyst: true },
+  webdriver: { device: true },
 };
 
 const zodSchema = z.object({
@@ -115,6 +117,7 @@ Use when you need a clean in-memory app state without reinstalling. Returns { re
         vega: vegaImpl,
         harmony: harmonyImpl,
         macos: macosImpl,
+        webdriver: webDriverImpl,
       })
     ),
   };

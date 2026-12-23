@@ -22,6 +22,7 @@ export const PLATFORMS = [
   "tvos",
   "android-tv",
   "macos",
+  "webdriver",
 ] as const;
 export type Platform = (typeof PLATFORMS)[number];
 

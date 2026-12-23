@@ -11,6 +11,8 @@ import { macosScreenshotPng, resolveMacosApp } from "../../utils/macos-input";
 import { captureRunnerScreenshotPng } from "../../utils/ios-device/runner-commands";
 import { isTvOsSimulator } from "../../utils/ios-devices";
 import { captureVegaScreenshotPng } from "../../utils/vega-screen";
+import { webDriverScreenshotPng } from "../../utils/webdriver/actions";
+import { requireWebDriverDevice } from "../../utils/webdriver/sessions";
 import {
   FIRST_FRAME_WAIT_MS,
   httpScreenshot,
@@ -163,13 +165,16 @@ const STATUS_BAR_MASK_FRACTION = 0.06;
  * `ios-remote` is an iOS simulator driven through sim-remote and has the same
  * status bar, so it masks like a local one. It is not probed for tvOS: the probe
  * reads the LOCAL simulator list, which cannot see a device on another machine,
- * so it would answer "not a TV" without having looked.
+ * so it would answer "not a TV" without having looked. A WebDriver device is a
+ * phone or tablet on a hub, so it masks too.
  */
 export async function statusBarMaskFraction(device: ActionEnv["device"]): Promise<number> {
   if (device.platform === "android") {
     return (await isAndroidTv(device.id)) ? 0 : STATUS_BAR_MASK_FRACTION;
   }
-  if (device.platform === "ios-remote") return STATUS_BAR_MASK_FRACTION;
+  if (device.platform === "ios-remote" || device.platform === "webdriver") {
+    return STATUS_BAR_MASK_FRACTION;
+  }
   if (device.platform !== "ios") return 0;
   // Physical devices always have a status bar. Do not ask simctl. The UDID is not a simulator UUID.
   if (device.kind === "device") return STATUS_BAR_MASK_FRACTION;
@@ -190,8 +195,9 @@ export const PIXEL_CAPTURE_TIMEOUT_MS = 2_000;
 const IOS_DEVICE_PIXEL_CAPTURE_TIMEOUT_MS = 4_000;
 
 /**
- * Ceiling for a warm capture on a remote simulator. Every capture is a MoQ
- * round trip to another machine, where a local one reads a stream on this one.
+ * Ceiling for a warm capture on a remote simulator or a WebDriver device. Every
+ * capture is a round trip to another machine, where a local one reads a stream
+ * on this one.
  */
 const REMOTE_PIXEL_CAPTURE_TIMEOUT_MS = 4_000;
 
@@ -215,7 +221,7 @@ export function pixelCaptureTimeoutMs(device: ActionEnv["device"], firstCapture:
   // settle round. The first capture keeps the wider first-capture ceiling as
   // unused headroom, like a tvOS simulator: the MoQ request never enters the
   // first-frame poll that ceiling is sized for.
-  if (device.platform === "ios-remote" && !firstCapture) {
+  if ((device.platform === "ios-remote" || device.platform === "webdriver") && !firstCapture) {
     return REMOTE_PIXEL_CAPTURE_TIMEOUT_MS;
   }
   // A Mac app captures on request, so it has no stream to warm up either.
@@ -307,11 +313,11 @@ async function chromiumScrollOffset(api: ChromiumCdpApi): Promise<{ x: number; y
 /**
  * Capture one downscaled screenshot to a temp file, routed exactly as the
  * `screenshot` tool routes it: tvOS and Vega through their own shells (neither
- * has a simulator-server backend), everything else through the simulator-server
- * both iOS and Android share. Chromium and macOS do not appear here - they
- * answer with bytes, never a file (see captureChromiumPng, capturePng). Nor
- * does HarmonyOS, which a `snapshot` step captures through the `screenshot` tool
- * (flow-visual.ts).
+ * has a simulator-server backend), a WebDriver device through its hub, and
+ * everything else through the simulator-server both iOS and Android share.
+ * Chromium and macOS do not appear here - they answer with bytes, never a file
+ * (see captureChromiumPng, capturePng). Nor does HarmonyOS, which a `snapshot`
+ * step captures through the `screenshot` tool (flow-visual.ts).
  *
  * The `screenshot` tool itself is deliberately not reused: it registers every
  * capture as an artifact, and a settle takes tens of them per step.
@@ -322,6 +328,10 @@ async function captureFile(
 ): Promise<{ path: string; warning?: string }> {
   if (env.device.platform === "vega") {
     return { path: await captureVegaScreenshotPng({ scale: CAPTURE_SCALE }) };
+  }
+  if (env.device.platform === "webdriver") {
+    const device = requireWebDriverDevice(env.device.id);
+    return { path: await webDriverScreenshotPng(device, CAPTURE_SCALE) };
   }
   if (isIosPhysicalDevice(env.device)) {
     return { path: await captureIosDeviceFile(env, budgetMs) };

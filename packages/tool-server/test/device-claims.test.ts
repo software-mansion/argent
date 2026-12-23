@@ -934,6 +934,8 @@ describe("claimTargets", () => {
     expect(claimTargets({ udid: SIM.toLowerCase() })).toEqual([SIM]);
     expect(claimTargets({ udid: "argent-cloud:android" })).toEqual([]);
     expect(claimTargets({ udid: "argent-cloud:android:pixel_tablet" })).toEqual([]);
+    expect(claimTargets({ udid: "webdriver:appium" })).toEqual([]);
+    expect(claimTargets({ udid: "webdriver-appium-abc123" })).toEqual(["webdriver-appium-abc123"]);
     expect(claimTargets({})).toEqual([]);
     expect(claimTargets(undefined)).toEqual([]);
   });

@@ -20,6 +20,7 @@ import {
 import { externalNativeId } from "./external-devices";
 import { isCloudAndroidDeviceId } from "./cloud-android/leases";
 import { DeviceLeases, type Hold, type LeaseHolder } from "./device-leases";
+import { parseWebDriverBootId } from "./webdriver/sessions";
 
 const CLAIM_IDLE_SECONDS = 60;
 const CLAIM_IDLE_TIMEOUT_MS = CLAIM_IDLE_SECONDS * 1_000;
@@ -789,8 +790,13 @@ function captureHoldMs(result: unknown): number | undefined {
 
 /** Refuses a call with `DEVICE_IN_USE`; the HTTP layer answers it with 409. */
 export class DeviceInUseError extends Error {
-  constructor(device: string, session?: string, hold?: Hold) {
-    super(deviceInUseMessage(device, session, hold));
+  constructor(
+    device: string,
+    session?: string,
+    hold?: Hold,
+    message = deviceInUseMessage(device, session, hold)
+  ) {
+    super(message);
     this.name = "DeviceInUseError";
     withFailureSignal(this, {
       error_code: FAILURE_CODES.DEVICE_IN_USE,
@@ -812,6 +818,11 @@ export function claimKey(deviceId: string): string {
   return id.slice(0, id.length - udid.length) + udid.toUpperCase();
 }
 
+/** Ids that open a new device on each boot; boot-device claims the device it opened instead. */
+function opensNewDevice(id: string): boolean {
+  return isCloudAndroidDeviceId(id) || parseWebDriverBootId(id) !== null;
+}
+
 /**
  * The devices a call acts on: `udid`, `device_id`, `devices`, and e2e-execute's
  * `device` and `device_map`.
@@ -824,7 +835,7 @@ export function claimTargets(args: unknown): string[] {
   const map = record.device_map;
   if (map && typeof map === "object" && !Array.isArray(map)) ids.push(...Object.values(map));
   const named = ids.filter(
-    (id): id is string => typeof id === "string" && id.length > 0 && !isCloudAndroidDeviceId(id)
+    (id): id is string => typeof id === "string" && id.length > 0 && !opensNewDevice(id)
   );
   return [...new Set(named.map(claimKey))];
 }

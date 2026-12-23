@@ -1,0 +1,71 @@
+---
+sidebar_position: 1
+sidebar_label: Devices on an Appium server
+title: Drive devices on an Appium server with Argent
+description: Connect Argent to an Appium server. The agent then reads the screen, taps, types, and runs e2e tests on the Android and iOS devices of that server.
+sidebar_custom_props:
+  icon: brand-appium
+---
+
+# Devices on an Appium server
+
+Argent drives Android and iOS devices that an [Appium](https://appium.io) server controls. The server can run on your computer, in your network, or at a device cloud. For the opposite direction, see [Run Appium tests on Argent Cloud](/docs/cloud/integrations/test-frameworks/appium).
+
+## Prerequisites
+
+- An Appium server, version 2 or later.
+- The UiAutomator2 driver for Android devices, the XCUITest driver for iOS devices, or both. Install a driver with `appium driver install uiautomator2` or `appium driver install xcuitest`. The latest drivers need the latest Appium. For an older server, install a driver version that supports it.
+- A device that the server can use: an emulator, a simulator, or a physical device.
+
+## Connect Argent to the server
+
+Give Argent the URL of the server, with its base path:
+
+```bash
+argent config set appium.url http://127.0.0.1:4723
+```
+
+When the server asks for a user name and a key, set the URL in the `ARGENT_APPIUM_URL` environment variable: `https://<user>:<key>@<host>/wd/hub`. The variable replaces `appium.url` and keeps the key out of your configuration files. Percent-encode `@`, `:`, `/`, `%`, and `#` in the user name and the key. For example, write `/` as `%2F`. After you change the variable, run `argent server stop`.
+
+Set the capabilities that every session gets with `appium.capabilities`. See [Configuration keys](/docs/reference/configuration#available-keys).
+
+## Open a device
+
+Ask the agent to open a device on the Appium server. The agent can give capabilities that replace the configured capabilities with the same name. In a `<vendor>:options` object, they replace only the options with the same name. Each session needs `platformName`. These capabilities open an Android emulator:
+
+```json
+{
+  "platformName": "Android",
+  "appium:automationName": "UiAutomator2",
+  "appium:udid": "emulator-5554"
+}
+```
+
+For an iOS simulator, use `"platformName": "iOS"`, `"appium:automationName": "XCUITest"`, and the UDID of the simulator. The first iOS session can take about one minute.
+
+To install your app at the start of the session, set `appium:app` to the absolute path of the `.apk` or `.app` file on the computer of the Appium server. On a Windows computer, use a path such as `C:\apps\my.apk`. Every new session installs the file again. To keep the installed app, set `appium:enforceAppInstall` to `false`.
+
+## What the agent can do
+
+The agent reads the screen, takes screenshots, taps, swipes, types, and presses buttons. The agent also starts and restarts apps, opens URLs, and runs [e2e tests](/docs/reference/e2e-yaml). These limits apply:
+
+- Logs, network capture, profiling, screen recording, JavaScript debugging, long press, pinch, and rotation do not work.
+- Apps start without launch arguments, and on Android with their launcher activity.
+- On iOS, `button` presses only `home`, `volumeUp`, and `volumeDown`, and `keyboard` presses only `enter`, `backspace`, and `space`.
+- The agent taps a text field before it types. On Android, Appium switches to its own keyboard while the agent types, then switches back.
+- A device has one session at a time. While a session is open, the agent gives `appium:udid` to open another device.
+- When the server ends the session, for example, after 15 minutes without a tool call, the agent must open the device again.
+
+## Release the device
+
+Ask the agent to release the device, or stop the tool-server.
+
+If an agent stopped without releasing its device, other agents cannot use that device. Release it in a terminal, with the device ID that `argent run list-devices` shows:
+
+```bash
+argent run release-device --udid <device id>
+```
+
+`argent server stop` also releases it, together with every other device.
+
+See the [tools reference](/docs/reference/tools#devices-and-apps) for the parameters of each tool.

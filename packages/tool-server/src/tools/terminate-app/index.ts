@@ -20,6 +20,8 @@ import {
 } from "../../utils/simctl-backend";
 import { adbShell, shellQuote } from "../../utils/adb";
 import { vegaDevice } from "../../utils/vega-cli";
+import { webDriverTerminateApp } from "../../utils/webdriver/actions";
+import { requireWebDriverDevice } from "../../utils/webdriver/sessions";
 
 const execFileAsync = promisify(execFile);
 
@@ -33,6 +35,7 @@ const capability: ToolCapability = {
   appleRemote: { simulator: true },
   android: { emulator: true, device: true, unknown: true },
   vega: { vvd: true },
+  webdriver: { device: true },
 };
 
 // The vega CLI's error for an app that is not installed.
@@ -124,6 +127,12 @@ Succeeds when the app is not running or not installed.`,
         );
         return { terminated: true, bundleId };
       },
+    },
+    webdriver: {
+      handler: async (_services, { udid, bundleId }) => ({
+        terminated: await webDriverTerminateApp(requireWebDriverDevice(udid), bundleId),
+        bundleId,
+      }),
     },
   }),
 };

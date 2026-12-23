@@ -50,6 +50,10 @@ describe("claim-device", () => {
     await expect(call({ udid: "argent-cloud:android" })).rejects.toThrow(/Argent Cloud emulator/);
   });
 
+  it("refuses a WebDriver hub", async () => {
+    await expect(call({ udid: "webdriver:appium" })).rejects.toThrow(/is a WebDriver hub/);
+  });
+
   it("matches a listed device in any letter case and reports the hold it keeps", async () => {
     expect(await call({ udid: SIM.toLowerCase(), hold: true })).toEqual({
       claimed: SIM,

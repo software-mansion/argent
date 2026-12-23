@@ -15,6 +15,7 @@ import { harmonyImpl } from "./platforms/harmony";
 import { iosRemoteImpl } from "./platforms/ios-remote";
 import { chromiumImpl, type OpenUrlChromiumServices } from "./platforms/chromium";
 import { macosImpl } from "./platforms/macos";
+import { webDriverImpl } from "./platforms/webdriver";
 import { reportingPendingAlert } from "./pending-alert";
 
 // Keep credentials, paths, query parameters, and fragments out of the event log.
@@ -36,6 +37,7 @@ const capability: ToolCapability = {
   chromium: { app: true },
   harmony: { device: true },
   macos: { app: true, catalyst: true },
+  webdriver: { device: true },
 };
 
 const zodSchema = z.object({
@@ -114,6 +116,7 @@ Returns \`{ opened, url, note?, networkCapture?, pendingAlert? }\`. If iOS retur
       iosRemote: forgettingUiOrientation(iosRemoteImpl),
       chromium: chromiumImpl,
       macos: macosImpl,
+      webdriver: webDriverImpl,
     }),
   };
 }
