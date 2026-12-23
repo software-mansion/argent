@@ -120,7 +120,7 @@ npx argent@latest init --local
 Commit these files:
 
 - `package.json` and your lockfile
-- `pnpm-workspace.yaml`, if your project uses pnpm 11 or later. The wizard sets the build scripts of Argent’s dependencies to `false` there. Without that, `pnpm install` and `pnpm exec argent` fail with `ERR_PNPM_IGNORED_BUILDS`
+- `pnpm-workspace.yaml`, if your project uses pnpm 11 or later. The wizard sets the build scripts of Argent’s dependencies to `false` there. Without that, `pnpm install` and `pnpm exec argent` fail with `ERR_PNPM_IGNORED_BUILDS`. To build one of them, for example [the QUIC module](/docs/cloud/integrations/argent#the-quic-module) of Argent Cloud, change its value to `true` and run `pnpm rebuild <package>`
 - the generated MCP config (`.mcp.json`, `.cursor/mcp.json`, and so on)
 - `.argent/install.json`
 - the skills and rules files
