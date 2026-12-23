@@ -1113,6 +1113,7 @@ describe("profiler-combined-report on a session with no stored commit", () => {
       memoryLeaks: [],
       hangsRecorded: true,
       leaksRecorded: true,
+      hangsCanBeLeakChecks: false,
       mallocStackLogging: true,
       wallClockStartMs: 1_000_000,
     };

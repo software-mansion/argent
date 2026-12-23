@@ -136,6 +136,57 @@ describe("native-profiler-start cold-start retry", () => {
     expect(api.captureProcess).toBeNull();
   });
 
+  it("retries once when the first attach starts the simulator's instruments service", async () => {
+    const spawnFn = vi.fn(() => new StartFakeChild());
+    const waitForReady = vi
+      .fn()
+      .mockRejectedValueOnce(
+        new Error(
+          "xctrace record exited before recording started (code=21, signal=null). " +
+            "stderr: Cannot find process for provided pid: 26985"
+        )
+      )
+      .mockResolvedValueOnce({ stderrBuffer: "" });
+
+    vi.doMock("child_process", () => ({
+      spawn: spawnFn,
+      execSync: vi.fn(() => ""),
+      execFile: vi.fn(),
+    }));
+    vi.doMock("../../src/utils/react-profiler/debug/dump", () => ({
+      getDebugDir: vi.fn(async () => "/tmp/argent-profiler-cwd"),
+    }));
+    vi.doMock("../../src/utils/ios-profiler/notify", () => ({
+      listenForDarwinNotification: vi.fn(() => {
+        throw new Error("notifyutil unavailable in tests");
+      }),
+    }));
+    vi.doMock("../../src/utils/ios-profiler/startup", () => ({
+      waitForXctraceReady: waitForReady,
+    }));
+    vi.doMock("../../src/utils/check-deps", () => ({
+      ensureDeps: vi.fn(async () => {}),
+      ensureDep: vi.fn(async () => {}),
+    }));
+
+    const { nativeProfilerStartTool: startTool } =
+      await import("../../src/tools/profiler/native-profiler/native-profiler-start");
+
+    const api = await buildSession();
+    const promise = startTool.execute({ session: api } as never, {
+      device_id: "DEVICE-UDID",
+      app_process: "MyApp",
+    });
+
+    await vi.advanceTimersByTimeAsync(1_200);
+
+    const result = await promise;
+    expect(result.status).toBe("recording");
+    expect(waitForReady).toHaveBeenCalledTimes(2);
+    expect(spawnFn).toHaveBeenCalledTimes(2);
+    expect(api.profilingActive).toBe(true);
+  });
+
   it("does not retry when xctrace fails with an unrelated error", async () => {
     const spawnFn = vi.fn(() => new StartFakeChild());
     const otherError = new Error(

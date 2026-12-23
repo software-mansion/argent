@@ -22,6 +22,7 @@ import {
   clearCachedProfilerPaths,
 } from "../../src/blueprints/react-profiler-session";
 import {
+  LEAK_CHECK_HANG_NOTE,
   LEAKS_NOT_RECORDED,
   renderNativeProfilerReport,
 } from "../../src/utils/ios-profiler/render";
@@ -71,6 +72,7 @@ afterEach(async () => {
 const SESSION_ID = "20261030-120000";
 const EMPTY_HANGS_TABLE =
   '<trace-query-result><node><schema name="potential-hangs"/></node></trace-query-result>';
+const EMPTY_LEAKS_TABLE = "<trace-query-result><node></node></trace-query-result>";
 
 function leakStacks(api: NativeProfilerSessionApi): Promise<string> {
   return profilerStackQueryTool.execute({ session: api } as never, {
@@ -97,11 +99,24 @@ async function readReportFile(reportFile: string | null): Promise<string> {
 }
 
 // Writes a saved iOS session to the debug dir the way stop leaves it on disk.
-async function writeSavedIosSession(sessionId: string, withLeaks: boolean): Promise<void> {
+async function writeSavedIosSession(sessionId: string): Promise<void> {
   const base = path.join(dir, `native-profiler-${sessionId}`);
   await fs.writeFile(`${base}_raw_cpu.xml`, "");
   await fs.writeFile(`${base}_raw_hangs.xml`, EMPTY_HANGS_TABLE);
-  if (withLeaks) await fs.writeFile(`${base}_raw_leaks.xml`, "");
+}
+
+// The run data of the Leaks instrument is from recordings of an app without leaks on an
+// iOS 27.0 simulator with Xcode 27.3: 4 s ("unfinished") and 25 s ("finished").
+async function writeEmptyLeaksTable(check: "finished" | "unfinished"): Promise<string> {
+  const base = path.join(dir, `native-profiler-${SESSION_ID}`);
+  const runData = path.join(`${base}.trace`, "instrument_data", "INSTRUMENT", "run_data");
+  await fs.mkdir(runData, { recursive: true });
+  await fs.copyFile(
+    path.join(__dirname, "..", "fixtures", "xctrace", `leaks-check-${check}.run.zip`),
+    path.join(runData, "1.run.zip")
+  );
+  await fs.writeFile(`${base}_raw_leaks.xml`, EMPTY_LEAKS_TABLE);
+  return `${base}_raw_leaks.xml`;
 }
 
 // Seeds a React session so the combined report has commits to correlate.
@@ -186,15 +201,27 @@ describe("iOS reports when no leak data was recorded", () => {
     expect(file).not.toContain("memory issues detected");
   });
 
-  it("analyze keeps the all-clear wording when the leaks table was exported", async () => {
-    const leaks = path.join(dir, "raw_leaks.xml");
-    await fs.writeFile(leaks, "");
-    const api = await buildIosSession(leaks);
+  it("analyze keeps the all-clear wording when a leak check finished", async () => {
+    const api = await buildIosSession(await writeEmptyLeaksTable("finished"));
     const res = await analyzeNativeProfilerIos(api);
 
     expect(res.report).toContain("All clear — no CPU hotspots, UI hangs, or memory issues");
     expect(res.report).not.toContain(LEAKS_NOT_RECORDED);
     expect(api.parsedData?.leaksRecorded).toBe(true);
+  });
+
+  it("does not read as leak-free, analyzed or loaded, when no leak check finished", async () => {
+    const analyzed = await buildIosSession(await writeEmptyLeaksTable("unfinished"));
+    const { report } = await analyzeNativeProfilerIos(analyzed);
+    expect(report).toContain(LEAKS_NOT_RECORDED);
+    expect(report).toContain("The trace holds no finished leak check");
+    expect(report).not.toContain("memory issues detected");
+    expect(await leakStacks(analyzed)).toContain(LEAKS_NOT_RECORDED);
+
+    await writeSavedIosSession(SESSION_ID);
+    const loaded = await freshIosSession();
+    expect(await loadNative(loaded)).toContain("- Memory leaks: not recorded");
+    expect(await leakStacks(loaded)).toContain(LEAKS_NOT_RECORDED);
   });
 
   it("analyze treats a leaks export that vanished before analyze as not recorded", async () => {
@@ -255,15 +282,19 @@ describe("iOS reports when no leak data was recorded", () => {
     expect(out).toContain(LEAKS_NOT_RECORDED);
     expect(out).not.toContain("No memory leaks detected");
 
-    const leaks = path.join(dir, "raw_leaks.xml");
-    await fs.writeFile(leaks, "");
-    const recorded = await buildIosSession(leaks);
+    const recorded = await buildIosSession(await writeEmptyLeaksTable("finished"));
     await analyzeNativeProfilerIos(recorded);
     expect(await leakStacks(recorded)).toContain("No memory leaks detected");
   });
 
-  it("profiler-load of a session with no leaks export says leaks were not recorded", async () => {
-    await writeSavedIosSession(SESSION_ID, false);
+  it.each([
+    ["no leaks export", null],
+    ["a leaks export with no Leaks table", "<trace-query-result></trace-query-result>"],
+  ])("profiler-load of a session with %s says leaks were not recorded", async (_, leaksXml) => {
+    await writeSavedIosSession(SESSION_ID);
+    if (leaksXml) {
+      await fs.writeFile(path.join(dir, `native-profiler-${SESSION_ID}_raw_leaks.xml`), leaksXml);
+    }
     const api = await freshIosSession();
     const out = await loadNative(api);
 
@@ -272,8 +303,9 @@ describe("iOS reports when no leak data was recorded", () => {
     expect(await leakStacks(api)).toContain(LEAKS_NOT_RECORDED);
   });
 
-  it("profiler-load of a session with a leaks export keeps the leak count", async () => {
-    await writeSavedIosSession(SESSION_ID, true);
+  it("profiler-load of a session with a finished leak check keeps the leak count", async () => {
+    await writeSavedIosSession(SESSION_ID);
+    await writeEmptyLeaksTable("finished");
     const api = await freshIosSession();
     const out = await loadNative(api);
 
@@ -293,6 +325,7 @@ describe("iOS reports when no leak data was recorded", () => {
       memoryLeaks: [],
       hangsRecorded: true,
       leaksRecorded: false,
+      hangsCanBeLeakChecks: false,
       mallocStackLogging: null,
       wallClockStartMs: 1_000_000,
     };
@@ -303,6 +336,15 @@ describe("iOS reports when no leak data was recorded", () => {
 
     expect(out).toContain("**Native Profiler:** 1 hangs, leaks not recorded");
     expect(out).not.toContain("0 leaks");
+    expect(out).toContain("likely pure native work");
+
+    api.parsedData.hangsCanBeLeakChecks = true;
+    const withLeakChecks = await profilerCombinedReportTool.execute(
+      { nativeSession: api } as never,
+      { port: PORT, device_id: DEVICE }
+    );
+    expect(withLeakChecks).toContain(LEAK_CHECK_HANG_NOTE);
+    expect(withLeakChecks).toContain("likely native work or a leak check's pause");
   });
 });
 
@@ -344,7 +386,7 @@ describe("iOS reports when no UI hang data was recorded", () => {
   it.each(["missing file", "unreadable file", "missing table", "empty table"] as const)(
     "reports hang availability after load and analyze (%s)",
     async (scenario) => {
-      await writeSavedIosSession(SESSION_ID, false);
+      await writeSavedIosSession(SESSION_ID);
       const hangsPath = path.join(dir, `native-profiler-${SESSION_ID}_raw_hangs.xml`);
       if (scenario === "missing table") {
         await fs.writeFile(hangsPath, "<trace-query-result></trace-query-result>");
@@ -367,7 +409,7 @@ describe("iOS reports when no UI hang data was recorded", () => {
   );
 
   it("marks thread hotspots when no hang data is available", async () => {
-    await writeSavedIosSession(SESSION_ID, false);
+    await writeSavedIosSession(SESSION_ID);
     await fs.unlink(path.join(dir, `native-profiler-${SESSION_ID}_raw_hangs.xml`));
     const api = await freshIosSession();
     await loadNative(api);

@@ -34,9 +34,9 @@ While logging is off, avoid `Leaks`, `Allocations`, and other templates that use
 
 ### Investigation patterns
 
-- **Hang** → mode `hang_stacks` for the native call chain → `function_callers` for the suspected function → read the native source. If a Mac hang overlaps a leak-check pause, repeat the scenario with `template_path: "Time Profiler"` to measure the hang without leak checks.
+- **Hang** → mode `hang_stacks` for the native call chain → `function_callers` for the suspected function → read the native source. If the iOS or Mac report warns about leak-check pauses, repeat the scenario with `template_path: "Time Profiler"` to measure the hang without leak checks.
 - **CPU hotspot** → `thread_breakdown` for the per-thread split → `function_callers` for the dominant function.
-- **Memory leak** (Instruments). Record for about 25 seconds after the suspected leak. If the report says the capture was too short, repeat it before assessing leaks. Query allocation stacks with `leak_stacks` and `object_type`. If stacks are missing (e.g. `<Call stack limit reached>`), save app state and repeat with `malloc_stack_logging: true`. On an iPhone, omit `template_path` on both passes and use the first for CPU and hangs. On Mac, reserve logging for allocations that predate recording, then use `restart-app` before measuring CPU or hangs.
+- **Memory leak** (Instruments). Record for about 25 seconds after the suspected leak. If the report says that the capture was too short or that leaks were not checked, repeat it before assessing leaks. Query allocation stacks with `leak_stacks` and `object_type`. If stacks are missing (e.g. `<Call stack limit reached>`), save app state and repeat with `malloc_stack_logging: true`. On iOS, omit `template_path` on both passes and use the first for CPU. Check hangs with `template_path: "Time Profiler"`, as above. On Mac, reserve logging for allocations that predate recording, then use `restart-app` before measuring CPU or hangs.
 
 ## 3. Caveats
 

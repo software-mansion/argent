@@ -22,7 +22,11 @@ import {
   isCaptureInFlight,
   inFlightGuardMessage,
 } from "../../../utils/profiler-shared/capture-guard";
-import { hangSuspendedNote, renderUnattributedLeaksNote } from "../../../utils/ios-profiler/render";
+import {
+  LEAK_CHECK_HANG_NOTE,
+  hangSuspendedNote,
+  renderUnattributedLeaksNote,
+} from "../../../utils/ios-profiler/render";
 import { loadAndroidCombinedData } from "../../../utils/android-profiler/pipeline/index";
 import { buildHotCommitSummaries } from "../../../utils/react-profiler/pipeline/00-hot-commits";
 import { preprocess } from "../../../utils/react-profiler/pipeline/00-preprocess";
@@ -127,6 +131,7 @@ Fails if either react-profiler-analyze or native-profiler-analyze has not been c
     let memoryLeaks: MemoryLeak[];
     // Android has no leak capture; on iOS the trace may lack a Leaks table.
     let leaksRecorded: boolean;
+    let hangsCanBeLeakChecks = false;
     // iOS froze uiHangs + memoryLeaks into parsedData at analyze; Android
     // re-queries the .pftrace on demand here.
     if (nativeApi.platform === "android") {
@@ -162,6 +167,7 @@ Fails if either react-profiler-analyze or native-profiler-analyze has not been c
       hangsRecorded = nativeApi.parsedData.hangsRecorded;
       memoryLeaks = nativeApi.parsedData.memoryLeaks;
       leaksRecorded = nativeApi.parsedData.leaksRecorded;
+      hangsCanBeLeakChecks = nativeApi.parsedData.hangsCanBeLeakChecks;
     }
 
     // Cache lookup only — this report needs no live CDP connection.
@@ -307,6 +313,7 @@ Fails if either react-profiler-analyze or native-profiler-analyze has not been c
       lines.push("---");
       lines.push("## Hang ↔ Commit Correlations");
       lines.push("");
+      if (hangsCanBeLeakChecks) lines.push(LEAK_CHECK_HANG_NOTE, "");
 
       const correlated = correlations.filter((c) => c.overlappingCommits.length > 0);
       const uncorrelated = correlations.filter((c) => c.overlappingCommits.length === 0);
@@ -380,7 +387,10 @@ Fails if either react-profiler-analyze or native-profiler-analyze has not been c
       if (uncorrelated.length > 0) {
         lines.push("### Hangs Without React Commit Match");
         lines.push("");
-        lines.push("These hangs occurred outside React commit windows — likely pure native work:");
+        const likelyCause = hangsCanBeLeakChecks
+          ? "native work or a leak check's pause"
+          : "pure native work";
+        lines.push(`These hangs occurred outside React commit windows — likely ${likelyCause}:`);
         lines.push("");
         for (const corr of uncorrelated) {
           const { hang } = corr;

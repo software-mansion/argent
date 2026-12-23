@@ -1,7 +1,7 @@
 // Capture-strategy abstraction for the iOS native profiler.
 //
 // `xctrace record --device <sim>` deadlocks in the recording-start handshake on
-// Xcode 26.4 and later (host-side xctrace regression: the in-sim DTServiceHub
+// Xcode 26.4 to 27.0 (host-side xctrace regression: the in-sim DTServiceHub
 // waits forever for a "recording-started" reply the regressed xctrace never
 // sends), so nothing is captured. The hang-free fallback profiles the HOST with
 // `--all-processes` — simulator apps are host processes, so they're sampled too
@@ -22,7 +22,8 @@ export interface CaptureTarget {
 
 /** Inputs needed to build the `xctrace record …` argv. */
 export interface RecordArgsInput {
-  templatePath: string;
+  /** Unset records the strategy's default instruments. */
+  templatePath?: string;
   /**
    * CoreSimulator UDID, as `xctrace` resolves it (never an argent-side `ext:` id).
    */
@@ -45,6 +46,6 @@ export interface IosCaptureStrategy {
    * PID.
    */
   cpuFilterPid(target: CaptureTarget): number | null;
-  /** Whether the cold-start "Cannot find process matching name" retry applies. */
+  /** Whether the cold-start "Cannot find process" retry applies. */
   readonly attachesByName: boolean;
 }

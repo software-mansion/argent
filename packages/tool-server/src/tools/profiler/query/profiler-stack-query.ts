@@ -281,12 +281,11 @@ export function renderLeakStacksIos(
 
   // Attributed first so a small real leak survives the top-N slice ahead of
   // larger unattributed system noise.
-  const sorted = [...filtered]
-    .sort((a, b) => {
-      if (a.attributed !== b.attributed) return a.attributed ? -1 : 1;
-      return b.totalSizeBytes - a.totalSizeBytes;
-    })
-    .slice(0, topN);
+  const sorted = [...filtered].sort((a, b) => {
+    if (a.attributed !== b.attributed) return a.attributed ? -1 : 1;
+    return b.totalSizeBytes - a.totalSizeBytes;
+  });
+  const shown = sorted.slice(0, topN);
 
   const totalBytes = sorted.reduce((s, l) => s + l.totalSizeBytes, 0);
   const totalCount = sorted.reduce((s, l) => s + l.count, 0);
@@ -310,12 +309,20 @@ export function renderLeakStacksIos(
     const cause = mallocWasOn
       ? "the capture ran with malloc stack logging, but no allocation backtrace was recorded " +
         "for these (freed-region reuse, truncated stack logs, or allocations outside the " +
-        "instrumented malloc zones)"
-      : "captured under `xctrace --attach`, which has no malloc-stack history";
+        "instrumented malloc zones). Most likely benign system allocations, not confirmed app leaks."
+      : "captured under `xctrace --attach`, which has no malloc-stack history. " +
+        "An app class here is an app leak; the others can be benign system allocations.";
     lines.push(
       `> 🟡 ${unattributedCount} of ${sorted.length} group(s) are unattributed ` +
-        `(\`<Call stack limit reached>\`, no library) — ${cause}. ` +
-        "Most likely benign system allocations, not confirmed app leaks.",
+        `(\`<Call stack limit reached>\`, no library) — ${cause}`,
+      ""
+    );
+  }
+
+  if (shown.length < sorted.length) {
+    lines.push(
+      `> The table shows ${shown.length} of ${sorted.length} group(s), so an app class can be ` +
+        `missing from it. Raise \`top_n\` or set \`object_type\` to see the others.`,
       ""
     );
   }
@@ -325,7 +332,7 @@ export function renderLeakStacksIos(
     "|---|---|---|---|---|"
   );
 
-  for (const l of sorted) {
+  for (const l of shown) {
     lines.push(
       `| \`${escapeMarkdownTableCell(l.objectType)}\` | ${formatBytes(l.totalSizeBytes)} | ${l.count} | \`${escapeMarkdownTableCell(demangleSymbol(l.responsibleFrame))}\` | ${escapeMarkdownTableCell(l.responsibleLibrary) || "—"} |`
     );

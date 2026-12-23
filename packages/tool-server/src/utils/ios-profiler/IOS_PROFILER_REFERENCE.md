@@ -31,9 +31,11 @@ Three concerns are captured: **CPU hotspots**, **UI hangs**, and **memory leaks*
 
 ---
 
-## 3. What is recorded (bundled template)
+## 3. What is recorded
 
-`Argent.tracetemplate` enables the following Instruments. Identifiers are taken from the binary plist (`com.apple.xray.instrument-type.*` / `com.apple.dt-perfteam.*`):
+An attach on an iOS simulator or iPhone records the built-in Time Profiler template (which includes Hangs) plus `--instrument Leaks`. Allocations is left out: its recorder takes most of the CPU of an app that allocates a lot, which distorts hangs and hotspots, and its traces grow by gigabytes a minute. Without allocation history, leaks have no responsible frame.
+
+Mac apps and `malloc_stack_logging` use the bundled template. `Argent.tracetemplate` enables the following Instruments. Identifiers are taken from the binary plist (`com.apple.xray.instrument-type.*` / `com.apple.dt-perfteam.*`):
 
 | Instrument identifier                                 | Common name                                         | Used by Argent's pipeline?                                                                                                                                                                                |
 | ----------------------------------------------------- | --------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -55,13 +57,13 @@ All three are wired through `native-profiler-session` (per-device service, keyed
 ### `native-profiler-start`
 
 1. **Detect the target app** — runs `xcrun simctl spawn <udid> launchctl list`, parses `UIKitApplication:<bundleId>` lines, cross-references with `simctl listapps` to keep only `User` apps. Fails fast if zero or more than one app match.
-2. **Resolve the template** — defaults to bundled `Argent.tracetemplate`, override via `template_path`.
+2. **Resolve the template**: see section 3 for the defaults, override via `template_path`.
 3. **Spawn `xctrace record`** — by default **attaches** to the running app:
    ```
    xctrace record \
-     --template <Argent.tracetemplate> \
+     --template "Time Profiler" --instrument Leaks \
      --device <udid> \
-     --attach <CFBundleExecutable> \
+     --attach <pid> \
      --output <tmpdir>/argent-profiler-cwd/native-profiler-<ts>.trace
    ```
    With `malloc_stack_logging: true`, it instead **cold-launches** the app so the
@@ -79,9 +81,8 @@ All three are wired through `native-profiler-session` (per-device service, keyed
    startup allocation records a backtrace), so it stays opt-in — leave it off for
    pure CPU/hang work, where attach (no relaunch, no overhead) is preferable.
    **Degraded-Xcode guard:** the cold launch needs `xctrace --device`, which is
-   broken on Xcode 26.4 and later (the `--device` recording-start handshake records
-   an empty trace — `isDegraded` treats every 26.x from 26.4 up (26.4, 26.5, 26.6, …)
-   and all of 27+ as broken, with no upper bound). Because the malloc path terminates the running app before
+   broken on Xcode 26.4 to 27.0 (the `--device` recording-start handshake records
+   an empty trace). Because the malloc path terminates the running app before
    launching, `native-profiler-start { malloc_stack_logging: true }` is **rejected
    up front** on those versions (before the app is touched) rather than silently
    capturing nothing — re-run without the flag (CPU and hang data only: that capture has no
@@ -91,15 +92,15 @@ All three are wired through `native-profiler-session` (per-device service, keyed
    it cannot substitute for the malloc cold start. Forcing
    `ARGENT_IOS_CAPTURE=all-processes` on a healthy host is refused the same way, but
    the error names the forced override as the cause (its own failure code) rather
-   than blaming a degraded Xcode that isn't present.
+   than blaming a degraded Xcode that isn't present. A simulator outside the default device
+   set is refused too, with its own failure code, because `xctrace --device` cannot find it.
    **Physical iPhone** (`platforms/ios-device.ts`). `devicectl device info apps` and
    `device info processes` resolve the installed development app and its PID.
    `xctrace` attaches by PID, or launches by bundle ID for malloc stack logging
    after `devicectl` terminates any running instance. The simulator handshake
    deadlock does not apply to the phone.
-   The attach default uses Time Profiler plus `--instrument Leaks`. Allocations
-   distorts hang detection and inflates traces. Without allocation history,
-   the parser treats `(null)` as a missing responsible frame. On iPhone, stop
+   Without allocation history, the parser treats `(null)` as a missing
+   responsible frame. On iPhone, stop
    treats "Unable to acquire required task port" as an attach failure and skips
    export. It reads run issues even after an early `xctrace` exit.
 4. **Start gating** — only resolves the tool call once `xctrace` prints `Starting recording` / `Ctrl-C to stop` on stdout. At that point Argent records `Date.now()` (`wallClockStartMs`) — the anchor used later for cross-tool time alignment.
@@ -178,7 +179,7 @@ RawLeak   = { objectType, sizeBytes, responsibleFrame, responsibleLibrary, count
 
 `renderNativeProfilerReport` produces a markdown document with these sections:
 
-1. **Header** — trace filename, platform, timestamp, any export warnings. When the trace has no leak data (the `all-processes` capture, or a leaks export that failed), a warning that memory leaks were not checked and that the app must not be reported as leak-free.
+1. **Header** — trace filename, platform, timestamp, any export warnings. When the trace has no leak data (the `all-processes` capture, a leaks export that failed, or an iOS recording that stopped before a leak check finished, see `leak-checks.ts`), a warning that memory leaks were not checked and that the app must not be reported as leak-free.
 2. **Summary table** — counts and severity rollup per category (CPU Hotspots / UI Hangs / Memory Leaks). Memory Leaks reads `not recorded` when the trace has no leak data.
 3. **CPU Hotspots** — table of dominant function, thread, weight (ms / %), sample count, `duringHang` flag, severity. Per hotspot: top 3 call chains and either burst windows or active range.
 4. **UI Hangs** — table of type / start (`MM:SS.mmm`) / duration / severity. Per hang: top app call chains during the hang window with sample counts (or top suspected functions if chain extraction was empty).
@@ -230,7 +231,7 @@ When both `react-profiler-analyze` and `native-profiler-analyze` ran on the same
 For each iOS hang the tool maps `[hangStart, hangEnd]` → wall-clock and looks for React commits whose `[timestamp, timestamp + totalRenderMs]` overlap (200 ms tolerance for jitter). The output report includes:
 
 - **Hang ↔ Commit correlations** — top overlapping commit per hang with its root-cause component, top components, JS CPU hotspots, and native CPU "suspects".
-- **Hangs without React commit match** — likely pure native work.
+- **Hangs without React commit match** — likely pure native work, or a leak check's pause when the recording checked for leaks.
 - **Memory leaks** — same attribution split as the analyze report: attributed leaks are listed individually (and heuristically tied to a recently-mounted React component when `objectType`/`responsibleFrame` matches its name), while unattributed leaks collapse into a single low-confidence YELLOW caveat.
 
 ---
@@ -256,7 +257,7 @@ For each iOS hang the tool maps `[hangStart, hangEnd]` → wall-clock and looks 
 - **Run-to-run variance.** Treat changes < ~15 % across a single run as noise.
 - **Live data variance.** Different API responses change rendering work — record an e2e test (`argent-create-e2e`) for stable before/after comparisons.
 - **xctrace requirement.** Needs Xcode CLT installed (`xcrun xctrace version`).
-- **Leak attribution is limited under `--attach`.** Argent attaches to the already-running app, so the `Leaks`/`Allocations` instruments have no malloc-stack history. On the simulator this means leaked objects come back with `responsible-frame = "<Call stack limit reached>"`, an empty library, and the list is dominated by untracked system allocations (`Malloc N Bytes`, `xpc_*`). Treat the simulator leak list as a coarse signal, not a set of attributed app bugs — actionable stacks need malloc stack logging enabled at launch.
+- **Leak attribution is limited under `--attach`.** Argent attaches to the already-running app, so the `Leaks`/`Allocations` instruments have no malloc-stack history. On the simulator this means leaked objects come back with `responsible-frame = "<Call stack limit reached>"`, an empty library, and the list is dominated by untracked system allocations (`Malloc N Bytes`, `xpc_*`). An app class in the list is an app leak, but the list doesn't say where it was allocated: actionable stacks need malloc stack logging enabled at launch.
 
 ---
 

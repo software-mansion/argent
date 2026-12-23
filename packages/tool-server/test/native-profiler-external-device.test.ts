@@ -216,6 +216,31 @@ describe("native profiling a provider's simulator", () => {
     expect(args[args.indexOf("--attach") + 1]).toBe("123");
   });
 
+  it("records all processes, as xctrace --device cannot find a simulator of the provider's set", async () => {
+    delete process.env.ARGENT_IOS_CAPTURE;
+    const session = newSession();
+
+    await startNativeProfilerIos(session, { device_id: DEVICE_ID });
+
+    clearTimeout(session.recordingTimeout!);
+
+    const args = rec.spawned.find((call) => call.file === "xctrace")!.args;
+    expect(args).toContain("--all-processes");
+    expect(args).not.toContain("--device");
+    expect(session.cpuFilterPid).toBe(123);
+  });
+
+  it("refuses malloc stack logging before it touches the app, and names the device set", async () => {
+    delete process.env.ARGENT_IOS_CAPTURE;
+
+    await expect(
+      startNativeProfilerIos(newSession(), { device_id: DEVICE_ID, malloc_stack_logging: true })
+    ).rejects.toThrow("another device set");
+
+    expect(rec.spawned).toEqual([]);
+    expect(rec.captured.filter((call) => call.args.includes("terminate"))).toEqual([]);
+  });
+
   it("cold-launches under the same udid when logging malloc stacks", async () => {
     const session = newSession();
 

@@ -28,7 +28,11 @@ import {
   type CaptureStrategyReason,
 } from "../../../../utils/ios-profiler/capture-strategy";
 import type { NativeProfilerAnalyzeResult } from "../../../../utils/ios-profiler/types";
-import { renderNativeProfilerReport } from "../../../../utils/ios-profiler/render";
+import { readLeakChecks } from "../../../../utils/ios-profiler/leak-checks";
+import {
+  LEAK_CHECK_HANG_NOTE,
+  renderNativeProfilerReport,
+} from "../../../../utils/ios-profiler/render";
 import { formatTraceFreshness } from "../../../../utils/profiler-shared/freshness";
 import {
   isCaptureInFlight,
@@ -50,7 +54,14 @@ import {
 const DETECT_RUNNING_APP_TIMEOUT_MS = 10_000;
 const MAX_START_ATTEMPTS = 2;
 const RETRY_DELAY_MS = 1_200;
-const COLD_START_SIGNATURE = "Cannot find process matching name:";
+/**
+ * "for provided pid" is Xcode 27.1's error when the attach call is the one that
+ * starts the simulator's instruments service; the next attempt finds the app.
+ */
+const COLD_START_SIGNATURES = [
+  "Cannot find process matching name:",
+  "Cannot find process for provided pid:",
+];
 
 // Ceiling, not a fixed wait — 30s SIGTERM'd xctrace mid-package.
 const STOP_GRACE_MS = 300_000;
@@ -387,7 +398,8 @@ function resolveAppForLaunch(udid: string, appProcess?: string): AppInfo {
  * malloc_stack_logging must cold-launch under `xctrace --device --launch`, so a
  * non-`device` strategy is refused. Attribute the refusal to the ACTUAL cause so
  * the message and telemetry `error_code` don't blame a degraded Xcode that may not
- * be present: `env-override` (the operator forced `ARGENT_IOS_CAPTURE`) vs
+ * be present: `env-override` (the operator forced `ARGENT_IOS_CAPTURE`),
+ * `additional-device-set` (`xctrace --device` cannot find the simulator) or
  * `degraded-xcode` (the active Xcode has the `--device` recording-start deadlock).
  */
 function mallocNonDeviceStrategyError(reason: CaptureStrategyReason): FailureError {
@@ -406,11 +418,26 @@ function mallocNonDeviceStrategyError(reason: CaptureStrategyReason): FailureErr
       }
     );
   }
+  if (reason.kind === "additional-device-set") {
+    return new FailureError(
+      `malloc_stack_logging must launch the app under \`xctrace --device\`, which finds only the ` +
+        `simulators of the default device set. This simulator is in another device set, so the ` +
+        `recording would end your app and then fail. Re-run without malloc_stack_logging for CPU and ` +
+        `hangs, or install the app on a simulator of the default device set to record leaks with ` +
+        `allocation stacks.`,
+      {
+        error_code: FAILURE_CODES.NATIVE_PROFILER_MALLOC_ADDITIONAL_DEVICE_SET,
+        failure_stage: "native_profiler_start_malloc_capability",
+        failure_area: "tool_server",
+        error_kind: "validation",
+      }
+    );
+  }
   const versionNote =
     reason.kind === "degraded-xcode" ? `Xcode ${reason.major}.${reason.minor}` : "the active Xcode";
   return new FailureError(
     `malloc_stack_logging needs to cold-launch the app under \`xctrace --device\`, but ` +
-      `${versionNote} has the --device recording-start deadlock (Xcode 26.4 and later), so it would ` +
+      `${versionNote} has the --device recording-start deadlock (Xcode 26.4 to 27.0), so it would ` +
       `terminate your app and then capture an empty trace. Re-run without malloc_stack_logging, or set ` +
       `ARGENT_IOS_CAPTURE=device to force the device path if you know it works on your host.`,
     {
@@ -435,7 +462,7 @@ export async function startNativeProfilerIos(
 ): Promise<{ status: "recording"; pid: number; traceFile: string }> {
   // Warm the UDID → device-set cache; the synchronous simctl helpers below read it
   // via simctlArgsForUdidSync and would otherwise target the wrong set.
-  await deviceSetForUdid(params.device_id);
+  const deviceSet = await deviceSetForUdid(params.device_id);
 
   /**
    * `xctrace --device` resolves a CoreSimulator UDID, and the `ext:` prefix a
@@ -447,14 +474,14 @@ export async function startNativeProfilerIos(
   await waitForStop(api);
   assertNoCaptureRunning(api);
 
-  const templatePath = params.template_path ?? resolveDefaultTemplatePath();
-
   // Default flow attaches to the running app (preserves state, no overhead).
   // malloc_stack_logging instead cold-launches it *under* xctrace with
   // MallocStackLogging=1, so allocation backtraces exist from the first allocation —
   // without that, leaks are detected but unattributable ("<Call stack limit
   // reached>"). `--env` is honoured only with `--launch`, which needs the .app path.
   const useMallocStackLogging = params.malloc_stack_logging === true;
+  const templatePath =
+    params.template_path ?? (useMallocStackLogging ? resolveDefaultTemplatePath() : undefined);
   let appProcess: string;
   let launchBundlePath: string | null = null;
   // Bundle id the malloc path terminated for its cold start, so a failed start can
@@ -472,13 +499,13 @@ export async function startNativeProfilerIos(
 
   if (useMallocStackLogging) {
     // Only `--launch` honours `--env MallocStackLogging=1`, and it needs `--device`,
-    // whose recording-start handshake is broken on Xcode 26.4 and later (see
+    // whose recording-start handshake is broken on Xcode 26.4 to 27.0 (see
     // capture-strategy) — so this would terminate the running app and capture an empty
     // trace, surfaced only as a downstream "Analysis failed". Refuse BEFORE touching
     // the app. The SIDE-EFFECT-FREE resolver keeps selectIosCaptureStrategy()'s "using
     // the all-processes fallback" stderr line from printing right before the throw, and
     // its reason lets the refusal name the actual cause (forced override vs. Xcode).
-    const captureDecision = resolveIosCaptureStrategy();
+    const captureDecision = resolveIosCaptureStrategy(deviceSet);
     // The resolver above stays silent, so a typo'd override would be dropped without
     // a word — and the refusal below could then tell the user to "set
     // ARGENT_IOS_CAPTURE=device" while their fumbled value sits ignored.
@@ -521,9 +548,9 @@ export async function startNativeProfilerIos(
 
     // On Xcode versions where `xctrace --device` works this is the device/attach path
     // (attaching by PID — immune to Xcode 26.5's display-name `--attach` matching); on
-    // the 26.4-and-later deadlock it is the host-wide --all-processes fallback,
+    // the 26.4 to 27.0 deadlock it is the host-wide --all-processes fallback,
     // filtered to the app PID. See capture-strategy.
-    strategy = selectIosCaptureStrategy();
+    strategy = selectIosCaptureStrategy(deviceSet);
     // The all-processes fallback isolates the app by PID, so it needs a live target.
     if (strategy.name === "all-processes" && detected.pid == null) {
       throw new FailureError(
@@ -548,7 +575,7 @@ export async function startNativeProfilerIos(
         const xctraceArgs = [
           "record",
           "--template",
-          templatePath,
+          templatePath!,
           "--device",
           xctraceDevice,
           "--output",
@@ -582,7 +609,8 @@ export async function startNativeProfilerIos(
         // Cold-start retry applies only to attach-by-name (device strategy); the
         // all-processes fallback never attaches and malloc cold-launches by path.
         const isColdStart =
-          (strategy?.attachesByName ?? false) && msg.includes(COLD_START_SIGNATURE);
+          (strategy?.attachesByName ?? false) &&
+          COLD_START_SIGNATURES.some((signature) => msg.includes(signature));
         if (!isColdStart) throw err;
         if (attempt >= MAX_START_ATTEMPTS) break;
         process.stderr.write(
@@ -595,8 +623,8 @@ export async function startNativeProfilerIos(
     const totalMs = Date.now() - startMs;
     throw new FailureError(
       `xctrace could not find process "${appProcess}" after ${MAX_START_ATTEMPTS} attempts within ${totalMs} ms. ` +
-        `The app appears to be cold-launching — its bundle is registered with launchd, but xctrace's process resolver hasn't seen it yet. ` +
-        `Wait 1–2 seconds for the app to finish launching and retry. ` +
+        `The app is not running or is still cold-launching. Launch it with \`launch-app\` if it is not running, ` +
+        `wait 1–2 seconds, and retry. ` +
         `If the wrong app is being detected, pass app_process explicitly with the CFBundleExecutable or display name.`,
       {
         error_code: FAILURE_CODES.NATIVE_PROFILER_XCTRACE_PROCESS_NOT_FOUND,
@@ -898,16 +926,6 @@ const APP_ENDED_NOTE =
   "of what the app did before that, so the report can miss CPU work, hangs and leaks of that " +
   "time. Profile the scenario again with the app running until native-profiler-stop.";
 
-// Measured on two Mac apps that argent drove: each check held up taps and describe for about
-// 10 s, and the report showed hangs of 11 to 14 s where the app did no heavy work. The same
-// actions under the Time Profiler template showed no hang, and that template still found a
-// 1.5 s and a 2 s hang of the app.
-const LEAK_CHECK_HANG_NOTE =
-  "Instruments pauses a Mac app for several seconds while it checks the app for leaks, about " +
-  "every 11 s. A hang, mainly one that began at a tap or a describe, can be this pause and not " +
-  "the app's own work. To check a hang, record the same actions again with `template_path: \"Time " +
-  'Profiler"`, which records hangs and CPU samples but does not check for leaks.';
-
 /**
  * Says how the Mac app's suspensions bear on the hangs when argent watched them, in
  * place of LEAK_CHECK_HANG_NOTE. Each leak check suspended the whole app, so a hang
@@ -952,19 +970,9 @@ function shortLeakRecordingNote(recordedMs: number): string {
   );
 }
 
-/**
- * Whether a leaks export holds the trace's Leaks detail, also when it has no row.
- * Measured on a Mac app with `template_path: "Time Profiler"`, which has no Leaks
- * instrument: the xctrace of Xcode 26.6 exports `<trace-query-result>` with no node
- * in it and exits 0. The xctrace of Xcode 27.2 fails that export.
- */
-async function leaksDetailExported(filePath: string): Promise<boolean> {
-  try {
-    return /<node[\s>]/.test(await fs.readFile(filePath, "utf8"));
-  } catch {
-    return false;
-  }
-}
+const UNFINISHED_LEAK_CHECK_NOTE =
+  "The trace holds no finished leak check, most likely because the recording was too short. To " +
+  "check for leaks, record again and keep recording about 25 s after the action to check.";
 
 async function checkExportFileMissing(filePath: string | null): Promise<string | null> {
   if (!filePath) return null;
@@ -1032,17 +1040,9 @@ export async function analyzeNativeProfilerIos(
     appSuspensions,
   });
 
-  // No leaks export means no leak data, not zero leaks: a trace whose template
-  // has the Leaks instrument exports an empty table when nothing leaked. The
-  // all-processes fallback records the built-in Time Profiler template, which
-  // has none. A leaks file that stop wrote but is now gone or unreadable is no
-  // leak data either. On a Mac app, so is a leaks export with no Leaks detail in it.
-  const leaksRecorded =
-    api.exportedFiles.leaks != null &&
-    !leaksMissing &&
-    (api.platform !== "macos" ||
-      memoryLeaks.length > 0 ||
-      (await leaksDetailExported(api.exportedFiles.leaks)));
+  const leakChecks = await readLeakChecks(api.platform, api.exportedFiles.leaks, memoryLeaks);
+  const leaksRecorded = leakChecks.finished;
+  const hangsCanBeLeakChecks = leakChecks.instrumented && appSuspensions === null;
 
   api.parsedData = {
     cpuSamples,
@@ -1051,6 +1051,7 @@ export async function analyzeNativeProfilerIos(
     cpuHotspots,
     memoryLeaks,
     leaksRecorded,
+    hangsCanBeLeakChecks,
     // Freeze the capture mode with the parsed data so drill-down consumers
     // (leak_stacks, combined report) stay paired with it after a newer capture
     // re-stamps the session fields.
@@ -1128,11 +1129,12 @@ export async function analyzeNativeProfilerIos(
         api.appEndedDuringCapture
           ? `> ⚠️ **The app ended during the recording:** ${APP_ENDED_NOTE}`
           : null,
-        api.platform === "macos" && appSuspensions === null && leaksRecorded && uiHangs.length > 0
-          ? `> ⚠️ **Hangs and the leak check:** ${LEAK_CHECK_HANG_NOTE}`
-          : null,
+        hangsCanBeLeakChecks && uiHangs.length > 0 ? LEAK_CHECK_HANG_NOTE : null,
         suspensionAdjustment ? suspensionNote(suspensionAdjustment, leaksRecorded) : null,
         shortLeakNote ? `> ⚠️ **Memory leaks:** ${shortLeakNote}` : null,
+        leakChecks.instrumented && !leakChecks.finished
+          ? `> ⚠️ **Leak check:** ${UNFINISHED_LEAK_CHECK_NOTE}`
+          : null,
       ]
         .filter(Boolean)
         .join("\n\n") || undefined,

@@ -464,8 +464,8 @@ describe("the analyze report's note on the app's suspensions", () => {
   it("keeps the leak-check warning when argent did not watch the app", async () => {
     const { report } = await analyzeNativeProfilerIos(makeApi("macos", null));
     expect(report).toContain(
-      `> ⚠️ ${OLD_NOTE} Instruments pauses a Mac app for several seconds while it checks the ` +
-        `app for leaks, about every 11 s.`
+      `> ⚠️ ${OLD_NOTE} Instruments pauses the app for up to several seconds while it checks ` +
+        `for leaks, about every 11 s.`
     );
     expect(report).not.toContain(NOTE);
     expect(report).toContain("| 1 | Severe Hang | 00:03.644 | 13827ms |");
@@ -586,6 +586,7 @@ describe("the suspended time next to a hang's duration", () => {
         memoryLeaks: [],
         hangsRecorded: true,
         leaksRecorded: true,
+        hangsCanBeLeakChecks: false,
         mallocStackLogging: null,
         wallClockStartMs: START,
       };

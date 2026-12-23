@@ -41,10 +41,13 @@ export interface NativeProfilerParsedData {
   memoryLeaks: MemoryLeak[];
   /**
    * False when THIS data has no leaks export (a template without the Leaks
-   * instrument, or a failed export), so an empty `memoryLeaks` means "not
-   * checked" rather than "no leaks". See LEAKS_NOT_RECORDED in ios-profiler/render.ts.
+   * instrument, or a failed export) or no leak check finished, so an empty
+   * `memoryLeaks` means "not checked" rather than "no leaks". See LEAKS_NOT_RECORDED
+   * in ios-profiler/render.ts.
    */
   leaksRecorded: boolean;
+  /** True when a hang can hold a leak check's pause that the hang's `suspendedMs` does not give. */
+  hangsCanBeLeakChecks: boolean;
   /**
    * Capture mode of THIS data, frozen at parse time so drill-down consumers
    * (leak_stacks, the combined report) are not re-labeled by a later capture.

@@ -30,7 +30,7 @@ import {
  * which simctl does on a simulator.
  *
  * The simulator's capture strategies do not apply: the `--device` recording-start
- * deadlock of Xcode 26.4 and later is in the simulator's handshake, and the
+ * deadlock of Xcode 26.4 to 27.0 is in the simulator's handshake, and the
  * all-processes fallback would record the Mac.
  */
 
@@ -196,13 +196,7 @@ export async function startNativeProfilerIosDevice(
   await ensureDeviceReady(udid);
 
   const malloc = params.malloc_stack_logging === true;
-  // The bundled template's Allocations instrument costs a phone so much CPU that
-  // Instruments stops reporting most hangs, and its traces grow by gigabytes a minute.
-  // A plain capture records the same data without it; malloc_stack_logging needs it.
-  const plainDefault = params.template_path === undefined && !malloc;
-  const templatePath = plainDefault
-    ? "Time Profiler"
-    : (params.template_path ?? resolveDefaultTemplatePath());
+  const templatePath = params.template_path ?? (malloc ? resolveDefaultTemplatePath() : undefined);
   // Before the malloc path terminates the app: a failure after that would leave it dead.
   const outputFile = await newTraceOutputPath();
   const apps = await deviceApps(udid);
@@ -226,7 +220,7 @@ export async function startNativeProfilerIosDevice(
         const args = [
           "record",
           "--template",
-          templatePath,
+          templatePath!,
           "--device",
           udid,
           "--output",
@@ -243,16 +237,15 @@ export async function startNativeProfilerIosDevice(
     if (app.pid === null) throw notRunningError(udid, app);
     const target = { executable: appLabel(app), pid: app.pid };
     start = () =>
-      spawnXctraceRecording(api, (notifyName) => [
-        ...deviceStrategy.buildRecordArgs({
+      spawnXctraceRecording(api, (notifyName) =>
+        deviceStrategy.buildRecordArgs({
           templatePath,
           deviceId: udid,
           target,
           outputFile,
           notifyName,
-        }),
-        ...(plainDefault ? ["--instrument", "Leaks"] : []),
-      ]);
+        })
+      );
   }
 
   let started: { child: ChildProcess; pid: number };

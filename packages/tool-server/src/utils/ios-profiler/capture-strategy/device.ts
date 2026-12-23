@@ -1,11 +1,15 @@
 import type { IosCaptureStrategy, RecordArgsInput, CaptureTarget } from "./types";
 
+// No Allocations: its recorder takes most of the CPU of an app that allocates a lot, which
+// distorts hangs and hotspots, and its traces grow by gigabytes a minute.
+const DEFAULT_INSTRUMENTS = ["--template", "Time Profiler", "--instrument", "Leaks"];
+
 /**
  * `xctrace record --device <sim> --attach <pid|name>` — xctrace scopes the
  * recording to the target process, so no post-export filtering is needed.
  *
  * Correct on Xcode versions where the `--device` recording handshake works
- * (≤ 26.3); 26.4 and later deadlock at startup — see ./all-processes and ./select.
+ * (≤ 26.3, 27.1 and later); 26.4 to 27.0 deadlock at startup (see ./all-processes and ./select).
  */
 export const deviceStrategy: IosCaptureStrategy = {
   name: "device",
@@ -21,8 +25,7 @@ export const deviceStrategy: IosCaptureStrategy = {
 
     const args = [
       "record",
-      "--template",
-      input.templatePath,
+      ...(input.templatePath ? ["--template", input.templatePath] : DEFAULT_INSTRUMENTS),
       "--device",
       input.deviceId,
       "--attach",

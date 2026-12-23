@@ -18,6 +18,7 @@ import {
 import { resolveDevice } from "../../../utils/device-info";
 import { RN_ONLY_TOOL_CAPABILITY } from "../../debugger/debugger-service-ref";
 import { readCommitTree } from "../../../utils/react-profiler/debug/dump";
+import { readLeakChecks } from "../../../utils/ios-profiler/leak-checks";
 import { runIosProfilerPipeline } from "../../../utils/ios-profiler/pipeline/index";
 import { getDebugDir } from "../../../utils/react-profiler/debug/dump";
 import { readAndroidNativeProfilerMetadata } from "../../../utils/android-profiler/session-metadata";
@@ -417,6 +418,8 @@ async function loadNativeSession(
       appSuspensions,
     });
 
+  const leakChecks = await readLeakChecks(api.platform, files.leaks, memoryLeaks);
+
   // raw_*.xml carry no start time, so the frozen anchor is null and the combined
   // report reports a missing native anchor rather than mis-anchoring to residue.
   api.parsedData = {
@@ -425,8 +428,8 @@ async function loadNativeSession(
     hangsRecorded,
     cpuHotspots,
     memoryLeaks,
-    // Stop writes no raw_leaks.xml when the trace had no Leaks table.
-    leaksRecorded: files.leaks != null,
+    leaksRecorded: leakChecks.finished,
+    hangsCanBeLeakChecks: leakChecks.instrumented && appSuspensions === null,
     mallocStackLogging: null,
     wallClockStartMs: null,
   };
@@ -450,7 +453,7 @@ async function loadNativeSession(
     `- CPU samples: ${cpuSamples.length}`,
     `- UI hangs: ${hangsRecorded ? uiHangs.length : "not recorded"}`,
     `- CPU hotspots: ${cpuHotspots.length}`,
-    `- Memory leaks: ${files.leaks ? memoryLeaks.length : "not recorded"}`,
+    `- Memory leaks: ${leakChecks.finished ? memoryLeaks.length : "not recorded"}`,
     "",
     "Query tools (`profiler-stack-query`) are now ready to use against this data.",
   ];

@@ -62,6 +62,17 @@ export function hangSuspendedNote(hang: UiHang): string {
  */
 export const LEAKS_NOT_RECORDED = "No leak data was recorded, so memory leaks were not checked.";
 
+// Measured on two Mac apps that argent drove: each check held up taps and describe for about
+// 10 s, and the report showed hangs of 11 to 14 s where the app did no heavy work. The same
+// actions under the Time Profiler template showed no hang, and that template still found a
+// 1.5 s and a 2 s hang of the app. On an iOS 27.0 simulator, about half of the 45 s
+// recordings showed a check as a hang of 1 to 6 s, or stretched a real one.
+export const LEAK_CHECK_HANG_NOTE =
+  "> ⚠️ **Hangs and the leak check:** Instruments pauses the app for up to several seconds " +
+  "while it checks for leaks, about every 11 s. A hang, mainly one that began at a tap or a " +
+  "describe, can be this pause and not the app's own work. To check a hang, record the same actions again with `template_path: \"Time " +
+  'Profiler"`, which records hangs and CPU samples but does not check for leaks.';
+
 interface RenderInput {
   payload: ProfilerPayload;
   traceFile: string | null;
@@ -685,9 +696,10 @@ export function renderUnattributedLeaksNote(
           `backtrace — the allocator recorded no usable stack for them (freed-region reuse, truncated stack ` +
           `logs, or allocations outside the instrumented malloc zones). Most likely benign system allocations ` +
           `rather than confirmed app leaks; re-running with malloc stack logging again is unlikely to attribute them.`
-        : `Argent records via \`xctrace --attach\`, which has no malloc-stack history, so these are most likely ` +
-          `benign system allocations rather than confirmed app leaks. For attributed stacks, capture with malloc ` +
-          `stack logging enabled at launch.`;
+        : `Argent attached to a running app, so these leaks have no allocation stack. They can be app ` +
+          `leaks or benign system allocations: list their types with \`profiler-stack-query\` ` +
+          `mode=\`leak_stacks\`, where an app class is an app leak. For stacks, record again with ` +
+          `\`malloc_stack_logging: true\`.`;
   return (
     `> ${severityEmoji("YELLOW")} **${unattributedLeaks.length} unattributed leak group(s)** ` +
     `(${objs} object(s), ${formatBytes(bytes)}): responsible frame \`<Call stack limit reached>\`, no library. ` +

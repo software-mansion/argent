@@ -7,9 +7,11 @@ import { allProcessesStrategy } from "./all-processes";
  * Pick the iOS capture strategy, in precedence order:
  *  1. `ARGENT_IOS_CAPTURE` ("device" | "all-processes") — an explicit escape hatch
  *     in both directions.
- *  2. Xcode 26.4 and later deadlock in the `--device` recording handshake, so they
+ *  2. A simulator outside the default device set takes the all-processes fallback:
+ *     `xctrace --device` finds only those of the default set.
+ *  3. Xcode 26.4 to 27.0 deadlock in the `--device` recording handshake, so they
  *     take the all-processes fallback.
- *  3. Unknown version → device strategy, preserving the original behaviour.
+ *  4. Unknown version → device strategy, preserving the original behaviour.
  */
 
 const ENV_OVERRIDE = "ARGENT_IOS_CAPTURE";
@@ -32,6 +34,7 @@ export type CaptureStrategyReason =
        *  mixed-case form of `strategyName`, so quote THIS when echoing it back. */
       rawValue: string;
     }
+  | { kind: "additional-device-set" }
   | { kind: "degraded-xcode"; major: number; minor: number }
   | { kind: "default" };
 
@@ -85,13 +88,11 @@ function readActiveXcodeVersion(): XcodeVersion | null {
 
 /**
  * True for Xcode versions where `xctrace record --device <sim>` deadlocks at the
- * recording-start handshake: every 26.x from 26.4 up, plus all of 27+ assumed broken
- * for want of a known upper bound. Narrow this when Apple fixes it; until then a
- * known-good version needs ARGENT_IOS_CAPTURE=device.
+ * recording-start handshake: 26.4 to 27.0. Xcode 27.1 records with `--device`.
  */
 function isDegraded({ major, minor }: XcodeVersion): boolean {
   if (major === 26) return minor >= 4;
-  return major >= 27;
+  return major === 27 && minor === 0;
 }
 
 /**
@@ -100,7 +101,9 @@ function isDegraded({ major, minor }: XcodeVersion): boolean {
  * guard) would otherwise print a "using the all-processes fallback" line for a capture
  * that never happens; {@link selectIosCaptureStrategy} logs for the normal record flow.
  */
-export function resolveIosCaptureStrategy(): CaptureStrategyDecision {
+export function resolveIosCaptureStrategy(
+  deviceSet: string | null = null
+): CaptureStrategyDecision {
   const override = parseEnvOverride();
   if (override.kind === "device") {
     return {
@@ -120,6 +123,14 @@ export function resolveIosCaptureStrategy(): CaptureStrategyDecision {
   }
 
   const invalidOverride = override.kind === "invalid" ? override.raw : undefined;
+
+  if (deviceSet) {
+    return {
+      strategy: allProcessesStrategy,
+      reason: { kind: "additional-device-set" },
+      invalidOverride,
+    };
+  }
 
   const version = readActiveXcodeVersion();
   if (version && isDegraded(version)) {
@@ -148,8 +159,8 @@ export function warnIfInvalidCaptureOverride(decision: CaptureStrategyDecision):
   }
 }
 
-export function selectIosCaptureStrategy(): IosCaptureStrategy {
-  const decision = resolveIosCaptureStrategy();
+export function selectIosCaptureStrategy(deviceSet: string | null = null): IosCaptureStrategy {
+  const decision = resolveIosCaptureStrategy(deviceSet);
 
   warnIfInvalidCaptureOverride(decision);
 
@@ -166,6 +177,7 @@ export function selectIosCaptureStrategy(): IosCaptureStrategy {
           `capture fallback. Override with ${ENV_OVERRIDE}=device.\n`
       );
       break;
+    case "additional-device-set":
     case "default":
       break;
   }

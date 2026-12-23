@@ -197,14 +197,14 @@ describe("the note on hangs and the leak check", () => {
     withHangs([hang]);
     const { report } = await analyzeNativeProfilerIos(makeApi("macos"));
     expect(report).toContain(
-      `> ⚠️ ${LEAK_NOTE} Instruments pauses a Mac app for several seconds while it checks the ` +
-        `app for leaks, about every 11 s.`
+      `> ⚠️ ${LEAK_NOTE} Instruments pauses the app for up to several seconds while it checks ` +
+        `for leaks, about every 11 s.`
     );
     expect(report).toContain('`template_path: "Time Profiler"`');
     expect(report.indexOf(LEAK_NOTE)).toBeLessThan(report.indexOf("---"));
   });
 
-  it("is absent without hangs, without leak data, and on an iOS simulator", async () => {
+  it("is absent without hangs and without leak data", async () => {
     withHangs([]);
     expect((await analyzeNativeProfilerIos(makeApi("macos"))).report).not.toContain(LEAK_NOTE);
 
@@ -217,9 +217,11 @@ describe("the note on hangs and the leak check", () => {
     writeFileSync(join(dir, "leaks.xml"), LEAKS_NOT_CHECKED);
     expect((await analyzeNativeProfilerIos(makeApi("macos"))).report).not.toContain(LEAK_NOTE);
     writeFileSync(join(dir, "leaks.xml"), LEAKS_CHECKED_NONE_FOUND);
+  });
 
+  it("is in an iOS report too", async () => {
     withHangs([hang]);
-    expect((await analyzeNativeProfilerIos(makeApi("ios"))).report).not.toContain(LEAK_NOTE);
+    expect((await analyzeNativeProfilerIos(makeApi("ios"))).report).toContain(LEAK_NOTE);
   });
 });
 
@@ -246,7 +248,7 @@ describe("the note on a recording too short for a leak check", () => {
     expect(report.indexOf(SHORT_NOTE)).toBeLessThan(report.indexOf("---"));
   });
 
-  it("is absent, and leaks read as not checked, when a Mac trace had no Leaks instrument", async () => {
+  it("is absent, and leaks read as not checked, when the trace had no Leaks instrument", async () => {
     // A 12 s `template_path: "Time Profiler"` recording, exported by Xcode 26.6.
     writeFileSync(join(dir, "leaks.xml"), LEAKS_NOT_CHECKED);
     pipeline({});
@@ -258,10 +260,9 @@ describe("the note on a recording too short for a leak check", () => {
     );
     expect(mac.parsedData?.leaksRecorded).toBe(false);
 
-    // iOS keeps its rule: an exported leaks file is leak data.
     const ios = recorded("ios", 12_000);
     await analyzeNativeProfilerIos(ios);
-    expect(ios.parsedData?.leaksRecorded).toBe(true);
+    expect(ios.parsedData?.leaksRecorded).toBe(false);
   });
 
   it("is absent for 20 s and more, with leaks, without leak data, with no duration, and on iOS", async () => {
@@ -330,17 +331,13 @@ describe("the closing line of a report with no finding", () => {
     }
   });
 
-  it("says all clear without such a note, on a Mac app and on iOS", async () => {
+  it("says all clear without such a note", async () => {
     pipeline({});
     const mac = makeApi("macos");
     mac.recordedMs = 30_000;
-    const ios = makeApi("ios");
-    ios.recordedMs = 8_000;
-    for (const api of [mac, ios]) {
-      const { report } = await analyzeNativeProfilerIos(api);
-      expect(report).toContain(ALL_CLEAR);
-      expect(report).not.toContain(MAY_MISS);
-    }
+    const { report } = await analyzeNativeProfilerIos(mac);
+    expect(report).toContain(ALL_CLEAR);
+    expect(report).not.toContain(MAY_MISS);
   });
 });
 
