@@ -2011,3 +2011,124 @@ describe("formatDescribeTree", () => {
     });
   });
 });
+
+describe("formatDescribeTree with an Android software keyboard", () => {
+  const key = (label: string, index: number, attrs = "") =>
+    `<node class="android.widget.FrameLayout" content-desc="${label}" clickable="true" ${attrs} bounds="[${index * 100},1700][${index * 100 + 100},1900]" />`;
+  const dump = (keyboardRoot: string, keys: string) => `<hierarchy rotation="0">
+  <node class="android.widget.FrameLayout" ${keyboardRoot} bounds="[0,1500][1080,2400]">${keys}</node>
+  <node class="android.widget.FrameLayout" package="com.example" window-type="1" bounds="[0,0][1080,2400]">
+    <node class="android.widget.EditText" package="com.example" text="Ada" focused="true" bounds="[0,200][1080,320]" />
+  </node>
+</hierarchy>`;
+  const letters = [..."qwertyuiop"].map((letter, i) => key(letter, i)).join("");
+  const render = (xml: string, raw?: boolean) =>
+    elementLines(
+      formatDescribeTree(parseUiAutomatorDump(xml, 1080, 2400), { source: "android-devtools", raw })
+    );
+
+  it("prints the input method window as one line and its action key", () => {
+    const action = key(
+      "Terminé",
+      8,
+      'resource-id="com.google.android.inputmethod.latin:id/key_pos_ime_action"'
+    );
+
+    expect(render(dump('package="com.example.ime" window-type="2"', letters + action))).toEqual([
+      "  [software keyboard visible (0,0.708,0.926,0.083) — use `keyboard` tool]",
+      '  FrameLayout "Terminé" id="com.google.android.inputmethod.latin:id/key_pos_ime_action" [clickable] @(0.787,0.75)',
+      '  TextField "Ada" [focused] @(0.5,0.108)',
+    ]);
+  });
+
+  it("finds the action key of another keyboard by its label", () => {
+    const out = render(
+      dump('package="com.example.ime" window-type="2"', letters + key("Search", 8))
+    );
+
+    expect(out).toContain('  FrameLayout "Search" [clickable] @(0.787,0.75)');
+    expect(out.join("\n")).not.toContain('"q"');
+  });
+
+  it("prints the text on the action key when its name differs", () => {
+    const next = `<node class="android.view.ViewGroup" content-desc="Search" bounds="[800,1700][900,1900]"><node class="android.widget.TextView" text="Next" bounds="[820,1750][880,1850]" /></node>`;
+    const xml = dump('package="com.example.ime" window-type="2"', letters + next);
+    const out = formatDescribeTree(parseUiAutomatorDump(xml, 1080, 2400), {
+      source: "android-devtools",
+    });
+
+    expect(out).toMatch(/ViewGroup "Search" @\(0.787,0.75\)\n +StaticText "Next"/);
+  });
+
+  describe("with a strip above the keys", () => {
+    const chip = (label: string, index: number, attrs = "") =>
+      `<node class="android.widget.FrameLayout" content-desc="${label}" clickable="true" ${attrs} bounds="[${index * 200},1550][${index * 200 + 200},1650]" />`;
+    const renderStrip = (strip: string) =>
+      render(dump('package="com.example.ime" window-type="2"', strip + letters));
+
+    it("keeps word suggestions, also one that is a single letter or an action name", () => {
+      const out = renderStrip(chip("I", 0) + chip("done", 1) + chip("hello", 2));
+
+      expect(out.slice(0, 4)).toEqual([
+        "  [software keyboard visible (0,0.708,0.926,0.083) — use `keyboard` tool]",
+        '  FrameLayout "I" [clickable] @(0.093,0.667)',
+        '  FrameLayout "done" [clickable] @(0.278,0.667)',
+        '  FrameLayout "hello" [clickable] @(0.463,0.667)',
+      ]);
+      expect(out.join("\n")).not.toContain('"q"');
+    });
+
+    it("keeps an autofill chip that the password manager draws inside the strip", () => {
+      const login = `<node class="android.view.ViewGroup" content-desc="ada@example.com, saved login" clickable="true" bounds="[200,1550][800,1650]" />`;
+      const strip = `<node class="android.widget.FrameLayout" bounds="[0,1500][1080,1680]"><node class="android.view.SurfaceView" bounds="[200,1550][800,1650]">${login}</node></node>`;
+
+      expect(renderStrip(strip)).toContain(
+        '  ViewGroup "ada@example.com, saved login" [clickable] @(0.463,0.667)'
+      );
+    });
+
+    it("folds the buttons that open a page of the keyboard", () => {
+      const strip =
+        chip("Menu", 0, 'resource-id="com.example.ime:id/key_pos_header_access_points_menu"') +
+        chip("Emojis", 1, 'resource-id="com.example.ime:id/bee_item_layout"') +
+        chip("Clipboard", 2) +
+        chip("482913", 3);
+
+      expect(renderStrip(strip).filter((l) => l.includes("0.667"))).toEqual([
+        '  FrameLayout "482913" [clickable] @(0.648,0.667)',
+      ]);
+    });
+  });
+
+  it.each([
+    ["an app window with a keyboard package", 'package="com.example.keyboard" window-type="1"'],
+    ["a window of unknown type", 'package="com.google.android.inputmethod.latin"'],
+  ])("prints every key of %s", (_name, root) => {
+    expect(render(dump(root, letters)).filter((l) => l.includes("[clickable]"))).toHaveLength(10);
+  });
+
+  it("folds a keyboard that reports a focused key beside the focused field, as Gboard does", () => {
+    const keys = key("Use voice typing", 9, 'focused="true"') + letters;
+    const out = render(dump('package="com.example.ime" window-type="2"', keys)).join("\n");
+
+    expect(out).toContain("software keyboard visible");
+    expect(out).not.toContain('"q"');
+  });
+
+  it("prints an input method that shows no character keys in full", () => {
+    const picker = key("Password for example.com", 0) + key("Open vault", 3);
+    const out = render(dump('package="com.example.passwords" window-type="2"', picker));
+
+    expect(out.join("\n")).toContain('"Password for example.com"');
+  });
+
+  it("prints every key with raw", () => {
+    const out = formatDescribeTree(
+      parseUiAutomatorDump(dump('package="com.example.ime" window-type="2"', letters), 1080, 2400),
+      { source: "android-devtools", raw: true }
+    );
+
+    expect(out).toContain('"q"');
+    expect(out).not.toContain("software keyboard visible");
+  });
+});

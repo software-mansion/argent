@@ -517,6 +517,11 @@ function matchingKeyboardMarker(n: DescribeNode, markers: ReadonlySet<string>): 
   return idNorm && markers.has(idNorm) ? idNorm : undefined;
 }
 
+function keyboardSummaryLine(keys: readonly DescribeNode[]): string {
+  const frame = fmtFrame(unionFrame(keys.map((n) => n.frame)));
+  return `  [software keyboard visible ${frame} — use \`keyboard\` tool]`;
+}
+
 /**
  * Collapses the character and modifier keys of an iOS system software keyboard
  * (any script, plus the digit and symbol pages) into a single summary line with
@@ -631,13 +636,12 @@ function collapseSoftwareKeyboard(
     (isBandKey(n) && matchingKeyboardMarker(n, KEYBOARD_UTILITY_MARKERS) !== undefined);
 
   const collapsed = new Set(nodes.filter(isCollapsedKey));
-  const keyboardFrame = fmtFrame(unionFrame([...collapsed].map((n) => n.frame)));
   const lines: string[] = [];
   let insertedSummary = false;
   for (const n of nodes) {
     if (collapsed.has(n)) {
       if (!insertedSummary) {
-        lines.push(`  [software keyboard visible ${keyboardFrame} — use \`keyboard\` tool]`);
+        lines.push(keyboardSummaryLine([...collapsed]));
         insertedSummary = true;
       }
       continue;
@@ -645,6 +649,105 @@ function collapseSoftwareKeyboard(
     lines.push(formatNode(n));
   }
   return lines;
+}
+
+const ANDROID_MIN_CHARACTER_KEYS = 8;
+const ANDROID_MIN_KEYS_IN_ROW = 3;
+const GBOARD_KEY_ID = /:id\/key_pos_/;
+const GBOARD_ACTION_KEY_ID = /:id\/key_pos_ime_action$/;
+const ANDROID_ACTION_KEY_LABELS = new Set([
+  "enter",
+  "return",
+  "search",
+  "go",
+  "done",
+  "next",
+  "send",
+]);
+// Buttons of the strip above the keys that open a page of the keyboard itself.
+const ANDROID_TOOLBAR_ID = /:id\/(key_pos_header_\w+|bee_item_layout|toolbar_expand)$/;
+const ANDROID_TOOLBAR_LABELS = new Set([
+  "sticker keyboard",
+  "gif keyboard",
+  "clipboard",
+  "settings",
+  "theme settings",
+  "expand toolbar",
+]);
+
+function flattenNodes(roots: readonly DescribeNode[]): DescribeNode[] {
+  const out: DescribeNode[] = [];
+  const stack = roots.slice().reverse();
+  while (stack.length > 0) {
+    const node = stack.pop()!;
+    out.push(node);
+    stack.push(...node.children.slice().reverse());
+  }
+  return out;
+}
+
+function isAndroidToolbarButton(n: DescribeNode): boolean {
+  return (
+    ANDROID_TOOLBAR_ID.test(n.identifier ?? "") ||
+    ANDROID_TOOLBAR_LABELS.has(n.label?.trim().toLowerCase() ?? "")
+  );
+}
+
+/** Where the keys start. A word suggestion can be one character too, but not a row of them. */
+function androidKeysTop(nodes: readonly DescribeNode[]): number | undefined {
+  const characters = nodes.filter((n) => n.label !== undefined && isSingleCharacter(n.label));
+  const identified = characters.filter((n) => GBOARD_KEY_ID.test(n.identifier ?? ""));
+  const keys = identified.length > 0 ? identified : characters;
+  if (keys.length < ANDROID_MIN_CHARACTER_KEYS) return undefined;
+  const tops = keys
+    .map((key) => key.frame.y)
+    .filter(
+      (top) =>
+        keys.filter((other) => Math.abs(other.frame.y - top) <= CONTAIN_EPS).length >=
+        ANDROID_MIN_KEYS_IN_ROW
+    );
+  return tops.length > 0 ? Math.min(...tops) : undefined;
+}
+
+/** What the keyboard offers above its keys: word suggestions, saved logins, one-time codes. */
+function androidKeyboardOffers(roots: readonly DescribeNode[], keysTop: number): DescribeNode[] {
+  const offers: DescribeNode[] = [];
+  const stack = roots.slice().reverse();
+  while (stack.length > 0) {
+    const node = stack.pop()!;
+    if (isAndroidToolbarButton(node)) continue;
+    const isAboveKeys = node.frame.y + node.frame.height <= keysTop + CONTAIN_EPS;
+    if (node.label && isAboveKeys) offers.push(node);
+    else stack.push(...node.children.slice().reverse());
+  }
+  return offers;
+}
+
+/**
+ * The summary line that stands for the keys of an Android keyboard, and the
+ * elements that stay beside it. Undefined to print the window in full: an input
+ * method without character keys (voice input, a password picker).
+ */
+function summarizeAndroidKeyboard(
+  windowRoots: readonly DescribeNode[]
+): { summary: string; kept: DescribeNode[] } | undefined {
+  const nodes = flattenNodes(windowRoots);
+  const keysTop = androidKeysTop(nodes);
+  if (keysTop === undefined) return undefined;
+  const keys = nodes.filter((n) => n.frame.y >= keysTop - CONTAIN_EPS);
+  const actionKey =
+    keys.find((n) => GBOARD_ACTION_KEY_ID.test(n.identifier ?? "")) ??
+    keys
+      .filter(
+        (n) =>
+          n.role !== "StaticText" &&
+          ANDROID_ACTION_KEY_LABELS.has(n.label?.trim().toLowerCase() ?? "")
+      )
+      .at(-1);
+  return {
+    summary: keyboardSummaryLine(keys),
+    kept: [...androidKeyboardOffers(windowRoots, keysTop), ...(actionKey ? [actionKey] : [])],
+  };
 }
 
 const FLAT_CONTROL_ROLES = new Set(["AXButton", "AXLink", "AXTextField"]);
@@ -722,8 +825,14 @@ function renderNested(
   // Start at depth 1 so body lines keep their leading two-space indent.
   type Frame = { node: DescribeNode; depth: number; parent?: DescribeNode };
   const stack: Frame[] = [];
-  for (let i = root.children.length - 1; i >= 0; i--) {
-    stack.push({ node: root.children[i]!, depth: 1 });
+  const keyboardRoots = raw ? [] : root.children.filter((n) => n.inputMethodWindow);
+  const keyboard = summarizeAndroidKeyboard(keyboardRoots);
+  if (keyboard) lines.push(keyboard.summary);
+  const printed = keyboard
+    ? [...keyboard.kept, ...root.children.filter((n) => !n.inputMethodWindow)]
+    : root.children;
+  for (let i = printed.length - 1; i >= 0; i--) {
+    stack.push({ node: printed[i]!, depth: 1 });
   }
   while (stack.length > 0) {
     const { node, depth, parent } = stack.pop()!;

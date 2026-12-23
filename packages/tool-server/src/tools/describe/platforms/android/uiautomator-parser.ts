@@ -321,6 +321,9 @@ export function isVisibleRect(b: PixelRect | null, sw: number, sh: number): bool
   return true;
 }
 
+// AccessibilityWindowInfo.TYPE_INPUT_METHOD.
+const WINDOW_TYPE_INPUT_METHOD = "2";
+
 /** Whether a node is system UI chrome, dropped with its subtree unless `includeSystem`. */
 export function isSystemChrome(attrs: Record<string, string>): boolean {
   if (SYSTEM_PACKAGES.has(attrs.package ?? "")) return true;
@@ -814,9 +817,12 @@ export function parseUiAutomatorDump(
   for (const c of root.children) {
     if (c.tag !== "node") continue;
     const ui = pruneSubtree(c, isOpenedSystemWindow(c.attrs) ? openedOpts : opts);
+    const inputMethodWindow = c.attrs["window-type"] === WINDOW_TYPE_INPUT_METHOD;
     for (const n of ui) {
       const dn = describeFromUiTree(n, screenW, screenH);
-      if (dn) topChildren.push(dn);
+      if (!dn) continue;
+      if (inputMethodWindow) dn.inputMethodWindow = true;
+      topChildren.push(dn);
     }
   }
   return {
