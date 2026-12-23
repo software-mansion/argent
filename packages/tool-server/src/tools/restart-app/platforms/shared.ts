@@ -9,7 +9,7 @@ import { enableAppAccessibilityBeforeLaunch } from "../../../utils/ios-host";
 import {
   SIM_REMOTE_TIMEOUT_MS,
   simRemoteExecError,
-  withClientOutput,
+  withClientFailure,
 } from "../../../utils/sim-remote";
 import {
   SIMCTL_NOTHING_TO_TERMINATE,
@@ -41,7 +41,7 @@ export function buildIosRestartHandler(backend: SimctlBackend) {
       throw new FailureError(
         timedOut
           ? `Terminating iOS app ${bundleId} on ${udid} did not finish within ${SIM_REMOTE_TIMEOUT_MS / 1000}s, so it was not restarted.`
-          : withClientOutput(
+          : withClientFailure(
               `Terminating iOS app ${bundleId} on ${udid} failed, so it was not restarted`,
               err
             ),
@@ -52,7 +52,7 @@ export function buildIosRestartHandler(backend: SimctlBackend) {
           error_kind: timedOut ? "timeout" : "subprocess",
           ...subprocessFailureMetadata(exec, "sim_remote"),
         },
-        { cause: err instanceof Error ? err : new Error(String(err)) }
+        { cause: exec }
       );
     }
     await accessibility;
@@ -64,7 +64,7 @@ export function buildIosRestartHandler(backend: SimctlBackend) {
       throw new FailureError(
         timedOut
           ? `Relaunching iOS app ${bundleId} on ${udid} did not finish within ${SIM_REMOTE_TIMEOUT_MS / 1000}s.`
-          : withClientOutput(`Failed to restart iOS app ${bundleId} on ${udid}`, err),
+          : withClientFailure(`Failed to restart iOS app ${bundleId} on ${udid}`, err),
         {
           error_code: FAILURE_CODES.IOS_RESTART_LAUNCH_FAILED,
           failure_stage: "ios_restart_app_simctl_launch",
@@ -72,7 +72,7 @@ export function buildIosRestartHandler(backend: SimctlBackend) {
           error_kind: timedOut ? "timeout" : "subprocess",
           ...subprocessFailureMetadata(exec, "sim_remote"),
         },
-        { cause: err instanceof Error ? err : new Error(String(err)) }
+        { cause: exec }
       );
     }
     return { restarted: true, bundleId };
