@@ -195,12 +195,14 @@ const RUNNER_LOG_HEAD = [
 const LISTENING_LINE =
   "2026-09-02 10:26:59.148786+0200 ArgentRunnerUITests-Runner[3799:1856792] ARGENT_RUNNER_LISTENING port=49923\n";
 
+const UDID = "00008120-000000000000001E";
+
 describe("waitForRunnerListeningPort", () => {
   it("resolves with the bound port once the runner's LISTENING line lands", async () => {
     const logPath = path.join(tmpRoot, "listening-late.log");
     await fsp.writeFile(logPath, RUNNER_LOG_HEAD);
 
-    const pending = waitForRunnerListeningPort(logPath, { timeoutMs: 5_000 });
+    const pending = waitForRunnerListeningPort(logPath, { udid: UDID, timeoutMs: 5_000 });
     // requestedPort is what the environment asked for, not what was bound, so
     // the poller keeps waiting until the LISTENING line is appended.
     await new Promise((resolve) => setTimeout(resolve, 50));
@@ -214,19 +216,21 @@ describe("waitForRunnerListeningPort", () => {
     await fsp.writeFile(logPath, RUNNER_LOG_HEAD + LISTENING_LINE);
 
     // A zero budget: the first read has to be enough.
-    await expect(waitForRunnerListeningPort(logPath, { timeoutMs: 0 })).resolves.toBe(49923);
+    await expect(waitForRunnerListeningPort(logPath, { udid: UDID, timeoutMs: 0 })).resolves.toBe(
+      49923
+    );
   });
 
   it("rejects once the budget runs out without a usable port, port=0 included", async () => {
     const logPath = path.join(tmpRoot, "listening-zero.log");
     await fsp.writeFile(logPath, RUNNER_LOG_HEAD + LISTENING_LINE.replace("port=49923", "port=0"));
 
-    await expect(waitForRunnerListeningPort(logPath, { timeoutMs: 0 })).rejects.toThrow(
+    await expect(waitForRunnerListeningPort(logPath, { udid: UDID, timeoutMs: 0 })).rejects.toThrow(
       "the runner did not log a listening port within 0ms"
     );
     // A log xcodebuild has not created yet reads as empty, not as a failure.
     await expect(
-      waitForRunnerListeningPort(path.join(tmpRoot, "missing.log"), { timeoutMs: 0 })
+      waitForRunnerListeningPort(path.join(tmpRoot, "missing.log"), { udid: UDID, timeoutMs: 0 })
     ).rejects.toThrow("did not log a listening port");
   });
 });

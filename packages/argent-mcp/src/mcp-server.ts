@@ -34,6 +34,7 @@ import {
   type ScreenSettledResult,
   type ToolsServerPaths,
   callerPreferenceHeaders,
+  ToolInvocationError,
 } from "@argent/tools-client";
 import {
   canonicalizeAiClient,
@@ -87,6 +88,21 @@ export interface StartMcpServerOptions {
   transport?: Transport;
   /** Cap of the post-action capture. Defaults to CAPTURE_TIMEOUT_MS; a test passes a short one. */
   captureTimeoutMs?: number;
+}
+
+/**
+ * An iPhone launches an app without the on-device runner, so the failed read
+ * after the launch is the first sign that the runner cannot start.
+ */
+function runnerNotReadyBlocks(error: unknown): ContentBlock[] {
+  if (
+    !(error instanceof ToolInvocationError) ||
+    error.errorCode !== "IOS_DEVICE_RUNNER_NOT_READY"
+  ) {
+    return [];
+  }
+  const text = `--- Screen not read after action ---\n${escapeControlChars(error.message)}`;
+  return [{ type: "text" as const, text }];
 }
 
 export async function startMcpServer(options: StartMcpServerOptions): Promise<void> {
@@ -255,7 +271,7 @@ export async function startMcpServer(options: StartMcpServerOptions): Promise<vo
         ...(reason ? { reason } : {}),
         error: String(e instanceof Error ? e.message : e),
       });
-      return []; /* best-effort */
+      return runnerNotReadyBlocks(e);
     }
   }
 

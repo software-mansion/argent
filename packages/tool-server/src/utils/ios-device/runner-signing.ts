@@ -97,6 +97,11 @@ const TEAM_OVERRIDE_HINT =
   "To sign under a different team, set ARGENT_IOS_TEAM_ID in the tool-server's environment: " +
   "argent server stop && ARGENT_IOS_TEAM_ID=<team-id> argent server start --detach";
 
+/** True when a build for a phone failed because the team's profile does not list it. */
+export function isDeviceOutsideProfileFailure(output: string): boolean {
+  return /doesn't include the currently selected device/i.test(output);
+}
+
 /** Map xcodebuild output to a signing-recovery hint, or null. */
 export function resolveSigningHint(output: string): string | null {
   const lower = output.toLowerCase();
@@ -135,6 +140,15 @@ export function resolveSigningHint(output: string): string | null {
       "security set-key-partition-list -S apple-tool:,apple:,codesign: " +
       "-s ~/Library/Keychains/login.keychain-db (it asks for your login password), " +
       "then retry."
+    );
+  }
+
+  if (isDeviceOutsideProfileFailure(output)) {
+    return (
+      "The team's provisioning profile does not list this iPhone, and xcodebuild could not add " +
+      "it. Ask the user to sign in to Xcode (Settings > Accounts) with an Apple ID that can " +
+      "register devices for this team, then retry: the retry registers the iPhone. Until then, a " +
+      `retry fails the same way. ${TEAM_OVERRIDE_HINT}`
     );
   }
 

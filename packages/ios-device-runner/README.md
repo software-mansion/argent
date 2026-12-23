@@ -48,7 +48,8 @@ lives in `packages/tool-server/src/utils/ios-device/`.
    missing or its fingerprint no longer matches the sources, Xcode, and signing
    configuration. It also rebuilds if the embedded provisioning profile has
    expired or expires in less than an hour. If the build fails because the
-   profile does not list the phone, it rebuilds for that phone. Each team has its own directory, `ios-device-runner/derived/<team>`,
+   profile does not list the phone, or the built runner's embedded profile omits
+   it, it rebuilds for that phone before the launch. Each team has its own directory, `ios-device-runner/derived/<team>`,
    under the Argent home (`~/.argent` unless you set `ARGENT_HOME_DIR`).
    Switching teams reuses that team’s build if it is current. The build sets
    `SYMROOT`, `OBJROOT`, and `SHARED_PRECOMPS_DIR` so Xcode’s Build Location
@@ -115,6 +116,9 @@ outside the bundle (for example, with ts-node or in tests), set
 
 ## Reliability model
 
+- **Locked phone:** `xcodebuild` waits without a limit for a locked phone.
+  After 20 seconds the tool-server asks `devicectl` for the lock state and fails
+  the start if the phone is still locked. The next call starts the runner again.
 - **XCTest issues:** `record(_:)` suppresses two known forms of the “Failed
   to get matching snapshot” accessibility issue so they do not end the
   session. It still records timeouts for queries that hang.
