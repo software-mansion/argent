@@ -2251,3 +2251,49 @@ describe("flow-execute prerequisite vs leading launch chain", () => {
     expect(bootElectronApp).not.toHaveBeenCalled();
   });
 });
+
+describe("multi-device chromium boot", () => {
+  const TWO =
+    "version: 3\ndevices:\n  alice: { platform: chromium }\n  bob: { platform: chromium }\n";
+  const block = (name: string, launches: number) =>
+    `  - device: ${name}\n    steps:\n` + "      - launch: { chromium: ./app }\n".repeat(launches);
+
+  it("boots an instance of the launched app for each name, as a one-device run does", async () => {
+    const flowFile = await writeFlow(`${TWO}steps:\n${block("alice", 1)}${block("bob", 1)}`);
+    const result = await runFlow(makeRegistry(), {
+      name: "chat",
+      project_root: PROJECT_ROOT,
+      e2e_test_file: flowFile,
+    });
+    expect(result.ok).toBe(true);
+    expect(bootElectronApp).toHaveBeenCalledTimes(2);
+    expect(result.devices).toEqual({ alice: "chromium-cdp-12345", bob: "chromium-cdp-12346" });
+    // Both go down when the run ends, newest first.
+    expect(killChromiumByPortAndWait.mock.calls).toEqual([
+      [12346, 4243],
+      [12345, 4242],
+    ]);
+  }, 30_000);
+
+  it("retires only the device's own instance when it relaunches the app", async () => {
+    // Alice's instance is the first one the run owns, so a relaunch that took
+    // the first instance of the app would retire hers instead of bob's.
+    const flowFile = await writeFlow(
+      `${TWO}steps:\n${block("alice", 1)}${block("bob", 2)}${block("alice", 0)}      - echo: back\n`
+    );
+    const result = await runFlow(makeRegistry(), {
+      name: "chat",
+      project_root: PROJECT_ROOT,
+      e2e_test_file: flowFile,
+    });
+    expect(result.ok).toBe(true);
+    const relaunches = result.steps.filter((s) => s.reason?.includes("same app relaunched"));
+    expect(relaunches.map((s) => [s.device, s.reason])).toEqual([
+      [
+        "bob",
+        "booted chromium instance chromium-cdp-12347 — retired chromium-cdp-12346 (same app relaunched)",
+      ],
+    ]);
+    expect(result.devices).toEqual({ alice: "chromium-cdp-12345", bob: "chromium-cdp-12347" });
+  }, 30_000);
+});

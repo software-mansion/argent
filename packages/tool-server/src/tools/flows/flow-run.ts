@@ -95,6 +95,7 @@ import {
   leadingLaunchRefusal,
   loadRunHop,
   nestedRunRefusal,
+  deviceBlockRefusal,
   refusedArgRefusal,
   runDisplayFor,
   walkFlow,
@@ -113,6 +114,7 @@ import { invokeSubTool, describeNestedParamError } from "../../utils/sub-invoke"
 import { supportsFlowTree } from "./flow-tree";
 import { iosDeviceRunnerRef } from "../../blueprints/ios-device-runner";
 import {
+  bindTestDevices,
   deviceResolutionError,
   resolveFlowDevice,
   assertDeviceMeetsRequires,
@@ -177,7 +179,12 @@ import { URL_LAUNCH_SUPPORTED, urlLaunchUnsupported } from "../../utils/launch-u
 import { describeVega } from "../describe/platforms/vega";
 import { isIosSimulatorAppleAppScheme, isWebScheme, urlScheme } from "../../utils/url-schemes";
 import { holdStatusBar, reassertStatusBar } from "../../utils/status-bar-pins";
-import { claimKey, claimPickedDevice, deviceClaims } from "../../utils/device-claims";
+import {
+  claimKey,
+  claimPickedDevice,
+  claimPickedDevices,
+  deviceClaims,
+} from "../../utils/device-claims";
 
 // A dual-source call (name + e2e_test_path) must be diagnosed by the schema's
 // exactly-one rule, not by whether either unused file happens to exist:
@@ -307,6 +314,11 @@ export interface StepReport {
    * which runs after the test's steps whatever their outcome.
    */
   shutdown?: true;
+  /**
+   * The name, from the test's `devices:`, of the device the step ran on: set
+   * on each line of a `device:` block, its own included. Absent elsewhere.
+   */
+  device?: string;
 }
 
 export interface FlowRunResult {
@@ -314,7 +326,10 @@ export interface FlowRunResult {
   e2eTest: string;
   /** @deprecated Same value as `e2eTest`, kept for clients that predate it. */
   flow: string;
+  /** The device the run started on; "" for a run with no device or with several. */
   device: string;
+  /** A multi-device run's device id for each name of the test's `devices:`. */
+  devices?: Record<string, string>;
   executionPrerequisite: string;
   ok: boolean;
   /**
@@ -973,8 +988,10 @@ async function runChromiumLaunch(state: ExecState, app: Launch): Promise<Directi
   // equal in the snapshot guard — and fold captures already attributed to the
   // anonymous attached identity into it: attaching restarts nothing.
   state.attachedAppPath = await resolveAppPath(spec.path, state.flowsDir);
+  const anonymous = laneIdentity(state, `attached:${device.id}`);
+  const named = laneIdentity(state, state.attachedAppPath);
   for (const [key, appId] of state.snapshotApps) {
-    if (appId === `attached:${device.id}`) state.snapshotApps.set(key, state.attachedAppPath);
+    if (appId === anonymous) state.snapshotApps.set(key, named);
   }
   if (!(await sleepOrAbort(POST_LAUNCH_SETTLE_MS, signal))) return ABORTED_OUTCOME;
   return { ok: true };
@@ -1003,7 +1020,15 @@ async function bootChromiumForLaunch(state: ExecState, app: Launch): Promise<Dir
   // build pair) are not recognized as one app: the first stays alive, its lock
   // quits this boot, and the failure lands on {@link singleInstanceLockHint} —
   // which is why that hint has to name the instances this run owns.
-  const retiring = state.owned.findIndex((o) => o.appPath === appPath);
+  // In a multi-device test, never the instance another device is on.
+  const otherLanes = new Set(
+    [...(state.lanes ?? [])]
+      .filter(([name]) => name !== state.activeLane)
+      .map(([, lane]) => lane.device.id)
+  );
+  const retiring = state.owned.findIndex(
+    (o) => o.appPath === appPath && !otherLanes.has(o.deviceId)
+  );
   let retiredId: string | undefined;
   if (retiring !== -1) {
     const [prev] = state.owned.splice(retiring, 1);
@@ -1185,11 +1210,20 @@ function ownedInstance(state: ExecState): BootedChromium | undefined {
 function snapshotAppIdentity(state: ExecState): string {
   // Only reached from a `snapshot` step, which acts on a device — `deviceEnv`
   // is the contradiction guard, not an expected path.
-  return (
+  return laneIdentity(
+    state,
     ownedInstance(state)?.appPath ??
-    state.attachedAppPath ??
-    `attached:${deviceEnv(state).device.id}`
+      state.attachedAppPath ??
+      `attached:${deviceEnv(state).device.id}`
   );
+}
+
+/**
+ * In a multi-device test, the device name is part of the identity, so two
+ * devices on one app never share a baseline.
+ */
+function laneIdentity(state: ExecState, app: string): string {
+  return state.activeLane !== undefined ? `device ${state.activeLane}: ${app}` : app;
 }
 
 /**
@@ -1246,7 +1280,10 @@ interface ExecState extends Omit<ActionEnv, "device"> {
    * {@link resolveRunDevice}, so that one is here before step 1.
    */
   owned: BootedChromium[];
-  /** Ends the session's claim on each device this run picked or booted, by device id. */
+  /**
+   * Ends the session's claim on each device this run picked or booted, by
+   * device id. The devices of a multi-device test share one entry, {@link LANE_CLAIMS}.
+   */
   endClaims: Map<string, () => void>;
   /**
    * Time the hoisted boot took before step 1. The first `launch` step settles
@@ -1310,7 +1347,7 @@ interface ExecState extends Omit<ActionEnv, "device"> {
    * test's own first, then each fragment's as the fragment loads. Run from the
    * end, so the newest goes first ({@link execShutdown}).
    */
-  shutdownQueue: { steps: FlowStep[]; scope: StepScope }[];
+  shutdownQueue: { steps: FlowStep[]; scope: StepScope; lane?: string }[];
   /** Set while {@link execShutdown} runs: every report pushed then is tagged `shutdown`. */
   inShutdown: boolean;
   /**
@@ -1326,6 +1363,152 @@ interface ExecState extends Omit<ActionEnv, "device"> {
    * Chromium instance fails, and a failed step says what it changed (`acted`).
    */
   recordingLine: boolean;
+  /**
+   * A multi-device test's devices, by the names of its `devices:`. A
+   * `device:` block loads its device's lane into the fields above and saves
+   * them back when it ends. Absent for a test on one device.
+   */
+  lanes?: Map<string, DeviceLane>;
+  /**
+   * The name of the device the steps act on: the lane the fields above hold,
+   * or, while a block that did not run is reported, the block's device. Each
+   * step report carries it.
+   */
+  activeLane?: string;
+}
+
+/** The fields of {@link ExecState} that describe one device of a multi-device test. */
+interface DeviceLane {
+  device: DeviceInfo;
+  /** Bound by the caller, not picked by the run; see {@link ExecState.deviceIsExplicit}. */
+  explicit: boolean;
+  treeTarget?: ActionEnv["treeTarget"];
+  treeOutage: NonNullable<ActionEnv["treeOutage"]>;
+  lastRead: NonNullable<ActionEnv["lastRead"]>;
+  lastActionAt?: number;
+  chromiumLaunched: boolean;
+  attachedDeviceId?: string;
+  attachedAppPath?: string;
+  appStarted: boolean;
+}
+
+/** A fresh lane for `device`. */
+function newLane(device: DeviceInfo, explicit: boolean, appStarted: boolean): DeviceLane {
+  return {
+    device,
+    explicit,
+    treeOutage: {},
+    lastRead: {},
+    chromiumLaunched: false,
+    ...(device.platform === "chromium" ? { attachedDeviceId: device.id } : {}),
+    appStarted,
+  };
+}
+
+/** Copy the device fields of `state` into `lane`. */
+function saveLane(state: ExecState, lane: DeviceLane): void {
+  lane.device = state.device ?? lane.device;
+  lane.treeTarget = state.treeTarget;
+  lane.treeOutage = state.treeOutage ?? {};
+  lane.lastRead = state.lastRead ?? {};
+  lane.lastActionAt = state.lastActionAt;
+  lane.chromiumLaunched = state.chromiumLaunched;
+  lane.attachedDeviceId = state.attachedDeviceId;
+  lane.attachedAppPath = state.attachedAppPath;
+  lane.appStarted = state.appStarted;
+}
+
+/** Make `lane` the device the steps act on; null leaves none. */
+function loadLane(state: ExecState, lane: DeviceLane | null): void {
+  state.device = lane?.device ?? null;
+  state.deviceIsExplicit = lane?.explicit ?? false;
+  state.treeTarget = lane?.treeTarget;
+  state.treeOutage = lane?.treeOutage ?? {};
+  state.lastRead = lane?.lastRead ?? {};
+  if (lane?.lastActionAt !== undefined) state.lastActionAt = lane.lastActionAt;
+  state.chromiumLaunched = lane?.chromiumLaunched ?? false;
+  state.attachedDeviceId = lane?.attachedDeviceId;
+  state.attachedAppPath = lane?.attachedAppPath;
+  state.appStarted = lane?.appStarted ?? false;
+}
+
+/**
+ * Run a `device:` block's steps on the device the run bound to its name, then
+ * go back to no device: device blocks stand only at the top level.
+ */
+async function execDeviceStep(
+  state: ExecState,
+  step: Extract<FlowStep, { kind: "device" }>,
+  scope: StepScope
+): Promise<void> {
+  const index = state.reports.length;
+  const inner = childScope(scope);
+  const marker = {
+    index,
+    kind: "device",
+    e2eTest: scopeFlow(scope),
+    device: step.device,
+    ...depthOf(scope),
+  } as const;
+  const lane = state.lanes?.get(step.device);
+  if (!lane) {
+    pushReport(state, {
+      ...marker,
+      target: step.device,
+      status: "error",
+      reason: state.lanes
+        ? `this run has no device named ${step.device}`
+        : `a device block needs a test with a top-level \`devices:\` map`,
+    });
+    state.stopped = true;
+    asLane(state, step.device, () =>
+      reportBlockSkipped(state, step.steps, inner, "device block errored")
+    );
+    return;
+  }
+  pushReport(state, {
+    ...marker,
+    target: `${step.device} (${lane.device.id})`,
+    status: "pass",
+    durationMs: 0,
+  });
+  await inLane(state, step.device, () => execSteps(state, step.steps, inner));
+}
+
+/**
+ * Run `steps` on the device of the lane `name`, then go back to the lane that
+ * was active. Also how a fragment's shutdown, queued in a device block, runs
+ * on that block's device at the end of the run.
+ */
+async function inLane(state: ExecState, name: string, steps: () => Promise<void>): Promise<void> {
+  const lane = state.lanes!.get(name)!;
+  const previous = state.activeLane;
+  const previousLane = previous !== undefined ? state.lanes!.get(previous)! : null;
+  if (previousLane) saveLane(state, previousLane);
+  loadLane(state, lane);
+  state.activeLane = name;
+  try {
+    await steps();
+  } finally {
+    saveLane(state, lane);
+    loadLane(state, previousLane);
+    state.activeLane = previous;
+  }
+}
+
+/**
+ * Report under the device name `name` while `report` runs, without acting on
+ * that device: the skip lines of a `device:` block that does not run.
+ */
+function asLane(state: ExecState, name: string | undefined, report: () => void): void {
+  if (name === undefined) return report();
+  const previous = state.activeLane;
+  state.activeLane = name;
+  try {
+    report();
+  } finally {
+    state.activeLane = previous;
+  }
 }
 
 /** The `acted` of a failed report: only a recording line says what a failed step did. */
@@ -1882,7 +2065,7 @@ const zodSchema = z
       .string()
       .optional()
       .describe(
-        "Target device id from `list-devices` (iOS UDID, Android/Vega serial, Chromium id<flag:macos-apps>, Mac app id</flag:macos-apps>). Auto-detected only when one booted device matches; pass explicitly if multiple are booted."
+        "Target device id from `list-devices` (iOS UDID, Android/Vega serial, Chromium id<flag:macos-apps>, Mac app id</flag:macos-apps>). Auto-detected only when one booted device matches; pass explicitly if multiple are booted. Not for a test with `devices:`; use `device_map`."
       ),
     platform: z
       .enum(SELECTABLE_PLATFORMS)
@@ -1891,6 +2074,12 @@ const zodSchema = z
         "Filter auto-detection (`ios` = local simulator, `ios-remote` = remote). With `chromium` and no `device`, boots Electron from `launch: { chromium: <app path> }` and tears it down after.<flag:macos-apps> With `macos` and no `device`, runs on the Mac app named in `launch` (auto-detection never picks Mac apps otherwise).</flag:macos-apps>"
       )
       .meta({ [FLAG_ENUM_META_KEY]: { macos: MACOS_APPS_FLAG } }),
+    device_map: z
+      .record(z.string(), z.string())
+      .optional()
+      .describe(
+        "Multi-device tests only: a device id from `list-devices` for each name in the test's `devices:`, in place of `device`. Bind every name. A name left out whose first block starts with a Chromium<flag:macos-apps> or Mac</flag:macos-apps> `launch` gets that app; any other takes the first booted device its requirements match, passing over devices other sessions hold."
+      ),
     updateBaselines: z
       .boolean()
       .optional()
@@ -1997,6 +2186,8 @@ Fails before the first step if a recording of the test is still open (call \`e2e
       // Refused before the prerequisite handshake and before any step touches
       // the device: a mid-run refusal would land after earlier steps had already
       // driven it (see findRefusedToolArg).
+      const outsideBlock = deviceBlockRefusal(toolSchemas(registry), flow, flowName);
+      if (outsideBlock) throw preflightFailure(outsideBlock);
       const refusedArg = refusedArgRefusal(toolSchemas(registry), flow, flowName);
       if (refusedArg) throw preflightFailure(refusedArg);
       // Refused here for the same reason, though the file is sound: it is this
@@ -2056,6 +2247,7 @@ Fails before the first step if a recording of the test is still open (call \`e2e
 
       // After the file checks, so an invalid test never reads as a skip, and before the
       // prerequisite handshake asks the caller to set up a run that cannot happen.
+      assertDeviceArgsFit(flow, params);
       if (params.device) {
         await assertDeviceMeetsRequires(resolveDevice(params.device), flow.requires);
       } else if (params.platform) {
@@ -2074,7 +2266,17 @@ Fails before the first step if a recording of the test is still open (call \`e2e
       if (flow.executionPrerequisite && !params.prerequisiteAcknowledged) {
         // Fail now rather than ask the caller to set up a run that cannot happen. No boot is
         // possible here: a leading launch was refused above unless the run is pinned to a device.
-        await resolveRunDevice(registry, ctx, flow, params, flowsDir, seed, viaUpload, project);
+        if (flow.devices) {
+          await bindDeviceLanes(registry, ctx, flow, params, {
+            seed,
+            project,
+            flowsDir,
+            viaUpload,
+            boot: false,
+          });
+        } else {
+          await resolveRunDevice(registry, ctx, flow, params, flowsDir, seed, viaUpload, project);
+        }
         return {
           e2eTest: flowName,
           flow: flowName,
@@ -2090,16 +2292,62 @@ Fails before the first step if a recording of the test is still open (call \`e2e
       // through a leading run: chain — is chromium boots + owns its own app; see
       // resolveRunDevice). Any instance it booted is torn down in the finally.
       const resolveStartedAt = Date.now();
-      const resolved = await resolveRunDevice(
-        registry,
-        ctx,
-        flow,
-        params,
-        flowsDir,
-        seed,
-        viaUpload,
-        project
-      );
+      // A multi-device test starts on no device: each `device:` block runs on
+      // the device bound to its name.
+      const bound = flow.devices
+        ? await bindDeviceLanes(registry, ctx, flow, params, {
+            seed,
+            project,
+            flowsDir,
+            viaUpload,
+            boot: true,
+          })
+        : undefined;
+      const lanes = bound?.lanes;
+      const laneBooted = bound?.booted ?? [];
+      // Each block's launch needs the vars of the entry its own device reads.
+      const unsetLaneVar =
+        lanes &&
+        unsetVarRefusal(
+          flow,
+          flowName,
+          runFileVars,
+          undefined,
+          Object.fromEntries([...lanes].map(([name, lane]) => [name, lane.device.platform]))
+        );
+      if (unsetLaneVar) {
+        for (const instance of laneBooted) await teardownBootedChromium(registry, instance);
+        throw preflightFailure(unsetLaneVar);
+      }
+      const resolved = lanes
+        ? { device: null, booted: null }
+        : await resolveRunDevice(registry, ctx, flow, params, flowsDir, seed, viaUpload, project);
+      // Every device of a multi-device test is claimed for the run, also one the
+      // call binds: a nested run does not pass the claim gate of an HTTP call.
+      // All at once, so a refused run keeps none of them.
+      let endLaneClaims: (() => void) | undefined;
+      try {
+        endLaneClaims = lanes
+          ? await claimPickedDevices(
+              ctx?.session,
+              [...lanes.values()].map((lane) => lane.device.id)
+            )
+          : undefined;
+      } catch (error) {
+        for (const instance of laneBooted) await teardownBootedChromium(registry, instance);
+        throw error;
+      }
+      // Each device of a multi-device test, as the run's own device below.
+      const laneReleases: Awaited<ReturnType<typeof holdStatusBar>>[] = [];
+      for (const lane of lanes?.values() ?? []) {
+        laneReleases.push(await holdStatusBar(lane.device, signal));
+        if (!signal?.aborted && mayRunSnapshotStep(flow)) {
+          void warmSnapshotCapture(registry, lane.device);
+        }
+        if (lane.device.platform === "chromium" && !signal?.aborted) {
+          await frontChromiumPage(registry, lane.device);
+        }
+      }
       // The device the run STARTS on — `state.device` moves when a chromium
       // launch boots one, so the status-bar restore below must not follow it.
       const device = resolved.device;
@@ -2188,8 +2436,14 @@ Fails before the first step if a recording of the test is still open (call \`e2e
         updateBaselines: Boolean(params.updateBaselines),
         reports: [],
         stopped: false,
-        owned: resolved.booted ? [resolved.booted] : [],
-        endClaims: new Map(endClaim && device ? [[device.id, endClaim]] : []),
+        owned: resolved.booted ? [resolved.booted] : laneBooted,
+        endClaims: new Map(
+          endClaim && device
+            ? [[device.id, endClaim]]
+            : endLaneClaims
+              ? [[LANE_CLAIMS, endLaneClaims]]
+              : []
+        ),
         ...(resolved.booted ? { hoistedBootMs: Date.now() - resolveStartedAt } : {}),
         chromiumLaunched: false,
         snapshotApps: new Map(),
@@ -2207,6 +2461,7 @@ Fails before the first step if a recording of the test is still open (call \`e2e
         inShutdown: false,
         appStarted: Boolean(flow.executionPrerequisite),
         recordingLine: false,
+        ...(lanes ? { lanes } : {}),
       };
 
       let aborted: boolean;
@@ -2254,6 +2509,7 @@ Fails before the first step if a recording of the test is still open (call \`e2e
         // Released on the device the pin was applied to — `state.device` may
         // have moved on since.
         await releaseStatusBar?.();
+        for (const release of laneReleases) await release?.();
         await teardownOwned(state);
       }
 
@@ -2268,6 +2524,13 @@ Fails before the first step if a recording of the test is still open (call \`e2e
         aborted,
         { startedAt: runStartedAt, durationMs: Date.now() - runStartedAt }
       );
+      // A multi-device run names the device of each name; `device` stays
+      // empty, as no one device ran the test.
+      if (lanes) {
+        result.devices = Object.fromEntries(
+          [...lanes].map(([name, lane]) => [name, lane.device.id])
+        );
+      }
       // The baselines this call wrote go back with the result of its outermost
       // run, those of its nested runs included: the client writes them into
       // the baseline directory of each run.
@@ -2387,6 +2650,118 @@ async function resolveRunDevice(
     requires: flow.requires,
   });
   return { device, booted: null };
+}
+
+/**
+ * The lanes of a multi-device test: each name of its `devices:` bound to a
+ * device ({@link bindTestDevices}). A name the call does not bind takes its
+ * device from the leading launch of its first block, as a one-device run does
+ * ({@link resolveRunDevice}): a Chromium app the run boots for it, or the Mac
+ * app the launch names. With `boot` false (the prerequisite notice) nothing
+ * boots, and those names stay unbound. Returns the instances it booted too,
+ * for teardown.
+ */
+async function bindDeviceLanes(
+  registry: Registry,
+  ctx: ToolContext | undefined,
+  flow: FlowFile,
+  params: Params,
+  env: {
+    seed: RunStackEntry[];
+    project: ProjectAccess;
+    flowsDir: string;
+    viaUpload: boolean;
+    boot: boolean;
+  }
+): Promise<{ lanes: Map<string, DeviceLane>; booted: BootedChromium[] }> {
+  const declared = flow.devices!;
+  const given = params.device_map ?? {};
+  const launched = new Map<string, string>();
+  const boots = new Map<string, { path: string; args?: string[] }>();
+  for (const name of Object.keys(declared)) {
+    if (Object.hasOwn(given, name)) continue;
+    const block = [...flow.steps, ...(flow.shutdown ?? [])].find(
+      (step) => step.kind === "device" && step.device === name
+    );
+    if (block?.kind !== "device") continue;
+    const leading = await leadingLaunch({ ...flow, steps: block.steps }, env.seed, {
+      schemas: toolSchemas(registry),
+      project: env.project,
+    });
+    if (!leading) continue;
+    const only = declared[name]!.platform?.length === 1 ? declared[name]!.platform![0] : undefined;
+    const platform =
+      params.platform ?? (only === "chromium" || only === "macos" ? only : undefined);
+    const spec = chromiumBootSpec(leading.app, platform);
+    if (spec) {
+      assertPlatformMeetsRequires(
+        "chromium",
+        declared[name],
+        "the chromium app its leading launch boots",
+        `Device ${name} of this e2e test`
+      );
+      boots.set(name, spec);
+      continue;
+    }
+    const macosDevice = macosLaunchDeviceId(leading.app, platform);
+    if (macosDevice) launched.set(name, macosDevice);
+  }
+  const bound = await bindTestDevices(registry, ctx, declared, given, {
+    platform: params.platform as FlowPlatform | undefined,
+    launched,
+    boots: new Set(boots.keys()),
+  });
+  const appStarted = Boolean(flow.executionPrerequisite);
+  const lanes = new Map<string, DeviceLane>();
+  const booted: BootedChromium[] = [];
+  try {
+    for (const name of Object.keys(declared)) {
+      const binding = bound.get(name);
+      if (binding) {
+        lanes.set(name, newLane(binding.device, !binding.picked, appStarted));
+        continue;
+      }
+      const spec = boots.get(name);
+      if (!spec || !env.boot) continue;
+      let instance: BootedChromium;
+      try {
+        instance = await bootChromiumForFlow(spec, env.flowsDir, env.viaUpload);
+      } catch (err) {
+        throw hoistedBootFailure(err);
+      }
+      booted.push(instance);
+      // The run owns it: its first launch settles it, as a one-device run's does.
+      const { attachedDeviceId: _, ...lane } = newLane(
+        resolveDevice(instance.deviceId),
+        false,
+        appStarted
+      );
+      lanes.set(name, lane);
+    }
+  } catch (error) {
+    for (const instance of booted) await teardownBootedChromium(registry, instance);
+    throw error;
+  }
+  return { lanes, booted };
+}
+
+/**
+ * Refuse a call whose device arguments cannot fit the test: `device` for a
+ * multi-device test, or `device_map` for a test on one device.
+ */
+function assertDeviceArgsFit(flow: FlowFile, params: Params): void {
+  if (flow.devices && params.device) {
+    throw deviceResolutionError(
+      `This e2e test drives ${Object.keys(flow.devices).join(", ")}. Bind each name with ` +
+        `device_map (--device <name>=<id>), not device.`
+    );
+  }
+  if (!flow.devices && params.device_map !== undefined) {
+    throw deviceResolutionError(
+      "This e2e test runs on one device and declares no devices, so device_map does not apply. " +
+        "Pass device (--device <id>) instead."
+    );
+  }
 }
 
 function resolveOpts(params: Params): { device?: string; platform?: FlowPlatform } {
@@ -2733,6 +3108,9 @@ function pushReport(state: ExecState, report: StepReport): void {
   if (report.reason !== undefined) report.reason = escapeLines(report.reason);
   if (report.scriptLog !== undefined) report.scriptLog = escapeLines(report.scriptLog);
   if (state.inShutdown) report.shutdown = true;
+  if (report.device === undefined && state.activeLane !== undefined) {
+    report.device = state.activeLane;
+  }
   state.reports.push(report);
   state.onStepReport?.(report);
 }
@@ -2885,11 +3263,16 @@ async function execSteps(state: ExecState, steps: FlowStep[], scope: StepScope):
         // Carry the echo's message so a skipped narration renders as a skip
         // line rather than vanishing — matching reportBlockSkipped.
         ...(step.kind === "echo" ? { message: escapeInline(step.message) } : {}),
+        ...laneOf(step),
       });
       // A block directive's literal steps are known — expand them so the report
       // keeps one line per authored step no matter where the stop landed.
       const inner = blockSteps(step);
-      if (inner) reportBlockSkipped(state, inner, childScope(scope), stopReason);
+      if (inner) {
+        asLane(state, laneOf(step).device, () =>
+          reportBlockSkipped(state, inner, childScope(scope), stopReason)
+        );
+      }
       continue;
     }
     // The flow was resolved as needing no device, yet a step that acts on one
@@ -2907,7 +3290,9 @@ async function execSteps(state: ExecState, steps: FlowStep[], scope: StepScope):
         e2eTest: scopeFlow(scope),
         target: stepTarget(step),
         ...depthOf(scope),
-        reason: `step needs a device but the e2e test was resolved as device-free — pass an explicit device`,
+        reason: state.lanes
+          ? `step acts on no device: put it in a \`device:\` block that names one of ${[...state.lanes.keys()].join(", ")}`
+          : `step needs a device but the e2e test was resolved as device-free — pass an explicit device`,
       });
       const inner = blockSteps(step);
       if (inner) reportBlockSkipped(state, inner, childScope(scope));
@@ -2924,9 +3309,14 @@ async function execSteps(state: ExecState, steps: FlowStep[], scope: StepScope):
         target: stepTarget(step),
         ...depthOf(scope),
         ...(step.kind === "echo" ? { message: escapeInline(step.message) } : {}),
+        ...laneOf(step),
       });
       const inner = blockSteps(step);
-      if (inner) reportBlockSkipped(state, inner, childScope(scope), "run aborted");
+      if (inner) {
+        asLane(state, laneOf(step).device, () =>
+          reportBlockSkipped(state, inner, childScope(scope), "run aborted")
+        );
+      }
       continue;
     }
 
@@ -3073,6 +3463,9 @@ function deferShutdown(
   };
 }
 
+/** The {@link ExecState.endClaims} key of the claim on every device of a multi-device test. */
+const LANE_CLAIMS = "devices of the test";
+
 /** Kills the instances the run booted, newest first, then ends the run's claims. */
 async function teardownOwned(state: ExecState): Promise<void> {
   for (let i = state.owned.length - 1; i >= 0; i--) await retireOwned(state, state.owned[i]!);
@@ -3101,7 +3494,12 @@ async function drainShutdown(state: ExecState, floor: number, thrown: unknown[])
       const queued = state.shutdownQueue.length;
       state.stopped = false;
       try {
-        await execSteps(state, [step], next.scope);
+        const lane = next.lane;
+        if (lane !== undefined && state.lanes?.has(lane) && state.activeLane !== lane) {
+          await inLane(state, lane, () => execSteps(state, [step], next.scope));
+        } else {
+          await execSteps(state, [step], next.scope);
+        }
       } catch (error) {
         thrown.push(error);
       }
@@ -3157,10 +3555,20 @@ function reportBlockSkipped(
       target: stepTarget(step),
       ...depthOf(scope),
       ...(step.kind === "echo" ? { message: escapeInline(step.message) } : {}),
+      ...laneOf(step),
     });
     const inner = blockSteps(step);
-    if (inner) reportBlockSkipped(state, inner, childScope(scope), reason);
+    if (inner) {
+      asLane(state, laneOf(step).device, () =>
+        reportBlockSkipped(state, inner, childScope(scope), reason)
+      );
+    }
   }
+}
+
+/** The device name a `device:` block's own report line carries. */
+function laneOf(step: FlowStep): { device?: string } {
+  return step.kind === "device" ? { device: step.device } : {};
 }
 
 /**
@@ -3175,8 +3583,10 @@ async function execBlockStep(state: ExecState, step: BlockStep, scope: StepScope
   switch (step.kind) {
     case "when":
       return execWhenStep(state, step, scope);
+    case "device":
+      return execDeviceStep(state, step, scope);
     default: {
-      const unhandled: never = step.kind;
+      const unhandled: never = step;
       void unhandled;
     }
   }
@@ -3377,7 +3787,12 @@ async function execRunStep(
   // fails. At the run's end, beside the test's own shutdown, not indented
   // under this `run:` step: the step attribution names the fragment.
   if (fragment.shutdown) {
-    state.shutdownQueue.push({ steps: fragment.shutdown, scope: { ...fragmentScope, depth: 0 } });
+    state.shutdownQueue.push({
+      steps: fragment.shutdown,
+      scope: { ...fragmentScope, depth: 0 },
+      // A fragment run in a device block cleans up on that block's device.
+      ...(state.activeLane !== undefined ? { lane: state.activeLane } : {}),
+    });
   }
   await execSteps(state, fragment.steps, fragmentScope);
 }
