@@ -175,28 +175,7 @@ Over a link, use a current CLI or MCP adapter for file-backed `run:` and `snapsh
 
 ## Multi-device tests
 
-For one test across devices (for example two chat users), declare `devices:` with two or more names, each with `requires`-shaped requirements (`{}` for any), and put each device's steps in top-level `device: <name>` blocks. A name can have several blocks. Needs `version: 3`; no top-level `requires`.
-
-```yaml
-version: 3
-devices:
-  alice: { platform: ios }
-  bob: { platform: android }
-steps:
-  - device: alice
-    steps:
-      - tap: { text: Send }
-  - device: bob
-    steps:
-      - await: { visible: { text: Hello }, timeout: 10000 }
-  - device: alice
-    steps:
-      - await: { visible: { text: Read } }
-```
-
-Steps that need no device (`echo`, `wait`, `script`, output checks) may sit outside blocks; a cleanup tool such as `stop-all-simulator-servers` goes in a block. Blocks run in file order; on the receiving device, use `await` with a `timeout`.
-
-The recorder writes one device: record each part, then combine them by hand. Delete the part files after, or a directory run also runs them alone. Run with `--device <name>=<id>` for every name (`device_map` on `e2e-execute`). An unbound name whose first block starts with a Chromium or Mac `launch` gets that app; any other takes the first free booted device that meets its requirements, in `devices:` order. Snapshot keys do not include the device: two devices of one platform and screen size share a snapshot name's key, and the second capture fails. Give each device its own snapshot names.
+For one test that drives two or more devices with `devices:` and `device:` blocks, read [Multi-device tests](multi-device.md). It covers the file rules, recording, and binding devices for replay.
 
 ## Vars
 

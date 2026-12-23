@@ -7,6 +7,7 @@ import {
 } from "./flow-utils";
 import {
   addStepLine,
+  checkRecorderCall,
   checkStepLine,
   parseStepLine,
   parseWhenTag,
@@ -56,7 +57,12 @@ const zodSchema = z.object({
         "Use `when` to guard one step. A full `when:` entry needs sibling `steps:`."
     ),
   when: whenTagSchema,
-  udid: z.string().min(1).describe("The device from `e2e-start-recording`."),
+  udid: z
+    .string()
+    .min(1)
+    .describe(
+      "The device the step acts on: the one from `e2e-start-recording`, or a device of its `device_map`."
+    ),
   tree: z
     .boolean()
     .optional()
@@ -67,7 +73,7 @@ const zodSchema = z.object({
     .boolean()
     .optional()
     .describe(
-      "Append to the shutdown list and count its entries in stepCount. Pending fragment cleanup runs before the step."
+      "Append to the shutdown list and count its steps in stepCount. Pending fragment cleanup runs before the step."
     ),
   // The removed `command` form. Declared so the parse refuses them with this
   // guidance instead of stripping them and running nothing in their place.
@@ -129,7 +135,14 @@ Fails if no recording is open for this name and project. Without \`recorded\`, n
       },
     },
     async (session, params, ctx) => {
-      await checkStepLine(registry, ctx, session, lineOf(params));
+      const line = lineOf(params);
+      const { device } = await checkStepLine(registry, ctx, session, line);
+      await checkRecorderCall(ctx, session, {
+        udid: device.id,
+        guards: line.when,
+        step: line.step,
+        shutdown: true,
+      });
     }
   );
   // The step parses first, so a step that does not parse runs nothing, not

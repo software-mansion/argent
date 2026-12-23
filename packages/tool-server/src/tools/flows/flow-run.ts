@@ -34,6 +34,7 @@ import type {
   ToolDefinition,
 } from "@argent/registry";
 import {
+  countSteps,
   appIdForPlatform,
   appLaunchArgs,
   appLaunchUrl,
@@ -420,7 +421,7 @@ export async function openRecordingRefusal(
   }
   const session = recordingOfFile(files);
   if (!session) return undefined;
-  const steps = session.flow.steps.length;
+  const steps = countSteps(session.flow.steps);
   return {
     code: FAILURE_CODES.FLOW_RECORDING_OPEN,
     message:
@@ -428,7 +429,7 @@ export async function openRecordingRefusal(
       `e2e test is still open, so e2e-execute refuses it and runs no step. Call ` +
       `e2e-finish-recording with name ` +
       `"${session.name}" and project_root "${session.projectRoot}" first: it runs pending ` +
-      `fragment cleanup, releases the device, and returns the summary. Then run the e2e test again.`,
+      `fragment cleanup, releases its devices, and returns the summary. Then run the e2e test again.`,
   };
 }
 
@@ -1366,13 +1367,15 @@ interface ExecState extends Omit<ActionEnv, "device"> {
   /**
    * A multi-device test's devices, by the names of its `devices:`. A
    * `device:` block loads its device's lane into the fields above and saves
-   * them back when it ends. Absent for a test on one device.
+   * them back when it ends. Absent for a test on one device, and for a step
+   * line of a recording, which runs on one device of it.
    */
   lanes?: Map<string, DeviceLane>;
   /**
    * The name of the device the steps act on: the lane the fields above hold,
    * or, while a block that did not run is reported, the block's device. Each
-   * step report carries it.
+   * step report carries it. A step line of a multi-device recording sets it
+   * with no `lanes`, so a snapshot and a report name the device as a replay does.
    */
   activeLane?: string;
 }
@@ -1533,6 +1536,8 @@ export interface RecordingRunState {
   chromiumLaunched: boolean;
   attachedAppPath?: string;
   appStarted: boolean;
+  /** In a multi-device recording, the device's name: a replay's lane. */
+  lane?: string;
 }
 
 /**
@@ -1750,6 +1755,8 @@ export async function runRecordingStep(
     inShutdown: false,
     appStarted: run.appStarted,
     recordingLine: true,
+    // A snapshot's identity and each step report name the device, as in a replay.
+    ...(run.lane !== undefined ? { activeLane: run.lane } : {}),
   };
   const scope: StepScope = {
     runStack: [...(ctx?.flowStack ?? []), { canonical: canonicalPath, display: input.display }],
@@ -2078,7 +2085,7 @@ const zodSchema = z
       .record(z.string(), z.string())
       .optional()
       .describe(
-        "Multi-device tests only: a device id from `list-devices` for each name in the test's `devices:`, in place of `device`. Bind every name. A name left out whose first block starts with a Chromium<flag:macos-apps> or Mac</flag:macos-apps> `launch` gets that app; any other takes the first booted device its requirements match, passing over devices other sessions hold."
+        "For a test with `devices:`, in place of `device`: maps each device name to a device id from `list-devices`. A name left out gets the app of a Chromium<flag:macos-apps> or Mac</flag:macos-apps> `launch` that opens its first block, else the first free booted device that meets its requirements."
       ),
     updateBaselines: z
       .boolean()

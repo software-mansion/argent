@@ -56,11 +56,12 @@ import { writtenUrlScheme } from "../../utils/url-schemes";
 import { MACOS_APPS_FLAG, isFlagOffered, isToolExposed } from "../../utils/capability";
 import { MACOS_MODIFIERS, type MacosModifier } from "../../utils/macos-modifiers";
 import { withKeyedLock } from "../../utils/keyed-lock";
-import { claimKey } from "../../utils/device-claims";
+import { claimKey, deviceClaims } from "../../utils/device-claims";
 import type { RecordingRunState } from "./flow-run";
 import {
   __resetRecordingDevicesForTesting,
   ownRecordingDevice,
+  recordingHolding,
   releaseRecordingDevice,
   touchRecordingDevice,
   type DeviceBinding,
@@ -474,8 +475,52 @@ export interface RecordingSession {
    * lapsed, and the next step line takes the device again.
    */
   binding?: DeviceBinding;
+  /**
+   * A multi-device recording (`device_map` at the start): each device by its
+   * name under `devices:`, with its own run state and hold. Such a session has
+   * no {@link runner} or {@link binding} of its own.
+   */
+  lanes?: Map<string, RecordingLane>;
   /** LRU order for the eviction backstop. See {@link touch}. */
   lastTouchedSeq: number;
+}
+
+/** One device of a multi-device recording: what a one-device session holds for its device. */
+export interface RecordingLane {
+  /** The device's name under `devices:`. */
+  name: string;
+  runner: NonNullable<RecordingSession["runner"]>;
+  binding?: DeviceBinding;
+}
+
+/** What runs a recording's step lines on one device: the session itself, or one of its lanes. */
+export type RecordingDevice = Pick<RecordingSession, "runner" | "binding">;
+
+/** Every device of a recording: its lanes, or the session for a one-device recording. */
+export function recordingDevices(session: RecordingSession): RecordingDevice[] {
+  return session.lanes ? [...session.lanes.values()] : [session];
+}
+
+/**
+ * The device of `session` that `deviceId` names, with its name for a
+ * multi-device recording, or undefined when the recording does not run on it.
+ */
+export function recordingDeviceOf(
+  session: RecordingSession,
+  deviceId: string
+): { device: RecordingDevice; name?: string } | undefined {
+  const key = claimKey(deviceId);
+  for (const [name, lane] of session.lanes ?? []) {
+    if (claimKey(lane.runner.state.device.id) === key) return { device: lane, name };
+  }
+  if (session.lanes) return undefined;
+  const run = session.runner?.state;
+  return run && claimKey(run.device.id) === key ? { device: session } : undefined;
+}
+
+/** Ends the hold of every device of `session`; settles when each status bar is restored. */
+function releaseRecordingDevices(session: RecordingSession): Promise<void> {
+  return Promise.all(recordingDevices(session).map(releaseRecordingDevice)).then(() => {});
 }
 
 /**
@@ -572,7 +617,7 @@ function evictIfOverCapacity(): void {
     }
     if (oldestKey === undefined) return;
     // The device is free at once; its status bar is restored in the background.
-    void releaseRecordingDevice(recordings.get(oldestKey)!);
+    void releaseRecordingDevices(recordings.get(oldestKey)!);
     recordings.delete(oldestKey);
   }
 }
@@ -585,6 +630,7 @@ interface RecordingSessionInit {
   flow: FlowFile;
   runner?: RecordingSession["runner"];
   binding?: DeviceBinding;
+  lanes?: RecordingSession["lanes"];
 }
 
 /**
@@ -595,8 +641,8 @@ export async function startRecordingSession(init: RecordingSessionInit): Promise
   const key = await resolveFlowKey(init.projectRoot, init.name);
   const session: RecordingSession = { ...init, key, lastTouchedSeq: touch() };
   recordings.set(key, session);
-  // Before the eviction below can drop it: from here on, the session releases its device.
-  ownRecordingDevice(session);
+  // Before the eviction below can drop it: from here on, the session releases its devices.
+  for (const device of recordingDevices(session)) ownRecordingDevice(device);
   evictIfOverCapacity();
   return session;
 }
@@ -712,7 +758,7 @@ export async function requireRecordingSession(
     );
   }
   session.lastTouchedSeq = touch();
-  touchRecordingDevice(session);
+  for (const device of recordingDevices(session)) touchRecordingDevice(device);
   return session;
 }
 
@@ -727,12 +773,12 @@ export async function requireRecordingSession(
  */
 export function clearRecordingSession(session: RecordingSession): Promise<void> {
   recordings.delete(session.key);
-  return releaseRecordingDevice(session);
+  return releaseRecordingDevices(session);
 }
 
-/** Mark a step line of `session` as the last one run, by any recording. */
-export function stepLineRan(session: RecordingSession): void {
-  if (session.runner) session.runner.ranSeq = touch();
+/** Mark a step line on `device` of a recording as the last one run, by any recording. */
+export function stepLineRan(device: RecordingDevice): void {
+  if (device.runner) device.runner.ranSeq = touch();
 }
 
 /**
@@ -742,7 +788,8 @@ export function stepLineRan(session: RecordingSession): void {
 export function recordingRunStateOn(deviceId: string): RecordingRunState | undefined {
   const key = claimKey(deviceId);
   let latest: RecordingSession["runner"];
-  for (const { runner } of recordings.values()) {
+  const runners = [...recordings.values()].flatMap((s) => recordingDevices(s).map((d) => d.runner));
+  for (const runner of runners) {
     if (
       runner &&
       claimKey(runner.state.device.id) === key &&
@@ -3944,6 +3991,13 @@ function parseDeviceStep(
 /** A name in `devices:`. */
 const DEVICE_NAME = /^[A-Za-z][A-Za-z0-9_-]*$/;
 
+/** What is wrong with `name` as a name in `devices:`, or undefined. */
+export function deviceNameProblem(name: string): string | undefined {
+  return DEVICE_NAME.test(name)
+    ? undefined
+    : `device name ${JSON.stringify(name)} must start with a letter and hold only letters, digits, _, and -`;
+}
+
 function deviceFileError(detail: string, stage = "flow_file_validate"): FailureError {
   return new FailureError(`Invalid e2e test file: ${detail}`, {
     error_code: FAILURE_CODES.FLOW_FILE_INVALID,
@@ -3957,7 +4011,7 @@ function deviceFileError(detail: string, stage = "flow_file_validate"): FailureE
 function parseDevices(raw: unknown): Record<string, FlowRequires> {
   if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
     throw deviceFileError(
-      "devices must map each device name to its requirements, for example `alice: { platform: ios }`",
+      "devices must map each device name to its requirements, for example `NAME: { platform: ios }`",
       "flow_file_parse"
     );
   }
@@ -3970,12 +4024,8 @@ function parseDevices(raw: unknown): Record<string, FlowRequires> {
     );
   }
   for (const [name, value] of entries) {
-    if (!DEVICE_NAME.test(name)) {
-      throw deviceFileError(
-        `device name ${JSON.stringify(name)} must start with a letter and hold only letters, digits, _, and -`,
-        "flow_file_parse"
-      );
-    }
+    const problem = deviceNameProblem(name);
+    if (problem) throw deviceFileError(problem, "flow_file_parse");
     // `{}` and an empty value accept any device, as a file without `requires` does.
     const empty =
       value === null ||
@@ -5474,13 +5524,15 @@ export function validateFlow(flow: FlowFile): void {
  * in code: a `when` tag nests blocks that no parse has seen, and a file past
  * the cap would be written and then fail to load.
  */
-function assertBlockNesting(steps: readonly FlowStep[], depth = 0): void {
+function assertBlockNesting(steps: readonly FlowStep[], depth = 0, inDevice = false): void {
   for (const step of steps) {
-    if (step.kind !== "when") continue;
+    if (step.kind !== "when" && step.kind !== "device") continue;
+    // A `device:` block is a level too, as the parser counts it.
     if (depth >= MAX_BLOCK_DEPTH) {
       throw new FailureError(
-        `\`when:\` blocks would nest deeper than ${MAX_BLOCK_DEPTH} levels, the most an e2e ` +
-          `test file allows.`,
+        `\`when:\` blocks would nest deeper than ${MAX_BLOCK_DEPTH} levels` +
+          (inDevice ? " (with the `device:` block around them)" : "") +
+          `, the most an e2e test file allows.`,
         {
           error_code: FAILURE_CODES.FLOW_FILE_INVALID,
           failure_stage: "flow_file_validate",
@@ -5489,7 +5541,7 @@ function assertBlockNesting(steps: readonly FlowStep[], depth = 0): void {
         }
       );
     }
-    assertBlockNesting(step.steps, depth + 1);
+    assertBlockNesting(step.steps, depth + 1, inDevice || step.kind === "device");
   }
 }
 
@@ -6040,12 +6092,9 @@ export async function countStepsOnDisk(
 ): Promise<number | undefined> {
   try {
     const flow = parseFlow(await fs.readFile(filePath, "utf8"));
-    const shutdown = flow.shutdown?.length ?? 0;
-    return block === "steps"
-      ? flow.steps.length
-      : block === "shutdown"
-        ? shutdown
-        : flow.steps.length + shutdown;
+    const steps = countSteps(flow.steps);
+    const shutdown = countSteps(flow.shutdown ?? []);
+    return block === "steps" ? steps : block === "shutdown" ? shutdown : steps + shutdown;
   } catch {
     return undefined;
   }
@@ -6122,6 +6171,12 @@ export interface StepPlacement {
   into?: readonly WhenCondition[];
   /** The guards of the blocks the step opens there, which were checked against the file. */
   open?: readonly WhenCondition[];
+  /**
+   * A multi-device recording: the name of the device the step runs on. The
+   * step goes into the `device:` block of that name when it is the last entry
+   * of `block`, else into a new one there; `into` and `open` apply inside it.
+   */
+  device?: string;
 }
 
 /**
@@ -6135,7 +6190,7 @@ export function placeStep(
   flow: FlowFile,
   step: FlowStep,
   placement: StepPlacement
-): { flow: FlowFile; position: number[] } {
+): { flow: FlowFile; position: number[]; openedDevice: boolean } {
   const into = placement.into ?? [];
   const opens = placement.open?.[0];
   const listName = placement.block === "shutdown" ? "shutdown list" : "steps list";
@@ -6147,6 +6202,7 @@ export function placeStep(
       error_kind: "validation",
     });
   const position: number[] = [];
+  let openedDevice = false;
   const insert = (list: readonly FlowStep[], depth: number): FlowStep[] => {
     const last = list.at(-1);
     if (depth === into.length) {
@@ -6165,11 +6221,39 @@ export function placeStep(
     position.push(list.length);
     return [...list.slice(0, -1), { ...last, steps: insert(last.steps, depth + 1) }];
   };
+  const inDevice = (list: readonly FlowStep[]): FlowStep[] => {
+    const device = placement.device;
+    if (device === undefined) return insert(list, 0);
+    const last = list.at(-1);
+    if (last?.kind === "device" && last.device === device) {
+      position.push(list.length);
+      return [...list.slice(0, -1), { ...last, steps: insert(last.steps, 0) }];
+    }
+    position.push(list.length + 1);
+    openedDevice = true;
+    return [...list, { kind: "device", device, steps: insert([], 0) }];
+  };
   const next =
     placement.block === "shutdown"
-      ? { ...flow, shutdown: insert(flow.shutdown ?? [], 0) }
-      : { ...flow, steps: insert(flow.steps, 0) };
-  return { flow: next, position };
+      ? { ...flow, shutdown: inDevice(flow.shutdown ?? []) }
+      : { ...flow, steps: inDevice(flow.steps) };
+  return { flow: next, position, openedDevice };
+}
+
+/**
+ * The list a step placed in `block` for `device` follows: the steps of the
+ * `device:` block of that name when it is the last entry of `block`, else
+ * none, since the step opens a new one. Without `device`, `block` itself.
+ */
+export function placementList(
+  flow: FlowFile,
+  block: RecordedBlock,
+  device?: string
+): readonly FlowStep[] {
+  const list = block === "shutdown" ? (flow.shutdown ?? []) : flow.steps;
+  if (device === undefined) return list;
+  const last = list.at(-1);
+  return last?.kind === "device" && last.device === device ? last.steps : [];
 }
 
 /**
@@ -6188,16 +6272,16 @@ async function appendStep(
   filePath: string,
   step: FlowStep,
   placement: StepPlacement
-): Promise<{ updated: string; position: number[] }> {
+): Promise<{ updated: string; position: number[]; openedDevice: boolean }> {
   const content = await fs.readFile(filePath, "utf8");
-  const { flow, position } = placeStep(parseFlow(content), step, placement);
+  const { flow, position, openedDevice } = placeStep(parseFlow(content), step, placement);
   // Re-validate with the new step: a leading `launch` recorded into a
   // prerequisite-bearing recording must error here (nothing written), not
   // produce a file that fails to validate at replay.
   validateFlow(flow);
   const updated = serializeFlow(flow);
   await writeFlowFile(filePath, updated);
-  return { updated, position };
+  return { updated, position, openedDevice };
 }
 
 export function clientFileDirective(filePath: string, content: string): ClientFileDirective {
@@ -6303,8 +6387,15 @@ export async function appendStepToFlow(
   session: RecordingSession,
   step: FlowStep,
   block: RecordedBlock = "steps",
-  tag?: Pick<StepPlacement, "into" | "open">
-): Promise<{ savedTo: FlowSavedTo; stepCount: number; position: number[]; flow: FlowFile }> {
+  tag?: Pick<StepPlacement, "into" | "open" | "device">
+): Promise<{
+  savedTo: FlowSavedTo;
+  stepCount: number;
+  position: number[];
+  /** The step opened a new `device:` block. */
+  openedDevice: boolean;
+  flow: FlowFile;
+}> {
   const placement: StepPlacement = { block, ...tag };
   // The session's OWN key, not a fresh resolution of it: the lock this append
   // takes and the identity {@link assertSessionStillLive} checks must be the
@@ -6315,7 +6406,11 @@ export async function appendStepToFlow(
     assertSessionStillLive(session, step);
     session.lastTouchedSeq = touch();
     if (session.persist === "host") {
-      const { updated, position } = await appendStep(session.filePath, step, placement);
+      const { updated, position, openedDevice } = await appendStep(
+        session.filePath,
+        step,
+        placement
+      );
       session.flow = parseFlow(updated);
       // Count inside the lock, off the just-refreshed `session.flow`: a caller
       // reading `session.flow.steps.length` after this returns would be racing a
@@ -6325,6 +6420,7 @@ export async function appendStepToFlow(
         savedTo: session.filePath,
         stepCount: recordedCount(session.flow, block),
         position,
+        openedDevice,
         flow: session.flow,
       };
     }
@@ -6333,7 +6429,7 @@ export async function appendStepToFlow(
     // unrepresentable step, e.g. a tap with un-normalized coordinates)
     // rejects must leave it as it was, or it would poison every later append
     // and the finish itself.
-    const { flow, position } = placeStep(session.flow, step, placement);
+    const { flow, position, openedDevice } = placeStep(session.flow, step, placement);
     validateFlow(flow);
     const flowFile = serializeFlow(flow);
     session.flow = flow;
@@ -6341,6 +6437,7 @@ export async function appendStepToFlow(
       savedTo: clientFileDirective(session.filePath, flowFile),
       stepCount: recordedCount(flow, block),
       position,
+      openedDevice,
       flow,
     };
   });
@@ -6394,6 +6491,50 @@ export interface FragmentShutdownReport {
   ok: boolean;
   /** The step reports, each with `shutdown: true`, newest fragment first. */
   steps: object[];
+  /** Each kept block that did not run because another recording or session holds its device. */
+  notRun?: string[];
+}
+
+type DeferredShutdown = NonNullable<RecordingSession["deferredShutdown"]>[number];
+
+/** The device block of a multi-device recording that queued each kept fragment shutdown. */
+const deferredShutdownLane = new WeakMap<DeferredShutdown, RecordingLane>();
+
+/** Queues the `shutdown:` of a fragment that a step line ran on `lane`, when it has one. */
+export function keepDeferredShutdown(
+  session: RecordingSession,
+  run: DeferredShutdown,
+  lane?: RecordingDevice
+): void {
+  (session.deferredShutdown ??= []).push(run);
+  if (lane && session.lanes) deferredShutdownLane.set(run, lane as RecordingLane);
+}
+
+/**
+ * Why a kept fragment shutdown of a multi-device recording cannot run now,
+ * naming its device: the device's hold lapsed and another recording, or a
+ * session other than `callSession`, holds it. The take that restarted this one
+ * may hold it: its start runs the shutdown. Undefined when it can run.
+ */
+export async function deferredShutdownBlocked(
+  session: RecordingSession,
+  run: DeferredShutdown,
+  callSession: string | undefined
+): Promise<string | undefined> {
+  const lane = deferredShutdownLane.get(run);
+  if (!lane || lane.binding) return undefined;
+  const id = lane.runner.state.device.id;
+  const held = recordingHolding(id);
+  // By the file and not the name: another project can record under the same name.
+  const restarted = held && recordings.get(session.key);
+  if (restarted && recordingDevices(restarted).some((d) => d.binding === held)) return undefined;
+  const by =
+    held !== undefined
+      ? `the live recording "${held.name}"${held.name === session.name ? " of another project" : ""}`
+      : (await deviceClaims.ownerOf(claimKey(id), callSession)) === "another session"
+        ? "another session"
+        : undefined;
+  return by && `${lane.name} (${id}), which ${by} holds`;
 }
 
 /**
@@ -6413,12 +6554,24 @@ export async function runDeferredShutdown(
   if (!queued?.length) return undefined;
   // Taken before the first await, so a concurrent call cannot run it twice.
   delete session.deferredShutdown;
+  // Nothing runs on a device another recording or session took after its hold lapsed.
+  const blocked = new Map<DeferredShutdown, string>();
+  for (const run of queued) {
+    const why = await deferredShutdownBlocked(session, run, ctx?.session);
+    if (why) blocked.set(run, why);
+  }
   const ranAgainst = recordingOutput(session, "shutdown");
   const output = { doc: structuredClone(ranAgainst) };
   const steps: object[] = [];
   const kept: typeof queued = [];
   let thrown: { error: unknown } | undefined;
+  const notRun: string[] = [];
   for (const run of [...queued].reverse()) {
+    const why = blocked.get(run);
+    if (why) {
+      notRun.push(why);
+      continue;
+    }
     if (!ctx?.signal?.aborted) {
       try {
         await run(ctx, output, steps);
@@ -6432,12 +6585,12 @@ export async function runDeferredShutdown(
   if (kept.length > 0) session.deferredShutdown = [...kept, ...(session.deferredShutdown ?? [])];
   keepRecordingOutput(session, "shutdown", output.doc, ranAgainst);
   if (thrown) throw thrown.error;
-  if (steps.length === 0) return undefined;
+  if (steps.length === 0 && notRun.length === 0) return undefined;
   const failed = steps.some((s) => {
     const status = (s as { status?: unknown }).status;
     return status === "fail" || status === "error";
   });
-  return { ok: !failed, steps };
+  return { ok: !failed, steps, ...(notRun.length > 0 && { notRun }) };
 }
 
 /** The sentence a recording call's message or error gives a {@link FragmentShutdownReport}. */
@@ -6447,6 +6600,14 @@ export function fragmentShutdownNote(report: FragmentShutdownReport): string {
     report.steps.filter((s) => statuses.includes((s as { status?: string }).status ?? "")).length;
   const failed = count("fail", "error");
   const skipped = count("skip");
+  const notRun = (report.notRun ?? [])
+    .map(
+      (why) =>
+        ` It did not run the kept shutdown: of a fragment on ${why}: undo what the fragment ` +
+        `changed there with direct tool calls once it is free.`
+    )
+    .join("");
+  if (total === 0) return notRun.trimStart();
   return (
     `Separately, the recording ran the kept shutdown: of the fragments recorded as run: ` +
     `steps, as a replay does before the shutdown steps (${total} ${total === 1 ? "step" : "steps"}` +
@@ -6454,7 +6615,8 @@ export function fragmentShutdownNote(report: FragmentShutdownReport): string {
     (skipped === 0
       ? ""
       : `, ${skipped} skipped as cancelled, which a later shutdown call or the finish runs again`) +
-    `).`
+    `).` +
+    notRun
   );
 }
 
@@ -6507,7 +6669,15 @@ export function deferredShutdownFirst<
   };
 }
 
-/** How many steps `block` of a flow holds. */
+/** How many steps `block` of a flow holds ({@link countSteps}). */
 export function recordedCount(flow: FlowFile, block: RecordedBlock): number {
-  return block === "shutdown" ? (flow.shutdown?.length ?? 0) : flow.steps.length;
+  return countSteps(block === "shutdown" ? (flow.shutdown ?? []) : flow.steps);
+}
+
+/**
+ * The steps of a list: its entries, with the steps of each `device:` block
+ * counted one by one. A `when:` block counts as one step.
+ */
+export function countSteps(list: readonly FlowStep[]): number {
+  return list.reduce((n, step) => n + (step.kind === "device" ? step.steps.length : 1), 0);
 }

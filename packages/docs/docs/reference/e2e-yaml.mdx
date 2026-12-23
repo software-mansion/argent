@@ -56,7 +56,7 @@ The example shows only the main steps. To replay it twice, add the [`shutdown` b
 
 ## Stop recording and replay
 
-After recording cleanup, ask your agent to finish the recording. `e2e-finish-recording` runs pending fragment cleanup and releases the device. Argent refuses to replay an open recording.
+After recording cleanup, ask your agent to finish the recording. `e2e-finish-recording` runs pending fragment cleanup and releases the devices of the recording. Argent refuses to replay an open recording.
 
 Review the [snapshot baseline](#snapshots), then ask for a replay or [run the E2E test from the CLI](#the-argent-e2e-command).
 
@@ -102,7 +102,7 @@ Argent filters eligible devices before selection. An incompatible target fails a
 
 A new recording replaces the entire file. To keep the restrictions, pass `requires` to `e2e-start-recording` again.
 
-A test that drives two or more devices declares the requirements of each device in [`devices`](#multi-device-e2e-tests) instead.
+A test that drives two or more devices declares the requirements of each device in [`devices`](#multi-device-e2e-tests) instead. A [multi-device recording](#record-a-multi-device-test) writes them.
 
 ### `executionPrerequisite`
 
@@ -216,30 +216,47 @@ Drive two or more devices from one test, for example two users of a chat app. Na
 ```yaml
 version: 3
 devices:
-  alice: { platform: ios, runtimeKind: mobile }
-  bob: { platform: android, runtimeKind: mobile }
+  DEVICE_A: { platform: ios, runtimeKind: mobile }
+  DEVICE_B: { platform: android, runtimeKind: mobile }
 steps:
-  - device: alice
+  - device: DEVICE_A
     steps:
       - launch: com.example.chat
-      - type: { into: { id: message }, text: Hello bob }
+      - type: { into: { id: message }, text: Hello }
       - tap: { text: Send }
-  - device: bob
+  - device: DEVICE_B
     steps:
       - launch: com.example.chat
-      - await: { visible: { text: Hello bob }, timeout: 10000 }
-  - device: alice
+      - await: { visible: { text: Hello }, timeout: 10000 }
+  - device: DEVICE_A
     steps:
       - await: { visible: { text: Read }, timeout: 10000 }
 ```
 
-Declare at least two names. A name starts with a letter and can contain letters, digits, `_`, and `-`. Each name takes the fields of [`requires`](#requires). An empty map (`{}`) accepts any device. The file needs `version: 3` and cannot also have a top-level `requires`. A `run` fragment cannot declare `devices`. Older versions of Argent refuse the file.
+Replace `DEVICE_A` and `DEVICE_B` with names that describe the role of each device in the test. Declare at least two names. A name starts with a letter and can contain letters, digits, `_`, and `-`. Each name takes the fields of [`requires`](#requires). An empty map (`{}`) accepts any device. The file needs `version: 3` and cannot also have a top-level `requires`. A `run` fragment cannot declare `devices`. Older versions of Argent refuse the file.
 
-Use `await` with a `timeout` on the device that waits for a change from another device. In the example, bob waits up to 10 seconds for the message from alice.
+Use `await` with a `timeout` on the device that waits for a change from another device. In the example, `DEVICE_B` waits up to 10 seconds for the message from `DEVICE_A`.
+
+<a id="record-a-multi-device-test" />
+
+#### Record a multi-device test
+
+Pass `device_map` to `e2e-start-recording` instead of `udid`. The map gives each name a device ID (for example, `{ DEVICE_A: <UDID>, DEVICE_B: <SERIAL> }`). The map needs two or more different devices.
+
+Argent writes `devices` with the platform and the runtime kind of each device when it can find them, so a recording with `device_map` does not take `requires`. Argent writes no platform for a HarmonyOS device and no runtime kind for a Mac app. The recording holds every device until `e2e-finish-recording` releases them or until 30 minutes pass with no recording call. The next call with a `udid`, or the next `shutdown: true` call, takes back each device that no other recording or session took meanwhile. While another one holds a device that a recorded `run:` fragment’s `shutdown:` still has to run on, a `shutdown: true` call fails without running anything, and `e2e-finish-recording` skips that cleanup and says so.
+
+Send each step to `e2e-add-step` with the `udid` of the device that the step acts on. Argent writes the `device` blocks:
+
+- When the last entry of the test is the block of the step's device, the step goes into that block.
+- Any other step starts a new block. A step after an echo or a script outside the blocks also starts a new block.
+- `e2e-add-echo` and `e2e-add-script` with a `udid` save the step in the block of that device. Without a `udid`, Argent saves the step outside the blocks.
+- The [`when` argument](#record-optional-steps) works inside a block. On `e2e-add-echo` and `e2e-add-script`, it needs a `udid`. Argent refuses a `platform` guard for a platform that `devices` does not give the device.
+
+Argent refuses a step for a device that is not in the map and a step that contains a `device` block. Each answer names the block of the step (for example, `Recorded step 2 of device block 3 (DEVICE_B).`).
 
 <a id="snapshots-on-two-devices" />
 
-Baselines do not include the device. Two devices with the same platform and capture size would share a snapshot name. Argent fails the second capture of that name in a run and compares nothing. Give each device its own snapshot names, for example `alice-inbox` and `bob-inbox`.
+Baselines do not include the device. Two devices with the same platform and capture size would share a snapshot name. Argent fails the second capture of that name in a run or a recording and compares nothing. Give each device its own snapshot names (for example, `DEVICE_A-inbox` and `DEVICE_B-inbox`).
 
 <a id="bind-the-names-to-devices" />
 
@@ -248,10 +265,10 @@ Baselines do not include the device. Two devices with the same platform and capt
 The file holds no device IDs. Bind each name when you run the test, so that you know which device plays which part.
 
 ```bash
-argent e2e run chat --device alice=<UDID> --device bob=<SERIAL>
+argent e2e run chat --device DEVICE_A=<UDID> --device DEVICE_B=<SERIAL>
 ```
 
-`e2e-execute` takes the same binding as `device_map: { alice: <UDID>, bob: <SERIAL> }`. Argent picks a device for each name that you do not bind:
+`e2e-execute` takes the same binding as `device_map: { DEVICE_A: <UDID>, DEVICE_B: <SERIAL> }`. Argent picks a device for each name that you do not bind:
 
 - If the first block of the name starts with a Chromium `launch`, Argent starts that app for the name. A Mac `launch` gives the name that Mac app.
 - Otherwise, Argent picks a booted device that satisfies the requirements of the name and that no other name has. It binds the names in the order of `devices`. It passes over devices that another session holds. If only such a device is left, a run with a session fails with `DEVICE_IN_USE`, and a run without one finds no device for the name. Argent never picks a physical iPhone.
@@ -263,7 +280,7 @@ In a directory run, `--device <name>=<id>` applies to each multi-device test tha
 
 #### Multi-device reports {#multi-device-report}
 
-The report of a multi-device test holds `devices`, which maps each name to its device ID. Each step of a block holds `device`, the name of its device. The plain output prints each block as a line such as `device alice (<UDID>)`, with the block's steps under it.
+The report of a multi-device test holds `devices`, which maps each name to its device ID. Each step of a block holds `device`, the name of its device. The plain output prints each block as a line such as `device DEVICE_A (<UDID>)`, with the block's steps under it.
 
 ## Selectors
 
@@ -735,7 +752,7 @@ Argent ignores the top 6% of full-screen snapshots except on Mac apps. For a Mac
 - snapshot: { name: price-card, cropOn: { id: price-card }, maxMismatch: 0.2 }
 ```
 
-- **Recording.** When Argent saves the step, it writes or replaces the baseline. A later snapshot with the same name and crop in that recording compares against the first image.
+- **Recording.** When Argent saves the step, it writes or replaces the baseline. A later snapshot with the same name and crop in that recording compares against the first image. In a multi-device recording, Argent refuses a name that [another device with the same platform and capture size used](#record-a-multi-device-test).
 - **Replay.** A missing baseline, a changed crop size, or a mismatch above `maxMismatch` fails the step. The limit is a percentage from 0 to 100. The default is 0.5%.
 - **Updates.** On a known good screen, run `argent e2e run team-favorite --update-baselines` or call `e2e-execute` with `updateBaselines: true`. Review the images, then replay without the option to verify them.
 
@@ -786,20 +803,20 @@ Pass the same `when` argument to consecutive `e2e-add-step`, `e2e-add-echo`, or 
 
 Argent checks the guard only when it opens the block. The second step joins the same block even after the tip disappears. Omit `when` to leave the block.
 
-If the initial condition is false, Argent saves nothing. Restore the state and record again. A guard for a different platform is the exception. Argent saves those steps without running them and reports them in `notRun` at finish.
+If the initial condition is false, Argent saves nothing. Restore the state and record again. A guard for a different platform is the exception. Argent saves those steps without running them and reports them in `notRun` at finish. In a multi-device recording, Argent refuses a guard for a platform that [`devices`](#multi-device-e2e-tests) does not give the device.
 
 ##### Nested blocks
 
-Pass guards from the outermost to the innermost, for example `"when": ["platform: ios", "visible: { text: Allow }"]`. Argent checks only new guards. Shorten the list to leave inner blocks. The maximum depth is 20.
+Pass guards from the outermost to the innermost, for example `"when": ["platform: ios", "visible: { text: Allow }"]`. Argent checks only new guards. Shorten the list to leave inner blocks. The maximum depth is 20, or 19 inside a `device` block.
 
 ### `device`
 
 Run a block of steps on a device that [`devices`](#multi-device-e2e-tests) names. Each step in the block acts on that device. A `platform` guard in a `when` block tests it, and a `run` fragment and its cleanup run on it. A `tool` step gets it as its device argument. A `script` step gets it in the `ARGENT_DEVICE_*` variables.
 
 ```yaml
-- device: bob
+- device: DEVICE_B
   steps:
-    - await: { visible: { text: Hello bob }, timeout: 10000 }
+    - await: { visible: { text: Hello }, timeout: 10000 }
 ```
 
 Put device blocks only at the top level of `steps` or `shutdown`. A device block can contain a `when` block, but a `when` block cannot contain a device block. Each step that acts on a device must be in a block. `echo`, `wait`, `script`, output checks, and tools that take no device can stay outside.
@@ -897,7 +914,7 @@ Argent copies test variables into `process.env`, except secrets, host variables 
       USER_NAME: "{{var:USER_NAME ?? guest}}"
 ```
 
-For device-dependent scripts, pass the recording device as `udid` to `e2e-add-script`. Starting a recording requires a device even for a script-only test. On replay, a script-only test can run without a device. Argent supplies the following defaults only when the script has a device.
+For device-dependent scripts, pass the recording device as `udid` to `e2e-add-script`. In a multi-device recording, Argent also saves the script in the block of that device. Starting a recording requires a device even for a script-only test. On replay, a script-only test can run without a device. Argent supplies the following defaults only when the script has a device.
 
 | Variable                 | Value                                                                     |
 | ------------------------ | ------------------------------------------------------------------------- |
