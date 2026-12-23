@@ -22,6 +22,8 @@
     "@argent/registry": "file:../registry",
     "@argent/telemetry": "file:../telemetry",
     "@argent/update-core": "file:../update-core",
+    "@aws-sdk/client-device-farm": "^3.1187.0",
+    "@aws-sdk/credential-provider-node": "^3.972.100",
     "@fails-components/webtransport": "^1.6.8",
     "@fails-components/webtransport-transport-http3-quiche": "^1.6.8",
     "@moq/net": "^0.3.5",

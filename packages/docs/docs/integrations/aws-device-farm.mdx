@@ -1,0 +1,64 @@
+---
+sidebar_position: 2
+sidebar_label: AWS Device Farm
+title: Drive real devices on AWS Device Farm with Argent
+description: Connect Argent to AWS Device Farm. The agent then reads the screen, taps, types, and runs e2e tests on real Android phones and iPhones of Device Farm.
+sidebar_custom_props:
+  icon: smartphone
+---
+
+# AWS Device Farm
+
+Argent drives the real Android phones and iPhones of [AWS Device Farm](https://aws.amazon.com/device-farm/) in your Device Farm project.
+
+## Prerequisites
+
+- An AWS account with a Device Farm project in the `us-west-2` Region.
+- AWS credentials that can call `ListDevices`, `CreateUpload`, `GetUpload`, `CreateRemoteAccessSession`, `GetRemoteAccessSession`, and `StopRemoteAccessSession` of Device Farm.
+
+## Connect Argent to Device Farm
+
+Give Argent the ARN of your project:
+
+```bash
+argent config set awsDeviceFarm.projectArn arn:aws:devicefarm:us-west-2:111122223333:project:EXAMPLE
+```
+
+Argent finds AWS credentials as the AWS CLI does. Set one of these in the environment of the tool-server:
+
+- `AWS_PROFILE`: a profile in `~/.aws/config` or `~/.aws/credentials`. Profiles with access keys, IAM Identity Center, `credential_process`, or a role work. For IAM Identity Center, run `aws sso login` first.
+- `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, and `AWS_SESSION_TOKEN` for temporary keys.
+
+For an MCP client, put the variable in the `env` of the Argent server entry. After you change a variable, run `argent server stop`. The next call starts a tool-server that has the change. See [Configuration](/docs/reference/configuration#available-keys).
+
+## Open a device
+
+Ask the agent to open a device on AWS Device Farm, for example with these capabilities:
+
+```json
+{
+  "platformName": "Android",
+  "appium:automationName": "UiAutomator2",
+  "appium:deviceName": "Google Pixel 8"
+}
+```
+
+`appium:deviceName` is the device name that Device Farm shows. Add `appium:platformVersion` to choose the version of the system. For an iPhone, use `"platformName": "iOS"` and `"appium:automationName": "XCUITest"`. Argent opens physical devices only.
+
+Device Farm can take several minutes to prepare the device. If your MCP client stops a tool call after a time limit, set the limit to 15 minutes. In Claude Code, set `MCP_TOOL_TIMEOUT=900000`.
+
+## Use your app
+
+Set `appium:app` to the absolute path of an `.apk` file, or of an `.ipa` file built for real iPhones, on your computer. Argent uploads it to your project, and Device Farm installs it on the device.
+
+## Limits
+
+The agent uses the same tools as on an [Appium server](/docs/integrations/appium#what-the-agent-can-do), with the same limits.
+
+Device Farm ends each session after 150 minutes. The agent must then open a device again.
+
+## Release the device
+
+Ask the agent to release the device, or stop the tool-server. Device Farm counts device minutes until then.
+
+If nobody releases the device, Device Farm ends the session about 20 minutes after the last tool call. After a crash of the tool-server, it ends the session after 5 minutes. If `release-device` reports a failure, run the command that the message shows.

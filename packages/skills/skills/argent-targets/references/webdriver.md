@@ -5,7 +5,7 @@ A `platform: "webdriver"` entry is an Appium server (`kind: "hub"`, udid `webdri
 ## Opening and releasing
 
 - `boot-device` with the hub udid opens a session. Pass `capabilities` (`platformName` `Android` or `iOS` is required) when the configured ones do not pick the device the user wants. Drive the returned `webdriver-...` udid.
-- An iOS session can take a minute to open: do not retry it.
+- An iOS session can take a minute to open, and a `webdriver:devicefarm` session several minutes: do not retry it.
 - Call `release-device` when done. An open session holds the device on the server, and on a cloud it costs the user minutes.
 - When a tool says no session is open, open one again with `boot-device`: it can be another device, and the app starts over.
 
