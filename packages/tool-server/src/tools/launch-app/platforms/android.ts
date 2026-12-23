@@ -232,9 +232,12 @@ export async function assertNoAndroidUrlChooser(
 /**
  * query-activities output for the `VIEW` intent {@link startAndroidAppWithUrl}
  * sends, or "" when it fails. Not `--brief`, which leaves out whether an
- * activity is exported and the permission it needs.
+ * activity is exported and the permission it needs. Also "" for a `content:`
+ * URL: `am start` matches the MIME type its provider reports, and
+ * query-activities does not.
  */
-function queryUrlActivities(udid: string, bundleId: string, url: string): Promise<string> {
+async function queryUrlActivities(udid: string, bundleId: string, url: string): Promise<string> {
+  if (url.startsWith("content:")) return "";
   return adbShell(udid, `cmd package query-activities ${viewIntent(url, bundleId)}; true`, {
     timeoutMs: 10_000,
   }).catch(() => "");
@@ -252,9 +255,10 @@ function viewIntent(url: string, bundleId: string): string {
  *
  * It names the resolver also when the shell can start only one of them: the
  * resolver leaves out an activity that is not exported or needs a permission
- * the caller lacks, and opens a single remaining one without asking. So
- * resolve-activity runs only when `queryOut`, the query-activities output,
- * lists two or more activities that any caller can start.
+ * the caller lacks, then each one with a lower priority than the first, and
+ * opens a single remaining one without asking. So resolve-activity runs only
+ * when `queryOut`, the query-activities output (highest priority first), lists
+ * two or more such activities.
  *
  * `am start` resolves with MATCH_DEFAULT_ONLY (65536). An activity that takes
  * the link but lacks category DEFAULT would otherwise join the set, and Android
@@ -277,7 +281,9 @@ async function wouldShowChooser(
         /\bexported=true\b/.test(activity) &&
         !/\bpermission=/.test(activity)
     );
-  if (startable.length < 2) return false;
+  const priority = (activity: string) => /\bpriority=(-?\d+)/.exec(activity)?.[1];
+  const first = startable.filter((activity) => priority(activity) === priority(startable[0]!));
+  if (first.length < 2) return false;
   const defaultOnly = /\bisDefault=false\b/.test(queryOut) ? "--query-flags 65536 " : "";
   const resolved = await adbShell(
     udid,

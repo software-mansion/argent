@@ -293,7 +293,7 @@ Argent sends a `VIEW` intent to the specified package. If the link fails, check 
 
 If several activities match and Android would ask the user to choose one, the tool fails before it sends the link. `restart-app` does not stop the app. To send the link to one of the activities, call `launch-app` or `restart-app` with `activity`.
 
-On Android 9 and earlier, Argent cannot always predict the chooser. Android then shows it and the tool fails. In this case, `restart-app` has already stopped the app. Press Back to close the chooser, then send the link with `activity`.
+Argent cannot always predict the chooser, for example on Android 9 and earlier or for a `content://` link. Android then shows it and the tool fails. In this case, `restart-app` has already stopped the app. Press Back to close the chooser, then send the link with `activity`.
 
 If the link started a task with a standard-mode activity, Android can bring that task forward without sending the link again.
 

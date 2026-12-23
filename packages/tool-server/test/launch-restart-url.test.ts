@@ -1158,9 +1158,9 @@ describe("url on Android, an app with two activities that take the link", () => 
   const match = (
     index: number,
     activity: string,
-    { isDefault = true, exported = true, permission = "" } = {}
+    { isDefault = true, exported = true, permission = "", priority = 0 } = {}
   ) =>
-    `  Activity #${index}:\n    priority=0 preferredOrder=0 match=0x208000 specificIndex=-1 isDefault=${isDefault}\n` +
+    `  Activity #${index}:\n    priority=${priority} preferredOrder=0 match=0x208000 specificIndex=-1 isDefault=${isDefault}\n` +
     `    ActivityInfo:\n      name=${BUNDLE_ID}${activity}\n      packageName=${BUNDLE_ID}\n` +
     `      enabled=true exported=${exported} directBootAware=false\n` +
     (permission && `      permission=${permission}\n`) +
@@ -1234,6 +1234,12 @@ describe("url on Android, an app with two activities that take the link", () => 
       `2 activities found:\n${match(0, ".DualA")}${match(1, ".Guarded", { permission: "dev.example.SIGNATURE" })}`,
       RESOLVER,
     ],
+    [
+      "the only other one that is exported has a lower priority",
+      `3 activities found:\n${match(0, ".Internal", { exported: false })}${match(1, ".DualA")}` +
+        match(2, ".DualB", { priority: -1 }),
+      RESOLVER,
+    ],
     ["Android's answer cannot be read", TWO, ""],
   ])("restart-app stops and starts the app when %s", async (_case, query, resolved) => {
     android(query, resolved);
@@ -1259,6 +1265,26 @@ describe("url on Android, an app with two activities that take the link", () => 
       expect(adb.calls.at(-1)).toMatch(/^am start -W/);
     }
   );
+
+  it("restart-app leaves a content: link to am start, which also matches its MIME type", async () => {
+    adb.reply = (cmd) =>
+      cmd.startsWith("cmd package query-activities")
+        ? TWO
+        : cmd.startsWith("cmd package resolve-activity")
+          ? RESOLVER
+          : "Status: ok\n";
+    const tool = createRestartAppTool(makeRegistry());
+
+    await tool.execute!(
+      {},
+      { udid: EMULATOR, bundleId: BUNDLE_ID, url: "content://dev.example.files/1" }
+    );
+
+    expect(adb.calls.map((cmd) => cmd.split(" ").slice(0, 2).join(" "))).toEqual([
+      "am force-stop",
+      "am start",
+    ]);
+  });
 
   it("restart-app keeps an Always choice that a third activity without category DEFAULT would drop", async () => {
     // The user picked DualA with "Always" among the two activities `am start`
