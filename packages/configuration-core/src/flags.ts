@@ -80,6 +80,11 @@ export const FLAG_REGISTRY: readonly FlagDefinition[] = [
       "HarmonyOS support: list, boot and drive HarmonyOS phones and DevEco Studio emulators over `hdc`. Off by default while the platform is experimental.",
   },
   {
+    name: "model-checking",
+    description:
+      "The `argent model` command and the argent-model-check skill: check a TLA+ model of an app flow and replay what it finds on a device. Off by default while the feature is experimental.",
+  },
+  {
     name: "forward-secrets",
     description:
       "Over `argent link` or ARGENT_TOOLS_URL, resolve each `{{secret:NAME}}` a call names on this machine and send the value with the call, so a remote tool-server can type a secret it does not hold. The linked tool-server then receives every secret of this machine that a call names, so link only one you trust with all of them. Values go only over https:// with the certificate checked, or to a loopback address. Off by default.",

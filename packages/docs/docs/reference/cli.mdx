@@ -24,6 +24,7 @@ sidebar_custom_props:
 | [`argent run`](#argent-run)             | Call a tool by name                                                                               |
 | [`argent e2e`](#argent-e2e)             | Run, list, or check E2E tests                                                                     |
 | `argent flow`                           | Alias for `e2e`                                                                                   |
+| [`argent model`](#argent-model)         | Check a TLA+ model of an app flow, and replay what it finds (experimental)                        |
 | [`argent server`](#argent-server)       | Start, inspect, and stop the shared tool-server: `start` / `status` / `usage` / `stop` / `logs`   |
 | [`argent lens`](#argent-lens)           | Open Argent Lens bound to a new coding-agent session (macOS)                                      |
 | [`argent link`](#argent-link)           | Send client requests to a remote tool-server                                                      |
@@ -168,6 +169,42 @@ argent run describe --udid <OTHER_UDID>
 | `check <name \| path.yaml>`      | Check an E2E test without a device and without running a step              |
 
 See the [E2E reference](/docs/reference/e2e-yaml#the-argent-e2e-command) for command options, suites, and reports.
+
+## `argent model`
+
+`argent model` checks a TLA+ model of an app flow and compares it with the app. See [Model checking](/docs/features/model-checking) for the workflow. The command is experimental. Run `argent enable model-checking` first.
+
+| Subcommand                              | Description                                                                                                                                           |
+| --------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `check <Model.tla>`                     | Check the rules that a `.cfg` file names. If a rule breaks, print the steps that break it                                                             |
+| `replay <trace.json>`                   | Do the steps in the app through an E2E test, and record what the app did. The trace must be in a folder inside the folder of the model                |
+| `validate <Trace.tla> <recording.json>` | Check whether the model allows what the app did. The `.tla` file describes how the model follows a recording, and needs a `.cfg` file with its name   |
+| `report [<folder>]`                     | Write one HTML page with each bug, a chart of how the model breaks the rule, and the screenshots of the replay. Default folder: the current directory |
+
+| Option                | Subcommand | Description                                                                                                                                         |
+| --------------------- | ---------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--config <file>`     | `check`    | The TLC configuration file. Default: the `.cfg` file with the name of the model                                                                     |
+| `--save-trace <file>` | `check`    | Save the steps that break a rule as JSON, for `replay`                                                                                              |
+| `--device <id>`       | `replay`   | The device to use                                                                                                                                   |
+| `--mapping <file>`    | `replay`   | The JavaScript module that maps the actions of the model to E2E test steps. Default: the file in the folder of the model that ends in `.argent.mjs` |
+| `--no-run`            | `replay`   | Write the E2E test and do not run it                                                                                                                |
+| `--rule <name>`       | `validate` | Also check whether the app broke this rule                                                                                                          |
+| `--output <file>`     | `report`   | The file to write. Default: `out/report.html` in the folder of the model                                                                            |
+
+`replay` and `validate` write their files to `out/<name>/` in the folder of the model, and replace the files of the previous run. Git ignores `out/`.
+
+`report` reads the words of the page from `report.mjs` in the folder of the model, and the recordings and screenshots from `evidence/<name>/`. It validates each recording again. It exits with code `0` if every bug is confirmed, with `1` if a bug is not confirmed, and with `2` if it cannot write the page.
+
+| Exit code | `check`                    | `replay`                            | `validate`                                                   |
+| --------- | -------------------------- | ----------------------------------- | ------------------------------------------------------------ |
+| `0`       | Every rule holds           | The app did what the model predicts | The model allows what the app did, and the app kept the rule |
+| `1`       | A rule breaks              | The app did something else          | The model does not allow what the app did                    |
+| `2`       | TLC cannot check the model | The replay stopped before its end   | The recording gives no verdict                               |
+| `3`       | Not used                   | Not used                            | The app broke the rule                                       |
+
+An incorrect option also gives exit code `2`.
+
+`check`, `validate`, and `report` need Java 11 or later. Argent uses the Java in `JAVA_HOME`, or `java` from `PATH`. The first run downloads TLC 1.8.0 (4.5 MB) from GitHub to `<argent-home>/tlc/`. Argent checks the checksum of the file before each run.
 
 ## `argent server`
 

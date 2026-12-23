@@ -5,9 +5,10 @@ import { z } from "zod";
 import { FAILURE_CODES, FailureError, type ToolDefinition } from "@argent/registry";
 import { InvalidToolInputError, isFlagOffered } from "../../utils/capability";
 
-/** Skills whose tools are gated behind a feature flag (and macOS for Lens). */
+/** Skills whose tools or commands are gated behind a feature flag (and macOS for Lens). */
 const SKILL_FEATURE_GATES: Readonly<Record<string, () => boolean>> = {
   "argent-lens": () => process.platform === "darwin" && isFlagOffered("argent-lens"),
+  "argent-model-check": () => isFlagOffered("model-checking"),
 };
 
 /**

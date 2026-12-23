@@ -1,0 +1,54 @@
+---
+sidebar_position: 11
+sidebar_label: Model checking
+title: Find timing bugs in an app flow with model checking
+description: Your agent describes an app flow as a small TLA+ model, finds the orders of events that break a rule, and replays them on a device to confirm the bug.
+sidebar_custom_props:
+  icon: workflow
+---
+
+# Model checking
+
+Some bugs occur only when events happen in an unusual order. For example, the user signs out while the app still waits for a server response. A normal test checks one order of events. A model checker checks all of them.
+
+Your agent describes one flow of your app as a small model in [TLA+](https://lamport.azurewebsites.net/tla/tla.html), a language for models of systems. TLC, the TLA+ checker, then looks for an order of events that breaks a rule. Argent replays that order in the real app.
+
+:::note
+Model checking is experimental. The feature is behind the `model-checking` flag. See [Enable model checking](#enable-model-checking).
+:::
+
+## How a check works
+
+1. You ask the agent to check a flow (for example, “model-check the checkout flow”).
+2. The agent reads the code of the flow. It writes the rules and its assumptions as text in `.argent/models/<flow>/rules.md`.
+3. The agent writes the model. TLC checks each rule against every order of events that the model allows.
+4. If a rule breaks, TLC returns the shortest order of events that breaks it. The agent replays that order on a device.
+5. Argent compares what the app did with the model. The bug is confirmed only if the app showed it.
+6. Argent writes a report as one HTML page. For each bug, the page shows a chart of the steps in the model and the screenshots of the same steps in the app.
+
+The agent does not wait for your approval of the rules. To correct a rule or to add one, edit `rules.md` or tell the agent its ID (for example, “R2 is wrong”).
+
+## Flows that fit
+
+Model checking helps with work that can stop, repeat, or overlap (for example, sign-in, checkout, sync, or uploads). For layout, text, or a flow with one path, use an [Argent E2E](/docs/features/e2e) test.
+
+## What a result means
+
+- **A broken rule is a prediction.** The model describes the code, but it does not run the code. The model can be wrong. The replay shows whether the app has the bug.
+- **A rule that holds is not a proof about the app.** It holds in the model, for the small number of users, requests, or items that the model has.
+- **A change in the code does not change the model.** Ask the agent to update the model after you change the flow.
+
+## Limits
+
+- TLC needs Java 11 or later.
+- Many replays need a slow network. Argent can slow the network on iOS simulators, Android emulators, and Chromium, not on physical devices.
+- A replay does real actions in the app. Use a test server and test accounts.
+
+## Enable model checking
+
+```bash
+argent enable model-checking                    # global
+argent enable model-checking --scope project    # this project only
+```
+
+The first check downloads TLC. See [`argent model`](/docs/reference/cli#argent-model) for the commands that the agent uses.

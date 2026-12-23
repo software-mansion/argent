@@ -62,6 +62,7 @@ Commands:
   tools       List tools exposed by the tool-server
   run         Invoke a tool by name (use \`argent run <tool> --help\` for flags)
   e2e         Run an e2e test by name or YAML path (use \`argent e2e --help\` for options)
+  model       Check a TLA+ model of an app flow and replay what it finds (experimental)
   server      Manage the shared tool-server (start / status / usage / stop / logs)
   lens        Open Argent Lens bound to a fresh coding-agent session (macOS)
   link        Route client requests to a remote tool-server
@@ -184,6 +185,8 @@ async function main(): Promise<void> {
     case "e2e":
     case "flow":
       return (await loadCli()).e2e(rest, { paths: BUNDLED_RUNTIME_PATHS });
+    case "model":
+      return (await loadCli()).model(rest, { paths: BUNDLED_RUNTIME_PATHS });
     case "server":
       return (await loadCli()).server(rest, { paths: BUNDLED_RUNTIME_PATHS });
     case "lens":

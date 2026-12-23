@@ -255,6 +255,7 @@ describe("get-skill tool", () => {
 describe("bundled skills stay in sync with registered MCP tools", () => {
   afterEach(() => {
     unsetFlag("argent-lens", "global");
+    unsetFlag("model-checking", "global");
   });
 
   it("serves every linked markdown target and names no retired, hidden, or unknown MCP tools", async () => {
@@ -302,6 +303,8 @@ describe("bundled skills stay in sync with registered MCP tools", () => {
             if (process.platform !== "darwin") continue;
             setFlag("argent-lens", true, "global");
           }
+          const needsModel = skillName === "argent-model-check";
+          if (needsModel) setFlag("model-checking", true, "global");
           try {
             const loaded = await getSkillTool.execute({}, { name: skillName, reference: target });
             expect(
@@ -313,6 +316,7 @@ describe("bundled skills stay in sync with registered MCP tools", () => {
             }
           } finally {
             if (needsLens) unsetFlag("argent-lens", "global");
+            if (needsModel) unsetFlag("model-checking", "global");
           }
         }
 
