@@ -3,6 +3,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { Registry } from "@argent/registry";
+import { recordedRequirements } from "../../src/tools/flows/flow-device";
 import { createRunFlowTool, type FlowRunResult } from "../../src/tools/flows/flow-run";
 import { useAutoAdvancingClock } from "../helpers/auto-clock";
 
@@ -82,4 +83,10 @@ it("refuses a test that requires the other system", async () => {
   await expect(run("version: 3\nrequires: { platform: ios }")).rejects.toThrow(
     /excludes device webdriver-appium-abc123/
   );
+});
+
+it("records a WebDriver Android device as android in a multi-device test", async () => {
+  await expect(
+    recordedRequirements({ id: DEVICE, platform: "webdriver", kind: "emulator" })
+  ).resolves.toEqual({ platform: ["android"], runtimeKind: "mobile" });
 });

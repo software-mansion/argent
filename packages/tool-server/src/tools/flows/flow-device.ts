@@ -236,7 +236,7 @@ async function probeRuntimeKind(device: DeviceInfo): Promise<FlowRuntimeKind | u
  * platform no file can name (HarmonyOS) is left out.
  */
 export async function recordedRequirements(device: DeviceInfo): Promise<FlowRequires> {
-  const platform = authoringPlatform(device.platform);
+  const platform = authoringPlatformOf(device);
   const named = (LAUNCH_PLATFORMS as readonly string[]).includes(platform);
   const runtimeKind = device.platform === "macos" ? undefined : await probeRuntimeKind(device);
   return {
