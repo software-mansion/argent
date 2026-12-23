@@ -61,13 +61,14 @@ Prefer explicit maps. All fields must match. A bare string (`tap: Save`) tries I
 - tap: { role: Switch, next: { text: Wi-Fi }, checked: false }
 - assert: { visible: { id: home-tab, selected: true } }
 - assert: { exists: { any: true, next: { id: heading } } }
+- tap: { text: Berlin Hauptbahnhof, index: 1 }
 ```
 
 `equals` matches the whole label or value, ignores case, and accepts vars. `Follow` excludes `Following`. A `matches` regex preserves case and whitespace and rejects vars.
 
 `within` finds a control inside a frame. `has` finds a frame containing a match. `after` matches followers in reading order. `next` picks the nearest matching follower, possibly in a later row. Use `within` to require the same row. Nest up to six scope keys per selector. Pair `any: true` with `within`, `after`, or `next`. Put `checked`, `selected`, or `disabled` inside the selector with a target. `checked: false` requires an explicitly unchecked control.
 
-Narrow ambiguous actions when recording. Replay ranks matches and can choose a different control. `visible` and `exists` accept any qualifying match. `hidden` requires no visible match. A `text` check reads the first visible match in reading order.
+Narrow ambiguous actions when recording. Replay ranks matches and can choose a different control. A refused action lists its matches from 0. If no ID, text, or scope tells them apart, add `index: <number>` to the map selector. `index` counts on-screen matches in reading order, one per place (a row and the label inside it count once), so it shifts after a scroll or a data change. A scroll stops at a different place from run to run, so after one, count from a unique element: `{ text: Value, after: { text: Section D }, index: 2 }`. It counts what is on screen now, so wait for the list to finish loading before using it. It can't go in a scope or a `scroll-to` target. On an action that matches one element, the recorder drops it with a warning. If the refusal lists a covered or hidden match inside the element the action would press, `index` can't help: use a scope or a role, or first `await` the covered match with a selector that doesn't match the larger element. Without `index`, `visible` and `exists` accept any qualifying match, `hidden` requires no visible match, and a `text` check reads the first visible match in reading order. With `index`, a check judges only the match at that position.
 
 The runner tree can include controls missing from `describe`. A covered control can satisfy `exists` and `hidden` together. On a cut tree, prove navigation with a visible destination control. Reduce what's on screen and repeat absence checks on a complete tree. Prefer IDs or full labels for targets and scopes.
 
@@ -116,7 +117,7 @@ Send one entry as a YAML string in `e2e-add-step.step`. The leading dash is opti
 - scroll-to: { target: { id: end }, from: { x: 0.5, y: 0.75 } }
 ```
 
-Specify exactly one of `direction`, `by` (signed screen fractions), or `to`. `momentum: false` suppresses the fling. `swipe` takes 150 to 10000 ms and settles the UI around the gesture. Use `tool: gesture-swipe` for shorter touch gestures or to bypass settling. On Chromium and Mac, swipes drag and two-finger gestures fail. Verify the resulting state, especially if a point gesture warns that the tree was unavailable.
+Specify exactly one of `direction`, `by` (signed screen fractions), or `to`. `momentum: false` suppresses the fling, so a list moves the same distance on each run. `swipe` takes 150 to 10000 ms and settles the UI around the gesture. Use `tool: gesture-swipe` for shorter touch gestures or to bypass settling. On Chromium and Mac, swipes drag and two-finger gestures fail. Verify the resulting state, especially if a point gesture warns that the tree was unavailable.
 
 ### Replace text in a field
 
@@ -171,6 +172,10 @@ Cleanup steps execute during recording. `system-settings` supports local iOS sim
 Locally, fragment cleanup recorded in the main list is typically deferred until the first shutdown action or finish. Over a link, it runs before the recorder call returns, so later recording steps cannot depend on state that cleanup undoes. Check the call's cleanup report. During replay, independent shutdown entries run even if an earlier cleanup entry fails. Cancellation can skip remaining cleanup. Inspect `shutdownFailed`.
 
 Over a link, use a current CLI or MCP adapter for file-backed `run:` and `snapshot:` steps. Prefer regular files under `project_root`. The actual destination of a symlink must be in an allowed location and have a supported extension. For declared `tool:` file arguments, use absolute paths to PNG, YAML, or supported audio files such as WAV and MP3.
+
+## Multi-device tests
+
+For one test that drives two or more devices with `devices:` and `device:` blocks, read [Multi-device tests](multi-device.md). It covers the file rules, recording, and binding devices for replay.
 
 ## Vars
 

@@ -43,6 +43,8 @@ import {
   parseWhenTag,
   placeTaggedStep,
   recordedNumber,
+  checkRecorderCall,
+  recorderDevice,
   savedSentence,
   whenTagSchema,
   type TaggedPlacement,
@@ -176,14 +178,14 @@ const zodSchema = z.object({
     .boolean()
     .optional()
     .describe(
-      "Save the script in the shutdown list. Pending fragment cleanup runs before the script. The script's output reaches only later shutdown steps. stepCount counts shutdown entries."
+      "Save the script in the shutdown list. Pending fragment cleanup runs before the script. The script's output reaches only later shutdown steps. stepCount counts shutdown steps."
     ),
   udid: z
     .string()
     .min(1)
     .optional()
     .describe(
-      "Recording device from `list-devices`, read by the script as ARGENT_DEVICE_ID/_PLATFORM/_KIND as on a replay. Omit for a test with no device."
+      "Recording device from `list-devices`, read by the script as ARGENT_DEVICE_ID/_PLATFORM/_KIND as on a replay. Omit for a test with no device. In a multi-device recording, the script goes into this device's block; omit to save it outside the device blocks. `when` needs it there."
     ),
   when: whenTagSchema,
 });
@@ -266,20 +268,33 @@ Returns \`{ status, reason?, outputJson?, stepCount, recorded? }\`. A failed scr
 
         const flowDir = nodePath.dirname(await canonicalFlowPath(session.filePath));
 
+        // In a multi-device recording, the device whose block the script goes
+        // into: the one of `udid`, or none, outside the blocks. A one-device
+        // recording checks a tag on its device.
+        const device = session.lanes
+          ? params.udid === undefined
+            ? undefined
+            : recorderDevice(session, params.udid)
+          : recorderDevice(session, undefined);
+        await checkRecorderCall(ctx, session, { udid: params.udid, guards });
+        const placement = { block, device: session.lanes ? device?.name : undefined };
         // The block the script goes in, with the guards of a block it opens
         // checked before it runs: a guard that does not hold throws, and nothing ran.
         const tagged: TaggedPlacement | undefined = guards
-          ? await placeTaggedStep(registry, ctx, session, block, guards)
+          ? await placeTaggedStep(registry, ctx, session, block, guards, device)
           : undefined;
         const saved = tagged ? wrapInBlocks(tagged.plan.open, [step])[0]! : step;
         if (tagged?.notRun) {
-          const appended = await appendStepToFlow(session, saved, block, tagged.plan);
+          const appended = await appendStepToFlow(session, saved, block, {
+            ...tagged.plan,
+            device: placement.device,
+          });
           return {
             status: "skip",
             message:
               `Added ${params.shutdown ? "shutdown " : ""}script step to "${params.name}" e2e ` +
-              `test. ${landedSentence(appended, block, tagged.plan, guards)}. The script did not ` +
-              `run: see warning.`,
+              `test. ${landedSentence(appended, { ...placement, plan: tagged.plan }, guards)}. ` +
+              `The script did not run: see warning.`,
             stepCount: appended.stepCount,
             recorded: (params.shutdown ? summarizeShutdownStep : summarizeStep)(
               step,
@@ -363,7 +378,10 @@ Returns \`{ status, reason?, outputJson?, stepCount, recorded? }\`. A failed scr
 
         let appended: Awaited<ReturnType<typeof appendStepToFlow>>;
         try {
-          appended = await appendStepToFlow(session, saved, block, tagged?.plan);
+          appended = await appendStepToFlow(session, saved, block, {
+            ...tagged?.plan,
+            device: placement.device,
+          });
         } catch (err) {
           // A host-mode append re-parses the WHOLE file before it pushes, so the
           // scan that refuses an output reference judges the steps already in it as
@@ -397,7 +415,9 @@ Returns \`{ status, reason?, outputJson?, stepCount, recorded? }\`. A failed scr
           ...common,
           message:
             `Added ${params.shutdown ? "shutdown " : ""}script step to "${params.name}" e2e test.` +
-            (tagged ? ` ${savedSentence(appended, block, tagged.plan, guards)}` : ""),
+            (tagged || session.lanes
+              ? ` ${savedSentence(appended, { ...placement, plan: tagged?.plan }, guards)}`
+              : ""),
           ...(rendered ?? {}),
           stepCount,
           recorded: (params.shutdown ? summarizeShutdownStep : summarizeStep)(
@@ -408,9 +428,11 @@ Returns \`{ status, reason?, outputJson?, stepCount, recorded? }\`. A failed scr
         };
       },
     },
-    // A tag that does not parse runs nothing, not even the deferred fragment
-    // shutdown of a `shutdown: true` call.
-    async (_session, params) => {
-      if (params.when !== undefined) parseWhenTag(params.when);
+    // A tag that does not parse, or a call the multi-device recording would
+    // refuse, runs nothing, not even the deferred fragment shutdown of a
+    // `shutdown: true` call.
+    async (session, params, ctx) => {
+      const guards = params.when === undefined ? undefined : parseWhenTag(params.when);
+      await checkRecorderCall(ctx, session, { udid: params.udid, guards, shutdown: true });
     }
   );

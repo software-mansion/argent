@@ -56,7 +56,7 @@ The example shows only the main steps. To replay it twice, add the [`shutdown` b
 
 ## Stop recording and replay
 
-After recording cleanup, ask your agent to finish the recording. `e2e-finish-recording` runs pending fragment cleanup and releases the device. Argent refuses to replay an open recording.
+After recording cleanup, ask your agent to finish the recording. `e2e-finish-recording` runs pending fragment cleanup and releases the devices of the recording. Argent refuses to replay an open recording.
 
 Review the [snapshot baseline](#snapshots), then ask for a replay or [run the E2E test from the CLI](#the-argent-e2e-command).
 
@@ -64,7 +64,7 @@ Review the [snapshot baseline](#snapshots), then ask for a replay or [run the E2
 
 ## E2E test file structure {#test-file-structure}
 
-Only `steps` is required. Argent runs the list in order. The other top-level keys are `version`, [`requires`](#requires), [`executionPrerequisite`](#executionprerequisite), [`vars`](#vars), and [`shutdown`](#shutdown). Argent rejects unknown keys.
+Only `steps` is required. Argent runs the list in order. The other top-level keys are `version`, [`requires`](#requires), [`executionPrerequisite`](#executionprerequisite), [`vars`](#vars), [`shutdown`](#shutdown), and [`devices`](#multi-device-e2e-tests). Argent rejects unknown keys.
 
 Set `version: 3` when you write an E2E test by hand. New recordings use this version. Without `version`, Argent reads the file as [version 1](#repair-or-update-an-existing-test).
 
@@ -101,6 +101,8 @@ Argent rejects an empty `requires` block. If you specify both fields, the target
 Argent filters eligible devices before selection. An incompatible target fails a single test with `FLOW_REQUIREMENTS_UNMET`. A directory run skips that test. If Argent cannot determine a required runtime kind, device selection fails with `FLOW_DEVICE_RESOLUTION`. A fragment with unmet requirements fails its `run` step.
 
 A new recording replaces the entire file. To keep the restrictions, pass `requires` to `e2e-start-recording` again.
+
+A test that drives two or more devices declares the requirements of each device in [`devices`](#multi-device-e2e-tests) instead. A [multi-device recording](#record-a-multi-device-test) writes them.
 
 ### `executionPrerequisite`
 
@@ -205,6 +207,81 @@ Check `fragmentShutdown` before retrying a failed call. Cleanup can run even if 
 
 Cleanup steps carry `shutdown: true` and count toward the totals. A cleanup failure sets `shutdownFailed: true` and fails the run. The report keeps any earlier main failure first.
 
+<a id="devices" />
+
+### `devices` {#multi-device-e2e-tests}
+
+Drive two or more devices from one test, for example two users of a chat app. Name each device in `devices`, then put its steps in a [`device`](#device) block. Argent runs the blocks one at a time, in file order. A device can have several blocks.
+
+```yaml
+version: 3
+devices:
+  DEVICE_A: { platform: ios, runtimeKind: mobile }
+  DEVICE_B: { platform: android, runtimeKind: mobile }
+steps:
+  - device: DEVICE_A
+    steps:
+      - launch: com.example.chat
+      - type: { into: { id: message }, text: Hello }
+      - tap: { text: Send }
+  - device: DEVICE_B
+    steps:
+      - launch: com.example.chat
+      - await: { visible: { text: Hello }, timeout: 10000 }
+  - device: DEVICE_A
+    steps:
+      - await: { visible: { text: Read }, timeout: 10000 }
+```
+
+Replace `DEVICE_A` and `DEVICE_B` with names that describe the role of each device in the test. Declare at least two names. A name starts with a letter and can contain letters, digits, `_`, and `-`. Each name takes the fields of [`requires`](#requires). An empty map (`{}`) accepts any device. The file needs `version: 3` and cannot also have a top-level `requires`. A `run` fragment cannot declare `devices`. Older versions of Argent refuse the file.
+
+Use `await` with a `timeout` on the device that waits for a change from another device. In the example, `DEVICE_B` waits up to 10 seconds for the message from `DEVICE_A`.
+
+<a id="record-a-multi-device-test" />
+
+#### Record a multi-device test
+
+Pass `device_map` to `e2e-start-recording` instead of `udid`. The map gives each name a device ID (for example, `{ DEVICE_A: <UDID>, DEVICE_B: <SERIAL> }`). The map needs two or more different devices.
+
+Argent writes `devices` with the platform and the runtime kind of each device when it can find them, so a recording with `device_map` does not take `requires`. Argent writes no platform for a HarmonyOS device and no runtime kind for a Mac app. The recording holds every device until `e2e-finish-recording` releases them or until 30 minutes pass with no recording call. The next call with a `udid`, or the next `shutdown: true` call, takes back each device that no other recording or session took meanwhile. While another one holds a device that a recorded `run:` fragment’s `shutdown:` still has to run on, a `shutdown: true` call fails without running anything, and `e2e-finish-recording` skips that cleanup and says so.
+
+Send each step to `e2e-add-step` with the `udid` of the device that the step acts on. Argent writes the `device` blocks:
+
+- When the last entry of the test is the block of the step's device, the step goes into that block.
+- Any other step starts a new block. A step after an echo or a script outside the blocks also starts a new block.
+- `e2e-add-echo` and `e2e-add-script` with a `udid` save the step in the block of that device. Without a `udid`, Argent saves the step outside the blocks.
+- The [`when` argument](#record-optional-steps) works inside a block. On `e2e-add-echo` and `e2e-add-script`, it needs a `udid`. Argent refuses a `platform` guard for a platform that `devices` does not give the device.
+
+Argent refuses a step for a device that is not in the map and a step that contains a `device` block. Each answer names the block of the step (for example, `Recorded step 2 of device block 3 (DEVICE_B).`).
+
+<a id="snapshots-on-two-devices" />
+
+Baselines do not include the device. Two devices with the same platform and capture size would share a snapshot name. Argent fails the second capture of that name in a run or a recording and compares nothing. Give each device its own snapshot names (for example, `DEVICE_A-inbox` and `DEVICE_B-inbox`).
+
+<a id="bind-the-names-to-devices" />
+
+#### Bind the names to devices
+
+The file holds no device IDs. Bind each name when you run the test, so that you know which device plays which part.
+
+```bash
+argent e2e run chat --device DEVICE_A=<UDID> --device DEVICE_B=<SERIAL>
+```
+
+`e2e-execute` takes the same binding as `device_map: { DEVICE_A: <UDID>, DEVICE_B: <SERIAL> }`. Argent picks a device for each name that you do not bind:
+
+- If the first block of the name starts with a Chromium `launch`, Argent starts that app for the name. A Mac `launch` gives the name that Mac app.
+- Otherwise, Argent picks a booted device that satisfies the requirements of the name and that no other name has. It binds the names in the order of `devices`. It passes over devices that another session holds. If only such a device is left, a run with a session fails with `DEVICE_IN_USE`, and a run without one finds no device for the name. Argent never picks a physical iPhone.
+- `--platform` limits the pick for the names that you do not bind.
+
+Argent refuses the run before step 1 if a bound name is not in `devices`, two names share a device, or a bound device does not satisfy its name. A plain `--device <id>` or `device` does not apply to a multi-device test, and `--device <name>=<id>` or `device_map` does not apply to a one-device test. If no device is left for a name, a single test fails with `FLOW_REQUIREMENTS_UNMET`, and a directory run skips the test.
+
+In a directory run, `--device <name>=<id>` applies to each multi-device test that declares the name. A plain `--device <id>` applies to the one-device tests. The run fails before the first test if no test in the directory declares a bound name, unless a test cannot be read. It also fails if it gives a plain `--device <id>` and every test is a multi-device test.
+
+#### Multi-device reports {#multi-device-report}
+
+The report of a multi-device test holds `devices`, which maps each name to its device ID. Each step of a block holds `device`, the name of its device. The plain output prints each block as a line such as `device DEVICE_A (<UDID>)`, with the block's steps under it.
+
 ## Selectors
 
 Use a selector to find a control again after the layout changes. Prefer a stable ID or label from `e2e-tree`. All fields must match. A bare string such as `tap: Save` tries the ID first, then the text. Use an explicit field to avoid matching the wrong control.
@@ -217,12 +294,13 @@ Use a selector to find a control again after the layout changes. Prefer a stable
 | `{ text: { matches: '^Order #\d+$' } }` | Case-sensitive JavaScript regular expression                                                        |
 | `{ role: button, text: Save }`          | Part of the role and part of the text                                                               |
 | `{ any: true, next: { id: heading } }`  | The next element after the heading                                                                  |
+| `{ text: Follow, index: 1 }`            | The second of several matches in reading order. See [Index](#index).                                |
 
 IDs, roles, and literal text ignore case. IDs and literal text treat consecutive whitespace as one space. A regex preserves case and whitespace. Use `equals` for exact labels with [variables](#vars).
 
 If a text check matches only part of a label, the recorder can suggest `equals`.
 
-During recording, Argent lists ambiguous action targets. Narrow the selector until it identifies one control. A covered duplicate can become the target when the cover disappears. On replay and inside `run`, Argent chooses one match automatically. Use an ID or a [scope](#relational-scopes) to avoid acting on the wrong control.
+During recording, Argent lists ambiguous action targets and numbers them from 0. Narrow the selector until it identifies one control. If no ID, text, scope, or role tells the matches apart, add [`index`](#index) with the number of the match. A covered duplicate can become the target when the cover disappears. On replay and inside `run`, Argent chooses one match automatically. Use an ID or a [scope](#relational-scopes) to avoid acting on the wrong control.
 
 ### State fields
 
@@ -265,6 +343,24 @@ When rows repeat, identify the row by its content, then select the control insid
 | `next`   | It is the nearest matching follower, possibly in a later row. |
 
 Argent uses screen frames and reads from top to bottom, then left to right within a row. Use `within` to require the same row. Argent applies `has` before the other scopes. A selector accepts up to six scope keys. Pair `any: true` with `within`, `after`, or `next`. It cannot take `has`.
+
+### Index
+
+When nothing on the screen tells several matches apart, select one by its position. `index` counts from 0 in reading order.
+
+```yaml
+- tap: { text: Berlin Hauptbahnhof, index: 1 }
+- assert: { visible: { id: row-title, within: { id: results }, index: 2 } }
+```
+
+Use `index` as the last choice before a point tap. It counts only what the screen shows now, so wait for a list to finish loading first. A scroll does not stop at the same place on each run. After a scroll, count from a unique element with a scope, such as `{ text: Value, after: { text: Section D }, index: 2 }`.
+
+- **What it counts.** Argent applies `index` last, after the other fields, the scopes, and the state fields. It counts the matches that the selector names equally well, one for each place on the screen. A row and the label inside it are one place. A covered or hidden match keeps its position. An off-screen element, a less exact match, a keyboard key, and a banner element beside an app element do not count.
+- **Actions.** The action uses the element at that position and never another match. If that element is covered or disabled, the action waits, then fails. Without `index`, an action can choose a different match than `index: 0`.
+- **Conditions.** The condition reads only the element at that position. If the list is shorter, `exists` and `visible` do not pass, and `hidden` passes.
+- **A list that is too short.** The step waits, then fails with the count, such as `text="Berlin Hauptbahnhof" matches 3 elements, so index 5 names none`.
+- **Recording.** Write the number that the list of ambiguous targets shows. If the selector matches one element without `index`, Argent saves the action without it and returns a warning. If the action would take a row only because a match inside it is covered or hidden, the step fails. Use a scope or a role, or first wait until the covered match shows.
+- **Limits.** `index` takes a whole number from 0 and requires `version: 3`. Only the outer selector of a step accepts it. A scope, a bare string, and a `scroll-to` target do not. The `within` and `from` of `scroll-to` accept it. In `cropOn`, it selects the element to crop.
 
 ### Runner tree and discovery tree
 
@@ -316,13 +412,13 @@ To target a key, use its ID, such as `Done` on iOS or `key_pos_ime_action` on Gb
   args: { condition: visible, selector: { identifier: Done } }
 ```
 
-`await-ui-element` uses the discovery tree. Its selectors do not accept state fields, relational scopes, `equals`, or `matches`.
+`await-ui-element` uses the discovery tree. Its selectors do not accept state fields, relational scopes, `index`, `equals`, or `matches`.
 
 ### Selectors on Mac apps
 
 Select a control inside a window, sheet, alert, or popover. The container itself and scroll bars cannot be targets. Use an ID or role for password fields. For React Native text without a test ID, check the label of the surrounding control.
 
-Menus and combo box lists take priority over dialogs, then windows. Scope duplicate controls even when a dialog covers one of them.
+Menus and combo box lists take priority over dialogs, then windows. Scope duplicate controls, or pick one with [`index`](#index), even when a dialog covers one of them.
 
 ## Directives
 
@@ -331,7 +427,7 @@ Each step must have exactly one directive. In `tap: { text: Grace Hopper }`, `ta
 - **App actions** [`launch`](#launch), [`tap`](#tap), [`long-press`](#long-press), [`swipe`](#swipe), [`scroll-to`](#scroll-to), [`type`](#type), [`pinch`](#pinch), [`rotate`](#rotate)
 - **Device settings** [`fold`](#fold), [`system-settings`](#system-settings)
 - **Checks and timing** [`await`](#await), [`assert`](#assert), [`wait`](#wait), [`snapshot`](#snapshots)
-- **Test flow** [`echo`](#echo), [`when`](#when), [`run`](#run), [`tool`](#tool), [`script`](#script)
+- **Test flow** [`echo`](#echo), [`when`](#when), [`device`](#device), [`run`](#run), [`tool`](#tool), [`script`](#script)
 
 ### `launch`
 
@@ -494,6 +590,8 @@ Use exactly one of `direction`, `by`, or `to`. Travel must cover at least 0.03 o
 - `from` and `to` accept a selector or a point.
 - `duration` ranges from 150 to 10000 ms and defaults to 300 ms. Use `momentum: false` to suppress the fling.
 
+On a simulator, an emulator, and an Android device, a swipe that covers more than 0.06 of the screen starts with one short step and a pause. They add 100 ms to `duration`. A list then starts to scroll at the same point of the swipe on each run. With `momentum: false`, the list moves the same distance on each run. A swipe that flings does not stop at the same place on each run.
+
 <a id="scroll-to-a-control" />
 
 ### `scroll-to`
@@ -597,6 +695,8 @@ Choose one UI condition for `await`, [`assert`](#assert), or [`when`](#when).
 | `hidden`  | No visible element matches. The element can be absent, off-screen, or covered. |
 | `text`    | The first visible match in reading order has the expected text.                |
 
+With [`index`](#index), a condition reads only the element at that position.
+
 For `text`, give `in` a selector and choose one comparator. `contains` and `equals` ignore case. `matches` uses a case-sensitive JavaScript regular expression. Anchor a pattern with `^` and `$` for a full match.
 
 In a `text` check, `matches` treats a visible element with no text as an empty string, except for password fields. Use `'^$'` to check for empty text. An optional pattern such as `'(Saved)?'` can pass even when “Saved” is missing.
@@ -652,7 +752,7 @@ Argent ignores the top 6% of full-screen snapshots except on Mac apps. For a Mac
 - snapshot: { name: price-card, cropOn: { id: price-card }, maxMismatch: 0.2 }
 ```
 
-- **Recording.** When Argent saves the step, it writes or replaces the baseline. A later snapshot with the same name and crop in that recording compares against the first image.
+- **Recording.** When Argent saves the step, it writes or replaces the baseline. A later snapshot with the same name and crop in that recording compares against the first image. In a multi-device recording, Argent refuses a name that [another device with the same platform and capture size used](#record-a-multi-device-test).
 - **Replay.** A missing baseline, a changed crop size, or a mismatch above `maxMismatch` fails the step. The limit is a percentage from 0 to 100. The default is 0.5%.
 - **Updates.** On a known good screen, run `argent e2e run team-favorite --update-baselines` or call `e2e-execute` with `updateBaselines: true`. Review the images, then replay without the option to verify them.
 
@@ -703,11 +803,25 @@ Pass the same `when` argument to consecutive `e2e-add-step`, `e2e-add-echo`, or 
 
 Argent checks the guard only when it opens the block. The second step joins the same block even after the tip disappears. Omit `when` to leave the block.
 
-If the initial condition is false, Argent saves nothing. Restore the state and record again. A guard for a different platform is the exception. Argent saves those steps without running them and reports them in `notRun` at finish.
+If the initial condition is false, Argent saves nothing. Restore the state and record again. A guard for a different platform is the exception. Argent saves those steps without running them and reports them in `notRun` at finish. In a multi-device recording, Argent refuses a guard for a platform that [`devices`](#multi-device-e2e-tests) does not give the device.
 
 ##### Nested blocks
 
-Pass guards from the outermost to the innermost, for example `"when": ["platform: ios", "visible: { text: Allow }"]`. Argent checks only new guards. Shorten the list to leave inner blocks. The maximum depth is 20.
+Pass guards from the outermost to the innermost, for example `"when": ["platform: ios", "visible: { text: Allow }"]`. Argent checks only new guards. Shorten the list to leave inner blocks. The maximum depth is 20, or 19 inside a `device` block.
+
+### `device`
+
+Run a block of steps on a device that [`devices`](#multi-device-e2e-tests) names. Each step in the block acts on that device. A `platform` guard in a `when` block tests it, and a `run` fragment and its cleanup run on it. A `tool` step gets it as its device argument. A `script` step gets it in the `ARGENT_DEVICE_*` variables.
+
+```yaml
+- device: DEVICE_B
+  steps:
+    - await: { visible: { text: Hello }, timeout: 10000 }
+```
+
+Put device blocks only at the top level of `steps` or `shutdown`. A device block can contain a `when` block, but a `when` block cannot contain a device block. Each step that acts on a device must be in a block. `echo`, `wait`, `script`, output checks, and tools that take no device can stay outside.
+
+A tool that acts on several devices, such as `stop-all-simulator-servers`, needs a device block or its own `devices` argument. Otherwise, it would act on every device of the host, so Argent refuses the test. A `tool: e2e-execute` step with `device_map` runs another multi-device test on those devices.
 
 <a id="composition" />
 <a id="reuse-steps-across-tests" />
@@ -800,7 +914,7 @@ Argent copies test variables into `process.env`, except secrets, host variables 
       USER_NAME: "{{var:USER_NAME ?? guest}}"
 ```
 
-For device-dependent scripts, pass the recording device as `udid` to `e2e-add-script`. Starting a recording requires a device even for a script-only test. On replay, a script-only test can run without a device. Argent supplies the following defaults only when the script has a device.
+For device-dependent scripts, pass the recording device as `udid` to `e2e-add-script`. In a multi-device recording, Argent also saves the script in the block of that device. Starting a recording requires a device even for a script-only test. On replay, a script-only test can run without a device. Argent supplies the following defaults only when the script has a device.
 
 | Variable                 | Value                                                                     |
 | ------------------------ | ------------------------------------------------------------------------- |
@@ -914,7 +1028,7 @@ argent e2e run .argent/e2e --recursive --json
 
 | Run option              | Purpose                                                                                                                                                                |
 | ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `--device <id>`         | Choose a specific device. Argent never selects a physical iPhone automatically.                                                                                        |
+| `--device <id>`         | Choose a specific device. Argent never selects a physical iPhone automatically. For a [multi-device test](#bind-the-names-to-devices), repeat `--device <name>=<id>`.  |
 | `--platform <platform>` | Narrow device selection to `ios` (local simulator), `ios-remote`, `android`, `chromium`, `macos`, or `vega`.                                                           |
 | `--var NAME=value`      | Override an input. Repeat for more names. The last value for each name wins.                                                                                           |
 | `--secrets-file <path>` | Read `ARGENT_SECRET_<NAME>` entries from this [dotenv file](/docs/reference/configuration#secrets-file-for-one-run) first. Argent also sends these values over a link. |
@@ -943,7 +1057,7 @@ The check cannot verify a target, app state, selector match, baseline image, or 
 
 Argent prints problems on stderr with locations such as `step 2 > run: login.yaml: step 3`. Step numbers start at 1 and include labels. Exit code 0 means no problems, 1 means validation failed, and 2 means the check could not run.
 
-With `--json`, stdout contains `ok` and an `e2eTests` array. Each entry has `path`, `ok`, and `problems`. A problem includes `file`, `message`, and, when available, `code` and `at`. Each `at` entry gives a `step` and can identify `shutdown`, `run`, `e2e`, or `when`.
+With `--json`, stdout contains `ok` and an `e2eTests` array. Each entry has `path`, `ok`, and `problems`. A problem includes `file`, `message`, and, when available, `code` and `at`. Each `at` entry gives a `step` and can identify `shutdown`, `run`, `e2e`, `when`, or `device`.
 
 ### List E2E tests {#list-tests}
 
@@ -953,7 +1067,7 @@ The list follows suite order and prints runnable paths on stdout. Warnings go to
 
 #### The `argent e2e list` JSON document
 
-`argent e2e list --json` returns an `e2eTests` array. Each entry has `path` and can include `suite` and `warning`. Warning codes include `empty`, `syntax-error`, `invalid-suite-config`, and `not-in-suite`. JSON includes files that plain output omits because of a suite.
+`argent e2e list --json` returns an `e2eTests` array. Each entry has `path` and can include `suite`, `warning`, and the file's top-level `requires` or `devices`. Warning codes include `empty`, `syntax-error`, `invalid-suite-config`, and `not-in-suite`. JSON includes files that plain output omits because of a suite.
 
 Without a directory argument, entries also identify legacy files with `legacy` and can include `name` and `shadowedBy`. If neither project directory exists, the top-level `warning` is `no-e2e-directory`.
 
@@ -970,21 +1084,21 @@ For a single test, the CLI prints the result and duration of each step. For a di
 
 `--output` saves available screenshots as `step-<n>-screen.png` and failed snapshot images as baseline, current, and diff files. Directory runs preserve subdirectories. Argent adds a hash if two tests would share an output directory. Review the [secret handling rules](#typed-secrets-in-a-report) before sharing artifacts.
 
-| Outcome                          | What to check                                                        |
-| -------------------------------- | -------------------------------------------------------------------- |
-| `not run (recording open)`       | Finish the recording first.                                          |
-| `not run (invalid e2e test)`     | Run `argent e2e check`. Check nested files and tool arguments.       |
-| `not run (needs a newer Argent)` | Check the file version and update Argent.                            |
-| `not run (no device resolved)`   | Check `list-devices` and select a compatible device.                 |
-| `skipped (requires not met)`     | Check [requirements](#requires). A single test fails on this target. |
-| `skipped (earlier test failed)`  | Fix the first failure and replay the suite.                          |
-| `not run (batch stopped)`        | Check the preceding transport error or missing report.               |
+| Outcome                          | What to check                                                                                                       |
+| -------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `not run (recording open)`       | Finish the recording first.                                                                                         |
+| `not run (invalid e2e test)`     | Run `argent e2e check`. Check nested files and tool arguments.                                                      |
+| `not run (needs a newer Argent)` | Check the file version and update Argent.                                                                           |
+| `not run (no device resolved)`   | Check `list-devices` and select a compatible device.                                                                |
+| `skipped (requires not met)`     | Check [requirements](#requires) and [device names](#bind-the-names-to-devices). A single test fails on this target. |
+| `skipped (earlier test failed)`  | Fix the first failure and replay the suite.                                                                         |
+| `not run (batch stopped)`        | Check the preceding transport error or missing report.                                                              |
 
 A directory run continues after test failures, validation errors, and failed fragment uploads, subject to suite rules. A transport failure, unexpected server rejection, or missing report stops the batch. The CLI exits with code 1 for a failed test. It exits with code 2 for usage errors, an unreachable tool-server, or a directory run with no eligible tests.
 
 #### JSON reports
 
-- A single report includes `e2eTest`, `startedAt` in epoch milliseconds, and `durationMs`. Each executed step has its own times. A `run` or `when` duration excludes its children.
+- A single report includes `e2eTest`, `startedAt` in epoch milliseconds, and `durationMs`. Each executed step has its own times. A `run`, `when`, or `device` duration excludes its children. A [multi-device report](#multi-device-report) also includes `devices`.
 - A directory report includes `ok`, `total`, `passed`, `failed`, `skipped`, `durationMs`, and `e2eTests`. Each entry includes `path` and `status`. Look for `report`, `error`, or a skip `reason`. If all tests skip, `ok` is `false`.
 - When no report exists, `--json` writes an error object to stderr. `--json-stream` writes it to stdout. Check `event`, `error`, and any `error_code` and `error_kind`.
 
@@ -994,7 +1108,7 @@ A directory run continues after test failures, validation errors, and failed fra
 
 If a selector no longer matches, inspect the current screen before changing it. If the app takes a different path, record the affected actions and checks again.
 
-Keep the original file and work on a copy in the same directory. To upgrade an older test, set `version: 3`. Selector states, `has`, `text: { equals: … }`, and `scroll-to.from` require version 3.
+Keep the original file and work on a copy in the same directory. To upgrade an older test, set `version: 3`. Selector states, `has`, `text: { equals: … }`, `index`, and `scroll-to.from` require version 3.
 
 1. Check selectors against `e2e-tree`. On iOS simulators, versions 1 and 2 use the native view hierarchy. The main file selects the runner for its `run` fragments.
 2. Recheck point gestures on rotated iOS simulators. Version 1 uses portrait coordinates. Later versions follow the visible screen.

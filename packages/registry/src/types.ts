@@ -36,6 +36,15 @@ export const CALLER_DEADLINE_HEADER = "x-argent-deadline-ms";
 export const E2E_DIR_CLIENT_HEADER = "x-argent-e2e-dir";
 
 /**
+ * The request header the argent tools client sets to `1` on each call of a
+ * long-running tool, to say it also reads an NDJSON stream in reply to a call
+ * it sent without asking for one. A call still running after the keep-alive
+ * interval then gets the stream, whose empty lines keep it alive through
+ * fetch's and a proxy's idle timeouts.
+ */
+export const LATE_STREAM_HEADER = "x-argent-late-stream";
+
+/**
  * The request header that carries the secrets an argent client sends with a
  * call: base64 of a JSON object of secret name to value. The tool-server reads
  * it as {@link InvokeToolOptions.clientSecrets}.

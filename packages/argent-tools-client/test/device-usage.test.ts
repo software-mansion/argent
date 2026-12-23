@@ -9,6 +9,7 @@ import { redirectHomeTo } from "./helpers/home-redirect.js";
 // The launcher reads its state dir from HOME at import, so redirect HOME first.
 let launcher: typeof import("../src/launcher.js");
 let fetchDeviceUsage: typeof import("../src/device-usage.js").fetchDeviceUsage;
+let readDeviceUsageReport: typeof import("../src/device-usage.js").readDeviceUsageReport;
 let TEST_HOME: string;
 let restoreHome: () => void;
 
@@ -17,7 +18,7 @@ beforeAll(async () => {
   restoreHome = redirectHomeTo(TEST_HOME);
   vi.resetModules();
   launcher = await import("../src/launcher.js");
-  ({ fetchDeviceUsage } = await import("../src/device-usage.js"));
+  ({ fetchDeviceUsage, readDeviceUsageReport } = await import("../src/device-usage.js"));
 });
 
 afterAll(() => {
@@ -197,6 +198,73 @@ describe("fetchDeviceUsage", () => {
 
   it("returns an empty list, and writes no home or record, when no tool-server runs", async () => {
     expect(await fetchDeviceUsage()).toEqual([]);
+    expect(existsSync(launcher.STATE_PATHS.STATE_DIR)).toBe(false);
+  });
+});
+
+describe("readDeviceUsageReport", () => {
+  it("lists the devices it read next to each tool-server it could not read, without tokens", async () => {
+    const ok = await fakeServer(() => ({
+      status: 200,
+      body: { devices: [{ id: "U1", lastUsedAt: 5, busy: false, platform: "ios" }] },
+    }));
+    const failing = await fakeServer(() => ({ status: 500, body: { error: "boom" } }));
+    const old = await fakeServer(() => ({ status: 404, body: "<!DOCTYPE html>Cannot GET" }));
+    const hung = await fakeServer(() => null);
+    await record("/ok/tool-server.cjs", ok.port, { token: "secret-ok" });
+    await record("/failing/tool-server.cjs", failing.port, { token: "secret-failing" });
+    await record("/old/tool-server.cjs", old.port, { token: "secret-old" });
+    await record("/hung/tool-server.cjs", hung.port, { token: "secret-hung" });
+
+    const report = await readDeviceUsageReport();
+
+    expect(report.devices).toEqual([{ id: "U1", lastUsedAt: 5, busy: false, platform: "ios" }]);
+    expect(report.unread.sort((a, b) => a.url.localeCompare(b.url))).toEqual(
+      [
+        { url: `http://127.0.0.1:${failing.port}`, reason: "HTTP 500" },
+        { url: `http://127.0.0.1:${old.port}`, reason: "HTTP 404" },
+        { url: `http://127.0.0.1:${hung.port}`, reason: expect.stringMatching(/./) },
+      ].sort((a, b) => a.url.localeCompare(b.url))
+    );
+    expect(JSON.stringify(report)).not.toContain("secret");
+  });
+
+  it("keeps the platform of a device that one tool-server names and another does not", async () => {
+    const a = await fakeServer(() => ({
+      status: 200,
+      body: { devices: [{ id: "U1", lastUsedAt: 9, busy: false }] },
+    }));
+    const b = await fakeServer(() => ({
+      status: 200,
+      body: { devices: [{ id: "u1", lastUsedAt: 1, busy: true, platform: "ios" }] },
+    }));
+    await record("/a/tool-server.cjs", a.port);
+    await record("/b/tool-server.cjs", b.port);
+
+    expect(await readDeviceUsageReport()).toEqual({
+      devices: [{ id: "U1", lastUsedAt: 9, busy: true, platform: "ios" }],
+      unread: [],
+    });
+  });
+
+  it("keeps the key order of GET /device-usage", async () => {
+    const device = {
+      id: "U1",
+      platform: "ios",
+      lastUsedAt: 1,
+      busy: false,
+      heldBy: { session: "a", until: 2 },
+    };
+    const a = await fakeServer(() => ({ status: 200, body: { devices: [device] } }));
+    await record("/a/tool-server.cjs", a.port);
+
+    const { devices } = await readDeviceUsageReport();
+
+    expect(JSON.stringify(devices)).toBe(JSON.stringify([device]));
+  });
+
+  it("reports nothing to read when no tool-server runs", async () => {
+    expect(await readDeviceUsageReport()).toEqual({ devices: [], unread: [] });
     expect(existsSync(launcher.STATE_PATHS.STATE_DIR)).toBe(false);
   });
 });

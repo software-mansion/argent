@@ -119,6 +119,7 @@ function selectorLabel(sel: FlowSelector): string {
   for (const state of SELECTOR_STATES) {
     if (sel[state] !== undefined) parts.push(`${state}=${sel[state]}`);
   }
+  if (sel.index !== undefined) parts.push(`index=${sel.index}`);
   // Each relational scope renders after the fields, parenthesized and
   // recursive, so two steps that differ only by scope don't collapse to the
   // same target label in the report — the scope shape `describeSelector` gives
@@ -395,6 +396,14 @@ const FLOW_STEP_DEFINITIONS: {
       return `${cond} (${count} step${count === 1 ? "" : "s"})`;
     },
     target: (step) => whenLabel(step.condition, (ui) => conditionLabel(ui, selectorLabel)),
+  },
+  "device": {
+    role: "other",
+    summary: (step) => {
+      const count = step.steps.length;
+      return `${step.device} (${count} step${count === 1 ? "" : "s"})`;
+    },
+    target: (step) => step.device,
   },
   "tap": POINT_GESTURE_STEP,
   "long-press": POINT_GESTURE_STEP,

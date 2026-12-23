@@ -39,7 +39,7 @@ export const nativeProfilerAnalyzeTool: ToolDefinition<
   NativeProfilerAnalyzeToolResult
 > = {
   id: "native-profiler-analyze",
-  description: `Summarize a native trace saved by native-profiler-stop or restored with profiler-load. Returns a Markdown report with severity and suggested next steps.
+  description: `Summarize a native trace saved by native-profiler-stop or restored with profiler-load. Returns every finding with severity and suggested next steps. When reportFile is set, it holds the full report with call chains.
 Instruments reports CPU hotspots, UI hangs, and memory leaks on iOS<flag:macos-apps> and Mac apps</flag:macos-apps>. Android reports also include jank reasons, main-thread state, garbage collection, and memory growth as a weak leak signal.
 Use profiler-stack-query for details behind a finding.`,
   zodSchema,

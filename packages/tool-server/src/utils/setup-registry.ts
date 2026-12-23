@@ -109,7 +109,7 @@ import { profilerLoadTool } from "../tools/profiler/query/profiler-load";
 import { createStopSimulatorServerTool } from "../tools/simulator/stop-simulator-server";
 import { createStopAllSimulatorServersTool } from "../tools/simulator/stop-all-simulator-servers";
 import { stopMetroTool } from "../tools/simulator/stop-metro";
-import { flowStartRecordingTool } from "../tools/flows/flow-start-recording";
+import { createFlowStartRecordingTool } from "../tools/flows/flow-start-recording";
 import { createFlowAddStepTool } from "../tools/flows/flow-add-step";
 import { createFlowTreeTool } from "../tools/flows/flow-tree-tool";
 import { createFlowInsertEchoTool } from "../tools/flows/flow-insert-echo";
@@ -274,7 +274,7 @@ export function createRegistry(): Registry {
   registry.registerTool(createStopAllSimulatorServersTool(registry));
   registry.registerTool(stopMetroTool);
 
-  registry.registerTool(flowStartRecordingTool);
+  registry.registerTool(createFlowStartRecordingTool(registry));
   registry.registerTool(createFlowAddStepTool(registry));
   registry.registerTool(createFlowTreeTool(registry));
   registry.registerTool(createFlowInsertEchoTool(registry));

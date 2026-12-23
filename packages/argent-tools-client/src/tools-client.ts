@@ -26,6 +26,7 @@ import {
   CLIENT_TELEMETRY_HEADER,
   E2E_DIR_CLIENT_HEADER,
   E2E_DIRS,
+  LATE_STREAM_HEADER,
   LEGACY_E2E_DIRS,
   LINKED_CALL_HEADER,
   SESSION_HEADER,
@@ -946,6 +947,10 @@ export function createToolsClient(options: CreateToolsClientOptions = {}): Tools
       // Tells the tool-server this client writes recordings under
       // `.argent/e2e/`; an older client writes only `.argent/flows/`.
       [E2E_DIR_CLIENT_HEADER]: "1",
+      // Lets a long-running call that outlasts the keep-alive interval turn
+      // into a stream, which stays alive through fetch's and a proxy's idle
+      // timeouts.
+      ...(meta?.longRunning === true ? { [LATE_STREAM_HEADER]: "1" } : {}),
       // So the tool-server reads a hang-up at this time as a timeout, not a cancel.
       [CALLER_DEADLINE_HEADER]: String(callerDeadlineMs(opts?.signal)),
       ...(encodedSecrets ? { [CLIENT_SECRETS_HEADER]: encodedSecrets } : {}),
@@ -1016,7 +1021,7 @@ export function createToolsClient(options: CreateToolsClientOptions = {}): Tools
     // validation errors stay plain JSON with their status codes — so Content-Type
     // is the authoritative mode signal.
     const contentType = res.headers.get("content-type") ?? "";
-    if (stream && res.ok && res.body && contentType.includes("application/x-ndjson")) {
+    if (res.ok && res.body && contentType.includes("application/x-ndjson")) {
       const streamed = await consumeToolStream(
         name,
         res.body,

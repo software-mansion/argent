@@ -268,7 +268,7 @@ These calls do not count as use:
 
 A HarmonyOS device never gets the fields. On a Vega device, only debugger tools and network tools count as use.
 
-Another program can read when Argent last used each device, without a tool call. See [`GET /device-usage`](/docs/reference/tool-server-api#get-device-usage).
+Another program can read when Argent last used each device, without a tool call. That read counts every tool call that reached a device, including the calls in the list above, and keeps a device `busy` while a capture runs on it. See [`GET /device-usage`](/docs/reference/tool-server-api#get-device-usage) and [`argent server usage`](/docs/reference/cli#argent-server).
 
 With `macos-apps` enabled, `list-devices` includes Mac apps that Argent started and that are still running. See [Mac app IDs and kinds](#start-and-restart-an-app).
 
@@ -498,7 +498,7 @@ A device claim prevents two sessions from using one device, also when they use d
 
 - Each MCP connection is one session. Subagents that use the MCP connection of their editor share its session.
 - A CLI or SDK process is a session when `ARGENT_SESSION` is set. Processes with the same value share one session. An SDK call can also name its session with the [`session` option](/docs/reference/node-client#client-options). This session is different from the session of an MCP connection.
-- A tool call that names a device claims the device for its session. `e2e-execute` without `device` and `native-profiler-launch-analysis` without `device_id` claim the device that they select. `e2e-execute` also claims each Chromium instance that it starts, until the run ends. `boot-device` claims the device that it starts, restarts or reuses, also when the call names an AVD, image, app path or browser. By `avdName`, it claims the running emulator that it reuses or restarts before it does so.
+- A tool call that names a device claims the device for its session. `e2e-execute` without `device` and `native-profiler-launch-analysis` without `device_id` claim the device that they select. For a multi-device E2E test, `e2e-execute` claims each device of `device_map`, and each device that it picks for the other names. `e2e-execute` also claims each Chromium instance that it starts, until the run ends. `boot-device` claims the device that it starts, restarts or reuses, also when the call names an AVD, image, app path or browser. By `avdName`, it claims the running emulator that it reuses or restarts before it does so.
 - A call from a different session to a claimed device fails with `DEVICE_IN_USE`. When a session of the same tool-server claims the device, the error names that session, the time it claimed the device, whether it holds the device with `claim-device` and `hold` or through its tool calls, and when the claim ends. When a session waits for the device with `claim-device`, the error also names that session, which gets the device next. Two MCP connections (such as two editors or two agent CLIs) cannot use one device at the same time.
 - A call without a session claims no device and is never refused, also when it names a device. While it runs, a different tool-server does not take the device.
 - `list-devices` adds `claim: "this session"` or `claim: "another session"` to a claimed device. For a claim of another session of the same tool-server, it also adds `holder` with the `session`, the time it claimed the device (`since`), `hold` (`true` for a claim held with `claim-device` and `hold`, otherwise `false`), and the seconds until the claim ends without another call of that session (`endsInSeconds`, absent while a call of that session runs, unless the claim is held or a capture runs). A free device that another session of the same tool-server waits for with `claim-device` shows `claim: "another session"`.
@@ -1500,6 +1500,8 @@ For an iPhone attach, Argent defaults to Time Profiler with Leaks. Leak results 
 
 While stop is saving and exporting on the same target, a second stop joins the first. Start and analyze wait for it to finish. Retry `profiler-load` or `profiler-combined-report` after stop completes if the tool reports that the capture is still in progress.
 
+`native-profiler-analyze` saves the full report to a file and returns the file in `reportFile`. The response lists every finding with the same function names as the file, and the file adds the call chains and hang details. When there is no report file, such as after `profiler-load`, the response includes the call chains of the top five CPU hotspots and top three hangs.
+
 Instruments reports exclude CPU time attributed to Argent and Instruments from app hotspots. Percentages still use all sampled CPU time with call stacks. Hang reports label suspect functions from either tool. If the report says the main thread likely waited, treat those functions as context for the wait.
 
 In the `top_functions` and `time_window` modes, `profiler-cpu-query` gives the self time of each call-tree node as a share of the sampled time. A function that runs on several call paths has one row for each path, and `top_n` counts rows. With `react_only`, `profiler-cpu-query` lists only the functions with a PascalCase name, which is the name format of a React component.
@@ -1626,16 +1628,16 @@ Load the CPU session with `profiler-load` in `load_native` mode, then use `profi
 
 See [Argent E2E](/docs/features/e2e) for the workflow and [Directives](/docs/reference/e2e-yaml#directives) for YAML examples.
 
-| Tool                   | Description                                                                                                                                                       |
-| ---------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `e2e-start-recording`  | Start recording on `udid` before the first action. Restarting a live recording discards its steps and can run pending fragment cleanup.                           |
-| `e2e-tree`             | Read the elements and states that the runner uses to match selectors. Use `describe` for general inspection.                                                      |
-| `e2e-set-vars`         | Set or remove input defaults before recording steps that use them.                                                                                                |
-| `e2e-add-step`         | Run one YAML entry and save it on success. A failed step can still change the app.                                                                                |
-| `e2e-add-echo`         | Add a label to the replay report. A label does not check the app.                                                                                                 |
-| `e2e-add-script`       | Run and record a local JavaScript or TypeScript file. Argent refuses this call over a link.                                                                       |
-| `e2e-finish-recording` | Run pending cleanup, release the device, and return the file and step summary. Check `notRun` for untested platform blocks.                                       |
-| `e2e-execute`          | Replay a finished test by name or absolute path. Prepare a [fragment’s starting state](/docs/reference/e2e-yaml#executionprerequisite) before you acknowledge it. |
+| Tool                   | Description                                                                                                                                                                 |
+| ---------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `e2e-start-recording`  | Start recording on `udid`, or on the devices of `device_map`, before the first action. Restarting a live recording discards its steps and can run pending fragment cleanup. |
+| `e2e-tree`             | Read the elements and states that the runner uses to match selectors. Use `describe` for general inspection.                                                                |
+| `e2e-set-vars`         | Set or remove input defaults before recording steps that use them.                                                                                                          |
+| `e2e-add-step`         | Run one YAML entry and save it on success. A failed step can still change the app.                                                                                          |
+| `e2e-add-echo`         | Add a label to the replay report. A label does not check the app.                                                                                                           |
+| `e2e-add-script`       | Run and record a local JavaScript or TypeScript file. Argent refuses this call over a link.                                                                                 |
+| `e2e-finish-recording` | Run pending cleanup, release the devices, and return the file and step summary. Check `notRun` for untested platform blocks.                                                |
+| `e2e-execute`          | Replay a finished test by name or absolute path. Prepare a [fragment’s starting state](/docs/reference/e2e-yaml#executionprerequisite) before you acknowledge it.           |
 
 <details>
 <summary>Recording arguments and example call</summary>
@@ -1645,6 +1647,8 @@ Start with a new `name` (letters, digits, `_`, or `-`), the absolute `project_ro
 Starting a recording requires an available device, even for script-only tests. The recording reserves it. After 30 minutes without a recording call, Argent releases the device but keeps the recording open. The next step tries to reserve the device again.
 
 `e2e-add-step` requires the same `name`, `project_root`, and `udid`. Argent rejects steps sent to another device. Pass one YAML entry as a string.
+
+For a test that drives two or more devices, pass `device_map` instead of `udid` (for example, `{ "DEVICE_A": "<UDID>", "DEVICE_B": "<SERIAL>" }`). Then send each step with the `udid` of its device. See [Record a multi-device test](/docs/reference/e2e-yaml#record-a-multi-device-test).
 
 ```json
 {
@@ -1661,7 +1665,7 @@ Starting a recording requires an available device, even for script-only tests. T
 
 </details>
 
-The three `e2e-add-*` tools accept [`when` for optional steps](/docs/reference/e2e-yaml#record-optional-steps) and [`shutdown: true` for cleanup](/docs/reference/e2e-yaml#record-shutdown-steps). For cleanup, `stepCount` counts shutdown entries. The final summary gives that count in `shutdownSteps`. Check `fragmentShutdown` for cleanup that already ran.
+The three `e2e-add-*` tools accept [`when` for optional steps](/docs/reference/e2e-yaml#record-optional-steps) and [`shutdown: true` for cleanup](/docs/reference/e2e-yaml#record-shutdown-steps). For cleanup, `stepCount` counts shutdown steps. The final summary gives that count in `shutdownSteps`. Check `fragmentShutdown` for cleanup that already ran.
 
 Argent warns when it finds no checks. A script, nested test, or tool call can suppress the warning, even in an optional block or cleanup. Verify that a required step checks the expected result.
 

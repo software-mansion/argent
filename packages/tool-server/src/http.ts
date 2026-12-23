@@ -21,6 +21,7 @@ import {
   CLIENT_SECRET_SOURCES_HEADER,
   type ClientSecrets,
   E2E_DIR_CLIENT_HEADER,
+  LATE_STREAM_HEADER,
   LINKED_CALL_HEADER,
   REUSE_SETTLED_TREE_HEADER,
   SESSION_HEADER,
@@ -79,6 +80,7 @@ import {
   CLAIM_DEVICE_TOOL_ID,
   DeviceInUseError,
   RELEASE_DEVICE_TOOL_ID,
+  type EndCall,
   claimKey,
   claimTargets,
   deviceClaims,
@@ -119,6 +121,10 @@ const AUTO_SUPPRESS_MS = 30 * 60 * 1000; // 30 minutes
 // The caller's deadline clock starts before its request arrives, by the time
 // it takes to connect and send the request head.
 const CALLER_DEADLINE_SLACK_MS = 2_000;
+
+// Under the 60 s a default nginx waits for each read from the tool-server,
+// and the 300 s Node's fetch waits for each chunk of the reply.
+const REPLY_KEEP_ALIVE_MS = 30_000;
 
 const AUTH_TOKEN_ENV = "ARGENT_AUTH_TOKEN";
 const BEARER_PREFIX = "Bearer ";
@@ -223,17 +229,25 @@ function extractDeviceArg(data: unknown): string | null {
 
 /**
  * The physical iPhone the call names as the device it acts on, if any. Reads
- * `device` as well as the three spellings above: `flow-execute` names its
- * target that way, and a session that only replays flows on the phone must
- * still be handed the signing note.
+ * `device` and `device_map` as well as the three spellings above: `e2e-execute`
+ * names its targets that way, and a session that only replays e2e tests on the
+ * phone must still be handed the signing note.
  */
 function targetedIosPhysicalDevice(data: unknown): string | null {
   const record = data && typeof data === "object" ? (data as Record<string, unknown>) : null;
   const flowDevice = typeof record?.device === "string" ? record.device : null;
+  const map = record?.device_map;
+  // A multi-device e2e test names its devices in `device_map`.
+  const mapped =
+    map && typeof map === "object" && !Array.isArray(map)
+      ? Object.values(map).filter((id): id is string => typeof id === "string" && id !== "")
+      : [];
   const deviceArg = extractDeviceArg(data) ?? flowDevice;
-  if (deviceArg === null) return null;
-  const device = resolveDevice(deviceArg);
-  return isIosPhysicalDevice(device) ? device.id : null;
+  for (const id of deviceArg === null ? mapped : [deviceArg]) {
+    const device = resolveDevice(id);
+    if (isIosPhysicalDevice(device)) return device.id;
+  }
+  return null;
 }
 
 type InvocationMeta = {
@@ -403,6 +417,8 @@ interface HttpAppOptions {
     signal: FailureSignal,
     durationMs: number
   ) => void;
+  /** How often a long-running call's reply sends a keep-alive while its tool runs. */
+  replyKeepAliveMs?: number;
 }
 
 export interface HttpAppHandle {
@@ -840,7 +856,9 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
   // Not activity, so a program that polls it keeps no tool-server alive.
   app.get("/device-usage", (_req: Request, res: Response) => {
     const { services } = registry.getSnapshot();
-    res.json({ devices: deviceUsage(services, deviceClaims.heldUntilRelease()) });
+    res.json({
+      devices: deviceUsage(services, deviceClaims.heldUntilRelease(), deviceClaims.used()),
+    });
   });
 
   // Not activity either, for the same reason.
@@ -1314,7 +1332,7 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
       const takeHandOverNote = (): string | undefined =>
         callerGone ? undefined : deviceClaims.handOverNote(def.id, claimTargets(parsedData));
 
-      let endClaim: ((succeeded: boolean, result: unknown) => void) | undefined;
+      let endClaim: EndCall | undefined;
       const managesClaims = def.id === RELEASE_DEVICE_TOOL_ID || def.id === CLAIM_DEVICE_TOOL_ID;
       if (session && !managesClaims) {
         const claim = await deviceClaims.claim(
@@ -1344,11 +1362,22 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
           return;
         }
         endClaim = claim.done;
-      } else if (!session) {
-        endClaim = await deviceClaims.callWithoutSession(claimTargets(parsedData));
+      } else if (!session && !managesClaims) {
+        endClaim = await deviceClaims.callWithoutSession(
+          claimTargets(parsedData),
+          def.id,
+          parsedData
+        );
       }
+      // Ends the claim if the setup below throws before the call's own `finally`
+      // does; express then answers 500 and closes the response.
+      let dispatched = false;
+      res.once("close", () => {
+        if (!dispatched) endClaim?.(false, undefined, false);
+      });
       if (callerGone) {
-        endClaim?.(false, undefined);
+        // Never dispatched, so the device was not used.
+        endClaim?.(false, undefined, false);
         return;
       }
 
@@ -1406,11 +1435,8 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
       // `result` (or in-band `error`) line. The gates above still answer with
       // plain-JSON status codes — streaming is committed to only once they pass.
       const wantsStream = Boolean(req.headers.accept?.includes("application/x-ndjson"));
-      const writeLine = (payload: unknown): void => {
-        res.write(`${JSON.stringify(payload)}\n`);
-        lastSentAt = performance.now();
-      };
-      if (wantsStream) {
+      let streaming = false;
+      const startStream = (): void => {
         // Every line must reach the client as soon as it is written.
         // `no-transform` asks intermediaries not to compress the stream, and
         // `X-Accel-Buffering: no` makes nginx pass each chunk through instead
@@ -1420,7 +1446,27 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
           "Cache-Control": "no-cache, no-transform",
           "X-Accel-Buffering": "no",
         });
-      }
+        streaming = true;
+      };
+      const writeLine = (payload: unknown): void => {
+        res.write(`${JSON.stringify(payload)}\n`);
+        lastSentAt = performance.now();
+      };
+      if (wantsStream) startStream();
+      // A client that sends the late-stream header also reads a stream in
+      // reply to a buffered call. Stream readers skip the empty lines.
+      const sendKeepAlive = (): void => {
+        if (!streaming) startStream();
+        res.write("\n");
+        lastSentAt = performance.now();
+      };
+      const keepsReplyAlive =
+        def.longRunning === true &&
+        (wantsStream || firstHeader(req.headers[LATE_STREAM_HEADER]) === "1");
+      const replyKeepAlive = keepsReplyAlive
+        ? setInterval(sendKeepAlive, options?.replyKeepAliveMs ?? REPLY_KEEP_ALIVE_MS)
+        : undefined;
+      res.once("close", () => clearInterval(replyKeepAlive));
 
       toolCallsInFlight++;
       const endCloudCall = startCloudCall(toolId, cloudTargets, parsedData);
@@ -1429,7 +1475,10 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
       if (invalidatesTree) invalidateSettledTree(invalidationTarget);
       let succeeded = false;
       let result: unknown;
+      /** The call failed because its device is not connected, so it did not use it. */
+      let deviceGone = false;
       const presenceDevice = presenceTarget(toolId, parsedData);
+      dispatched = true;
       try {
         const invoke = () =>
           registry.invokeTool(name, parsedData, {
@@ -1512,7 +1561,7 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
         // checks for an error (`argent run`'s exit status) still sees it.
         const failure = directCallFailure(name, data);
         const failurePayload = failure !== undefined ? { failure } : {};
-        if (wantsStream) {
+        if (streaming) {
           writeLine({
             event: "result",
             data,
@@ -1528,8 +1577,11 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
         const err = mayBeDeviceFault(caught)
           ? await asDeviceNotConnected(caught, presenceDevice, controller.signal)
           : caught;
-        if (err instanceof DeviceNotConnectedError && session) {
-          deviceClaims.release(session, claimKey(err.device), { keepHeld: true });
+        if (err instanceof DeviceNotConnectedError) {
+          deviceGone = true;
+          // What ran on a device that left is gone with it.
+          deviceClaims.endCaptures([err.device]);
+          if (session) deviceClaims.release(session, claimKey(err.device), { keepHeld: true });
         }
         /**
          * Attribution, applied once here rather than at ~30 throw sites. A
@@ -1550,7 +1602,7 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
         // A failed call learns of a hand-over as a successful one does.
         const handOverNote = takeHandOverNote();
         const explain = (message: string): string => withNote(attribute(message), handOverNote);
-        if (wantsStream) {
+        if (streaming) {
           writeLine({
             event: "error",
             error: explain(streamErrorMessage(err)),
@@ -1641,8 +1693,10 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
         lastToolCallAt = Date.now();
         idleTimer.touch();
         if (keepAlive) clearInterval(keepAlive);
+        clearInterval(replyKeepAlive);
         releaseInvocationMeta?.();
-        endClaim?.(succeeded, result);
+        // Claiming or releasing a device does not use it, nor does a call on one that is not connected.
+        endClaim?.(succeeded, result, !managesClaims && !deviceGone);
       }
     }
   );

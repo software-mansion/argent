@@ -374,10 +374,10 @@ describe("runSnapshot cross-app key collision", () => {
 
     expect(r.status).toBe("fail");
     expect(r.reason).toContain(
-      'snapshot "home" was already captured in this run from a different app (/apps/app-b)'
+      'snapshot "home" was already captured in this run on another device or from another app (/apps/app-b)'
     );
     expect(r.reason).toContain("home__ios-390x844.png");
-    expect(r.reason).toContain("distinct names");
+    expect(r.reason).toContain("its own snapshot names");
     expect(r.snapshotKey).toBe("home__ios-390x844");
     // The other app's baseline survived — updateBaselines wrote nothing.
     await expect(fs.readFile(baselinePath(), "utf8")).resolves.toBe("app-b pixels");
@@ -391,7 +391,9 @@ describe("runSnapshot cross-app key collision", () => {
     const r = await runSnapshot(env, opts({ seenKeys: seenFromAppB() }));
 
     expect(r.status).toBe("fail");
-    expect(r.reason).toContain("already captured in this run from a different app");
+    expect(r.reason).toContain(
+      "already captured in this run on another device or from another app"
+    );
     expect(vi.mocked(compareScreenshots)).not.toHaveBeenCalled();
   });
 
@@ -649,6 +651,24 @@ describe("runSnapshot cropOn", () => {
     expect(withHas.snapshotKey).not.toBe(scopedKey);
   });
 
+  it("keys crops that differ only in index apart, and keeps the key without one", async () => {
+    const keyOf = async (index?: number) =>
+      (
+        await runSnapshot(
+          env,
+          opts({
+            updateBaselines: true,
+            cropOn: { ...cropOn, ...(index === undefined ? {} : { index }) },
+          })
+        )
+      ).snapshotKey;
+
+    const keys = [await keyOf(), await keyOf(0), await keyOf(1)];
+
+    expect(keys[0]).toBe(cropKey);
+    expect(new Set(keys).size).toBe(3);
+  });
+
   it("keys crops of two exact texts apart", async () => {
     const follow = await runSnapshot(
       env,
@@ -897,7 +917,9 @@ describe("runSnapshot cropOn", () => {
 
     expect(r1.status).toBe("pass");
     expect(r2.status).toBe("fail");
-    expect(r2.reason).toContain("already captured in this run from a different app (/apps/app-a)");
+    expect(r2.reason).toContain(
+      "already captured in this run on another device or from another app (/apps/app-a)"
+    );
     expect(r2.reason).toContain(`${cropKey}.png`);
     // One file on disk: app-b never wrote over app-a's crop.
     const files = await fs.readdir(path.join(tmpDir, "__baselines__", "checkout"));
