@@ -2,6 +2,7 @@ import { z } from "zod";
 import type { Registry, ToolDefinition } from "@argent/registry";
 import { InvalidToolInputError } from "../../utils/capability";
 import { isCloudAndroidDeviceId } from "../../utils/cloud-android/leases";
+import { isRemoteAdbDeviceId } from "../../utils/remote-adb/leases";
 import {
   CLAIM_DEVICE_TOOL_ID,
   DeviceInUseError,
@@ -69,6 +70,11 @@ async function isListed(registry: Registry, udid: string, device: string): Promi
 async function assertClaimable(registry: Registry, udid: string, device: string): Promise<void> {
   if (isCloudAndroidDeviceId(udid)) {
     throw new InvalidToolInputError(`claim-device cannot claim the Argent Cloud emulator ${udid}.`);
+  }
+  if (isRemoteAdbDeviceId(udid)) {
+    throw new InvalidToolInputError(
+      `${udid} is not a running device. Claim the serial that boot-device returns for it.`
+    );
   }
   if (!(await isListed(registry, udid, device))) {
     throw new InvalidToolInputError(

@@ -1,11 +1,16 @@
-import { readFile } from "node:fs/promises";
-import { homedir } from "node:os";
-import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { FAILURE_CODES, FailureError, type FailureCode } from "@argent/registry";
-import { disconnectOrphanedCloudSerial, runAdb } from "../adb";
-import { adbServerAddress } from "../adb-server";
 import { withKeyedLock } from "../keyed-lock";
+import {
+  adbKeyPath,
+  answersOverAdb,
+  assertLocalAdbServer,
+  attachOverAdb,
+  defaultRemoteAdb,
+  untilAborted,
+  type RemoteAdb,
+  type RemoteAdbFailures,
+} from "../remote-adb/connection";
 import { settleWithin } from "../timing";
 import { cachedCloudAndroidToken, cloudAndroidAccess, cloudAndroidConfigKey } from "./access";
 import {
@@ -123,8 +128,6 @@ const STATUS_INTERVAL_MS = 30_000;
 const RELEASE_TIMEOUT_MS = 10_000;
 /** The tool-server's launcher kills it 6 s after asking it to stop. */
 const SHUTDOWN_BUDGET_MS = 4_500;
-const ATTACH_POLL_MS = 2_000;
-const ADB_TIMEOUT_MS = 5_000;
 /** The most one access check from a boot or a status check may take. */
 const ACCESS_BUDGET_MS = 8_000;
 /** The access check `list-devices` waits for, at most once a minute. */
@@ -134,25 +137,20 @@ const CATALOG_TTL_MS = 60_000;
 const MAX_CACHED_CATALOGS = 32;
 /** Time left after the client's queue for adb to connect and the emulator to boot. */
 const ATTACH_RESERVE_MS = 30_000;
-/** How long a held emulator may take to answer over adb before `boot-device` replaces it. */
-const REUSE_CHECK_MS = 10_000;
 /** How often `list-devices` disconnects serials whose tool-server is gone. */
 const ORPHAN_SWEEP_MS = 30_000;
 /** How long the reason a serial ended is kept for a later call that names it. */
 const END_REASON_KEPT_MS = 60 * 60_000;
 
 /** The adb calls a lease needs, swappable in tests. */
-export interface CloudAndroidAdb {
-  /** The adb public key the emulator is authorized for. */
-  readPublicKey(): Promise<string>;
-  connect(serial: string): Promise<void>;
-  disconnect(serial: string): Promise<void>;
-  /** The serial's state in `adb devices`, or null when it is not listed. */
-  state(serial: string): Promise<string | null>;
-  bootCompleted(serial: string): Promise<boolean>;
-  /** `adb disconnect` for a serial another tool-server left behind. */
-  disconnectOrphan(serial: string): Promise<void>;
-}
+export type CloudAndroidAdb = RemoteAdb;
+
+const FAILURES: RemoteAdbFailures = {
+  device: "The Argent Cloud Android emulator",
+  stage: "cloud_android",
+  connectFailed: FAILURE_CODES.CLOUD_ANDROID_CONNECT_FAILED,
+  adbServerRemote: FAILURE_CODES.CLOUD_ANDROID_ADB_SERVER_REMOTE,
+};
 
 /** The client calls a lease needs, swappable in tests. */
 export interface CloudAndroidCli {
@@ -166,45 +164,6 @@ export interface CloudAndroidCli {
   installUrl: typeof realCli.installUrl;
 }
 
-function adbKeyPath(): string {
-  return join(homedir(), ".android", "adbkey.pub");
-}
-
-const defaultAdb: CloudAndroidAdb = {
-  async readPublicKey() {
-    const path = adbKeyPath();
-    const read = () => readFile(path, "utf8");
-    try {
-      return await read();
-    } catch {
-      // adb creates its key pair when its server first starts.
-      await runAdb(["start-server"], { timeoutMs: 15_000 }).catch(() => {});
-      return read();
-    }
-  },
-  async connect(serial) {
-    await runAdb(["connect", serial], { timeoutMs: ADB_TIMEOUT_MS });
-  },
-  async disconnect(serial) {
-    await runAdb(["disconnect", serial], { timeoutMs: ADB_TIMEOUT_MS });
-  },
-  async state(serial) {
-    const { stdout } = await runAdb(["devices"], { timeoutMs: ADB_TIMEOUT_MS });
-    for (const line of stdout.split("\n")) {
-      const [listed, state] = line.trim().split(/\s+/);
-      if (listed === serial) return state ?? null;
-    }
-    return null;
-  },
-  async bootCompleted(serial) {
-    const { stdout } = await runAdb(["-s", serial, "shell", "getprop", "sys.boot_completed"], {
-      timeoutMs: ADB_TIMEOUT_MS,
-    });
-    return stdout.trim() === "1";
-  },
-  disconnectOrphan: (serial) => disconnectOrphanedCloudSerial(serial),
-};
-
 const defaultCli: CloudAndroidCli = {
   acquire: realCli.acquire,
   heldAndroidLeases: realCli.heldAndroidLeases,
@@ -216,7 +175,7 @@ const defaultCli: CloudAndroidCli = {
   installUrl: realCli.installUrl,
 };
 
-let adb: CloudAndroidAdb = defaultAdb;
+let adb: CloudAndroidAdb = defaultRemoteAdb;
 let cli: CloudAndroidCli = defaultCli;
 const DEFAULT_TIMING = {
   statusMs: STATUS_INTERVAL_MS,
@@ -225,7 +184,7 @@ const DEFAULT_TIMING = {
 let timing = DEFAULT_TIMING;
 
 export function __setCloudAndroidAdbForTesting(replacement: CloudAndroidAdb | null): void {
-  adb = replacement ?? defaultAdb;
+  adb = replacement ?? defaultRemoteAdb;
 }
 
 export function __setCloudAndroidCliForTesting(replacement: CloudAndroidCli | null): void {
@@ -347,18 +306,6 @@ function sameConfig(a: CloudAndroidConfig, b: CloudAndroidConfig): boolean {
 function leasesOf(config: CloudAndroidConfig | null): Lease[] {
   if (!config) return [];
   return [...leases.values()].filter((lease) => sameConfig(lease.config, config));
-}
-
-/** `127.0.0.1:<port>` on this host means nothing to an adb server on another one. */
-function assertLocalAdbServer(): void {
-  const { host } = adbServerAddress(process.env);
-  if (host === "127.0.0.1" || host === "localhost" || host === "::1") return;
-  throw cloudFailure(
-    `An Argent Cloud Android emulator needs the adb server on this host, but adb is configured to use one on ${host}.`,
-    FAILURE_CODES.CLOUD_ANDROID_ADB_SERVER_REMOTE,
-    "cloud_android_adb_server",
-    "unsupported"
-  );
 }
 
 function rememberEndReason(serial: string, reason: string): void {
@@ -723,57 +670,14 @@ async function releaseUntracked(config: CloudAndroidConfig): Promise<boolean> {
   return clean;
 }
 
-async function pause(ms: number, deadline: number, signal: AbortSignal): Promise<void> {
-  const wait = Math.min(ms, Math.max(0, deadline - Date.now()));
-  await delay(wait, undefined, { signal });
-}
-
 /** Connects adb to the leased serial and waits for the emulator to finish booting. */
-async function attach(lease: Lease, deadline: number, signal: AbortSignal): Promise<void> {
-  const { serial } = lease;
-  const connectFailed = (message: string, stage: string, kind: CloudFailureKind) =>
-    cloudFailure(message, FAILURE_CODES.CLOUD_ANDROID_CONNECT_FAILED, stage, kind);
-  const ended = () =>
-    connectFailed(
-      `The Argent Cloud Android emulator was released while Argent connected to it: ${lease.endReason}.`,
-      "cloud_android_lease_ended",
-      "unknown"
-    );
-  for (;;) {
-    signal.throwIfAborted();
-    if (lease.ended) throw ended();
-    await adb.connect(serial).catch(() => {});
-    const state = await adb.state(serial).catch(() => null);
-    if (state === "device") break;
-    if (state === "unauthorized") {
-      throw connectFailed(
-        `${serial} refused this host's adb key. Argent authorized ${adbKeyPath()}; check that adb uses that key.`,
-        "cloud_android_adb_unauthorized",
-        "unknown"
-      );
-    }
-    if (Date.now() + ATTACH_POLL_MS > deadline) {
-      throw connectFailed(
-        `The Argent Cloud Android emulator did not come online over adb at ${serial} within the boot timeout.`,
-        "cloud_android_adb_connect",
-        "timeout"
-      );
-    }
-    await pause(ATTACH_POLL_MS, deadline, signal);
-  }
-  for (;;) {
-    signal.throwIfAborted();
-    if (lease.ended) throw ended();
-    if (await adb.bootCompleted(serial).catch(() => false)) return;
-    if (Date.now() + ATTACH_POLL_MS > deadline) {
-      throw connectFailed(
-        `The Argent Cloud Android emulator at ${serial} did not finish booting within the boot timeout.`,
-        "cloud_android_boot_completed",
-        "timeout"
-      );
-    }
-    await pause(ATTACH_POLL_MS, deadline, signal);
-  }
+function attach(lease: Lease, deadline: number, signal: AbortSignal): Promise<void> {
+  return attachOverAdb(adb, lease.serial, {
+    deadline,
+    signal,
+    endReason: () => (lease.ended ? lease.endReason : null),
+    failures: FAILURES,
+  });
 }
 
 function accessDenied(): FailureError {
@@ -830,23 +734,6 @@ function withShutdown(signal: AbortSignal | undefined): AbortSignal {
   return signal ? AbortSignal.any([signal, shutdown.signal]) : shutdown.signal;
 }
 
-/** Rejects when `signal` aborts, leaving `work` to finish on its own. */
-async function untilAborted<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
-  // A rejection after the caller gave up has nobody to report to.
-  work.catch(() => {});
-  signal.throwIfAborted();
-  let onAbort: (() => void) | undefined;
-  const aborted = new Promise<never>((_, reject) => {
-    onAbort = () => reject(signal.reason as Error);
-    signal.addEventListener("abort", onAbort, { once: true });
-  });
-  try {
-    return await Promise.race([work, aborted]);
-  } finally {
-    signal.removeEventListener("abort", onAbort!);
-  }
-}
-
 function reuse(lease: Lease): CloudAndroidEmulator {
   return {
     serial: lease.serial,
@@ -856,21 +743,9 @@ function reuse(lease: Lease): CloudAndroidEmulator {
   };
 }
 
-/**
- * Whether a held emulator still answers over adb, dialing it again when adb
- * lost it. Waits at most {@linkcode REUSE_CHECK_MS}.
- */
-async function answers(lease: Lease, signal: AbortSignal): Promise<boolean> {
-  const until = Date.now() + REUSE_CHECK_MS;
-  for (;;) {
-    if (lease.ended) return false;
-    const state = await adb.state(lease.serial).catch(() => null);
-    if (state === "device") return true;
-    if (Date.now() + ATTACH_POLL_MS > until) return false;
-    if (state !== null) await adb.disconnect(lease.serial).catch(() => {});
-    await adb.connect(lease.serial).catch(() => {});
-    await pause(ATTACH_POLL_MS, until, signal);
-  }
+/** Whether a held emulator still answers over adb, dialing it again when adb lost it. */
+function answers(lease: Lease, signal: AbortSignal): Promise<boolean> {
+  return answersOverAdb(adb, lease.serial, () => lease.ended, signal);
 }
 
 /** What the client says about a held lease: still held, gone, or no answer. */
@@ -1061,7 +936,7 @@ async function leaseWithin(
         // Another session's call may be driving it right now.
         if (existing && existing.inFlight > 0) throw inUse(existing);
 
-        assertLocalAdbServer();
+        assertLocalAdbServer(FAILURES, "An Argent Cloud Android emulator");
         try {
           if (!(await adb.readPublicKey()).trim()) throw new Error("empty key");
         } catch {

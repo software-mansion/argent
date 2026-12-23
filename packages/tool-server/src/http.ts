@@ -66,6 +66,7 @@ import { isIosPhysicalDevice, resolveDevice } from "./utils/device-info";
 import { isForeignCloudAndroidSerial } from "./utils/cloud-android/config";
 import { cloudCallTargets, startCloudCall } from "./utils/cloud-android/activity";
 import { endedCloudAndroidReason } from "./utils/cloud-android/leases";
+import { endedRemoteAdbReason } from "./utils/remote-adb/leases";
 import {
   enforceExternalDeviceGrant,
   externalProviderLabel,
@@ -1214,6 +1215,15 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
           error:
             `${endedTarget} was an Argent Cloud emulator of this tool server; it was released: ` +
             `${endedCloudAndroidReason(endedTarget)}. Call list-devices for the current one.`,
+        });
+        return;
+      }
+      const stoppedTarget = cloudTargets.find((id) => endedRemoteAdbReason(id) !== undefined);
+      if (stoppedTarget) {
+        res.status(404).json({
+          error:
+            `${stoppedTarget} was a cloud device of this tool server; Argent no longer drives it: ` +
+            `${endedRemoteAdbReason(stoppedTarget)}. Call list-devices for the current devices.`,
         });
         return;
       }

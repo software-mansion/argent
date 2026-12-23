@@ -1,0 +1,64 @@
+---
+sidebar_position: 2
+sidebar_label: Genymotion SaaS
+title: Drive Genymotion SaaS Android devices with Argent
+description: Argent starts Android devices on Genymotion SaaS and drives them over adb. The agent taps, types, swipes, and takes screenshots as on a local emulator.
+sidebar_custom_props:
+  icon: smartphone
+---
+
+# Genymotion SaaS
+
+[Genymotion SaaS](https://cloud.geny.io) runs Android virtual devices in the cloud. Argent starts a device from a Genymotion SaaS recipe and drives it with the usual Android tools.
+
+## Prerequisites
+
+- A Genymotion SaaS account and an API token. To create a token, open [cloud.geny.io](https://cloud.geny.io), select **API**, and then select **Create**.
+- The Android SDK platform tools (`adb`) on the computer of the tool-server.
+- The latest version of the gmsaas CLI, with the path of the Android SDK. Install it with [pipx](https://pipx.pypa.io) (`brew install pipx` on macOS, `sudo apt install pipx` on Ubuntu):
+
+```sh
+pipx install gmsaas
+gmsaas config set android-sdk-path ~/Library/Android/sdk
+```
+
+The example shows the default path of the Android SDK on macOS. On another system, use the path of your Android SDK.
+
+The bin folder of pipx (`~/.local/bin` by default) must be on the `PATH` of the shell or editor that starts the tool-server. `pipx ensurepath` adds it for your shell.
+
+If you saved a token with `gmsaas auth token`, gmsaas uses that token instead of the token that Argent gives it. To remove it, run `gmsaas auth reset`.
+
+## Set up
+
+Put the API token in the `GENYMOTION_API_TOKEN` environment variable of the tool-server. For an agent, add the variable to the `env` of the Argent MCP server in the editor configuration. For the CLI, export it:
+
+```sh
+export GENYMOTION_API_TOKEN=<your API token>
+```
+
+Then restart the tool-server with `argent server stop`.
+
+## Start a device
+
+Ask the agent to start a Genymotion SaaS device. The agent sees the recipes of your account and one phone recipe for each Android version. For example:
+
+```text
+Boot a Genymotion SaaS phone with the newest Android version.
+Then open the Settings app, search for "Display", and take a screenshot.
+```
+
+To install your app, ask the agent to install the `.apk` file from your computer.
+
+## Limits
+
+- Network capture is untested on Genymotion SaaS devices.
+- The Lens preview does not show Genymotion SaaS devices.
+- The adb server must run on the computer of the tool-server.
+- When your plan has no free device, the agent cannot start a device.
+- A device can take a few minutes to start. If the agent stops waiting first, ask it to start the device again: it gets the device that is already starting.
+
+## Stop a device
+
+Ask the agent to release or shut down the device, or stop the tool-server with `argent server stop`. Argent also stops a device after 15 minutes without a tool call. By default, Genymotion SaaS stops a device 120 minutes after it starts, even while the agent uses it. This limit replaces the maximum run duration of your organization. To change it, set `ARGENT_GENYMOTION_MAX_RUN_MINUTES`.
+
+The environment variables are in the [configuration reference](/docs/reference/configuration#devices).

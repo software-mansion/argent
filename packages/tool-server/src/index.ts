@@ -39,6 +39,7 @@ import {
 import { shutdownOwnedDevices } from "./utils/device-shutdown";
 import { releaseCloudAndroidLeases } from "./utils/cloud-android/leases";
 import { captureCloudAndroidConfig } from "./utils/cloud-android/config";
+import { captureRemoteAdbCredentials, releaseRemoteAdbLeases } from "./utils/remote-adb/leases";
 import { pauseJsCapturesOf } from "./blueprints/network-inspector";
 import { withCaptureSweep } from "./tools/network/network-capture";
 import { renderFlagGated } from "./utils/flag-gated-text";
@@ -110,8 +111,9 @@ function initializeStdioTimestampWrapper(): void {
 
 export function start(): void {
   initializeStdioTimestampWrapper();
-  // Before anything spawns: no child process may inherit an Argent Cloud key.
+  // Before anything spawns: no child process may inherit a device cloud key.
   captureCloudAndroidConfig();
+  captureRemoteAdbCredentials();
 
   const adbServerPort = configuredAdbServerPort(process.env, getAndroidAdbServerPort());
   if (adbServerPort !== null) {
@@ -344,7 +346,10 @@ export function start(): void {
     // First, before any await: the watcher's simctl calls run in their own
     // process groups, so only this abort reaps them if the exit is cut short.
     stopWatcher();
-    const cloudReleased = releaseCloudAndroidLeases().catch(() => {});
+    const cloudReleased = Promise.all([
+      releaseCloudAndroidLeases().catch(() => {}),
+      releaseRemoteAdbLeases().catch(() => {}),
+    ]);
     // A live recording pinned its device's status bar; a restore never throws.
     const recordingsReleased = Promise.race([
       releaseAllRecordingDevices(),

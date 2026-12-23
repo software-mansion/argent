@@ -72,6 +72,12 @@ describe("a serial another tool-server leased", () => {
     expect(isForeignCloudAndroidSerial("emulator-5554")).toBe(false);
   });
 
+  it("hides a serial marked in its localhost spelling, as gmsaas prints it", () => {
+    markAsOtherProcess("localhost:10001", process.ppid);
+
+    expect(parseAdbDevices("List of devices attached\nlocalhost:10001\tdevice\n")).toEqual([]);
+  });
+
   it("is this process's own while it holds it", () => {
     registerCloudAndroidSerial(SERIAL, "my-lease");
 

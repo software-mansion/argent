@@ -1,4 +1,5 @@
 import { isCloudAndroidSerial } from "./utils/cloud-android/leases";
+import { isRemoteAdbSerial } from "./utils/remote-adb/leases";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -25,6 +26,10 @@ import { describeIos } from "./tools/describe/platforms/ios";
 import { readUiOrientation } from "./utils/ios-ui-orientation";
 import { describeAndroid } from "./tools/describe/platforms/android";
 import { isApksim } from "./utils/apksim";
+
+function isLeasedCloudSerial(serial: string): boolean {
+  return isCloudAndroidSerial(serial) || isRemoteAdbSerial(serial);
+}
 
 function findUiFile(name: string): string | null {
   const candidates = [
@@ -117,7 +122,7 @@ export function createPreviewRouter(registry: Registry): Router {
       const id = d.platform === "ios" ? d.udid : d.serial;
       // Lens does not stream leased cloud emulators, as it does not stream
       // remote simulators: these routes need no auth token.
-      if (typeof id === "string" && !isCloudAndroidSerial(id)) ids.add(id);
+      if (typeof id === "string" && !isLeasedCloudSerial(id)) ids.add(id);
     }
     return ids;
   }
@@ -191,7 +196,7 @@ export function createPreviewRouter(registry: Registry): Router {
           ];
         }
         // An AVD that is not running has no serial to stream or boot by.
-        if (d.platform === "android" && d.serial !== undefined && !isCloudAndroidSerial(d.serial)) {
+        if (d.platform === "android" && d.serial !== undefined && !isLeasedCloudSerial(d.serial)) {
           return [
             {
               udid: d.serial,

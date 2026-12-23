@@ -8,6 +8,7 @@ import { isUpdateCheckDisabled } from "../../utils/update-check-env";
 import { isReleaseBuild } from "../../utils/release-build";
 import { hasHeldLease } from "../../utils/cloud-android/leases";
 import { deviceClaims } from "../../utils/device-claims";
+import { hasRemoteAdbLease } from "../../utils/remote-adb/leases";
 import { getActiveScreenRecordings } from "../../utils/screen-recording-reminder";
 import { listActiveRecordings } from "../flows/flow-utils";
 
@@ -150,6 +151,7 @@ function msUntilInstall(activity: ServerActivity): number {
     postponedByUser ||
     busy ||
     hasHeldLease() ||
+    hasRemoteAdbLease() ||
     deviceClaims.hasHeld() ||
     getActiveScreenRecordings().length ||
     listActiveRecordings().length

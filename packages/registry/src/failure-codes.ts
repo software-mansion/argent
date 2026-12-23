@@ -522,6 +522,18 @@ export const FAILURE_CODES = {
   CLOUD_ANDROID_NO_EMULATOR: "CLOUD_ANDROID_NO_EMULATOR",
 
   /**
+   * Android devices of a remote-adb cloud (Genymotion SaaS)
+   * @see [leases.ts](../../tool-server/src/utils/remote-adb/leases.ts)
+   */
+  REMOTE_ADB_NOT_CONFIGURED: "REMOTE_ADB_NOT_CONFIGURED",
+  REMOTE_ADB_START_FAILED: "REMOTE_ADB_START_FAILED",
+  REMOTE_ADB_NO_DEVICE: "REMOTE_ADB_NO_DEVICE",
+  REMOTE_ADB_CLIENT_MISSING: "REMOTE_ADB_CLIENT_MISSING",
+  REMOTE_ADB_CONNECT_FAILED: "REMOTE_ADB_CONNECT_FAILED",
+  REMOTE_ADB_ADB_SERVER_REMOTE: "REMOTE_ADB_ADB_SERVER_REMOTE",
+  REMOTE_ADB_DEVICE_IN_USE: "REMOTE_ADB_DEVICE_IN_USE",
+
+  /**
    * External device providers
    * @see [external-devices.ts](../../tool-server/src/utils/external-devices.ts)
    */

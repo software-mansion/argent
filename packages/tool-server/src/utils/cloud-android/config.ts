@@ -58,6 +58,10 @@ export function cloudAndroidConfig(env?: NodeJS.ProcessEnv): CloudAndroidConfig 
 let markers: { mtimeMs: number; bySerial: Map<string, { pid: number; lease: string }> } | null =
   null;
 
+function loopbackSpelling(serial: string): string {
+  return serial.replace(/^localhost:/, "127.0.0.1:");
+}
+
 function allMarkers(): Map<string, { pid: number; lease: string }> {
   const dir = trustedCloudAndroidMarkersDir();
   let mtimeMs: number;
@@ -70,7 +74,10 @@ function allMarkers(): Map<string, { pid: number; lease: string }> {
   }
   if (markers?.mtimeMs === mtimeMs) return markers.bySerial;
   const bySerial = new Map(
-    readCloudAndroidMarkers(dir).map((m) => [m.serial, { pid: m.pid, lease: m.lease }])
+    readCloudAndroidMarkers(dir).map((m) => [
+      loopbackSpelling(m.serial),
+      { pid: m.pid, lease: m.lease },
+    ])
   );
   markers = { mtimeMs, bySerial };
   return bySerial;
@@ -161,7 +168,7 @@ const LOOPBACK_HOST = /^(?:127(?:\.\d{1,3}){3}|localhost)$/;
 export function isForeignCloudAndroidSerial(id: string): boolean {
   let serial = /^(?:tcp|udp):/.test(id) ? id.slice(4) : id;
   if (!serial.includes(":") && !LOOPBACK_HOST.test(serial)) return false;
-  serial = serial.replace(/^localhost:/, "127.0.0.1:");
+  serial = loopbackSpelling(serial);
   const all = allMarkers();
   if (all.size === 0) return false;
   const foreign = (marker: { pid: number }) => marker.pid !== process.pid;
