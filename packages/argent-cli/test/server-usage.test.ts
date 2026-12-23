@@ -52,6 +52,8 @@ afterEach(async () => {
   );
 });
 
+const OLD_REASON = "HTTP 404: the tool-server runs an Argent version without GET /device-usage";
+
 const output = () => (logSpy.mock.calls as unknown[][]).map((c) => c.join(" ")).join("\n");
 const errors = () => (errSpy.mock.calls as unknown[][]).map((c) => c.join(" ")).join("\n");
 
@@ -59,25 +61,29 @@ const errors = () => (errSpy.mock.calls as unknown[][]).map((c) => c.join(" ")).
 async function recordedServer(
   status: number,
   body: unknown
-): Promise<{ url: string; headers: Array<Record<string, unknown>> }> {
+): Promise<{ url: string; bundlePath: string; headers: Array<Record<string, unknown>> }> {
   const headers: Array<Record<string, unknown>> = [];
   const s = createServer((req, res) => {
     headers.push(req.headers);
-    res.writeHead(status, { "Content-Type": "application/json" });
+    // Every tool-server has this route, however old it is.
+    res.writeHead(req.url === "/registry/snapshot" ? 200 : status, {
+      "Content-Type": "application/json",
+    });
     res.end(JSON.stringify(body));
   });
   servers.push(s);
   await new Promise<void>((r) => s.listen(0, "127.0.0.1", r));
   const port = (s.address() as AddressInfo).port;
+  const bundlePath = `/install-${port}/tool-server.cjs`;
   await writeToolsServerState({
     port,
     pid: process.pid,
     startedAt: "2026-12-18T00:00:00.000Z",
-    bundlePath: `/install-${port}/tool-server.cjs`,
+    bundlePath,
     host: "127.0.0.1",
     token: `token-${port}`,
   });
-  return { url: `http://127.0.0.1:${port}`, headers };
+  return { url: `http://127.0.0.1:${port}`, bundlePath, headers };
 }
 
 describe("argent server usage", () => {
@@ -126,7 +132,7 @@ describe("argent server usage", () => {
     );
   });
 
-  it("lists a tool-server it could not read under unread and exits 1", async () => {
+  it("lists a tool-server too old for the route under unread and exits 1", async () => {
     await recordedServer(200, { devices: [{ id: "U1", lastUsedAt: 1, busy: false }] });
     const old = await recordedServer(404, {});
 
@@ -135,9 +141,11 @@ describe("argent server usage", () => {
     expect(process.exitCode).toBe(1);
     expect(JSON.parse(output())).toEqual({
       devices: [{ id: "U1", lastUsedAt: 1, busy: false }],
-      unread: [{ url: old.url, reason: "HTTP 404" }],
+      unread: [{ url: old.url, pid: process.pid, bundlePath: old.bundlePath, reason: OLD_REASON }],
     });
-    expect(errors()).toContain(`could not read the devices of ${old.url} (HTTP 404)`);
+    expect(errors()).toContain(
+      `${old.url}, pid ${process.pid} (${old.bundlePath}): ${OLD_REASON}.`
+    );
     expect(output()).not.toContain("token-");
   });
 
@@ -148,7 +156,9 @@ describe("argent server usage", () => {
 
     expect(process.exitCode).toBe(1);
     expect(output()).toBe("");
-    expect(errors()).toContain(`could not read the devices of ${old.url} (HTTP 404)`);
+    expect(errors()).toContain(
+      `${old.url}, pid ${process.pid} (${old.bundlePath}): ${OLD_REASON}.`
+    );
   });
 
   it("prints the empty-list line in the table when every tool-server was read", async () => {
