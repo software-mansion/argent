@@ -68,6 +68,12 @@ async function fakeServer(
   return { port: (server.address() as AddressInfo).port, paths };
 }
 
+/** A tool-server older than `GET /device-usage`. */
+const oldToolServer = (req: IncomingMessage) =>
+  req.url === "/tools"
+    ? { status: 200, body: { tools: [] } }
+    : { status: 404, body: "<!DOCTYPE html>Cannot GET" };
+
 async function record(bundle: string, port: number, extra: object = {}): Promise<void> {
   await launcher.writeToolsServerState({
     port,
@@ -131,7 +137,7 @@ describe("fetchDeviceUsage", () => {
 
   it("rejects within 2 s, naming each live tool-server that does not list its devices", async () => {
     const ok = await fakeServer(() => ({ status: 200, body: { devices: [] } }));
-    const old = await fakeServer(() => ({ status: 404, body: "<!DOCTYPE html>Cannot GET" }));
+    const old = await fakeServer(oldToolServer);
     const other = await fakeServer(() => ({ status: 200, body: { status: "ok" } }));
     const reset = await fakeServer(() => "reset");
     const hung = await fakeServer(() => null);
@@ -211,7 +217,7 @@ describe("readDeviceUsageReport", () => {
       body: { devices: [{ id: "U1", lastUsedAt: 5, busy: false, platform: "ios" }] },
     }));
     const failing = await fakeServer(() => ({ status: 500, body: { error: "boom" } }));
-    const old = await fakeServer(() => ({ status: 404, body: "<!DOCTYPE html>Cannot GET" }));
+    const old = await fakeServer(oldToolServer);
     const hung = await fakeServer(() => null);
     await record("/ok/tool-server.cjs", ok.port, { token: "secret-ok" });
     await record("/failing/tool-server.cjs", failing.port, { token: "secret-failing" });
@@ -223,15 +229,57 @@ describe("readDeviceUsageReport", () => {
     expect(report.devices).toEqual([{ id: "U1", lastUsedAt: 5, busy: false, platform: "ios" }]);
     expect(report.unread.sort((a, b) => a.url.localeCompare(b.url))).toEqual(
       [
-        { url: `http://127.0.0.1:${failing.port}`, reason: "HTTP 500" },
+        {
+          url: `http://127.0.0.1:${failing.port}`,
+          pid: process.pid,
+          bundlePath: "/failing/tool-server.cjs",
+          reason: "HTTP 500",
+        },
         {
           url: `http://127.0.0.1:${old.port}`,
+          pid: process.pid,
+          bundlePath: "/old/tool-server.cjs",
           reason: "HTTP 404: the tool-server runs an Argent version without GET /device-usage",
         },
-        { url: `http://127.0.0.1:${hung.port}`, reason: expect.stringMatching(/./) },
+        {
+          url: `http://127.0.0.1:${hung.port}`,
+          pid: process.pid,
+          bundlePath: "/hung/tool-server.cjs",
+          reason: expect.stringMatching(/./),
+        },
       ].sort((a, b) => a.url.localeCompare(b.url))
     );
     expect(JSON.stringify(report)).not.toContain("secret");
+  });
+
+  // Both ways round, as the records are read in the order of their file names.
+  it.each([
+    ["/a/tool-server.cjs", "/b/tool-server.cjs"],
+    ["/b/tool-server.cjs", "/a/tool-server.cjs"],
+  ])("names %s, not the stale record %s of the same address", async (live, stale) => {
+    const old = await fakeServer((req) =>
+      req.headers.authorization === "Bearer live" ? oldToolServer(req) : { status: 401 }
+    );
+    await record(live, old.port, { token: "live" });
+    await record(stale, old.port, { token: "stale" });
+
+    expect((await readDeviceUsageReport()).unread).toMatchObject([
+      { bundlePath: live, reason: expect.stringMatching(/^HTTP 404: /) },
+    ]);
+  });
+
+  it("does not call another program on a stale record's port an older version", async () => {
+    const other = await fakeServer(() => ({ status: 404, body: "<!DOCTYPE html>Not found" }));
+    await record("/crashed/tool-server.cjs", other.port, { token: "crashed" });
+
+    expect((await readDeviceUsageReport()).unread).toMatchObject([{ reason: "HTTP 404" }]);
+  });
+
+  it("does not call a tool-server that refuses the token an older version", async () => {
+    const refusing = await fakeServer(() => ({ status: 401 }));
+    await record("/refusing/tool-server.cjs", refusing.port, { token: "stale" });
+
+    expect((await readDeviceUsageReport()).unread).toMatchObject([{ reason: "HTTP 401" }]);
   });
 
   it("keeps the platform of a device that one tool-server names and another does not", async () => {

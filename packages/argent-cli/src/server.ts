@@ -182,8 +182,10 @@ async function usageCmd(json: boolean): Promise<void> {
     }
   }
   if (unread.length === 0) return;
-  for (const { url, reason } of unread) {
-    console.error(`argent server usage: could not read the devices of ${url} (${reason}).`);
+  for (const { url, pid, bundlePath, reason } of unread) {
+    console.error(
+      `argent server usage: could not read the devices of ${url}, pid ${pid} (${bundlePath}): ${reason}.`
+    );
   }
   // Not process.exit: it can cut off the JSON on a piped stdout.
   process.exitCode = 1;
@@ -687,10 +689,10 @@ Show when Argent last used each device, from every tool-server running in the
 Argent home (ARGENT_HOME_DIR, default ~/.argent). Starts no tool-server and
 resets no idle timer.
 
-Exits 1 when a running tool-server could not be read; its devices are then
-missing from the list. With --json, those tool-servers are under "unread". A
-tool-server whose Argent version has no device usage counts as not read, since
-its devices can be in use. Update or stop it to read them.
+Exits 1 when a running tool-server could not be read, for example because its
+Argent version is too old. Its devices can be in use and are missing from the
+list. With --json, those tool-servers are under "unread". To stop one, run
+"argent server stop" from its own install, which the path in the message names.
 
 Flags:
   --json                  Print machine-readable JSON: {"devices": [...], "unread": [...]}.

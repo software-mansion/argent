@@ -185,14 +185,14 @@ See the [E2E reference](/docs/reference/e2e-yaml#the-argent-e2e-command) for com
 
 With `--json`, the command prints an object with these fields:
 
-| Field     | Description                                                                                                                             |
-| --------- | --------------------------------------------------------------------------------------------------------------------------------------- |
-| `devices` | The devices of all tool-servers, merged by `id`. Each device has the fields of `GET /device-usage`                                      |
-| `unread`  | The tool-servers that the command cannot read, each with a `url` and a `reason`. The devices of these tool-servers are not in `devices` |
+| Field     | Description                                                                                                                                                                                             |
+| --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `devices` | The devices of all tool-servers, merged by `id`. Each device has the fields of `GET /device-usage`                                                                                                      |
+| `unread`  | The tool-servers that the command cannot read, each with a `url`, a `pid`, a `bundlePath` (the tool-server file of its install), and a `reason`. The devices of these tool-servers are not in `devices` |
 
 The command exits with code `0` when it reads every tool-server, also when no tool-server runs. It exits with code `1` when it cannot read a tool-server or when Argent refuses the Argent home. It exits with code `2` for an incorrect option.
 
-A tool-server with an older version of Argent, which does not have `GET /device-usage`, is in `unread`, and the command exits with code `1`. The command does not skip that tool-server, because its devices can be in use. Update or stop it to read its devices.
+The command cannot read a tool-server with an older version of Argent, which does not have `GET /device-usage`. The devices of that tool-server can be in use. To stop it, run `argent server stop` from its own install, which `bundlePath` names.
 
 Options of `argent server start`:
 
