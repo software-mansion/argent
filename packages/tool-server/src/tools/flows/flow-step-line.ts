@@ -437,7 +437,7 @@ export async function checkRecorderCall(
  * once, so the finish releases it. A take whose pin a cancelled call skipped
  * pins now.
  */
-export async function retakeDevices(
+async function retakeDevices(
   session: RecordingSession,
   holder: RecordingDevice | undefined,
   ctx: ToolContext | undefined
