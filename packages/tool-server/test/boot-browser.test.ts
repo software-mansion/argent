@@ -210,10 +210,10 @@ describe("browserExecutableCandidates", () => {
   });
 });
 
-/** A launch that succeeds and a browser that reports the profile it was given. */
 /** How long the identity check watches for an exit once it has disconnected. */
 const EXIT_SETTLE_MS = 250;
 
+/** A launch that succeeds and a browser that reports the profile it was given. */
 function bootsAndIdentifies(): void {
   bootElectronAppMock.mockReset();
   bootElectronAppMock.mockResolvedValue({ platform: "chromium", port: 9333, pid: process.pid });
