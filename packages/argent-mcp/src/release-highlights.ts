@@ -4,6 +4,13 @@
  * entry for a release in its version bump PR.
  */
 export const RELEASE_HIGHLIGHTS: Readonly<Record<string, readonly string[]>> = {
+  "0.40.0": [
+    "One E2E test can drive two or more devices, such as two users of a chat app. You can write the test by hand or record it.",
+    "Open a deep link as an app starts: pass `url` to `launch-app` or `restart-app`, or set `url` in an E2E `launch:` step. `open-url` with `bundleId` sends a link to a specific app.",
+    "When several elements match in an E2E test, pick one by its position with the selector's `index`.",
+    "`argent server usage` lists the devices that Argent is using, across all running tool-servers.",
+    "`native-profiler-analyze` returns a compact summary and keeps call chains and hang details in the report file, so profiling uses less agent context.",
+  ],
   "0.39.0": [
     "Argent E2E waits for overlays to disappear before tapping. If an overlay stays, the replay report names it.",
     "Use `clear-app-data` to reset an app without reinstalling it and `biometrics` to test successful and failed biometric sign-ins.",
