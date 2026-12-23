@@ -4,6 +4,8 @@ import {
   type AXForegroundAppResponse,
   type AXServiceApi,
 } from "../blueprints/ax-service";
+import { tvControlRef } from "../blueprints/tv-control";
+import type { TvControlApi } from "../blueprints/tv-control-types";
 import { isTvOsSimulator } from "./ios-devices";
 import { settleWithin, sleepOrAbort } from "./timing";
 
@@ -16,8 +18,30 @@ import { settleWithin, sleepOrAbort } from "./timing";
  */
 const IN_FRONT_TIMEOUT_MS = 5_000;
 const IN_FRONT_POLL_MS = 100;
+/**
+ * On an Apple TV, after an app in front was stopped: how long a launch waits
+ * for the home screen. It was named 0.2 to 0.6 s after `simctl terminate`
+ * returned (tvOS 27.0).
+ */
+const TV_LEFT_FRONT_TIMEOUT_MS = 5_000;
 /** The system app: named in front for the home screen, and under a system alert there. */
-export const SYSTEM_APP = "com.apple.springboard";
+const SYSTEM_APP = "com.apple.springboard";
+/**
+ * On an Apple TV: the home screen app, and the system shell, named while the
+ * screen changes and while a system dialog shows over an app.
+ */
+const TV_HOME_APP = "com.apple.HeadBoard";
+const TV_SHELL = "com.apple.PineBoard";
+
+/** The home screen or the system shell is named in front, not an app. */
+export function isSystemApp(bundleId: string | undefined): boolean {
+  return bundleId === SYSTEM_APP || bundleId === TV_HOME_APP || bundleId === TV_SHELL;
+}
+
+/** The Apple TV's system shell is named in front: see {@link TV_SHELL}. */
+export function isTvShell(bundleId: string | undefined): boolean {
+  return bundleId === TV_SHELL;
+}
 
 /**
  * Start the accessibility service {@link awaitIosAppInFront} reads, so it comes
@@ -33,10 +57,69 @@ export function startIosFrontAppReader(registry: Registry, device: DeviceInfo): 
     .catch(() => {});
 }
 
+/**
+ * Reads the app in front: the accessibility service, or on an Apple TV the TV
+ * focus reader, which names the app but no system alert.
+ */
+async function resolveFrontReader(
+  registry: Registry,
+  device: DeviceInfo,
+  tv: boolean
+): Promise<() => Promise<AXForegroundAppResponse>> {
+  if (tv) {
+    const ref = tvControlRef(device);
+    const api = await registry.resolveService<TvControlApi>(ref.urn, ref.options);
+    return async () => ({ alertVisible: false, bundleId: (await api.describe()).bundleId });
+  }
+  const ref = axServiceRef(device);
+  const service = await registry.resolveService<AXServiceApi>(ref.urn, ref.options);
+  return async () => service.foregroundApp();
+}
+
+/**
+ * Stop `bundleId` with `stop`. On an Apple TV, return once another app is named
+ * in front, so that an app launched next comes to the front.
+ *
+ * When the app in front dies, tvOS opens the home screen (HeadBoard). The
+ * system handles opens in turn, and an app opened before the home screen ends
+ * up behind it. No app named, or the system shell, means that open is still
+ * to come. A system dialog that stays over the screen keeps the shell named,
+ * and the wait runs to its bound. An app that was not in front returns at the
+ * first read. Never throws but for `stop`: with no answer, after
+ * {@link TV_LEFT_FRONT_TIMEOUT_MS}, or when the call is cancelled, the launch
+ * goes on, so the app is not left stopped, and its in-front check reports where
+ * the app ended up.
+ */
+export async function stopIosAppLeavingFront(
+  registry: Registry,
+  device: DeviceInfo,
+  bundleId: string,
+  stop: () => Promise<void>,
+  signal?: AbortSignal
+): Promise<void> {
+  if (!(await isTvOsSimulator(device.id).catch(() => false))) return stop();
+  // Resolved during the stop: a cold reader starts its daemons first.
+  const reader = resolveFrontReader(registry, device, true);
+  reader.catch(() => {});
+  await stop();
+  const deadline = Date.now() + TV_LEFT_FRONT_TIMEOUT_MS;
+  const remaining = () => deadline - Date.now();
+  const readFront = await settleWithin(reader, remaining(), signal);
+  if (readFront.type !== "value") return;
+  while (remaining() > 0) {
+    const front = await settleWithin(readFront.value(), remaining(), signal);
+    if (front.type !== "value") return;
+    const named = front.value.bundleId;
+    if (named !== undefined && named !== bundleId && named !== TV_SHELL) return;
+    if (!(await sleepOrAbort(Math.min(IN_FRONT_POLL_MS, remaining()), signal))) return;
+  }
+}
+
 /** See {@link awaitIosAppInFront}. */
 export type IosFrontVerdict =
   | "in-front"
   | "unknown"
+  | "unnamed"
   | { other: AXForegroundAppResponse }
   | { covered: AXForegroundAppResponse };
 
@@ -51,6 +134,13 @@ export interface IosFrontHold {
   ms: number;
   newAppMs: number;
   otherAppStarting: () => Promise<boolean>;
+}
+
+interface IosFrontWait {
+  timeoutMs?: number;
+  hold?: IosFrontHold;
+  /** Read the TV focus reader on an Apple TV. */
+  readTv?: boolean;
 }
 
 /**
@@ -69,51 +159,56 @@ export interface IosFrontHold {
  * after it report that failure themselves. The verdict: the app came to the
  * front; `covered`, the service names the app, or no app, under a system
  * alert; `other`, another app (the system app for the home screen), or no app,
- * is in front when the wait runs out; or no answer (an Apple TV, a service
- * that could not answer in time, a cancelled call). A system alert can be the
+ * is in front when the wait runs out; or no answer (a service that could not
+ * answer in time, a cancelled call). A system alert can be the
  * app's own prompt or one that asks to open a link in another app, so
  * `covered` does not say whether the app is up. The home screen and an app
  * switch are read as the system app or no app without an alert: they neither
  * end the wait nor count as the app. With `hold`, see {@link IosFrontHold}:
  * another app named during it ends the wait.
+ *
+ * An Apple TV runs no accessibility service. With `readTv` the wait reads its
+ * TV focus reader instead, which names no system alert; without it the
+ * verdict there is no answer. `unnamed`: that reader named no app in the whole
+ * wait. On a new simulator used within moments of its first `simctl boot`, it
+ * named none until a reboot, with the app in front (tvOS 26.5).
  */
 export async function awaitIosAppInFront(
   registry: Registry,
   device: DeviceInfo,
   bundleId: string,
   signal?: AbortSignal,
-  timeoutMs = IN_FRONT_TIMEOUT_MS,
-  hold?: IosFrontHold
+  { timeoutMs = IN_FRONT_TIMEOUT_MS, hold, readTv = false }: IosFrontWait = {}
 ): Promise<IosFrontVerdict> {
   const deadline = Date.now() + timeoutMs;
   const remaining = () => deadline - Date.now();
   if (signal?.aborted) return "unknown";
-  // A cold runtime lookup can itself need `simctl list`. An Apple TV runs no AX service.
+  // A cold runtime lookup can itself need `simctl list`.
   const tv = await settleWithin(
     isTvOsSimulator(device.id).catch(() => false),
     remaining(),
     signal
   );
-  if (tv.type !== "value" || tv.value || remaining() <= 0) return "unknown";
-  const ref = axServiceRef(device);
-  const service = await settleWithin(
-    registry.resolveService<AXServiceApi>(ref.urn, ref.options),
+  if (tv.type !== "value" || (tv.value && !readTv) || remaining() <= 0) return "unknown";
+  const reader = await settleWithin(
+    resolveFrontReader(registry, device, tv.value),
     remaining(),
     signal
   );
-  if (service.type !== "value") return "unknown";
-  const readFront = async () => service.value.foregroundApp();
+  if (reader.type !== "value") return "unknown";
+  const readFront = reader.value;
   // "app": the app is named, with or without an alert over it. "between": the
   // system app or no app, with no alert, as while the screen changes.
   const kind = (front: AXForegroundAppResponse): "app" | "between" | "other" =>
     front.bundleId === bundleId || (front.bundleId === undefined && front.alertVisible)
       ? "app"
-      : front.alertVisible || (front.bundleId !== undefined && front.bundleId !== SYSTEM_APP)
+      : front.alertVisible || (front.bundleId !== undefined && !isSystemApp(front.bundleId))
         ? "other"
         : "between";
   const verdictOf = (front: AXForegroundAppResponse): IosFrontVerdict =>
     kind(front) !== "app" ? { other: front } : front.alertVisible ? { covered: front } : "in-front";
   let last: AXForegroundAppResponse | undefined;
+  let anyNamed = false;
   let heldSince: number | undefined;
   let holdMs = hold?.ms ?? 0;
   while (remaining() > 0) {
@@ -122,6 +217,7 @@ export async function awaitIosAppInFront(
     if (front.type === "timeout") break;
     // Until the app is named, the system app or no app is in front while it starts.
     last = front.value;
+    anyNamed ||= last.bundleId !== undefined;
     const read = kind(front.value);
     const named = front.value.bundleId === bundleId;
     if (named && !hold) return verdictOf(front.value);
@@ -140,5 +236,6 @@ export async function awaitIosAppInFront(
     if (delay <= 0) break;
     if (!(await sleepOrAbort(delay, signal))) return "unknown";
   }
-  return last ? verdictOf(last) : "unknown";
+  if (!last) return "unknown";
+  return tv.value && !anyNamed ? "unnamed" : verdictOf(last);
 }

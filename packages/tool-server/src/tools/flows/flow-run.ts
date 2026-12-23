@@ -769,7 +769,10 @@ const URL_LAUNCH_REFUSAL: Partial<Record<string, { name: string; fix: string }>>
  * and the apksim refusal need no entry. An app that is not installed had
  * nothing to stop, before or after the stop. The launch helper's own stages
  * listed here are the exits it reports before it acts on the app; a failed
- * launch or a timeout may come after it stopped the app.
+ * launch or a timeout may come after it stopped the app. On an Apple TV,
+ * restart-app stops the app before it runs the helper, so there the scheme
+ * approval and the helper's stages come after the stop; e2e tests do not run
+ * on an Apple TV.
  */
 const RESTART_STAGES_BEFORE_STOP: ReadonlySet<string> = new Set([
   "ios_launch_url_app_container",

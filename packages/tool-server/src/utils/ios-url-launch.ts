@@ -4,17 +4,19 @@ import { promisify } from "node:util";
 import {
   FAILURE_CODES,
   FailureError,
+  getFailureSignal,
   subprocessFailureMetadata,
   type DeviceInfo,
   type FailureCode,
   type Registry,
 } from "@argent/registry";
 import type { AXForegroundAppResponse } from "../blueprints/ax-service";
-import { awaitIosAppInFront, SYSTEM_APP, type IosFrontHold } from "./ios-front-app";
+import { awaitIosAppInFront, isSystemApp, isTvShell, type IosFrontHold } from "./ios-front-app";
 import { localIosHost, runningAppPid } from "./ios-host";
 import { InvalidToolInputError } from "./capability";
 import { XcodeFirstLaunchPendingError } from "./dependency-errors";
 import { simctlArgsForUdid } from "./ios-device-sets";
+import { isTvOsSimulator } from "./ios-devices";
 import { SIMCTL_KILL_SIGNAL } from "./simctl-config";
 import { armSimulator } from "./simulator-watcher";
 import { appEnvFromSimctlEnv, launchWithHelper } from "./ios-launch-helper";
@@ -60,7 +62,10 @@ export interface IosSimulatorUrlLaunch {
    * check it first, as `withLaunchUrl` does, and own the message for a URL without one.
    */
   url: string;
-  /** Stops the app first, so the URL is its launch link. Without it a running app receives the URL. */
+  /**
+   * Stops the app first, so the URL is its launch link. Without it a running app receives the URL.
+   * On an Apple TV it also waits for the app to leave the front: see `stopIosAppLeavingFront`.
+   */
   stop?: () => Promise<void>;
   /** Settled before the URL is opened: work the launch needs done, run alongside the stop. */
   ready?: Promise<unknown>;
@@ -94,11 +99,48 @@ export interface IosSimulatorUrlLaunch {
  * arguments, so a call with them fails there instead of starting the app
  * without them.
  *
+ * On an Apple TV, an app that dies in front makes the system open the home
+ * screen, and the helper opens the app right after its own stop: when that
+ * open comes first, the home screen ends up in front of the app. There
+ * `launch.stop` stops the app before the helper runs.
+ *
+ * A failure after `launch.stop` says that the app was stopped.
+ *
  * Returns how the URL reached the app, for {@link assertIosUrlLaunchInFront}.
  */
 export async function launchIosSimulatorAppWithUrl(
   launch: IosSimulatorUrlLaunch
 ): Promise<IosUrlOpened> {
+  const { stop } = launch;
+  if (!stop) return openUrlInApp(launch);
+  let stopped = false;
+  const noted = async () => {
+    await stop();
+    stopped = true;
+  };
+  try {
+    return await openUrlInApp({ ...launch, stop: noted });
+  } catch (err) {
+    throw stopped ? failedAfterStop(err, launch.bundleId) : err;
+  }
+}
+
+/**
+ * `err` with the stop in its message, since an agent would otherwise take the
+ * app to be still up. Never an `InvalidToolInputError`, which says that nothing
+ * was done; the signal keeps its error code, and with it the HTTP status.
+ */
+function failedAfterStop(err: unknown, bundleId: string): unknown {
+  const signal = getFailureSignal(err);
+  if (!(err instanceof FailureError || err instanceof InvalidToolInputError) || !signal) return err;
+  return new FailureError(
+    `${err.message} ${bundleId} was stopped first and may not be running.`,
+    signal,
+    err.cause instanceof Error ? { cause: err.cause } : undefined
+  );
+}
+
+async function openUrlInApp(launch: IosSimulatorUrlLaunch): Promise<IosUrlOpened> {
   const { udid, bundleId, url } = launch;
   const scheme = urlScheme(url)!;
   // `simctl launch` arms the simulator through the dispatch; here the app starts outside it.
@@ -107,17 +149,22 @@ export async function launchIosSimulatorAppWithUrl(
     await armSimulator(udid);
   };
   let prepared: Promise<void> | undefined;
+  let stopped = false;
   if (isWebScheme(scheme)) {
     // Else a link for an app that is not installed waits for it and blames the domain.
     await appBundlePath(udid, bundleId, launch.errorCode);
   } else {
     await assertAppDeclaresScheme(udid, bundleId, scheme, launch.errorCode);
     await (prepared = prepare());
+    if (launch.stop && (await isTvOsSimulator(udid).catch(() => false))) {
+      await launch.stop();
+      stopped = true;
+    }
     const launched = await launchWithHelper({
       udid,
       bundleId,
       url,
-      terminate: launch.stop !== undefined,
+      terminate: launch.stop !== undefined && !stopped,
       launchArgs: launch.launchArgs,
       appEnv: appEnvFromSimctlEnv(launch.launchEnv),
       errorCode: launch.errorCode,
@@ -126,8 +173,9 @@ export async function launchIosSimulatorAppWithUrl(
     if (launch.launchArgs?.length) {
       throw new InvalidToolInputError(
         "Launch arguments and a `url` cannot be combined on this simulator: the launch helper " +
-          "cannot be used, and the fallback passes no arguments. Nothing was stopped or " +
-          `launched. Drop the launch arguments or the \`url\`. ${launched}`,
+          "cannot be used, and the fallback passes no arguments. " +
+          `${stopped ? "" : "Nothing was stopped or launched. "}` +
+          `Drop the launch arguments or the \`url\`. ${launched}`,
         { failure_stage: "ios_launch_url_fallback_with_args" }
       );
     }
@@ -155,7 +203,7 @@ export async function launchIosSimulatorAppWithUrl(
       );
     });
   }
-  await launch.stop?.();
+  if (!stopped) await launch.stop?.();
   const [, appsBefore] = await Promise.all([
     prepared ?? prepare(),
     launch.stop ? undefined : localIosHost.listRunningBundleIds(udid).catch(() => undefined),
@@ -260,11 +308,13 @@ async function assertAppDeclaresScheme(
  * routed the URL to an app that may have been in front before it
  * (`opened.ranBefore`), no other app may come forward while the system could
  * still bring one. When the home screen or no app is in front at the end, or
- * the accessibility service gives no answer (an Apple TV runs none, and a busy
- * one can miss the wait), the app's process tells a crash from an app left in
- * the background. A system alert over the app cannot tell the app's own prompt
- * from one that asks to open the link in another app, so a running app under
- * one passes with the returned note.
+ * the app in front cannot be read (a busy reader can miss the wait), the app's
+ * process tells a crash from an app left in the background. A system alert
+ * over the app cannot tell the app's own prompt from one that asks to open the
+ * link in another app, so a running app under one passes with the returned
+ * note. An Apple TV names no system alert: under one, it names its system
+ * shell in front, so a running app with the shell in front passes with a note
+ * too. So does a running app when its reader names no app at all.
  *
  * `stopped`: the app was stopped before the URL was opened, as restart-app
  * does. The error then says when the app is not running, since an agent would
@@ -289,20 +339,17 @@ export async function assertIosUrlLaunchInFront(
       return [...apps].some((app) => app !== bundleId && !appsBefore.has(app));
     },
   };
-  const verdict = await awaitIosAppInFront(
-    registry,
-    device,
-    bundleId,
-    signal,
-    URL_IN_FRONT_TIMEOUT_MS,
-    hold
-  );
+  const verdict = await awaitIosAppInFront(registry, device, bundleId, signal, {
+    timeoutMs: URL_IN_FRONT_TIMEOUT_MS,
+    hold,
+    readTv: true,
+  });
   if (verdict === "in-front" || signal?.aborted) return undefined;
   const byHelper = opened?.byHelper ?? false;
   const front =
-    verdict === "unknown" ? undefined : "other" in verdict ? verdict.other : verdict.covered;
+    typeof verdict === "string" ? undefined : "other" in verdict ? verdict.other : verdict.covered;
   // Another app in front says enough; the home screen or no app does not.
-  const otherApp = front?.bundleId !== undefined && front.bundleId !== SYSTEM_APP;
+  const otherApp = front?.bundleId !== undefined && !isSystemApp(front.bundleId);
   if (typeof verdict === "object" && "other" in verdict && otherApp) {
     const gone =
       stopped && (await runningAppPid(device.id, bundleId).catch(() => undefined)) === null;
@@ -311,7 +358,9 @@ export async function assertIosUrlLaunchInFront(
   const pid = await runningAppPid(device.id, bundleId).catch(() => undefined);
   if (pid === null) throw notRunning(bundleId, url, front, byHelper);
   if (verdict === "unknown") return undefined;
+  if (verdict === "unnamed") return TV_UNNAMED_NOTE;
   if ("covered" in verdict) return byHelper ? HELPER_COVERED_NOTE : COVERED_NOTE;
+  if (isTvShell(verdict.other.bundleId)) return TV_SHELL_NOTE;
   throw notInFront(bundleId, url, verdict.other, byHelper, false);
 }
 
@@ -331,17 +380,23 @@ const COVERED_NOTE =
   "A system alert covers the app. Use `describe` to check whether the app needs input or the system is waiting for permission to open the URL in another app.";
 const HELPER_COVERED_NOTE =
   "A system alert covers the app. Use `describe` to read it before continuing.";
+const TV_SHELL_NOTE =
+  "The app runs, but the Apple TV names its system shell in front, as it does while a system dialog covers the app. Use `describe` to read the screen before continuing.";
+const TV_UNNAMED_NOTE =
+  "The app runs, but Argent could not read which app is in front of the Apple TV. Take a screenshot to check. If `describe` also names no app, shut down and boot the simulator.";
 
 /** What is in front, for an error. */
 function frontText(bundleId: string, front: AXForegroundAppResponse): string {
   const app =
     front.bundleId === bundleId
       ? "a system alert is showing over it"
-      : front.bundleId === SYSTEM_APP
-        ? "the home screen is in front"
-        : front.bundleId
-          ? `${front.bundleId} is in front`
-          : "no app is named in front";
+      : isTvShell(front.bundleId)
+        ? "the system shell is in front, as under a system dialog"
+        : isSystemApp(front.bundleId)
+          ? "the home screen is in front"
+          : front.bundleId
+            ? `${front.bundleId} is in front`
+            : "no app is named in front";
   return front.alertVisible && front.bundleId !== bundleId
     ? `${app}, and a system alert is showing`
     : app;

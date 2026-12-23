@@ -80,6 +80,7 @@ import { createRestartAppTool } from "../src/tools/restart-app";
 import { InvalidToolInputError } from "../src/utils/capability";
 import { __primeDepCacheForTests, __resetDepCacheForTests } from "../src/utils/check-deps";
 import { rememberDeviceSet } from "../src/utils/ios-device-sets";
+import { isTvOsSimulator } from "../src/utils/ios-devices";
 import { awaitIosAppInFront } from "../src/utils/ios-front-app";
 import { __resetLaunchHelperForTests, appEnvFromSimctlEnv } from "../src/utils/ios-launch-helper";
 import { __resetTypedSecretsForTesting, typedSecrets } from "../src/utils/typed-secrets";
@@ -398,7 +399,7 @@ describe("url on an iOS simulator, before the URL is opened", () => {
 
     await tool.execute!({}, { udid: SIM, bundleId: BUNDLE_ID, url: "myapp://x" });
 
-    const hold = vi.mocked(awaitIosAppInFront).mock.calls.at(-1)?.[5];
+    const hold = vi.mocked(awaitIosAppInFront).mock.calls.at(-1)?.[4]?.hold;
     expect(hold !== undefined).toBe(held);
   });
 
@@ -742,6 +743,143 @@ describe("url on an iOS simulator with the launch helper", () => {
     expect(err.message).not.toContain(URL);
     expect(helperCalls()).toHaveLength(1);
     expect(simctlSteps().map(([verb]) => verb)).toEqual(["get_app_container"]);
+  });
+
+  describe("on an Apple TV", () => {
+    const HOME = "com.apple.HeadBoard";
+
+    /**
+     * A registry whose TV focus reader names each of `fronts` in turn, then the
+     * last one, and logs each read among the device commands.
+     */
+    function tvRegistry(...fronts: Array<string | undefined>) {
+      const tv = {
+        describe: async () => {
+          const bundleId = fronts.length > 1 ? fronts.shift() : fronts[0];
+          exec.calls.push({ cmd: "front", args: [String(bundleId)] });
+          return { bundleId, focused: null, focusable: [] };
+        },
+      };
+      return {
+        resolveService: vi.fn(async (urn: string) =>
+          urn.startsWith("TvControl:") ? tv : nativeApi
+        ),
+      } as any;
+    }
+
+    /** The terminate, the front reads, the helper run, and the `simctl openurl`, in order. */
+    function steps(): string[] {
+      return exec.calls.flatMap(({ cmd, args }) =>
+        cmd === HELPER
+          ? ["helper"]
+          : cmd === "front"
+            ? [`front ${args[0]}`]
+            : cmd === "xcrun" && args.includes("terminate")
+              ? ["terminate"]
+              : cmd === "xcrun" && args.includes("openurl")
+                ? ["openurl"]
+                : []
+      );
+    }
+
+    beforeEach(() => {
+      vi.mocked(isTvOsSimulator).mockResolvedValue(true);
+      return () => vi.mocked(isTvOsSimulator).mockResolvedValue(false);
+    });
+
+    // An app that dies in front makes tvOS open the home screen. A helper that
+    // stops and opens the app in one call can open it first, behind the home screen.
+    it("restart-app stops the app and launches it once the home screen is in front", async () => {
+      withHelper();
+      const registry = tvRegistry(BUNDLE_ID, undefined, "com.apple.PineBoard", HOME);
+
+      await createRestartAppTool(registry).execute!(
+        {},
+        { udid: SIM, bundleId: BUNDLE_ID, url: URL, launchArgs: ["-Flag"] }
+      );
+
+      expect(steps()).toEqual([
+        "terminate",
+        `front ${BUNDLE_ID}`,
+        "front undefined",
+        "front com.apple.PineBoard",
+        `front ${HOME}`,
+        "helper",
+      ]);
+      expect(helperCalls()[0]).not.toContain("--terminate");
+      expect(helperCalls()[0]?.slice(-2)).toEqual(["--", "-Flag"]);
+    });
+
+    it("launch-app with launch arguments waits for the home screen too", async () => {
+      withHelper();
+
+      await createLaunchAppTool(tvRegistry(BUNDLE_ID, HOME)).execute!(
+        {},
+        { udid: SIM, bundleId: BUNDLE_ID, url: URL, launchArgs: ["-Flag"] }
+      );
+
+      expect(steps()).toEqual(["terminate", `front ${BUNDLE_ID}`, `front ${HOME}`, "helper"]);
+    });
+
+    it("launch-app gives the URL to the running app without stopping it", async () => {
+      withHelper();
+
+      await createLaunchAppTool(tvRegistry(BUNDLE_ID)).execute!(
+        {},
+        { udid: SIM, bundleId: BUNDLE_ID, url: URL }
+      );
+
+      expect(steps()).toEqual(["helper"]);
+      expect(helperCalls()[0]).not.toContain("--terminate");
+    });
+
+    it("does not stop the app again before the fallback opens the URL", async () => {
+      withHelper(() => helperExit(6));
+
+      const result = await createRestartAppTool(tvRegistry(HOME)).execute!(
+        {},
+        { udid: SIM, bundleId: BUNDLE_ID, url: URL }
+      );
+
+      expect(result).toEqual({ restarted: true, bundleId: BUNDLE_ID });
+      expect(steps()).toEqual(["terminate", `front ${HOME}`, "helper", "openurl"]);
+    });
+
+    // An InvalidToolInputError would say that nothing was done.
+    it.each([
+      ["the helper is unavailable for launch arguments", () => helperExit(6), ["-Flag"]],
+      [
+        "the simulator rejects the url",
+        () => helperExit(2, '{"ok":false,"code":"invalid_url","message":"bad"}\n'),
+        undefined,
+      ],
+    ])("says the app was stopped when %s", async (_case, reply, launchArgs) => {
+      withHelper(reply);
+
+      const err = await failure(
+        createRestartAppTool(tvRegistry(HOME)).execute!(
+          {},
+          { udid: SIM, bundleId: BUNDLE_ID, url: URL, ...(launchArgs && { launchArgs }) }
+        )
+      );
+
+      expect(steps()).toEqual(["terminate", `front ${HOME}`, "helper"]);
+      expect(err).not.toBeInstanceOf(InvalidToolInputError);
+      expect(getFailureSignal(err)?.error_code).toBe("TOOL_INPUT_INVALID");
+      expect(err.message).toContain(`${BUNDLE_ID} was stopped first and may not be running.`);
+      expect(err.message).not.toContain("Nothing was stopped");
+    });
+
+    it("restart-app opens an http(s) link once the home screen is in front", async () => {
+      const registry = tvRegistry(BUNDLE_ID, HOME);
+
+      await createRestartAppTool(registry).execute!(
+        {},
+        { udid: SIM, bundleId: BUNDLE_ID, url: "https://example.com/a" }
+      );
+
+      expect(steps()).toEqual(["terminate", `front ${BUNDLE_ID}`, `front ${HOME}`, "openurl"]);
+    });
   });
 
   it("says the app may have exited at start when the helper gave it the URL and it is gone", async () => {

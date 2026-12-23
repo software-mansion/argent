@@ -23,6 +23,8 @@ vi.mock("../src/utils/ios-devices", () => ({
 }));
 
 import { getFailureSignal, type DeviceInfo } from "@argent/registry";
+import { isTvOsSimulator } from "../src/utils/ios-devices";
+import { stopIosAppLeavingFront } from "../src/utils/ios-front-app";
 import { assertIosUrlLaunchInFront } from "../src/utils/ios-url-launch";
 
 const SIM = "AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA";
@@ -325,5 +327,194 @@ describe("a link the launch helper gave to the app", () => {
     expect(err).toBeUndefined();
     expect(note).toContain("system alert");
     expect(ms).toBeGreaterThanOrEqual(15_000);
+  });
+});
+
+describe("a URL launch on an Apple TV", () => {
+  const url = "myapp://x";
+  const HEADBOARD = "com.apple.HeadBoard";
+  const PINEBOARD = "com.apple.PineBoard";
+
+  /** A TV focus reader that names each `[from ms, app]` step's app in front from then on. */
+  function tvReadsFrom(...steps: Array<[number, string | undefined]>) {
+    const start = Date.now();
+    const tv = {
+      describe: async () => {
+        const elapsed = Date.now() - start;
+        const bundleId = steps.filter(([from]) => elapsed >= from).at(-1)![1];
+        return { bundleId, focused: null, focusable: [] };
+      },
+    };
+    return { resolveService: vi.fn(async () => tv) } as any;
+  }
+
+  beforeEach(() => {
+    vi.mocked(isTvOsSimulator).mockResolvedValue(true);
+    return () => vi.mocked(isTvOsSimulator).mockResolvedValue(false);
+  });
+
+  it("fails when the home screen stays in front of the running app", async () => {
+    const registry = tvReadsFrom([0, HEADBOARD]);
+
+    const { err } = await run(
+      assertIosUrlLaunchInFront(registry, device, BUNDLE_ID, url, undefined, { byHelper: true })
+    );
+
+    expect(err?.message).toContain(`${BUNDLE_ID} was not in front after opening the URL`);
+    expect(err?.message).toContain("the home screen is in front");
+    expect(getFailureSignal(err)?.error_code).toBe("IOS_LAUNCH_URL_NOT_IN_FRONT");
+  });
+
+  it("passes once the app is named in front after the home screen and the system shell", async () => {
+    const registry = tvReadsFrom(
+      [0, HEADBOARD],
+      [300, undefined],
+      [500, "com.apple.PineBoard"],
+      [900, BUNDLE_ID]
+    );
+
+    const { err, note, ms } = await run(
+      assertIosUrlLaunchInFront(registry, device, BUNDLE_ID, url, undefined, { byHelper: true })
+    );
+
+    expect(err).toBeUndefined();
+    expect(note).toBeUndefined();
+    expect(ms).toBeGreaterThanOrEqual(900);
+    expect(ms).toBeLessThan(2_000);
+  });
+
+  // tvOS 27.0: under a permission dialog the TV focus reader names the system
+  // shell, with the dialog's buttons as the focusable elements.
+  it("passes with a note when the system shell stays in front of the running app", async () => {
+    const registry = tvReadsFrom([0, PINEBOARD]);
+
+    const { err, note } = await run(
+      assertIosUrlLaunchInFront(registry, device, BUNDLE_ID, url, undefined, { byHelper: true })
+    );
+
+    expect(err).toBeUndefined();
+    expect(note).toContain("system dialog");
+  });
+
+  it("names the system shell, not the home screen, when the app is gone under it", async () => {
+    apps.launchctl = launchctl(SAFARI);
+    const registry = tvReadsFrom([0, PINEBOARD]);
+
+    const { err } = await run(
+      assertIosUrlLaunchInFront(registry, device, BUNDLE_ID, url, undefined, { byHelper: true })
+    );
+
+    expect(err?.message).toContain(
+      `${BUNDLE_ID} was not running after opening the URL: the system shell is in front`
+    );
+  });
+
+  it("says the app may have exited at start when it is gone and the home screen is in front", async () => {
+    apps.launchctl = launchctl(SAFARI);
+    const registry = tvReadsFrom([0, HEADBOARD]);
+
+    const { err } = await run(
+      assertIosUrlLaunchInFront(registry, device, BUNDLE_ID, url, undefined, { byHelper: true })
+    );
+
+    expect(err?.message).toBe(
+      `${BUNDLE_ID} was not running after opening the URL: the home screen is in front. ` +
+        "Argent gave the URL to the app itself, so the app may have exited at start."
+    );
+  });
+
+  // A new simulator used right after its first boot can read so with the app in front.
+  it("passes the running app with a note when the reader never names an app", async () => {
+    const { err, note } = await run(
+      assertIosUrlLaunchInFront(tvReadsFrom([0, undefined]), device, BUNDLE_ID, url, undefined, {
+        byHelper: true,
+      })
+    );
+
+    expect(err).toBeUndefined();
+    expect(note).toContain("could not read which app is in front");
+  });
+
+  it.each([
+    ["the home screen and then no app", [0, HEADBOARD], [14_800, undefined]],
+    ["no app for 6 s and then the home screen", [0, undefined], [6_000, HEADBOARD]],
+  ] as Array<[string, [number, string | undefined], [number, string | undefined]]>)(
+    "fails when the reader names %s",
+    async (_case, ...reads) => {
+      const { err } = await run(
+        assertIosUrlLaunchInFront(tvReadsFrom(...reads), device, BUNDLE_ID, url, undefined, {
+          byHelper: true,
+        })
+      );
+
+      expect(getFailureSignal(err)?.error_code).toBe("IOS_LAUNCH_URL_NOT_IN_FRONT");
+    }
+  );
+
+  it("fails when the app is gone and the reader names no app", async () => {
+    apps.launchctl = launchctl(SAFARI);
+
+    const { err } = await run(
+      assertIosUrlLaunchInFront(tvReadsFrom([0, undefined]), device, BUNDLE_ID, url, undefined, {
+        byHelper: true,
+      })
+    );
+
+    expect(getFailureSignal(err)?.failure_stage).toBe("ios_launch_url_not_running");
+  });
+
+  it("returns after a bounded wait when the reader keeps naming the stopped app", async () => {
+    const registry = tvReadsFrom([0, BUNDLE_ID]);
+    const stop = vi.fn(async () => {});
+
+    const { err, ms } = await run(
+      stopIosAppLeavingFront(registry, device, BUNDLE_ID, stop).then(() => undefined)
+    );
+
+    expect(err).toBeUndefined();
+    expect(stop).toHaveBeenCalledOnce();
+    expect(ms).toBeGreaterThanOrEqual(5_000);
+    expect(ms).toBeLessThan(6_000);
+  });
+
+  // The launch goes on after it, so a cancelled restart leaves no app stopped.
+  it("ends the wait after the stop when the call is cancelled", async () => {
+    const controller = new AbortController();
+    const stop = vi.fn(async () => controller.abort());
+
+    const { err, ms } = await run(
+      stopIosAppLeavingFront(
+        tvReadsFrom([0, BUNDLE_ID]),
+        device,
+        BUNDLE_ID,
+        stop,
+        controller.signal
+      ).then(() => undefined)
+    );
+
+    expect(err).toBeUndefined();
+    expect(stop).toHaveBeenCalledOnce();
+    expect(ms).toBeLessThan(1_000);
+  });
+
+  // A reader that fails must not turn a restart into an app stopped and never launched.
+  it("returns after the stop when the reader cannot start or cannot answer", async () => {
+    const tv = { describe: vi.fn(async () => Promise.reject(new Error("no daemon"))) };
+    const registries = [
+      { resolveService: vi.fn(async () => Promise.reject(new Error("no daemon"))) },
+      { resolveService: vi.fn(async () => tv) },
+    ];
+    for (const registry of registries) {
+      const stop = vi.fn(async () => {});
+
+      const { err, ms } = await run(
+        stopIosAppLeavingFront(registry as any, device, BUNDLE_ID, stop).then(() => undefined)
+      );
+
+      expect(err).toBeUndefined();
+      expect(stop).toHaveBeenCalledOnce();
+      expect(ms).toBeLessThan(1_000);
+    }
+    expect(tv.describe).toHaveBeenCalledOnce();
   });
 });
