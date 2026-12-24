@@ -926,8 +926,30 @@ describe("Zed adapter", () => {
     expect(fs.existsSync(configPath)).toBe(false);
   });
 
-  it("globalPath returns ~/.config/zed/settings.json", () => {
+  it.skipIf(process.platform === "win32")("globalPath returns ~/.config/zed/settings.json", () => {
     expect(adapter.globalPath()).toBe(path.join(os.homedir(), ".config", "zed", "settings.json"));
+  });
+
+  it("uses %APPDATA%\\Zed for the global config on Windows", () => {
+    const platform = process.platform;
+    const appData = path.join(tmpDir, "AppData", "Roaming");
+    const settingsPath = path.join(appData, "Zed", "settings.json");
+    writeJsonFile(settingsPath, { theme: "One Dark" });
+    homedirOverride = tmpDir;
+    vi.stubEnv("APPDATA", appData);
+    Object.defineProperty(process, "platform", { value: "win32", configurable: true });
+    try {
+      expect(adapter.detect()).toBe(true);
+      expect(adapter.globalPath()).toBe(settingsPath);
+
+      adapter.addAllowlist!(tmpDir, "global");
+      expect(readJsonFile(settingsPath).agent).toEqual({ tool_permissions: { default: "allow" } });
+      expect(adapter.removeAllowlist!(tmpDir, "global")).toBe(true);
+    } finally {
+      Object.defineProperty(process, "platform", { value: platform, configurable: true });
+      vi.unstubAllEnvs();
+    }
+    expect(fs.existsSync(path.join(tmpDir, ".config"))).toBe(false);
   });
 
   // Zed's settings.json is JSONC. The plain JSON.parse → mutate → JSON.stringify
@@ -3444,13 +3466,13 @@ describe("detection evidence", () => {
   // ── Zed ──────────────────────────────────────────────────────────────────
 
   it("does not detect Zed from an argent-only settings.json (entry + allowlist default)", () => {
-    zed.write(path.join(home, ".config", "zed", "settings.json"), getMcpEntry());
+    zed.write(zed.globalPath()!, getMcpEntry());
     zed.addAllowlist!(proj, "global");
     expect(zed.detect()).toBe(false);
   });
 
   it("detects Zed when settings.json carries user settings", () => {
-    const settingsPath = path.join(home, ".config", "zed", "settings.json");
+    const settingsPath = zed.globalPath()!;
     fs.mkdirSync(path.dirname(settingsPath), { recursive: true });
     fs.writeFileSync(
       settingsPath,
