@@ -74,6 +74,8 @@ Argent stores the keys as JSON in two files. `<argent-home>` is `~/.argent`, or 
 
 The two files share the shape of the key. `ios.additionalDeviceSets` lives at `{ "ios": { "additionalDeviceSets": [...] } }`.
 
+Argent ignores a file that is not valid JSON. Before the next write to it, Argent saves a copy beside it as `config.invalid-<timestamp>.json`.
+
 Argent reads both files at each request, so a change takes effect immediately. Only `android.adbServerPort` needs a restart of the tool-server. When both files set the same key, the merge column above decides the effective value:
 
 | Merge            | Result                                                                      |
