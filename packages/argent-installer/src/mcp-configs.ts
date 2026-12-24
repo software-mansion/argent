@@ -542,7 +542,7 @@ function windsurfDirLooksArgentOnly(dir: string): boolean {
   );
 }
 
-// ~/.config/zed/settings.json as argent leaves it in a file it created:
+// Zed's global settings.json as argent leaves it in a file it created:
 // context_servers.argent plus the allowlist toggle, which is the one argent
 // write that lands OUTSIDE the server entry (agent.tool_permissions.default —
 // "allow" from addAllowlist, or "confirm" after removeAllowlist resets it).
@@ -1170,11 +1170,20 @@ const windsurfAdapter: McpConfigAdapter = {
 
 // MARK: Zed
 
+// Zed's own config directory: %APPDATA%\Zed on Windows, ~/.config/zed elsewhere.
+function zedConfigDir(): string {
+  if (process.platform === "win32") {
+    const appData = process.env.APPDATA || path.join(homedir(), "AppData", "Roaming");
+    return path.join(appData, "Zed");
+  }
+  return path.join(homedir(), ".config", "zed");
+}
+
 const zedAdapter: McpConfigAdapter = {
   name: "Zed",
 
   detect(): boolean {
-    return dirHasEditorEvidence(path.join(homedir(), ".config", "zed"), zedDirLooksArgentOnly);
+    return dirHasEditorEvidence(zedConfigDir(), zedDirLooksArgentOnly);
   },
 
   projectPath(root: string): string | null {
@@ -1182,7 +1191,7 @@ const zedAdapter: McpConfigAdapter = {
   },
 
   globalPath(): string | null {
-    return path.join(homedir(), ".config", "zed", "settings.json");
+    return path.join(zedConfigDir(), "settings.json");
   },
 
   // Read and written as JSONC through readJsonc / editJsoncFile so comments and
@@ -1226,7 +1235,7 @@ const zedAdapter: McpConfigAdapter = {
   addAllowlist(root: string, scope: "local" | "global"): void {
     const settingsPath =
       scope === "global"
-        ? path.join(homedir(), ".config", "zed", "settings.json")
+        ? path.join(zedConfigDir(), "settings.json")
         : path.join(root, ".zed", "settings.json");
     editJsoncFile(settingsPath, ["agent", "tool_permissions", "default"], "allow");
   },
@@ -1234,7 +1243,7 @@ const zedAdapter: McpConfigAdapter = {
   removeAllowlist(root: string, scope: "local" | "global"): boolean {
     const settingsPath =
       scope === "global"
-        ? path.join(homedir(), ".config", "zed", "settings.json")
+        ? path.join(zedConfigDir(), "settings.json")
         : path.join(root, ".zed", "settings.json");
     if (!fs.existsSync(settingsPath)) return false;
     const config = readJsonc(settingsPath);
