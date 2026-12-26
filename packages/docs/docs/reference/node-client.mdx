@@ -35,6 +35,8 @@ When you bundle the program, keep `@swmansion/argent` external (for example, wit
 
 The client connects to the tool-server of the installed package, and starts one when none runs. The client and `argent run` share that tool-server.
 
+A tool-server that the client starts stops after [30 minutes without a request](/docs/reference/configuration#tool-server). The next call starts a new tool-server.
+
 When `argent link` or `ARGENT_TOOLS_URL` names a remote tool-server, the client uses that tool-server.
 
 ### Client options

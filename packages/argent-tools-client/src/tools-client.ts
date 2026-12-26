@@ -738,6 +738,8 @@ interface ToolList {
   uploadFormats?: string[];
 }
 
+type Route = ToolsServerHandle & { remote: boolean };
+
 export function createToolsClient(options: CreateToolsClientOptions = {}): ToolsClient {
   let cached: ToolsServerHandle | null = null;
   let linkedNoticeShown = false;
@@ -748,7 +750,7 @@ export function createToolsClient(options: CreateToolsClientOptions = {}): Tools
 
   // The handle and the file-input mode come from one resolution, so a call
   // never sends to one tool-server with the file rules of another.
-  async function route(): Promise<ToolsServerHandle & { remote: boolean }> {
+  async function route(): Promise<Route> {
     if (options.baseUrl) return options.baseUrl();
     assertPrivateArgentHome(options.homeDir);
     // Precedence lives in getResolvedToolsUrl. An override without a token means
@@ -779,19 +781,39 @@ export function createToolsClient(options: CreateToolsClientOptions = {}): Tools
     return { url, token };
   }
 
-  async function fetchToolList(opts?: { signal?: AbortSignal }): Promise<ToolList> {
+  /**
+   * GET /tools, with the tool-server that answered it. Every call starts here,
+   * so this is where a client learns that its local tool-server has stopped (it
+   * does after 30 idle minutes) or restarted with a new token, and moves on to
+   * the current one, starting it if needed. A listing is safe to send again; a
+   * tool call is not.
+   */
+  async function fetchToolList(opts?: {
+    signal?: AbortSignal;
+  }): Promise<ToolList & { server: Route }> {
     opts?.signal?.throwIfAborted();
-    const { url, token } = await baseUrl();
-    if (cachedToolList?.url === url) return cachedToolList.list;
-    const res = await doFetch(
-      `${url}/tools`,
-      { headers: { ...options.headers?.(), ...authHeaders(token) }, signal: opts?.signal },
-      { longRunning: false, carriesUpload: false }
-    );
+    const request = ({ url, token }: Route) =>
+      doFetch(
+        `${url}/tools`,
+        { headers: { ...options.headers?.(), ...authHeaders(token) }, signal: opts?.signal },
+        { longRunning: false, carriesUpload: false }
+      );
+    let server = await route();
+    if (cachedToolList?.url === server.url) return { ...cachedToolList.list, server };
+    const local = !options.baseUrl && !server.remote;
+    let res = await request(server).catch((err: unknown) => {
+      if (!local || opts?.signal?.aborted) throw err;
+      return null;
+    });
+    if (res === null || (local && res.status === 401)) {
+      cached = null;
+      server = await route();
+      res = await request(server);
+    }
     if (!res.ok) throw new Error(`GET /tools failed: ${res.status} ${res.statusText}`);
     const list = (await res.json()) as ToolList;
-    if (options.cacheToolList) cachedToolList = { url, list };
-    return list;
+    if (options.cacheToolList) cachedToolList = { url: server.url, list };
+    return { ...list, server };
   }
 
   async function fetchTools(opts?: { signal?: AbortSignal }): Promise<ToolMeta[]> {
@@ -818,11 +840,11 @@ export function createToolsClient(options: CreateToolsClientOptions = {}): Tools
       options.ignoreEnvSession || hasSessionHeader({ ...options.headers?.(), ...opts?.headers })
         ? undefined
         : sessionFromEnv();
-    const { url, token, remote } = await route();
+    const { tools, uploadFormats, server } = await fetchToolList({ signal: opts?.signal });
+    const { url, token, remote } = server;
 
     // File boundary, outbound: wrap args the tool declares as file paths so the
     // server can read them in place (local) or from inlined content (routed).
-    const { tools, uploadFormats } = await fetchToolList({ signal: opts?.signal });
     const meta = findTool(tools, name);
     if (options.refuseRelativeProjectPaths) assertAbsoluteProjectPaths(meta, finalArgs);
     // An older tool-server reads saved tests only from `.argent/flows/`, and

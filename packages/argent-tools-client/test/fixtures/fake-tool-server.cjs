@@ -8,7 +8,8 @@
  * Behavior is controlled via env vars so individual tests can pick a mode:
  *
  *   FAKE_MODE=ready          (default) bind on $ARGENT_PORT/$ARGENT_HOST,
- *                            print the magic ready banner, serve GET /tools
+ *                            print the magic ready banner, serve GET /tools and
+ *                            answer POST /tools/:name with this process's pid
  *   FAKE_MODE=exit-immediate exit with code 7 before printing anything
  *   FAKE_MODE=no-ready       bind silently — never print the ready line
  *                            (used to drive the spawn-timeout path)
@@ -26,6 +27,7 @@
  *                            test that drives the readiness-timeout path (where
  *                            spawnToolsServer rejects without returning a pid)
  *                            can still find the child and assert it was reaped
+ *   FAKE_REQUIRE_TOKEN=1     answer 401 to a request without $ARGENT_AUTH_TOKEN
  *   FAKE_IDLE_FILE=<path>    write the child's ARGENT_IDLE_TIMEOUT_MINUTES to <path>
  *   FAKE_CLOUD_DIR=<dir>     write the child's ARGENT_CLOUD_URL and ARGENT_CLOUD_API_KEY
  *                            (or nulls) to <dir>/<pid>.json
@@ -65,6 +67,14 @@ const port = parseInt(process.env.ARGENT_PORT || "0", 10);
 const host = process.env.ARGENT_HOST || "127.0.0.1";
 
 const server = http.createServer((req, res) => {
+  if (
+    process.env.FAKE_REQUIRE_TOKEN === "1" &&
+    req.headers.authorization !== `Bearer ${process.env.ARGENT_AUTH_TOKEN}`
+  ) {
+    res.writeHead(401, { "content-type": "application/json" });
+    res.end('{"error":"Unauthorized"}');
+    return;
+  }
   if (req.url === "/tools") {
     if (mode === "unhealthy") {
       // Alive but failing health: ensureToolsServer should treat this as
@@ -74,7 +84,12 @@ const server = http.createServer((req, res) => {
       return;
     }
     res.writeHead(200, { "content-type": "application/json" });
-    res.end("[]");
+    res.end('{"tools":[]}');
+    return;
+  }
+  if (req.method === "POST" && req.url.startsWith("/tools/")) {
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify({ data: { pid: process.pid } }));
     return;
   }
   res.writeHead(404);
