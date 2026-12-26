@@ -1080,8 +1080,8 @@ async function acquireSpawnLock(home: string): Promise<SpawnLock | null> {
  * With `wantBundlePath`, only a server running that SAME bundle is reused — a
  * different bundlePath is a different install, and reusing it would silently
  * run the wrong version. The caller spawns its own and leaves that server up:
- * another session may depend on it, and the tools-client does not recover from
- * a killed server.
+ * another session may depend on it, and a call that runs on a killed server is
+ * lost.
  */
 async function reusableHandle(
   state: ToolsServerState | null,
