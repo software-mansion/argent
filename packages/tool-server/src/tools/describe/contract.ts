@@ -18,6 +18,10 @@ type DescribePoint = z.infer<typeof describePointSchema>;
 
 export interface DescribeNode {
   role: string;
+  // A Mac app read from outside its process: the AX subrole (`AXSearchField`,
+  // `AXTabButton`) and the role description the app gives a custom control.
+  subrole?: string;
+  roleDescription?: string;
   frame: DescribeFrame;
   // Where to tap when it is not the center of `frame`: an iOS simulator toggle
   // whose switch is only part of its frame.
@@ -97,6 +101,8 @@ export interface DescribeNode {
   // Distinct on D-pad UIs: input focus vs. the visually highlighted item.
   focused?: boolean;
   selected?: boolean;
+  // A Mac menu item that holds a submenu which the read left closed.
+  hasMenu?: boolean;
   // A Mac app's stacking: 1 in a sheet, alert or popover, one more in each one
   // attached over it, highest in an open menu, absent in a window. Of a
   // selector's matches, the frontmost layer wins.
@@ -128,6 +134,12 @@ export interface DescribeNode {
   // of the app), which a scroll of the element's list cannot move. Not the
   // keyboard, and never on Chromium. Set by the e2e runner's tree sources only.
   coverWindow?: boolean;
+  // The number `argent-macos-helper` gave the element of a Mac app driven from
+  // outside its process. Only that helper process knows it.
+  handle?: number;
+  // The `handle` of the web page that an open menu belongs to. The menu itself is lifted
+  // to the top of the tree.
+  page?: number;
   // Where a scroller's content shows, for the end check of `scroll-to`
   // (`treeFingerprint`'s `positions`). No selector reads them and no tree text
   // prints them. Set by the e2e runner's tree sources only.
@@ -150,6 +162,8 @@ export const describeNodeSchema: z.ZodType<DescribeNode> = z.lazy(() =>
   z
     .object({
       role: z.string().min(1),
+      subrole: z.string().optional(),
+      roleDescription: z.string().optional(),
       frame: describeFrameSchema,
       tapPoint: describePointSchema.optional(),
       children: z.array(describeNodeSchema),
@@ -180,12 +194,15 @@ export const describeNodeSchema: z.ZodType<DescribeNode> = z.lazy(() =>
       clipped: z.boolean().optional(),
       focused: z.boolean().optional(),
       selected: z.boolean().optional(),
+      hasMenu: z.boolean().optional(),
       layer: z.number().int().nonnegative().optional(),
       keyboard: z.boolean().optional(),
       banner: z.boolean().optional(),
       cutInside: z.boolean().optional(),
       coveredBy: z.string().min(1).optional(),
       coverWindow: z.boolean().optional(),
+      handle: z.number().optional(),
+      page: z.number().optional(),
       contentFrames: z.array(describeFrameSchema).optional(),
       scrollPosition: z.string().optional(),
       canScroll: z.array(z.enum(SCROLL_ACTIONS)).optional(),
@@ -217,7 +234,10 @@ export type DescribeSource =
   // A native Mac app: the in-app library's tree, and the one it reads while the
   // Mac is locked.
   | "macos-devtools"
-  | "macos-fallback";
+  | "macos-fallback"
+  // A Mac app read from outside its process, as lean text: one line per element
+  // with a ref the input tools take.
+  | "macos-desktop";
 
 // Adapter-internal: `tree` is rendered by `format-tree.ts` and then dropped —
 // callers get `DescribeResult` below, i.e. only the rendered text.

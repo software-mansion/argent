@@ -49,6 +49,7 @@ import {
   type MacosAppInfo,
 } from "../utils/macos-apps";
 import type { MacosAppKind } from "../utils/macos-app-kind";
+import { withMacosDesktopFallback } from "../utils/macos-desktop";
 import {
   createIosNetworkRecords,
   lastIosRecordNumber,
@@ -181,8 +182,19 @@ export interface MacosAppConnection {
   readonly isOpen: boolean;
 }
 
+/** Requests that only read the app, or scroll to what it shows. */
+const READS =
+  /^(?:Accessibility\.getTree|App\.(?:state|answers|readiness)|Window\.(?:frame|list)|Panel\.list|Menu\.(?:list|find)|Element\.(?:value|address|form|takesKeys|namesOutOfView|reveal)|Files\.(?:selection|selected|menuTitles|folder|at)|Input\.textFocus)$/;
+
+/** Whether a request can press, type, or change something, which holds for any unknown one. */
+export function actsOnApp(method: string, params: Record<string, unknown>): boolean {
+  return !READS.test(method) && !(method === "Element.act" && params.action === "locate");
+}
+
 export interface MacosAppApi {
   readonly bundleId: string;
+  /** How many requests have gone out that can change something in the app. */
+  acted?: number;
   /**
    * Send one ViewInspector request to the in-app library and resolve with its
    * `result`. Rejects with the library's error message, or with an error that
@@ -205,6 +217,12 @@ export interface MacosAppApi {
   connect(): Promise<MacosAppConnection>;
   launch(opts?: MacosLaunchOptions): Promise<MacosLaunchResult>;
   isConnected(): boolean;
+  /**
+   * True while `argent-macos-helper` drives the app from outside its process.
+   * It takes a whole click or a whole text in one request and waits for the
+   * app to settle before it answers. Absent on the library alone.
+   */
+  outOfProcess?(): boolean;
   handshake(): MacosLibraryHandshake | null;
   /**
    * Watches when macOS holds the app (process `pid`) suspended, which
@@ -1825,6 +1843,7 @@ function createMacosAppApi(bundleId: string): { api: MacosAppApi; dispose: () =>
       const pinned = opts.connection ? connectionChannels.get(opts.connection) : undefined;
       if (opts.connection && !pinned?.isOpen) throw connectionGoneError(bundleId, method);
       if (!pinned) await lifecycles.get(bundleId)?.settled;
+      if (actsOnApp(method, params)) api.acted = (api.acted ?? 0) + 1;
       try {
         const ch = pinned ?? (await ensureChannel());
         const timeoutMs = opts.timeoutMs ?? DEFAULT_CALL_TIMEOUT_MS;
@@ -2040,7 +2059,7 @@ export const macosAppBlueprint: ServiceBlueprint<MacosAppApi, string> = {
     }
     const { api, dispose } = createMacosAppApi(bundleId);
     return {
-      api,
+      api: withMacosDesktopFallback(api),
       // Closes argent's end of the channel only. The app keeps running, and the
       // next resolve reconnects through the listening socket.
       dispose: async () => dispose(),

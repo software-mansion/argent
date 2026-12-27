@@ -2,6 +2,7 @@ import { vi } from "vitest";
 import { isFlagEnabled } from "@argent/configuration-core";
 import { FAILURE_CODES, Registry } from "@argent/registry";
 import {
+  actsOnApp,
   macosAppRef,
   type MacosAppApi,
   type MacosAppConnection,
@@ -51,11 +52,12 @@ export function fakeMacosApp(handlers: Handlers = {}) {
   let current = makeConnection(MAC_PID);
   const connection = current.conn;
   const observers = new Set<MacosRelaunchObserver>();
-  const call = async (
+  const call = async function (
+    this: Pick<MacosAppApi, "acted"> | void,
     method: string,
     params: Record<string, unknown> = {},
     opts?: LibraryCall["opts"]
-  ) => {
+  ) {
     if (opts?.connection && !opts.connection.isOpen) {
       throw macosFailure(
         `The connection to ${MAC_BUNDLE_ID} that ${method} was bound to has closed.`,
@@ -64,6 +66,7 @@ export function fakeMacosApp(handlers: Handlers = {}) {
         "unknown"
       );
     }
+    if (this && actsOnApp(method, params)) this.acted = (this.acted ?? 0) + 1;
     if (pending > 0) overlapped = true;
     pending++;
     calls.push({ method, params, ...(opts ? { opts } : {}) });
@@ -141,8 +144,10 @@ export function macosToolRegistry(
   return { registry, urns };
 }
 
-export const errorOf = (p: Promise<unknown>) =>
+export const errorOf = (p: Promise<unknown>): Promise<Error> =>
   p.then(
-    () => undefined,
+    () => {
+      throw new Error("expected a failure, and nothing failed");
+    },
     (e: unknown) => e as Error
   );

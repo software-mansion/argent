@@ -769,7 +769,7 @@ function isDefaultRoot(root: DescribeNode): boolean {
 }
 
 function isMacosSource(source: DescribeSource): boolean {
-  return source === "macos-devtools" || source === "macos-fallback";
+  return source === "macos-devtools" || source === "macos-fallback" || source === "macos-desktop";
 }
 
 /** What a frame of a tree from `source` is: on a Mac app, fractions of the app window. */

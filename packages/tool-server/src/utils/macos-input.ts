@@ -61,6 +61,18 @@ export async function resolveMacosApp(
 export const MACOS_CLICK_SETTLE_MS = 150;
 
 /**
+ * The wait after a press and release that the tool sent itself. The helper
+ * that drives an app from outside its process has already waited for the app
+ * to settle when it answers the release.
+ */
+export async function macosPointerSettled(app: MacosAppApi): Promise<void> {
+  if (!app.outOfProcess?.()) await sleep(MACOS_CLICK_SETTLE_MS);
+}
+
+/** How still a list has to be for a drag: Finder cancels one while it still sorts in a renamed file. */
+export const MACOS_DRAG_STILL = { stillMs: 450, timeoutMs: 1_500 };
+
+/**
  * A point exactly on the window's right or top edge misses the window, so an x
  * of exactly 1 or a y of exactly 0 moves just inside it.
  */
@@ -102,6 +114,14 @@ export async function macosMouse<T = unknown>(
   return reply;
 }
 
+interface MacosClickOptions {
+  clickCount?: number;
+  button?: "left" | "right";
+  modifiers?: MacosModifier[];
+  /** Another click goes to another place right after, so the helper waits less for an app that tells nothing. */
+  clickFollows?: boolean;
+}
+
 /**
  * Move, then `clickCount` down/up pairs with an escalating click count (a
  * double-click is counts 1 then 2), then the settle wait. Apply `modifiers` to
@@ -111,9 +131,16 @@ export async function macosClick(
   app: MacosAppApi,
   x: number,
   y: number,
-  opts: { clickCount?: number; button?: "left" | "right"; modifiers?: MacosModifier[] } = {}
+  opts: MacosClickOptions = {}
 ): Promise<void> {
   const modifiers = opts.modifiers?.length ? [...new Set(opts.modifiers)] : undefined;
+  if (app.outOfProcess?.()) {
+    const click = { x, y, button: opts.button, clickCount: opts.clickCount ?? 1, modifiers };
+    const { clickFollows } = opts;
+    await app.call("Input.click", { ...insideMaxEdges(click), clickFollows });
+    rememberPointer(app, click);
+    return;
+  }
   // Older libraries ignore modifiers. Check the move reply before pressing a button.
   const moved = await macosMouse<{ modifiers?: unknown } | undefined>(app, {
     type: "move",
@@ -295,6 +322,34 @@ export async function macosScreenshotPng(
   return bytes;
 }
 
+export interface MacosWindowImage {
+  jpeg: Buffer;
+  width: number;
+  height: number;
+  /** What the image shows, in screen points. */
+  frame: MacosScreenRect;
+}
+
+export interface MacosScreenRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+/** The window of an app driven from outside its process, as a JPEG of at most `maxSide` pixels a side. */
+export async function macosWindowImage(
+  app: MacosAppApi,
+  { maxSide, scale = 1, part }: { maxSide: number; scale?: number; part?: MacosScreenRect }
+): Promise<MacosWindowImage> {
+  const { base64, ...shown } = await app.call<{ base64: string } & Omit<MacosWindowImage, "jpeg">>(
+    "Screenshot.capture",
+    { scale, maxSide, part, format: "jpeg" },
+    { timeoutMs: SCREENSHOT_TIMEOUT_MS }
+  );
+  return { jpeg: Buffer.from(base64, "base64"), ...shown };
+}
+
 /**
  * The long side of a screenshot taken without `scale`, as a TV capture gets
  * 576 px. A wider window keeps {@link MACOS_MIN_PIXELS_PER_POINT} instead.
@@ -382,32 +437,104 @@ export function parseMacosKey(spec: string): {
  * One request per keystroke, down and up: the app performs a shortcut after its
  * reply, so Command-Q quits it with no request left to fail.
  */
+/** Told only of a key that went out with `focus`. */
+interface FocusReply {
+  /** The focus moved while the key was on its way, so the key may have followed it. */
+  focusMoved?: boolean;
+}
+
+export interface MacosKeyOptions {
+  /** The helper's number for the element that must have the focus, else nothing is sent. */
+  element?: number;
+  /** The `element` of `Input.textFocus` that must still have the focus, else nothing is sent. */
+  focus?: number | null;
+  /** Presses in one request, which only the helper outside the app takes. */
+  count?: number;
+  /** False when more keys follow: the helper then answers without waiting for the app to react. */
+  settle?: boolean;
+}
+
+interface MacosKeyReply extends FocusReply {
+  /** Whether the app told of any change after the key. Missing when nothing waited for one. */
+  reacted?: boolean;
+}
+
 async function pressKey(
   app: MacosAppApi,
-  press: { key?: string; text?: string; modifiers: MacosModifier[] }
-): Promise<void> {
-  await app.call("Input.key", {
+  press: { key?: string; text?: string; modifiers: MacosModifier[] },
+  { element, focus, count, settle }: MacosKeyOptions = {}
+): Promise<MacosKeyReply> {
+  return app.call<MacosKeyReply>("Input.key", {
     key: press.key,
     text: press.text,
     modifiers: press.modifiers.length > 0 ? press.modifiers : undefined,
+    ...(element === undefined ? {} : { element }),
+    ...(focus === undefined ? {} : { focus }),
+    ...(count === undefined ? {} : { count }),
+    ...(settle === false ? { settle } : {}),
   });
 }
 
-/** Presses one `keyboard` key spec (see `parseMacosKey`). */
-export async function macosPressKey(app: MacosAppApi, spec: string): Promise<void> {
-  await pressKey(app, parseMacosKey(spec));
+/**
+ * Presses one `keyboard` key spec (see `parseMacosKey`). `element` is the
+ * helper's number for the element that must have the focus, else nothing is sent.
+ */
+export async function macosPressKey(
+  app: MacosAppApi,
+  spec: string,
+  element?: number
+): Promise<void> {
+  await pressKey(app, parseMacosKey(spec), { element });
+}
+
+/** {@link macosPressKey} for an app driven from outside its process. */
+export async function macosPressKeys(
+  app: MacosAppApi,
+  spec: string,
+  options: MacosKeyOptions
+): Promise<MacosKeyReply> {
+  return pressKey(app, parseMacosKey(spec), options);
+}
+
+/** Presses the key of one character of the US layout. */
+export async function macosPressCharacter(
+  app: MacosAppApi,
+  character: string,
+  options: MacosKeyOptions
+): Promise<MacosKeyReply> {
+  return pressKey(app, { text: character, modifiers: [] }, options);
+}
+
+/** The element that took the text of a request, as the helper reports it. */
+export interface MacosKeyTaker {
+  role: string;
+  subrole?: string;
+  label?: string;
+  value?: string;
+  secure?: boolean;
 }
 
 /**
  * Inserts text at the focused element, ordered after every key request sent
  * before it. Never touches the pasteboard. The library takes at most 64 KiB
- * per request; 16 Ki code points stay under it in UTF-8.
+ * per request; 16 Ki code points stay under it in UTF-8. Resolves with what took
+ * the text, which only the helper outside the app reports (null: nothing had the
+ * focus). `element` is as in {@link macosPressKey}.
  */
-export async function macosInsertText(app: MacosAppApi, text: string): Promise<void> {
+export async function macosInsertText(
+  app: MacosAppApi,
+  text: string,
+  element?: number
+): Promise<MacosKeyTaker | null | undefined> {
   const codePoints = [...text];
+  let into: MacosKeyTaker | null | undefined;
   for (let i = 0; i < codePoints.length; i += 16 * 1024) {
     try {
-      await app.call("Input.insertText", { text: codePoints.slice(i, i + 16 * 1024).join("") });
+      const reply = await app.call<{ into?: MacosKeyTaker | null }>("Input.insertText", {
+        text: codePoints.slice(i, i + 16 * 1024).join(""),
+        ...(element === undefined ? {} : { element }),
+      });
+      into ??= reply.into;
     } catch (err) {
       // The focused element takes no text: the caller's state to fix, so a 400 with the fix.
       if (err instanceof Error && /does not accept text/i.test(err.message)) {
@@ -423,25 +550,51 @@ export async function macosInsertText(app: MacosAppApi, text: string): Promise<v
       throw err;
     }
   }
+  return into;
 }
 
 /**
  * Types `text` in order: a printable ASCII character as a keystroke (the
  * library adds Shift), a newline as Enter, a tab as Tab, and every run of other
  * characters (accents, symbols, emoji) as one insertion. Each request is
- * awaited before the next. Returns the number of characters typed.
+ * awaited before the next. Returns the number of characters typed and, from the
+ * helper outside the app, what took them. `element` is as in {@link macosPressKey}.
  */
 export async function macosTypeText(
   app: MacosAppApi,
   text: string,
-  opts: { delayMs?: number } = {}
-): Promise<number> {
+  opts: {
+    delayMs?: number;
+    textAs?: "keys" | "text";
+    element?: number;
+    /** As in {@link MacosKeyOptions}, for the helper outside the app only. */
+    focus?: number | null;
+    settle?: boolean;
+  } = {}
+): Promise<{ count: number; into?: MacosKeyTaker | null } & FocusReply> {
+  // The helper outside the app types a whole text in one request, in order. Without
+  // `textAs` it presses the key of each character unless a text field has the focus.
+  if (opts.delayMs === undefined && app.outOfProcess?.()) {
+    const { into, focusMoved } = await app.call<{ into?: MacosKeyTaker | null } & FocusReply>(
+      "Input.typeText",
+      {
+        text,
+        as: opts.textAs,
+        ...(opts.element === undefined ? {} : { element: opts.element }),
+        ...(opts.focus === undefined ? {} : { focus: opts.focus }),
+        ...(opts.settle === false ? { settle: false } : {}),
+      }
+    );
+    return { count: [...text].length, into, focusMoved };
+  }
   const delay = opts.delayMs ?? 50;
+  // Enter and Tab move the focus on purpose, so what follows them is not checked.
+  let element = opts.element;
   let pending = "";
   let count = 0;
   const flush = async (): Promise<void> => {
     if (!pending) return;
-    await macosInsertText(app, pending);
+    await macosInsertText(app, pending, element);
     pending = "";
     await sleep(delay);
   };
@@ -454,10 +607,11 @@ export async function macosTypeText(
     if (crlf) continue;
     if (char === "\n" || char === "\r" || char === "\t") {
       await flush();
-      await pressKey(app, { key: char === "\t" ? "tab" : "enter", modifiers: [] });
+      await pressKey(app, { key: char === "\t" ? "tab" : "enter", modifiers: [] }, { element });
+      element = undefined;
     } else if (hasUsKey(char)) {
       await flush();
-      await pressKey(app, { text: char, modifiers: [] });
+      await pressKey(app, { text: char, modifiers: [] }, { element });
     } else {
       pending += char;
       continue;
@@ -465,5 +619,5 @@ export async function macosTypeText(
     await sleep(delay);
   }
   await flush();
-  return count;
+  return { count };
 }

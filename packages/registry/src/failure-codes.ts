@@ -463,6 +463,8 @@ export const FAILURE_CODES = {
   MACOS_APP_LIBRARY_OUTDATED: "MACOS_APP_LIBRARY_OUTDATED",
   /** The user clicked, scrolled or typed in the app while argent's pointer moved, and took the pointer back. */
   MACOS_APP_POINTER_TAKEN_OVER: "MACOS_APP_POINTER_TAKEN_OVER",
+  /** macOS has not granted Accessibility or Screen Recording to the app that runs argent. */
+  MACOS_APP_PERMISSION_MISSING: "MACOS_APP_PERMISSION_MISSING",
 
   DESCRIBE_SCREEN_NOT_READY: "DESCRIBE_SCREEN_NOT_READY",
 

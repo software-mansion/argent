@@ -91,12 +91,12 @@ export function makeMacosImpl(
       if (params.clear) {
         await clearField(app);
         if (!params.text) return { typed: "", keys: 0, cleared: true };
-        const keys = await macosTypeText(app, params.text, { delayMs: params.delayMs });
+        const { count: keys } = await macosTypeText(app, params.text, { delayMs: params.delayMs });
         return { typed: params.text, keys, cleared: true };
       }
       // ../index.ts rejects a request carrying both, so at most one runs.
       if (params.text) {
-        const keys = await macosTypeText(app, params.text, { delayMs: params.delayMs });
+        const { count: keys } = await macosTypeText(app, params.text, { delayMs: params.delayMs });
         return { typed: params.text, keys };
       }
       if (params.key) {

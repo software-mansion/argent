@@ -103,7 +103,7 @@ describe("macosClick", () => {
 describe("macosTypeText - the keyboard split", () => {
   it("sends US characters as one keystroke each, runs of others as one insertText, in order, awaiting each reply", async () => {
     const { app, calls, overlapped } = fakeMacosApp();
-    const count = await macosTypeText(app, "Ab café ✓x", { delayMs: 0 });
+    const { count } = await macosTypeText(app, "Ab café ✓x", { delayMs: 0 });
     expect(count).toBe(10);
     const keys = (chars: string) => [...chars].map((c) => ["Input.key", c]);
     expect(calls.map((c) => [c.method, c.params.text])).toEqual([
@@ -138,7 +138,7 @@ describe("macosTypeText - the keyboard split", () => {
 
   it("presses Enter once for CRLF, and for a lone CR", async () => {
     const { app, calls } = fakeMacosApp();
-    const count = await macosTypeText(app, "a\r\nb\rc\n\r\nd", { delayMs: 0 });
+    const { count } = await macosTypeText(app, "a\r\nb\rc\n\r\nd", { delayMs: 0 });
     expect(count).toBe(10);
     expect(calls.map((c) => c.params.key ?? c.params.text)).toEqual([
       "a",
@@ -256,5 +256,31 @@ describe("macosScreenshotPng", () => {
   it("fails when the capture is not a PNG", async () => {
     const { app } = fakeMacosApp({ "Screenshot.capture": () => ({ base64: "" }) });
     await expect(macosScreenshotPng(app)).rejects.toThrow(/returned no PNG/);
+  });
+});
+
+describe("an app driven from outside its process", () => {
+  const outsideApp = () => {
+    const fake = fakeMacosApp();
+    return { ...fake, app: { ...fake.app, outOfProcess: () => true } };
+  };
+
+  it("sends a click as one request and adds no wait of its own", async () => {
+    vi.useFakeTimers();
+    const { app, calls } = outsideApp();
+    await macosClick(app, 1, 0.5, { clickCount: 2, modifiers: ["shift"] });
+    expect(calls.map((c) => c.method)).toEqual(["Input.click"]);
+    expect(calls[0]!.params).toMatchObject({ y: 0.5, clickCount: 2, modifiers: ["shift"] });
+    expect(calls[0]!.params.x).toBeLessThan(1);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("sends a text as one request, and key by key when the caller sets a delay", async () => {
+    const { app, calls } = outsideApp();
+    await expect(macosTypeText(app, "a\nb é")).resolves.toMatchObject({ count: 5 });
+    expect(calls.map((c) => [c.method, c.params.text])).toEqual([["Input.typeText", "a\nb é"]]);
+    calls.length = 0;
+    await macosTypeText(app, "ab", { delayMs: 0 });
+    expect(calls.map((c) => c.method)).toEqual(["Input.key", "Input.key"]);
   });
 });

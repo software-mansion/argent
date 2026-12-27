@@ -78,6 +78,9 @@ const MACOS_CLICKABLE_ROLES: ReadonlySet<string> = new Set([
   "AXSearchField",
 ]);
 
+/** Has a value only when it is one field. On a web page, each of its segments is one. */
+const DATE_ROLE = "AXDateTimeArea";
+
 const CHECKABLE_ROLES: ReadonlySet<string> = new Set(["AXCheckBox", "AXRadioButton"]);
 
 const UNFOCUSED_ROLES: ReadonlySet<string> = new Set(["AXWindow", "AXSheet", "AXRow", "AXCell"]);
@@ -148,7 +151,10 @@ interface WireWebItem {
 type MacosFields = Pick<
   DescribeNode,
   | "role"
+  | "subrole"
+  | "roleDescription"
   | "label"
+  | "hint"
   | "value"
   | "identifier"
   | "clickable"
@@ -158,10 +164,13 @@ type MacosFields = Pick<
   | "disabled"
   | "focused"
   | "selected"
+  | "hasMenu"
   | "password"
   | "layer"
   | "coveredBy"
   | "coverWindow"
+  | "handle"
+  | "page"
 >;
 
 /** One element of the app, in the shape both trees project from. */
@@ -190,6 +199,11 @@ export interface MacosNode {
   /** Children that the library did not read because a scroll area scrolled them out of view. */
   scrolledOutRows?: number;
   /**
+   * In the menu bar: kept in `describe` without a frame, since the bar lies outside the
+   * window and a closed menu shows nowhere. Its items are chosen by path, with no pointer.
+   */
+  unplaced?: boolean;
+  /**
    * Inside a scroll area or a web view: the rects of those around the node
    * within its sheet or popover, outermost first, which a scroll there moves
    * `rect` against. The flow tree reads them; `describe` does not.
@@ -209,6 +223,8 @@ export interface MacosNode {
 export interface MacosTreeRead {
   bundleId: string;
   source: Extract<DescribeSource, "macos-devtools" | "macos-fallback">;
+  /** `argent-macos-helper` read the app from outside its process. */
+  outOfProcess: boolean;
   /** The Mac was locked during a fallback read. */
   locked: boolean;
   /** The app's only window is minimized, so the read has no window. */
@@ -219,14 +235,36 @@ export interface MacosTreeRead {
    */
   pointerTakenOver: boolean;
   truncated: boolean;
+  /** The page that shows is still being loaded itself, unlike one that waits for the next one. */
+  pageUnfinished?: boolean;
+  /** Safari only: the page still counts as loading, but its load was stopped. Missing when the window has no sign of that. */
+  pageStopped?: boolean;
+  /** Pages of memory that the Mac has unpacked or read back from its disk since it started. */
+  memoryBack?: number;
+  /** The same when the read began. */
+  memoryBackBefore?: number;
   unreachableCount: number;
   /** One message per web view whose `Web.tree` failed; its content is missing. */
   webErrors: string[];
   /** A web view's items were cut at `limits.maxItems`. */
   webTruncated: boolean;
   limits: MacosReadLimits;
-  /** The app's elements, clipped: window roots, then open menus, then identified views, then text views. */
+  /**
+   * The app's elements, clipped: window roots, then open menus, then identified views, then
+   * text views, then the menu bar when the read asked for it.
+   */
   nodes: MacosNode[];
+  /** The windows as they were read, with what lies outside of them. */
+  windows: unknown[];
+  pageLoad?: PageLoad;
+}
+
+/** What a Chromium browser tells of the page in its window. */
+export interface PageLoad {
+  /** What the Reload button does: something else while a page loads, also while the one before still shows. */
+  reload?: string;
+  /** Whether the page that shows has loaded. Missing without one. */
+  isLoaded?: boolean;
 }
 
 function isRecord(v: unknown): v is Record<string, unknown> {
@@ -539,6 +577,10 @@ interface TreeBuild {
   webViews: Map<number, MacosNode[]>;
   /** Open menus, lifted to the top. */
   menus: MacosNode[];
+  /** `argent-macos-helper` read the app, which tells more of each element than the library. */
+  outOfProcess: boolean;
+  /** In the menu bar: a menu stays under the item that holds it, which names its path. */
+  nestsMenus?: boolean;
 }
 
 // The `layer` of a root by its window kind (an alert over the sheets of the
@@ -549,6 +591,7 @@ const MENU_LAYER = 100;
 const KIND_LAYERS = new Map([
   ["menu", MENU_LAYER],
   ["sheet", 1],
+  ["dialog", 1],
   ["alert", 2],
   ["popover", 1],
   ["file-panel", 1],
@@ -573,7 +616,7 @@ function axNode(
   r: Record<string, unknown>,
   build: TreeBuild,
   layer: number,
-  inScrollBar = false
+  { inScrollBar = false, page }: { inScrollBar?: boolean; page?: number } = {}
 ): MacosNode | null {
   // An element that did not answer: its keys are partial and its children were not read.
   if (r.unreachable === true) return null;
@@ -585,21 +628,28 @@ function axNode(
   const node = newNode(
     {
       role,
-      label: cap(str(r.title) ?? str(r.description) ?? str(r.placeholder)),
+      subrole: build.outOfProcess ? str(r.subrole) : undefined,
+      roleDescription: build.outOfProcess ? str(r.roleDescription) : undefined,
+      label: cap(str(r.title) ?? str(r.description) ?? str(r.titleElement) ?? str(r.placeholder)),
+      hint: build.outOfProcess ? cap(str(r.help)) : undefined,
       identifier: appIdentifier(r.identifier),
       // The value description is what VoiceOver reads: "50 percent" for 50, "2 of 5" for a rating.
       value: secure ? undefined : cap(str(r.valueDescription) ?? str(r.value)),
       password: secure,
-      clickable: MACOS_CLICKABLE_ROLES.has(role),
+      clickable:
+        MACOS_CLICKABLE_ROLES.has(role) ||
+        (build.outOfProcess && role === DATE_ROLE && r.value != null),
       scrollable: role === "AXScrollArea",
       checkable,
-      checked: checkable && r.value === "1",
+      checked: (checkable && r.value === "1") || r.marked === true,
       disabled: r.enabled === false,
       // A focused window covers every target, so it would pass any focus check.
       // SwiftUI reports every List row and cell focused; a field in one reports its own focus.
       focused: r.focused === true && !UNFOCUSED_ROLES.has(role),
       selected: r.selected === true,
+      hasMenu: r.hasMenu === true,
       layer,
+      handle: finite(r.element),
       ...macosCover(r.coveredBy),
     },
     asRect(r.normalizedFrame)
@@ -614,6 +664,7 @@ function axNode(
     build.webViews.set(webView, [...(build.webViews.get(webView) ?? []), node]);
     return node;
   }
+  const pageInside = role === "AXWebArea" ? node.d.handle : page;
   for (const child of Array.isArray(r.children) ? r.children : []) {
     if (!isRecord(child)) continue;
     const childRole = str(child.role) ?? "";
@@ -622,12 +673,14 @@ function axNode(
       child,
       build,
       comboList ? MENU_LAYER : ATTACHED_ROLES.has(childRole) ? layer + 1 : layer,
-      inScrollBar || role === "AXScrollBar"
+      { inScrollBar: inScrollBar || role === "AXScrollBar", page: pageInside }
     );
     // An open menu is a child of the button that opened it, and an open combo
     // box list a child of its combo box, but they float over the window: lifted
     // to the top, so no scroll area they sit in clips them.
-    if (converted?.d.role === "AXMenu" || (comboList && converted)) {
+    const floats = converted?.d.role === "AXMenu" || comboList;
+    if (converted && floats && !build.nestsMenus) {
+      converted.d.page = pageInside;
       build.menus.push(converted);
     } else if (converted) node.children.push(converted);
   }
@@ -750,6 +803,17 @@ function clipTree(
   }
 }
 
+/**
+ * Places the menu bar: an item of an open menu keeps the part of its frame that
+ * the reference rect holds, and everything else stays without a frame.
+ */
+function placeMenuBar(node: MacosNode): void {
+  node.unplaced = true;
+  const shown = node.rect ? intersect(node.rect, WINDOW_SQUARE) : undefined;
+  node.visible = shown && hasArea(shown) ? shown : null;
+  for (const child of node.children) placeMenuBar(child);
+}
+
 /** What a read asks the library for besides the tree. */
 export interface MacosReadOptions {
   /**
@@ -758,16 +822,29 @@ export interface MacosReadOptions {
    * output does not change.
    */
   covers?: boolean;
+  /**
+   * Ask for the menu bar as a root of kind "menubar" (the lean read of an app
+   * driven from outside its process): the titles of its menus, and the items of
+   * an open one. `menus` adds the items of closed menus: "all", or the titles of
+   * the top-level menus to read.
+   */
+  menuBar?: boolean;
+  menus?: "all" | string[];
 }
 
 async function getTree(
   api: MacosAppApi,
   limits: MacosReadLimits,
-  { covers }: MacosReadOptions
+  { covers, menuBar, menus }: MacosReadOptions
 ): Promise<Record<string, unknown>> {
   const raw = await api.call<unknown>(
     "Accessibility.getTree",
-    { maxNodes: limits.maxNodes, ...(covers ? { covers: true } : {}) },
+    {
+      maxNodes: limits.maxNodes,
+      ...(covers ? { covers: true } : {}),
+      ...(menuBar ? { menuBar: true } : {}),
+      ...(menuBar && menus ? { menus: menus === "all" ? true : menus } : {}),
+    },
     { timeoutMs: TREE_CALL_TIMEOUT_MS }
   );
   if (!isRecord(raw) || !Array.isArray(raw.windows)) {
@@ -795,10 +872,16 @@ export async function readMacosTree(
     raw = await getTree(api, limits, options).catch(() => raw);
   }
 
-  const build: TreeBuild = { webViews: new Map(), menus: [] };
+  const outOfProcess = raw.outOfProcess === true;
+  const build: TreeBuild = { outOfProcess, webViews: new Map(), menus: [] };
   const nodes: MacosNode[] = [];
+  let menuBar: MacosNode | null = null;
   for (const entry of raw.windows as unknown[]) {
     if (!isRecord(entry) || !isRecord(entry.root)) continue;
+    if (entry.kind === "menubar") {
+      menuBar = axNode(entry.root, { ...build, nestsMenus: true }, 0);
+      continue;
+    }
     const root = axNode(entry.root, build, kindLayer(entry.kind));
     if (!root) continue;
     // An open context menu comes as a root of kind "menu": it floats like an
@@ -845,19 +928,30 @@ export async function readMacosTree(
     }
   }
   for (const root of nodes) clipTree(root, WINDOW_SQUARE, false, false);
+  if (menuBar) {
+    placeMenuBar(menuBar);
+    nodes.push(menuBar);
+  }
 
   return {
     bundleId: api.bundleId,
     source: raw.source === "fallback" ? "macos-fallback" : "macos-devtools",
+    outOfProcess,
     locked: raw.locked === true,
     minimized: raw.minimized === true,
     pointerTakenOver: raw.pointerTakenOver === true,
     truncated: raw.truncated === true,
+    pageUnfinished: raw.pageUnfinished === true,
+    pageStopped: typeof raw.pageStopped === "boolean" ? raw.pageStopped : undefined,
+    memoryBack: finite(raw.memoryBack),
+    memoryBackBefore: finite(raw.memoryBackBefore),
     unreachableCount: finite(raw.unreachableCount) ?? 0,
     webErrors,
     webTruncated,
     limits,
     nodes,
+    windows: raw.windows as unknown[],
+    pageLoad: isRecord(raw.pageLoad) ? (raw.pageLoad as PageLoad) : undefined,
   };
 }
 
@@ -893,7 +987,7 @@ function toDescribe(
   const inner = n.scrolls ? { count: n.hiddenItems ?? 0 } : hidden;
   inner.count += n.scrolledOutRows ?? 0;
   const children = n.children.flatMap((c) => toDescribe(c, outsideWindow, inner));
-  if (!n.visible && children.length === 0) {
+  if (!n.visible && children.length === 0 && !n.unplaced) {
     if (n.scrolls) hidden.count += inner.count;
     return [];
   }
@@ -986,7 +1080,7 @@ export function projectMacosDescribeTree(read: MacosTreeRead): DescribeTreeData 
   );
 }
 
-/** `describe` on a Mac app. Refuses when the macos-apps flag is off. */
+/** The `describe` tree of a Mac app. Refuses when the macos-apps flag is off. */
 export async function describeMacos(
   registry: Registry,
   device: DeviceInfo
