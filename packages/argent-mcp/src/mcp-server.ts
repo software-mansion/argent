@@ -47,7 +47,9 @@ import {
   escapeControlChars,
   flowRunToMcpContent,
   screenshotDiffToMcpContent,
+  isMacRunResult,
   isScreenshotDiffResult,
+  macRunToMcpContent,
   joinTextOnlyContent,
   type ContentContext,
   type ContentBlock,
@@ -427,6 +429,8 @@ export async function startMcpServer(options: StartMcpServerOptions): Promise<vo
         "steps" in result
       ) {
         content = await flowRunToMcpContent(result as FlowExecuteResult, ctx);
+      } else if (toolId === "mac-run" && isMacRunResult(result)) {
+        content = await macRunToMcpContent(result, ctx);
       } else if (params.name === "screenshot-diff" && isScreenshotDiffResult(result)) {
         content = await screenshotDiffToMcpContent(result, ctx);
       } else {

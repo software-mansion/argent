@@ -97,6 +97,27 @@ export async function toMcpContent(
   return [{ type: "text" as const, text: stringifyForText(result) }];
 }
 
+interface MacRunResult {
+  report: string;
+  images?: unknown[];
+}
+
+export function isMacRunResult(value: unknown): value is MacRunResult {
+  return isRecord(value) && typeof value.report === "string";
+}
+
+/** The report of `mac-run` as plain text, then its pictures. */
+export async function macRunToMcpContent(
+  result: MacRunResult,
+  ctx: ContentContext
+): Promise<ContentBlock[]> {
+  const { images } = await materializeArtifacts(result.images ?? [], ctx);
+  return [
+    { type: "text", text: escapeControlChars(result.report) },
+    ...images.map((image) => imageBlock(image.data, image.mimeType)),
+  ];
+}
+
 function requestedOut(args: unknown): string {
   return isRecord(args) && typeof args.out === "string" ? args.out.trim() : "";
 }

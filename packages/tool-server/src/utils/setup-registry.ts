@@ -130,6 +130,7 @@ import { chromiumTabsTool } from "../tools/chromium-tabs";
 import { chromiumCookiesTool } from "../tools/chromium-cookies";
 import { chromiumStorageTool } from "../tools/chromium-storage";
 import { filePanelTool } from "../tools/file-panel";
+import { createMacRunTool } from "../tools/mac-run";
 import { menuBarTool } from "../tools/menu-bar";
 import { axServiceRef, type AXServiceApi } from "../blueprints/ax-service";
 import { resolveDevice } from "./device-info";
@@ -213,6 +214,7 @@ export function createRegistry(): Registry {
   registry.registerTool(createClipboardTool(registry));
   registry.registerTool(filePanelTool);
   registry.registerTool(menuBarTool);
+  registry.registerTool(createMacRunTool(registry));
   registry.registerTool(createRotateTool(registry));
   registry.registerTool(shakeTool);
   registry.registerTool(telephonyTool);
