@@ -116,6 +116,12 @@ export const FLAG_REGISTRY: readonly FlagDefinition[] = [
       "On by default; turn it off with `argent disable macos-apps`.",
     defaultEnabled: true,
   },
+  {
+    name: "macos-control",
+    description:
+      "Control any Mac app from outside, through accessibility and the mouse and keyboard, with the mac-run tool. " +
+      "Needs macos-apps. Off by default while the feature is experimental.",
+  },
 ];
 
 export function getFlagDefinition(

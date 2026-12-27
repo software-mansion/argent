@@ -123,6 +123,7 @@ function platformMatrix(
 
 /** The flag that gates the `macos` platform, and the refusal every Mac branch gives without it. */
 export const MACOS_APPS_FLAG = "macos-apps";
+export const MACOS_CONTROL_FLAG = "macos-control";
 export const MACOS_APPS_FLAG_OFF_REASON =
   "the macos-apps flag is off. Run: argent enable macos-apps";
 
@@ -135,6 +136,11 @@ export function macosAppsUnavailableReason(): string | null {
   if (!isFeatureEnabled(MACOS_APPS_FLAG)) return MACOS_APPS_FLAG_OFF_REASON;
   if (process.platform !== "darwin") return "native Mac apps can only be driven on macOS";
   return null;
+}
+
+/** Whether argent may drive Mac apps from outside their process. */
+export function isMacosControlOn(): boolean {
+  return isFeatureEnabled(MACOS_CONTROL_FLAG) && macosAppsUnavailableReason() === null;
 }
 
 /**
@@ -150,6 +156,7 @@ export function macosAppsUnavailableReason(): string | null {
  */
 export function isFlagOffered(flag: string): boolean {
   if (flag === MACOS_APPS_FLAG) return macosAppsUnavailableReason() === null;
+  if (flag === MACOS_CONTROL_FLAG) return isMacosControlOn();
   return isFeatureEnabled(flag);
 }
 
