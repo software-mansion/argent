@@ -15,6 +15,11 @@ import { useAutoAdvancingClock } from "./helpers/auto-clock";
 
 useAutoAdvancingClock();
 
+vi.mock("../src/utils/adb", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../src/utils/adb")>()),
+  adbShell: vi.fn(async () => "emu64a"),
+}));
+
 const fixture = (name: string): string =>
   readFileSync(join(__dirname, "fixtures", `android-webview-${name}.xml`), "utf-8");
 

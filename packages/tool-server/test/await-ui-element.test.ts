@@ -30,7 +30,7 @@ vi.mock("../src/utils/ios-devices", async () => {
 });
 vi.mock("../src/utils/adb", async () => {
   const actual = await vi.importActual<typeof import("../src/utils/adb")>("../src/utils/adb");
-  return { ...actual, isAndroidTv: async () => false };
+  return { ...actual, isAndroidTv: async () => false, adbShell: async () => "emu64a" };
 });
 
 const IOS_UDID = "AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA";
