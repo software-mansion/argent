@@ -72,7 +72,11 @@ export { fetchWithReconnect } from "./tool-caller.js";
 
 // These end their session whatever the client does, and their result is the only
 // reference to the file: a retry after a dropped result finds no session.
-const SAVES_FILES_AFTER_CANCEL = new Set(["screen-recording-stop", "native-profiler-stop"]);
+const SAVES_FILES_AFTER_CANCEL = new Set([
+  "audio-record-stop",
+  "screen-recording-stop",
+  "native-profiler-stop",
+]);
 
 // esbuild stamps the public package version into the bundle, including canaries.
 declare const ARGENT_CLI_VERSION: string | undefined;

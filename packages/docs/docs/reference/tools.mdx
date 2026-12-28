@@ -504,7 +504,7 @@ A claim ends when one of these events occurs:
 
 - The session calls `release-device`. With `udid`, the call releases that device. A call without `udid` releases all devices of the session—for example, `argent run release-device`. A device with a call of the session in progress stays claimed until that call ends. A release of a device that the session does not hold, or a second release, does nothing and returns an empty `released` list. Without a session, `release-device` fails.
 - The MCP connection closes, or the MCP server gets `SIGTERM`, `SIGINT` or `SIGHUP`.
-- No call of the session to the device is in progress, no network capture, screen recording or profiler session that the session started on the device runs, and the last call ended more than 60 seconds ago, or more than 60 minutes ago for a claim held with `claim-device`. This also frees the device of an MCP server that was killed. A capture runs from a successful `network-capture-start`, `screen-recording-start`, `react-profiler-start` or `native-profiler-start`, also one recorded with `e2e-add-step`, until the matching stop call, for at most 30 minutes. A screen recording runs for at most its `timeLimitSeconds`. A live E2E recording keeps the claim of the session that started it, until the recording ends or for 30 minutes after its last call. When a capture reaches its limit, the 60 seconds count from that moment, so the session can still call the stop tool. `stop-all-simulator-servers` ends the captures on the devices that it stops. A `react-profiler-start` that answers `already_running` starts no capture.
+- No call of the session to the device is in progress, no network capture, screen recording, audio recording, or profiler session that the session started on the device runs, and the last call ended more than 60 seconds ago, or more than 60 minutes ago for a claim held with `claim-device`. This also frees the device of an MCP server that was killed. A capture runs from a successful `network-capture-start`, `screen-recording-start`, `audio-record-start`, `react-profiler-start` or `native-profiler-start`, also one recorded with `e2e-add-step`, until the matching stop call, for at most 30 minutes. A screen or audio recording runs for at most its `timeLimitSeconds`. A live E2E recording keeps the claim of the session that started it, until the recording ends or for 30 minutes after its last call. When a capture reaches its limit, the 60 seconds count from that moment, so the session can still call the stop tool. `stop-all-simulator-servers` ends the captures on the devices that it stops. A `react-profiler-start` that answers `already_running` starts no capture.
 - A call of the session fails with `DEVICE_NOT_CONNECTED` because its local iOS simulator or Android device shut down, disconnected, or does not exist. A call that is still running when its device goes away stops within a few seconds with this error. A claim held with `claim-device` stays.
 - A different emulator, Chromium instance or boot of a phone now answers on the device id, and the session made no call since that start. Android gives the serial of an emulator that stopped to the next emulator on the same port, and a new Chromium instance can use the port of an old one. Argent checks this when a different session uses or lists the device.
 
@@ -752,11 +752,66 @@ Call `screenshot` or `describe` to read the screen again.
 
 ## Audio
 
-| Tool          | Description                                                                               |
-| ------------- | ----------------------------------------------------------------------------------------- |
-| `audio-input` | Choose what apps in an iOS simulator hear as microphone input: a file, a tone, or the mic |
+| Tool                 | Description                                                                               |
+| -------------------- | ----------------------------------------------------------------------------------------- |
+| `audio-input`        | Choose what apps in an iOS simulator hear as microphone input: a file, a tone, or the mic |
+| `audio-record-start` | Start to record what an iOS simulator plays                                               |
+| `audio-record-stop`  | Stop the recording, save it as a WAV file, and measure its level                          |
 
-The audio tool needs an iOS simulator on the same Mac as the tool-server or on Argent Cloud. These rules apply:
+### Record playback
+
+1. Call `audio-record-start` with the `udid` from `list-devices`. When the call returns, Argent records. The app can start or restart after that. The result has `startedAtEpochMs`, the time at which the recording starts.
+2. Start playback in the app. Wait until the sound ends.
+3. Call `audio-record-stop` with the same `udid` in the same session. Do this also after the time limit. Argent keeps the recording for five minutes after the limit.
+
+Each simulator can have one recording. These parameters apply:
+
+| Parameter          | Tool                 | Description                                                                                                                                                              |
+| ------------------ | -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `bundleId`         | `audio-record-start` | Leave out the sound of other apps. Web views and system sounds stay, because macOS does not tell which app they play for. Without it, Argent records the whole simulator |
+| `timeLimitSeconds` | `audio-record-start` | Argent stops the recording after this time: an integer from 1 to 60. Default 30                                                                                          |
+| `expectSound`      | `audio-record-stop`  | `true` fails when the recording is silent. `false` fails when it is not. The result then has `checkFailed: true`. Argent saves the WAV file also when this check fails   |
+
+These requirements and limits apply:
+
+- The simulator must run on the same Mac as the tool-server. Argent does not record tvOS simulators, simulators on Argent Cloud, physical devices, or Android.
+- The Mac needs macOS 14.2 or later, Xcode, and an audio output device. Argent compiles a small helper at the first recording.
+- The application that runs the tool-server needs the System Audio Recording permission of macOS. At the first recording, macOS shows a prompt, and Argent waits 15 seconds for your answer. macOS shows no prompt for some applications. Add these in **System Settings > Privacy & Security > Screen & System Audio Recording**.
+- Before each recording, Argent plays and records an inaudible sound of its own. If macOS does not permit the recording, `audio-record-start` fails.
+- The volume of the simulator does not change the recorded level. While Argent records, your Mac plays the apps at the default volume of a simulator.
+- The recording never includes other sounds of your Mac.
+- An overloaded Mac can lose a part of a sound, and a change of the audio output of your Mac ends the recording. Read `warning` before you use the result.
+
+Argent saves a stereo 16-bit PCM file in `.argent/recordings` or in the [configured directory](/docs/reference/configuration). The result has these fields:
+
+| Field                                  | Description                                                                                                                               |
+| -------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| `path`                                 | The WAV file                                                                                                                              |
+| `durationMs`, `sampleRate`, `channels` | The length and the format of the WAV file                                                                                                 |
+| `rmsDbfs`, `peakDbfs`                  | The levels of the full recording. The minimum is −120 dBFS                                                                                |
+| `sounds`                               | The `startMs` and `endMs` of each sound that reaches −60 dBFS RMS in a 20 ms window. Argent joins sounds with a pause of less than 200 ms |
+| `silent`                               | `true` when `sounds` is empty, or `null` when the recording is also incomplete                                                            |
+| `warning`                              | The reason why the file can be incomplete                                                                                                 |
+
+Use `sounds` to check when a sound starts, how long it plays, and that it stops. To compare it with a tap, subtract `startedAtEpochMs` from the `timestampMs` that `gesture-tap` returns.
+
+This Argent E2E test records one app from its start:
+
+```yaml
+version: 3
+steps:
+  - tool: audio-record-start
+    args: { bundleId: com.example.player }
+  - launch: com.example.player
+  - tap: { id: play-button }
+  - wait: 3000
+  - tool: audio-record-stop
+    args: { expectSound: true }
+```
+
+### Microphone input
+
+`audio-input` needs an iOS simulator on the same Mac as the tool-server or on Argent Cloud. These rules apply:
 
 - Argent loads the audio hook into each app that starts after Argent arms the simulator. Restart an app that started before that.
 - The `ios-audio-always-inserted` flag is on by default. When it is off, Argent loads the hook at the first `audio-input` call. See [feature flags](/docs/reference/configuration#available-flags).

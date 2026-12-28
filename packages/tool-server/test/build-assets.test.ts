@@ -20,6 +20,8 @@ const ASSETS = [
   "tools/flows/script/flow-script-watchdog-deadline.mjs",
   "tools/screen-recording/ios-device-stream/ios-screen-stream.swift",
   "tools/screen-recording/ios-device-stream/Info.plist",
+  "tools/audio/recording/ios-audio-tap/ios-audio-tap.swift",
+  "tools/audio/recording/ios-audio-tap/Info.plist",
 ];
 
 const temporary: string[] = [];

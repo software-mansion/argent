@@ -10,6 +10,8 @@ import { fileURLToPath } from "node:url";
 const packageRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
 const ASSETS = [
+  "src/tools/audio/recording/ios-audio-tap/ios-audio-tap.swift",
+  "src/tools/audio/recording/ios-audio-tap/Info.plist",
   "src/utils/ios-profiler/Argent.tracetemplate",
   // `tsc` skips a `.mjs` whether or not anything imports it: no `allowJs`.
   "src/tools/flows/script/flow-script-runner.mjs",

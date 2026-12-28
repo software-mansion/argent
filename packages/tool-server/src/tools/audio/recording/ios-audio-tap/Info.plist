@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>com.swmansion.argent.audio-tap</string>
+<key>CFBundleName</key><string>Argent audio tap</string>
+<key>CFBundleExecutable</key><string>argent-audio-tap</string>
+<key>CFBundleVersion</key><string>1</string>
+<key>NSAudioCaptureUsageDescription</key><string>Record playback from the selected iOS Simulator app for a local audio test.</string>
+</dict></plist>

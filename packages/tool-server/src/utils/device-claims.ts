@@ -39,6 +39,7 @@ const RECORDING_HOLD = "e2e-recording";
 /** Each stop tool and the start tool whose capture it ends. */
 const CAPTURE_STOPS: Readonly<Record<string, string>> = {
   "network-capture-stop": "network-capture-start",
+  "audio-record-stop": "audio-record-start",
   "screen-recording-stop": "screen-recording-start",
   "react-profiler-stop": "react-profiler-start",
   "native-profiler-stop": "native-profiler-start",
@@ -46,6 +47,7 @@ const CAPTURE_STOPS: Readonly<Record<string, string>> = {
 const CAPTURE_STARTS = new Set(Object.values(CAPTURE_STOPS));
 /** Tools that read what this tool-server clears when it hands a device over. */
 const READS_CAPTURED_DATA = new Set([
+  "audio-record-stop",
   "view-network-logs",
   "view-network-request-details",
   "device-logs",

@@ -45,7 +45,7 @@ argent config get ios.additionalDeviceSets
 | `android.sdkRoot`          | project, global | project wins     | The Android SDK root that Argent uses instead of `ANDROID_HOME`, in the tool-server and in the simulator-server. Absolute or `~/`-prefixed. `adb` on `PATH` still wins                                                                                        |
 | `android.adbServerPort`    | project, global | project wins     | The adb server port that Argent uses instead of `5037`, from 1 to 65535. The tool-server reads it only when it starts. Restart the tool-server with `argent server stop` after a change. `ANDROID_ADB_SERVER_PORT` or `ADB_SERVER_SOCKET` still wins          |
 | `e2e.baselinesDirectory`   | project         | One scope        | The directory, relative to the project root, that holds the snapshot baselines of the E2E tests. Default `__baselines__/<test>/` beside each E2E test. See [Snapshots](/docs/reference/e2e-yaml#snapshots)                                                    |
-| `recordings.directory`     | project, global | project wins     | The directory where Argent saves a finished screen recording. Default `.argent/recordings` under the project root                                                                                                                                             |
+| `recordings.directory`     | project, global | project wins     | The directory where Argent saves a finished screen or audio recording. Default `.argent/recordings` under the project root                                                                                                                                    |
 | `scripts.maxTimeoutMs`     | global          | One scope        | The largest time limit, in milliseconds, that an E2E `script` step can ask for. Default `300000`, which is five minutes. Argent refuses a value below `100`                                                                                                   |
 | `scripts.heapLimitMb`      | global          | One scope        | The heap limit, in MiB, that Argent gives to each E2E `script` process. Default `512`. Argent refuses a value below `32`                                                                                                                                      |
 
@@ -59,7 +59,7 @@ Argent also adds the device set of Radon IDE, `~/Library/Caches/com.swmansion.ra
 
 The value of `e2e.baselinesDirectory` is relative to the project root. The directory must be in the Git repository of the project, also through symbolic links. When there is no Git repository, the directory must be in the project. Otherwise, an E2E test with the setting fails before the first step.
 
-Argent resolves `recordings.directory` on the client host, the machine that receives the mp4. A relative value always resolves against the project root, or the home directory when there is no project, regardless of which file set the value.
+Argent resolves `recordings.directory` on the client host, the machine that receives the MP4 or WAV. A relative value always resolves against the project root, or the home directory when there is no project, regardless of which file set the value.
 
 `android.adbServerPort` does not change the adb server of the agent’s own shell. When Argent uses an adb server other than the default, the result of `list-devices` shows the agent how to reach that server. The agent puts the environment variables from that result before each `adb` command that it runs itself.
 
@@ -123,7 +123,7 @@ argent enable argent-lens --scope project    # this project only
 | `video-watermark`           | On      | Put the Argent watermark in the corner of a recorded screen video. The calling machine decides. See [Flags over a link](#flags-over-a-link)                                                                                                                   |
 | `whats-new`                 | On      | After an update, tell the agent the main changes of the new version on its first tool call                                                                                                                                                                    |
 | `macos-apps`                | On      | Enable [Mac app support](/docs/features/mac-apps), including Mac Catalyst and the `file-panel`, `gesture-hover`, and `menu-bar` tools                                                                                                                         |
-| `ios-audio-always-inserted` | On      | Load the audio hook into every app that an iOS simulator starts, so the audio tools work without a restart of the app. Off: The first audio tool call loads it into the apps that start after the call. A simulator that has the hook keeps it until a reboot |
+| `ios-audio-always-inserted` | On      | Load the audio hook into every app that an iOS simulator starts, so `audio-input` works without a restart of the app. Off: The first audio input call loads it into the apps that start after the call. A simulator that has the hook keeps it until a reboot |
 
 The tool-server writes the event log to `tool-server-events.jsonl` in the [Argent home](#argent-home). Set the `ARGENT_EVENT_LOG` environment variable to select a different path.
 

@@ -1,13 +1,21 @@
 ---
 sidebar_position: 6
 sidebar_label: Audio
-title: Test voice and microphone features of iOS apps with an AI agent
-description: Your agent chooses what an app in an iOS simulator hears from the microphone, an audio file or a tone, to test voice messages and speech recognition.
+title: Test app playback and microphone input with an AI agent
+description: Your agent records what an app in an iOS simulator plays and chooses what it hears from the microphone, to test players and voice messages.
 sidebar_custom_props:
   icon: audio-lines
 ---
 
 # Audio
+
+## Record playback
+
+Your agent records the sound that an app plays, saves it as a WAV file, and checks its level and when each sound starts and stops. Use this to test players, voice messages, and short interface sounds. The agent can record one app or the whole simulator.
+
+This works on iOS simulators on your Mac. The application that runs Argent needs the System Audio Recording permission of macOS.
+
+## Test microphone input
 
 Your agent chooses what an app in an iOS simulator hears from the microphone, so it can test voice messages, speech recognition, and calls. Your agent can:
 
@@ -30,19 +38,22 @@ The agent gives the app a steady tone with a pitch (for example, 440 Hz) and a v
 
 The agent can change the input while the app records. When the agent releases the input, or Argent disconnects, the app hears the real microphone of your Mac again.
 
-## Before you start
+## Before you test microphone input
 
 An app that started before Argent connected to the simulator needs one restart, and the agent does it for you. To stop Argent from preparing every app for the audio input, run `argent disable ios-audio-always-inserted` and boot the simulator again. See [feature flags](/docs/reference/configuration#available-flags).
 
 ## Argent Cloud simulators
 
-Audio works the same way on Argent Cloud simulators, with two differences:
+Microphone input works the same way on Argent Cloud simulators, with two differences:
 
 - An app that started before the first audio request needs one restart, and the agent does it for you.
 - The simulator host has no microphone, so the app hears silence after the agent releases the input.
 
 ## Example instructions
 
+- “Record the app, tap Play, and check that the podcast has sound.”
+- “Pause the player and check that the music stops.”
+- “Turn off the sound in the settings and check that the game is silent.”
 - “Play `hello.mp3` as the microphone and check that the app shows the transcript.”
 - “Give the app one second of a 440 Hz tone and check that the level meter moves.”
 - “Record a voice message with `greeting.m4a` and check that the message plays back.”
@@ -50,10 +61,11 @@ Audio works the same way on Argent Cloud simulators, with two differences:
 ## Limits
 
 - Argent does not support tvOS simulators, physical iPhones, or Android.
+- Playback recording does not support Argent Cloud simulators.
 - Web content (Safari and `WKWebView`) and apps that record with `AVCaptureSession` do not hear the audio input.
 - An app that Xcode starts with the Main Thread Checker, or that XCUITest starts, does not hear the audio input. Start the app with Argent.
 - If Argent stops unexpectedly, the app hears silence until Argent connects again.
 - The microphone indicator of macOS can show during a test.
 - Argent tests audio input on iOS 17.4, 18.5, 26.5, and 27.2.
 
-The [tools reference](/docs/reference/tools#audio) describes the audio tool and its options.
+The [tools reference](/docs/reference/tools#audio) describes the audio tools and their options.
