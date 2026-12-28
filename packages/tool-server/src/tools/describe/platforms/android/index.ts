@@ -1,9 +1,9 @@
 import { FAILURE_CODES, FailureError } from "@argent/registry";
 import type { Registry, ToolDependency } from "@argent/registry";
 import type { DescribeNode, DescribeTreeData } from "../../contract";
-import { adbExecOutBinary, isAndroidTv } from "../../../../utils/adb";
+import { adbExecOutBinary, adbShell, isAndroidTv } from "../../../../utils/adb";
 import { uiautomatorKilledMessage, withUiautomatorLock } from "../../../../utils/uiautomator-lock";
-import { resolveDevice } from "../../../../utils/device-info";
+import { isAndroidEmulatorSerial, resolveDevice } from "../../../../utils/device-info";
 import { isApksimServiceFailure } from "../../../../utils/apksim";
 import {
   getAndroidScreenSize,
@@ -37,12 +37,18 @@ const ANDROID_TV_HINT =
   "(up/down/left/right/select/back/menu/home) to move focus, and `keyboard` to type, " +
   "rather than coordinate taps.";
 
-/**
- * Tries the `android-devtools` helper, falling back to `uiautomator dump` on any
- * error but an apksim one: the legacy path fails independently (APK install rejection, helper
- * spawn failure, adb-forward conflict) and still works on locked-down devices
- * that block `adb install -t`.
- */
+// On aglose/apksim, the helper can spend seconds waiting for individual
+// accessibility children. Its ADB server can dump the whole tree in one read.
+// Check the current device since another emulator can reclaim the serial.
+async function isApksimPhone(serial: string): Promise<boolean> {
+  if (!isAndroidEmulatorSerial(serial)) return false;
+  const device = await adbShell(serial, "getprop ro.product.device", { timeoutMs: 1_200 }).catch(
+    () => ""
+  );
+  return device.trim() === "apksim_phone";
+}
+
+/** Prefer the helper except on aglose/apksim. DroidSim uses its control socket only. */
 export async function describeAndroid(
   registry: Registry | undefined,
   serial: string,
@@ -61,6 +67,15 @@ export async function describeAndroid(
     : undefined;
 
   if (registry) {
+    const dumpFirst = !hint && (await isApksimPhone(serial));
+    if (dumpFirst) {
+      try {
+        return await describeWithUiAutomator(serial, hint, readTab);
+      } catch {
+        // A failed dump can still recover through the helper.
+      }
+    }
+
     try {
       const device = resolveDevice(serial);
       const ref = androidDevtoolsRef(device);
@@ -83,7 +98,7 @@ export async function describeAndroid(
       );
       return withTabHint(read, "android-devtools", hint);
     } catch (serviceErr) {
-      if (isApksimServiceFailure(serviceErr)) throw serviceErr;
+      if (dumpFirst || isApksimServiceFailure(serviceErr)) throw serviceErr;
       // Debug level: the legacy path below is expected to recover, so this
       // shouldn't leak into the per-call result.
 
@@ -95,6 +110,14 @@ export async function describeAndroid(
     }
   }
 
+  return describeWithUiAutomator(serial, hint, readTab);
+}
+
+async function describeWithUiAutomator(
+  serial: string,
+  hint: string | undefined,
+  readTab: AndroidChromeCdpApi["readVisibleTab"] | undefined
+): Promise<DescribeTreeData> {
   const [size, raw] = await Promise.all([getAndroidScreenSize(serial), uiautomatorDump(serial)]);
   const capture = (x: string): Capture => ({
     tree: parseDump(x, size),
