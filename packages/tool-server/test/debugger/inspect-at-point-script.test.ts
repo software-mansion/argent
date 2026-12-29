@@ -371,3 +371,101 @@ describe("makeInspectScript — Paper title bar on a Mac app", () => {
     expect(fn.mock.calls[0].slice(1, 3)).toEqual([50, 90]);
   });
 });
+
+describe("makeInspectScript — hidden screens", () => {
+  function measuredHost(rect: { x: number; y: number; w: number; h: number }) {
+    return {
+      type: "RCTView",
+      memoizedProps: null,
+      stateNode: {
+        node: {},
+        canonical: {
+          nativeTag: 1,
+          publicInstance: {
+            measureInWindow: (cb: (x: number, y: number, w: number, h: number) => void) =>
+              cb(rect.x, rect.y, rect.w, rect.h),
+          },
+        },
+      },
+      child: null,
+      sibling: null,
+      return: null as unknown,
+    };
+  }
+
+  function screen(
+    name: string,
+    props: Record<string, unknown>,
+    child: unknown,
+    sibling: unknown = null
+  ) {
+    return {
+      type: { displayName: name },
+      memoizedProps: props,
+      child,
+      sibling,
+      return: null as unknown,
+    };
+  }
+
+  function link(
+    fiber: { child?: unknown; sibling?: unknown; return?: unknown } | null,
+    parent: unknown
+  ) {
+    if (!fiber) return;
+    fiber.return = parent;
+    link(fiber.child as typeof fiber, fiber);
+    link(fiber.sibling as typeof fiber, parent);
+  }
+
+  function tabRoot(hiddenProps: Record<string, unknown>) {
+    const homeHost = measuredHost({ x: 0, y: 0, w: 200, h: 200 });
+    const accountHost = measuredHost({ x: 0, y: 0, w: 200, h: 200 });
+    const homeButton = screen("HomeButton", {}, homeHost);
+    const accountButton = screen("AccountButton", {}, accountHost);
+    const homeScreen = screen("HomeScreen", { activityState: 2 }, homeButton);
+    const accountScreen = screen("AccountScreen", hiddenProps, accountButton, null);
+    homeScreen.sibling = accountScreen;
+    const root = rootOf(homeScreen);
+    link(root.current, null);
+    return { root, homeHost, accountHost, homeButton, accountButton };
+  }
+
+  it("returns the visible tab when the inspector hits a mounted inactive screen", () => {
+    const { root, accountHost } = tabRoot({ activityState: 0 });
+    const rn = makeRenderer(accountHost);
+    const out = runInspect(makeHook([[1, rn.renderer, [root]]]));
+    const names = out?.items?.map((i) => i.name);
+    expect(names).toContain("HomeButton");
+    expect(names).toContain("HomeScreen");
+    expect(names).not.toContain("AccountButton");
+    expect(names).not.toContain("AccountScreen");
+  });
+
+  it("returns the visible tab when the inspector hits a screen that is transitioning away", () => {
+    const { root, accountHost } = tabRoot({ activityState: 1 });
+    const rn = makeRenderer(accountHost);
+    const out = runInspect(makeHook([[1, rn.renderer, [root]]]));
+    const names = out?.items?.map((i) => i.name);
+    expect(names).toContain("HomeScreen");
+    expect(names).not.toContain("AccountScreen");
+  });
+
+  it("returns the visible page when the inspector hits an unfocused pager page", () => {
+    const { root, accountHost } = tabRoot({ isPageFocused: false });
+    const rn = makeRenderer(accountHost);
+    const out = runInspect(makeHook([[1, rn.renderer, [root]]]));
+    const names = out?.items?.map((i) => i.name);
+    expect(names).toContain("HomeScreen");
+    expect(names).not.toContain("AccountScreen");
+  });
+
+  it("keeps the inspector hit when that fiber is already on the visible screen", () => {
+    const { root, homeHost } = tabRoot({ activityState: 0 });
+    const rn = makeRenderer(homeHost);
+    const out = runInspect(makeHook([[1, rn.renderer, [root]]]));
+    const names = out?.items?.map((i) => i.name);
+    expect(names).toContain("HomeButton");
+    expect(names).not.toContain("AccountButton");
+  });
+});
