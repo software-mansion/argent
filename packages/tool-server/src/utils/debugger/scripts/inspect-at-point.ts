@@ -23,6 +23,13 @@ export const INSPECT_NO_FIBER_ROOT_ERROR =
  * sharing a name still resolve to the right instance. RN 0.81+ returns no
  * closestInstance and data.componentStack (a string) is parsed instead.
  *
+ * Fabric's findNodeAtPoint walks the shadow tree, so a visited tab that
+ * react-native-screens keeps mounted with activityState 0 or 1 can win the
+ * hit even after the user has left that tab. When the hit fiber sits under
+ * an inactive screen or an unfocused pager page, the script ignores that
+ * result and hit-tests the remaining tree, matching the skip already used
+ * by debugger-component-tree.
+ *
  * Hit-test anchor: Fabric uses the host fiber's public instance; Paper uses the
  * FiberRoot container tag, because its first host fiber is often a sibling
  * subtree that does not contain the point (Paper builds without a containerTag
@@ -140,6 +147,53 @@ export function makeInspectScript(
     return sn;
   }
 
+  function isHostFiber(f) {
+    if (!f || typeof f.type !== 'string' || !f.stateNode) return false;
+    if (useFabric && f.stateNode.node) return true;
+    if (!useFabric && (f.stateNode.canonical || typeof f.stateNode._nativeTag === 'number')) return true;
+    return false;
+  }
+
+  // Same inactive-screen rule as component-tree.ts: react-native-screens uses
+  // activityState (0=inactive, 1=transitioning away, 2=active) and pagers use
+  // isPageFocused. A Fabric hit inside one of those subtrees is not on screen.
+  function isInactiveScreen(f) {
+    var p = f && f.memoizedProps;
+    if (!p) return false;
+    if (p.activityState === 0 || p.activityState === 1) return true;
+    if (p.isPageFocused === false) return true;
+    return false;
+  }
+
+  function fiberIsHidden(fiber) {
+    var f = fiber, depth = 0;
+    while (f && depth < 200) {
+      if (isInactiveScreen(f)) return true;
+      f = f.return;
+      depth++;
+    }
+    return false;
+  }
+
+  function itemsFromFiber(fiber) {
+    var items = [];
+    var depth = 0;
+    var f = fiber;
+    while (f && depth < 200) {
+      var name = getCompName(f);
+      if (name) {
+        items.push({ name: name, frame: getFrame(f) });
+      }
+      f = f.return;
+      depth++;
+    }
+    return items;
+  }
+
+  function pointInRect(px, py, rect) {
+    return rect && px >= rect.x && py >= rect.y && px <= rect.x + rect.w && py <= rect.y + rect.h;
+  }
+
   function getCompName(f) {
     var t = f.type;
     if (!t || typeof t === 'string') return null;
@@ -244,6 +298,88 @@ export function makeInspectScript(
     return null;
   }
 
+  function measureHost(fiber, done) {
+    var called = false;
+    function finish(rect) { if (called) return; called = true; done(rect); }
+    setTimeout(function() { finish(null); }, 400);
+    try {
+      if (useFabric) {
+        var pi = fiber.stateNode.canonical && fiber.stateNode.canonical.publicInstance;
+        if (pi && typeof pi.measureInWindow === 'function') {
+          pi.measureInWindow(function(mx, my, mw, mh) {
+            finish({ x: mx, y: my, w: mw, h: mh });
+          });
+          return;
+        }
+        var node = fiber.stateNode.node;
+        if (node && typeof nativeFabricUIManager !== 'undefined' &&
+            typeof nativeFabricUIManager.measure === 'function') {
+          nativeFabricUIManager.measure(node, function(_a, _b, w, h, px, py) {
+            finish({ x: px, y: py, w: w, h: h });
+          });
+          return;
+        }
+        finish(null);
+        return;
+      }
+      var tag = fiber.stateNode.canonical && typeof fiber.stateNode.canonical.nativeTag === 'number'
+        ? fiber.stateNode.canonical.nativeTag
+        : fiber.stateNode._nativeTag;
+      var uim = findRNExport('UIManager');
+      if (uim && typeof uim.measureInWindow === 'function' && typeof tag === 'number') {
+        uim.measureInWindow(tag, function(mx, my, mw, mh) {
+          finish({ x: mx, y: my, w: mw, h: mh });
+        });
+        return;
+      }
+      finish(null);
+    } catch (e) { finish(null); }
+  }
+
+  // Hit-test only the visible fiber tree. Used when RN's inspector returns a
+  // fiber under an inactive screen: Fabric still sees that mounted tab in the
+  // shadow tree, so the first hit is discarded and this walk picks the deepest
+  // visible host that contains the point.
+  function hitTestVisibleTree(px, py, done) {
+    var hits = [];
+    var pending = 1;
+    var finished = false;
+    function checkDone() {
+      if (finished || pending > 0) return;
+      finished = true;
+      var best = null;
+      for (var i = 0; i < hits.length; i++) {
+        var hit = hits[i];
+        if (!best || hit.depth > best.depth || (hit.depth === best.depth && hit.area < best.area)) {
+          best = hit;
+        }
+      }
+      done(best ? best.fiber : null);
+    }
+    function walk(f, depth) {
+      if (!f || depth > 2000) return;
+      if (isInactiveScreen(f)) {
+        walk(f.sibling, depth);
+        return;
+      }
+      if (isHostFiber(f)) {
+        pending++;
+        measureHost(f, function(rect) {
+          pending--;
+          if (pointInRect(px, py, rect)) {
+            hits.push({ fiber: f, depth: depth, area: rect.w * rect.h });
+          }
+          checkDone();
+        });
+      }
+      walk(f.child, depth + 1);
+      walk(f.sibling, depth);
+    }
+    walk(root.current, 0);
+    pending--;
+    checkDone();
+  }
+
   // Calls done(dx, dy) with the root view's offset in the window, or (0, 0)
   // when it is not wanted or cannot be measured (no measure API).
   function withRootOffset(done) {
@@ -285,30 +421,31 @@ export function makeInspectScript(
   renderer.rendererConfig.getInspectorDataForViewAtPoint(
     inspectRef, Math.round(${x} - dx), Math.round(${y} - dy),
     function(data) {
-      var items = [];
-      var fiber = data.closestInstance;
-
-      if (fiber) {
-        var depth = 0;
-        var f = fiber;
-        while (f && depth < 200) {
-          var name = getCompName(f);
-          if (name) {
-            items.push({ name: name, frame: getFrame(f) });
-          }
-          f = f.return;
-          depth++;
+      function emit(items) {
+        __argent_callback(JSON.stringify({ requestId:${ridLiteral}, type:'inspect_result', x:${Math.round(x)}, y:${Math.round(y)}, items:items }));
+      }
+      function itemsFromData(result) {
+        if (result && result.closestInstance) return itemsFromFiber(result.closestInstance);
+        if (result && typeof result.componentStack === 'string' && result.componentStack.length > 0) {
+          return itemsFromComponentStack(result.componentStack);
         }
-      } else if (typeof data.componentStack === 'string' && data.componentStack.length > 0) {
-        items = itemsFromComponentStack(data.componentStack);
-      } else {
-        var hi = data.hierarchy || [];
+        var items = [];
+        var hi = (result && result.hierarchy) || [];
         for (var i = 0; i < hi.length; i++) {
           items.push({ name: hi[i].name, frame: null });
         }
+        return items;
       }
 
-      __argent_callback(JSON.stringify({ requestId:${ridLiteral}, type:'inspect_result', x:${Math.round(x)}, y:${Math.round(y)}, items:items }));
+      var fiber = data.closestInstance;
+      if (fiber && fiberIsHidden(fiber)) {
+        hitTestVisibleTree(${Math.round(x)}, ${Math.round(y)}, function(visibleFiber) {
+          emit(visibleFiber ? itemsFromFiber(visibleFiber) : itemsFromData(data));
+        });
+        return;
+      }
+
+      emit(itemsFromData(data));
     }
   );
   } catch (e) {
