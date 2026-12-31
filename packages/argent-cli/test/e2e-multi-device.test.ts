@@ -12,6 +12,7 @@ import {
   type FlowReport,
   type StepReport,
 } from "../src/e2e.js";
+import { ARTIFACT_MARKER, materializeArtifacts } from "@argent/tools-client";
 import { FlagParseException } from "../src/flag-parser.js";
 
 const toolsClientMock = vi.hoisted(() => ({
@@ -164,6 +165,54 @@ describe("argent e2e with a multi-device test", () => {
       event: "error",
       error: expect.stringContaining('--device takes one device id, got "A" and "B"'),
     });
+  });
+
+  it("saves recordings of passed, failed, and nested steps, and keeps the report when one is lost", async () => {
+    const step = (id: string, status: string) => ({
+      kind: "tool",
+      status,
+      tool: "audio-record-stop",
+      result: {
+        path: {
+          [ARTIFACT_MARKER]: true,
+          kind: "audio-recording",
+          id,
+          size: 44,
+          filename: `${id}.wav`,
+          mimeType: "audio/wav",
+          hostPath: `/server/${id}.wav`,
+          saveDir: ".argent/recordings",
+        },
+      },
+    });
+    vi.mocked(materializeArtifacts).mockImplementation(async (value) => {
+      const { id } = value as { id: string };
+      return { result: id === "lost" ? null : `/saved/${id}.wav`, images: [] };
+    });
+    toolsClientMock.callTool.mockResolvedValueOnce({
+      data: {
+        ...MULTI_REPORT,
+        ok: false,
+        failed: 1,
+        steps: [
+          step("passed", "pass"),
+          step("lost", "pass"),
+          {
+            kind: "tool",
+            status: "pass",
+            tool: "e2e-execute",
+            result: { steps: [step("nested", "pass")] },
+          },
+          step("failed", "fail"),
+        ],
+      },
+    });
+    await expect(e2e(["run", "tests/chat.yaml", "--json"], opts)).rejects.toThrow("process.exit:1");
+    const { steps } = JSON.parse(logs.join("\n"));
+    expect(steps[0].artifacts.audio).toBe("/saved/passed.wav");
+    expect(steps[2].result.steps[0].artifacts.audio).toBe("/saved/nested.wav");
+    expect(steps[3].artifacts.audio).toBe("/saved/failed.wav");
+    expect(errs.join("\n")).toContain("could not save lost.wav");
   });
 
   it("sends a single test every binding as device_map, beside a plain device", async () => {

@@ -23,6 +23,7 @@ const RUNS_ON_ABSENT_DEVICE = new Set([
   RELEASE_DEVICE_TOOL_ID,
   "run-sequence",
   "stop-simulator-server",
+  "audio-record-stop",
   "screen-recording-stop",
   "network-capture-stop",
   "react-profiler-stop",

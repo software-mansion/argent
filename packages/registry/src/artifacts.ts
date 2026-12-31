@@ -33,6 +33,7 @@ export type ArtifactKind =
   | "screenshot-diff"
   | "screenshot-diff-context"
   | "screen-recording"
+  | "audio-recording"
   | "native-profile-trace"
   | "native-profile-cpu"
   | "native-profile-hangs"
@@ -108,6 +109,7 @@ const MIME_BY_EXT: Record<string, string> = {
   ".txt": "text/plain",
   ".md": "text/markdown",
   ".html": "text/html",
+  ".wav": "audio/wav",
   ".mp4": "video/mp4",
   ".mov": "video/quicktime",
 };

@@ -34,7 +34,8 @@ export interface ToolResultVerdict {
  * The failure a tool reports in a result it returns rather than throws: an
  * unmet wait (`await-ui-element`, `await-network-request`), an `e2e-execute` or `run-sequence` that did not
  * pass, a debugger tool with no connection, a native-devtools precheck that
- * stopped the tool before its work, a recording tool that recorded nothing, an
+ * stopped the tool before its work, an `audio-record-stop` whose `expectSound`
+ * did not hold, a recording tool that recorded nothing, an
  * `uninstall-app` that left a system app installed with only its update removed.
  * `undefined` for any other result.
  *
@@ -60,6 +61,14 @@ export function toolResultVerdict(tool: string, result: unknown): ToolResultVerd
   }
   if (isRemovedUpdateResult(tool, result)) {
     return { status: "fail", reason: `uninstall-app left the app installed: ${result.note}` };
+  }
+  if (tool === "audio-record-stop" && isRecord(result) && result.checkFailed === true) {
+    const problem = result.silent === false ? "expected silence, but" : "heard no sound:";
+    const warning = typeof result.warning === "string" ? `. ${result.warning}` : "";
+    return {
+      status: "fail",
+      reason: `${problem} the recording peaks at ${Number(result.peakDbfs)} dBFS${warning}`,
+    };
   }
   return isRecord(result) ? unrecordedStepVerdict(canonicalToolId(tool), result) : undefined;
 }

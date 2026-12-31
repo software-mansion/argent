@@ -17,6 +17,7 @@ import { CHROMIUM_JS_RUNTIME_DEBUGGER_NAMESPACE } from "../../blueprints/chromiu
 import { TV_CONTROL_NAMESPACE } from "../../blueprints/tv-control";
 import { ANDROID_TV_CONTROL_NAMESPACE } from "../../blueprints/android-tv-control";
 import { AX_SERVICE_NAMESPACE } from "../../blueprints/ax-service";
+import { AUDIO_RECORDING_SESSION_NAMESPACE } from "../../blueprints/audio-recording-session";
 import { SCREEN_RECORDING_SESSION_NAMESPACE } from "../../blueprints/screen-recording-session";
 import { IOS_AUDIO_SESSION_NAMESPACE } from "../../blueprints/ios-audio-session";
 import { IOS_REMOTE_AUDIO_SESSION_NAMESPACE } from "../../blueprints/ios-remote-audio-session";
@@ -112,6 +113,7 @@ export const DEVICE_OWNED_NAMESPACES: readonly string[] = [
   TV_CONTROL_NAMESPACE,
   ANDROID_TV_CONTROL_NAMESPACE,
   AX_SERVICE_NAMESPACE,
+  AUDIO_RECORDING_SESSION_NAMESPACE,
   SCREEN_RECORDING_SESSION_NAMESPACE,
   IOS_AUDIO_SESSION_NAMESPACE,
   IOS_REMOTE_AUDIO_SESSION_NAMESPACE,
@@ -360,6 +362,7 @@ export async function providerOwnedUrns(
  */
 const DEVICE_USE_NAMESPACES = DEVICE_OWNED_NAMESPACES.filter(
   (namespace) =>
+    namespace !== AUDIO_RECORDING_SESSION_NAMESPACE &&
     namespace !== SCREEN_RECORDING_SESSION_NAMESPACE &&
     namespace !== NATIVE_PROFILER_SESSION_NAMESPACE &&
     namespace !== ANDROID_TV_CONTROL_NAMESPACE &&

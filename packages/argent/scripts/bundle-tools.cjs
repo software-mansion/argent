@@ -191,6 +191,11 @@ const IOS_SCREEN_STREAM_SRC = path.resolve(
   "packages/tool-server/src/tools/screen-recording/ios-device-stream"
 );
 const IOS_SCREEN_STREAM_DEST = path.resolve(__dirname, "../assets/ios-screen-stream");
+const IOS_AUDIO_TAP_SRC = path.resolve(
+  WORKSPACE_ROOT,
+  "packages/tool-server/src/tools/audio/recording/ios-audio-tap"
+);
+const IOS_AUDIO_TAP_DEST = path.resolve(__dirname, "../assets/ios-audio-tap");
 const IOS_RUNNER_SRC = path.resolve(WORKSPACE_ROOT, "packages/ios-device-runner/ArgentRunner");
 const IOS_RUNNER_DEST = path.resolve(__dirname, "../dist/ios-device-runner/ArgentRunner");
 // Local state that must never ship: per-user schemes/breakpoints, Xcode and
@@ -389,6 +394,16 @@ const ASSETS = [
     required: false,
     copiedLabel: "Argent.tracetemplate",
     missLabel: "Argent.tracetemplate",
+  },
+  {
+    kind: "dir",
+    src: IOS_AUDIO_TAP_SRC,
+    dest: IOS_AUDIO_TAP_DEST,
+    clean: true,
+    required: true,
+    copiedLabel: "simulator audio helper source",
+    missLabel: "simulator audio helper source",
+    hint: "audio-record-start compiles it on first use.",
   },
   {
     kind: "dir",

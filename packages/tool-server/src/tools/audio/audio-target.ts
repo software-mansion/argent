@@ -56,7 +56,7 @@ export async function resolveAudioDevice(toolId: string, udid: string): Promise<
     );
   }
   if (simulator.runtimeKind === "tv") {
-    throw wrongPlatform(`Audio mocking does not support tvOS simulators (${udid}).`);
+    throw wrongPlatform(`Audio tools do not support tvOS simulators (${udid}).`);
   }
   if (simulator.state !== "Booted") {
     throw notBooted(

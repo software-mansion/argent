@@ -95,6 +95,9 @@ import { nativeProfilerStopTool } from "../tools/profiler/native-profiler/native
 import { nativeProfilerAnalyzeTool } from "../tools/profiler/native-profiler/native-profiler-analyze";
 import { nativeProfilerLaunchAnalysisTool } from "../tools/profiler/native-profiler/native-profiler-launch-analysis";
 import { nativeProfilerSessionBlueprint } from "../blueprints/native-profiler-session";
+import { audioRecordingSessionBlueprint } from "../blueprints/audio-recording-session";
+import { audioRecordStartTool } from "../tools/audio/recording/audio-record-start";
+import { audioRecordStopTool } from "../tools/audio/recording/audio-record-stop";
 import { createAudioInputTool } from "../tools/audio/audio-input";
 import { screenRecordingSessionBlueprint } from "../blueprints/screen-recording-session";
 import { iosAudioSessionBlueprint } from "../blueprints/ios-audio-session";
@@ -163,6 +166,7 @@ export function createRegistry(): Registry {
   registry.registerBlueprint(reactProfilerSessionBlueprint);
   registry.registerBlueprint(nativeProfilerSessionBlueprint);
   registry.registerBlueprint(screenRecordingSessionBlueprint);
+  registry.registerBlueprint(audioRecordingSessionBlueprint);
   registry.registerBlueprint(iosAudioSessionBlueprint);
   registry.registerBlueprint(iosRemoteAudioSessionBlueprint);
   registry.registerBlueprint(nativeDevtoolsBlueprint);
@@ -195,6 +199,8 @@ export function createRegistry(): Registry {
   registry.registerTool(createScreenshotDiffTool(registry));
   registry.registerTool(createScreenRecordingStartTool(registry));
   registry.registerTool(screenRecordingStopTool);
+  registry.registerTool(audioRecordStartTool);
+  registry.registerTool(audioRecordStopTool);
   registry.registerTool(createAudioInputTool(registry));
   registry.registerTool(gestureTapTool);
   registry.registerTool(chromiumTabsTool);

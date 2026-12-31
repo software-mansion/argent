@@ -1,15 +1,13 @@
-import * as crypto from "crypto";
 import * as path from "path";
-import { existsSync, promises as fs } from "fs";
-import { execFile, spawn, type ChildProcess } from "child_process";
-import { promisify } from "util";
+import { existsSync } from "fs";
+import { spawn, type ChildProcess } from "child_process";
 import {
   FAILURE_CODES,
   FailureError,
   subprocessFailureMetadata,
   type FailureCode,
 } from "@argent/registry";
-import { argentHomeDir } from "@argent/configuration-core";
+import { buildSwiftHelper } from "../../../utils/swift-helper";
 
 /**
  * Frames of a cabled iPhone's screen, from a host-side helper. A physical
@@ -23,14 +21,10 @@ import { argentHomeDir } from "@argent/configuration-core";
  * physical iPhone already has Xcode.
  */
 
-const execFileAsync = promisify(execFile);
-
 const SOURCE_FILE = "ios-screen-stream.swift";
-const PLIST_FILE = "Info.plist";
 const BINARY_NAME = "ios-screen-stream";
 /** Matches the embedded Info.plist, so macOS files the camera grant under one name. */
 const SIGNING_IDENTIFIER = "com.swmansion.argent.ios-screen-stream";
-const COMPILE_TIMEOUT_MS = 180_000;
 /** Opt-in, discovery and the listener take well under a second once allowed. */
 const READY_TIMEOUT_MS = 15_000;
 /** How long the user has to answer the macOS camera prompt (the helper waits 120s). */
@@ -69,55 +63,15 @@ export function resolveSourceDir(moduleDir: string = __dirname): string {
   );
 }
 
-function cacheRoot(): string {
-  return path.join(argentHomeDir(), "ios-screen-stream");
-}
-
-/**
- * Compile the helper once per source revision. The key is the source alone,
- * not the compiler version: macOS ties the camera grant to the binary, so a
- * rebuild after an Xcode update would ask the user again for nothing.
- */
 export async function ensureHelperBinary(sourceDir: string = resolveSourceDir()): Promise<string> {
-  const source = await fs.readFile(path.join(sourceDir, SOURCE_FILE));
-  const plist = await fs.readFile(path.join(sourceDir, PLIST_FILE));
-  const key = crypto.createHash("sha256").update(source).update(plist).digest("hex").slice(0, 16);
-  const dir = path.join(cacheRoot(), key);
-  const binary = path.join(dir, BINARY_NAME);
-  if (existsSync(binary)) return binary;
-
-  await fs.mkdir(dir, { recursive: true });
-  // Unique per build, renamed into place: two tool-servers compiling at once
-  // each finish their own file and the last rename wins with an identical one.
-  const staging = `${binary}.${process.pid}.${Date.now()}`;
   try {
-    await execFileAsync(
-      "xcrun",
-      [
-        "swiftc",
-        "-O",
-        path.join(sourceDir, SOURCE_FILE),
-        "-o",
-        staging,
-        // Gives the bare executable the camera usage string macOS needs to
-        // show its prompt.
-        "-Xlinker",
-        "-sectcreate",
-        "-Xlinker",
-        "__TEXT",
-        "-Xlinker",
-        "__info_plist",
-        "-Xlinker",
-        path.join(sourceDir, PLIST_FILE),
-      ],
-      { timeout: COMPILE_TIMEOUT_MS, maxBuffer: 8 * 1024 * 1024 }
-    );
-    await execFileAsync("codesign", ["-s", "-", "-f", "-i", SIGNING_IDENTIFIER, staging], {
-      timeout: 30_000,
+    return await buildSwiftHelper({
+      name: BINARY_NAME,
+      sourceDir,
+      sourceFile: SOURCE_FILE,
+      signingIdentifier: SIGNING_IDENTIFIER,
     });
-    await fs.rename(staging, binary);
   } catch (err) {
-    await fs.rm(staging, { force: true }).catch(() => {});
     const stderr = (err as { stderr?: string }).stderr?.trim();
     throw new FailureError(
       `Could not compile the iPhone screen-capture helper with \`xcrun swiftc\`. ` +
@@ -133,7 +87,6 @@ export async function ensureHelperBinary(sourceDir: string = resolveSourceDir())
       err instanceof Error ? { cause: err } : undefined
     );
   }
-  return binary;
 }
 
 type HelperEvent =

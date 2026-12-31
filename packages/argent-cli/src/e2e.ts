@@ -1804,12 +1804,33 @@ function runToolsClient(
   });
 }
 
+/** Save the recordings of passed, failed, and nested steps. A lost file is only a warning. */
+async function saveAudioRecordings(
+  steps: readonly StepReport[],
+  baseUrl: ToolsClient["baseUrl"]
+): Promise<void> {
+  for (const step of steps) {
+    const output = step?.result as { path?: unknown; steps?: unknown } | null | undefined;
+    if (!output || typeof output !== "object") continue;
+    if (Array.isArray(output.steps)) await saveAudioRecordings(output.steps, baseUrl);
+    if (step.tool !== "audio-record-stop" || !isArtifactHandle(output.path)) continue;
+    const { url, token } = await baseUrl();
+    const { result } = await materializeArtifacts(output.path, { toolsUrl: url, authToken: token });
+    if (typeof result !== "string") {
+      console.error(`warning: could not save ${output.path.filename}`);
+      continue;
+    }
+    output.path = result;
+    step.artifacts = { ...step.artifacts, audio: result };
+  }
+}
+
 /**
  * Durable diff output: copy failed-step images out of the tool-server's
  * cache before any renderer prints paths, so every output mode shows the
- * durable location. The only artifact bytes the CLI ever fetches; baseUrl is
- * resolved lazily so a run without --output makes no extra round-trip. Whatever
- * handles remain print as server-side paths.
+ * durable location. baseUrl is resolved lazily so a run without --output or a
+ * recording makes no extra round-trip. Whatever handles remain print as
+ * server-side paths.
  */
 async function exportAndResolveArtifacts(
   report: FlowReport,
@@ -1821,6 +1842,7 @@ async function exportAndResolveArtifacts(
     const { url, token } = await baseUrl();
     await exportFailureArtifacts(report, outputDir, flowPath, { toolsUrl: url, authToken: token });
   }
+  await saveAudioRecordings(report.steps, baseUrl);
   resolveArtifactDisplayPaths(report);
 }
 
